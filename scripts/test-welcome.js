@@ -328,6 +328,13 @@ async function main() {
         ];
         const contributedDefaults = MANIFEST.contributes.configurationDefaults;
         assert.strictEqual(
+            contributedDefaults['editor.colorDecoratorsActivatedOn'],
+            'click',
+            'editor.colorDecoratorsActivatedOn must default to click so hovering CSS text ' +
+                'with an external mouse does not auto-open the color picker while swatch click ' +
+                `and touch tap still open it: ${contributedDefaults['editor.colorDecoratorsActivatedOn']}`,
+        );
+        assert.strictEqual(
             contributedDefaults['editor.defaultFormatter'],
             undefined,
             'editor.defaultFormatter must never be set globally in configurationDefaults, ' +

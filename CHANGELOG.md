@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Bundled OpenSSH `scp` and `sftp` alongside `ssh` and `ssh-keygen`, configured to use `~/.ssh/config` and resolve the bundled `ssh` binary through `PATH`.
 
+### Changed
+
+- Color picker now opens on swatch click or tap by default (`editor.colorDecoratorsActivatedOn: "click"`) instead of on hover, and uses a compact layout on narrow or short viewports.
+
 ### Fixed
 
 - Cross-port `127.0.0.1` subframe redirects to `localhost` now preserve URL fragments and rewrite Antigravity relay `Origin` and `Referer` headers, restoring Antigravity panel authentication.
