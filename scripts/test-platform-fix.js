@@ -781,6 +781,24 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
             return;
         }
         if (req.url === '/echo-headers' || req.url === '/echo-acao' || req.url.startsWith('/echo-vary')) {
+            const payload = JSON.stringify({
+                host: req.headers.host || null,
+                origin: req.headers.origin || null,
+                referer: req.headers.referer || null,
+            });
+            if (req.url === '/echo-vary-multi-merge' || req.url === '/echo-vary-multi-present') {
+                const rawHeaders = [
+                    'Access-Control-Allow-Origin', 'http://127.0.0.1:' + back,
+                    ...(req.url === '/echo-vary-multi-merge'
+                        ? ['Vary', 'Accept-Encoding', 'Vary', 'Accept-Language']
+                        : ['Vary', 'origin', 'Vary', 'Accept-Encoding']),
+                    'Content-Type', 'application/json',
+                    'Content-Length', String(Buffer.byteLength(payload)),
+                ];
+                res.writeHead(200, rawHeaders);
+                res.end(payload);
+                return;
+            }
             if (req.url === '/echo-acao' || req.url.startsWith('/echo-vary')) {
                 res.setHeader('Access-Control-Allow-Origin', 'http://127.0.0.1:' + back);
             } else if (req.headers.origin === 'http://127.0.0.1:' + back) {
@@ -794,12 +812,13 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
                 res.setHeader('Vary', 'X-Origin');
             } else if (req.url === '/echo-vary-star') {
                 res.setHeader('Vary', '*');
+            } else if (req.url === '/echo-vary-empty') {
+                res.setHeader('Vary', '');
+            } else if (req.url === '/echo-vary-whitespace') {
+                res.setHeader('Vary', '   ');
+            } else if (req.url === '/echo-vary-mixedcase') {
+                res.setHeader('Vary', 'Accept-Encoding, origin');
             }
-            const payload = JSON.stringify({
-                host: req.headers.host || null,
-                origin: req.headers.origin || null,
-                referer: req.headers.referer || null,
-            });
             res.setHeader('Content-Type', 'application/json');
             res.setHeader('Content-Length', Buffer.byteLength(payload));
             res.end(payload);
@@ -964,6 +983,26 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
             Origin: 'http://localhost:' + front,
         }),
         varyStar: await reqWithHeaders('POST', '/echo-vary-star', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        varyEmpty: await reqWithHeaders('POST', '/echo-vary-empty', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        varyWhitespace: await reqWithHeaders('POST', '/echo-vary-whitespace', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        varyMixedCase: await reqWithHeaders('POST', '/echo-vary-mixedcase', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        varyMultiMerge: await reqWithHeaders('POST', '/echo-vary-multi-merge', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        varyMultiPresent: await reqWithHeaders('POST', '/echo-vary-multi-present', {
             Host: 'localhost:' + front,
             Origin: 'http://localhost:' + front,
         }),
@@ -1955,6 +1994,16 @@ assert.strictEqual(hubRun.localhostHost.status, 200, 'a request naming localhost
     assert.deepStrictEqual(hr.varyXOrigin.rawVary, ['X-Origin, Origin'], 'Vary: X-Origin falsely suppressed Origin token');
     assert.strictEqual(hr.varyStar.acao, `http://localhost:${hubRun.front}`, 'Vary * case did not remap ACAO');
     assert.deepStrictEqual(hr.varyStar.rawVary, ['*'], 'Vary: * was modified unexpectedly');
+    assert.strictEqual(hr.varyEmpty.acao, `http://localhost:${hubRun.front}`, 'empty Vary case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyEmpty.rawVary, ['Origin'], 'empty Vary was not replaced with Origin');
+    assert.strictEqual(hr.varyWhitespace.acao, `http://localhost:${hubRun.front}`, 'whitespace Vary case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyWhitespace.rawVary, ['Origin'], 'whitespace-only Vary was not replaced with Origin');
+    assert.strictEqual(hr.varyMixedCase.acao, `http://localhost:${hubRun.front}`, 'mixed-case Vary case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyMixedCase.rawVary, ['Accept-Encoding, origin'], 'Vary already containing lowercase origin was duplicated');
+    assert.strictEqual(hr.varyMultiMerge.acao, `http://localhost:${hubRun.front}`, 'multi-line Vary merge case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyMultiMerge.rawVary, ['Accept-Encoding', 'Accept-Language, Origin'], 'multi-line Vary did not append Origin to the last Vary header');
+    assert.strictEqual(hr.varyMultiPresent.acao, `http://localhost:${hubRun.front}`, 'multi-line Vary present case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyMultiPresent.rawVary, ['origin', 'Accept-Encoding'], 'multi-line Vary already containing origin was duplicated');
     assert.deepStrictEqual(hr.dupRefererHttp.seen, {
         host: `127.0.0.1:${hubRun.back}`,
         origin: backOrigin,
@@ -1999,7 +2048,7 @@ assert.strictEqual(hubRun.localhostHost.status, 200, 'a request naming localhost
             rawReferers: [`http://localhost:${hubRun.front}/ok`, 'http://evil.example/bad'],
         },
     ], 'WebSocket upgrade Origin/Referer rewriting did not match the HTTP rules');
-    checked += 23;
+    checked += 28;
 }
 assert.ok(/^HTTP\/1\.1 403 /.test(hubRun.foreignUpgrade), 'a WebSocket upgrade naming another host was tunnelled: ' + hubRun.foreignUpgrade);
 assert.deepStrictEqual(hubRun.uncaughtAfterRefusedUpgrade, [], 'a client that reset the connection after a refused upgrade made the relay raise an error nobody listens for');

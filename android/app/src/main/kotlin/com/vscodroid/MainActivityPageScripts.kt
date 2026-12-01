@@ -3000,14 +3000,15 @@ internal fun MainActivity.injectTouchTargetCSS() {
                 // 138px picker past Monaco's 250px portrait hover cap or the
                 // short-viewport cap below while diagnostics and docs scroll under it;
                 // restoring border-top on :first-child keeps the divider between the
-                // reordered picker and a DOM-first diagnostic row.
+                // reordered picker and a DOM-first diagnostic row (solid fallback for
+                // Chromium 105-110 WebViews that support :has() without color-mix()).
                 '  .monaco-hover:has(.colorpicker-widget) .hover-row { max-width: min(220px, calc(100vw - 24px)) !important; box-sizing: border-box !important; }',
                 '  .monaco-hover:has(.colorpicker-widget) .hover-row .hover-contents { max-width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; overflow-wrap: anywhere !important; }',
                 '  .monaco-hover:has(.colorpicker-widget) .hover-row.status-bar .actions { flex-wrap: wrap !important; }',
                 '  .monaco-hover:has(.colorpicker-widget) .monaco-hover-content { display: flex !important; flex-direction: column !important; }',
                 '  .monaco-hover:has(.colorpicker-widget) .monaco-hover-content > .colorpicker-widget { order: -1 !important; flex-shrink: 0 !important; }',
                 '  .monaco-hover:has(.colorpicker-widget) .monaco-hover-content > .hover-row { flex-shrink: 0 !important; }',
-                '  .monaco-hover:has(.colorpicker-widget) .monaco-hover-content > .hover-row:first-child:not(:empty) { border-top: 1px solid color-mix(in srgb, var(--vscode-editorHoverWidget-border) 50%, transparent) !important; }',
+                '  .monaco-hover:has(.colorpicker-widget) .monaco-hover-content > .hover-row:first-child:not(:empty) { border-top: 1px solid var(--vscode-editorHoverWidget-border) !important; border-top: 1px solid color-mix(in srgb, var(--vscode-editorHoverWidget-border) 50%, transparent) !important; }',
                 '}',
                 // On short landscape phone viewports, cap a combined color-picker
                 // hover (including its resizable wrapper so dragging a sash leaves no
