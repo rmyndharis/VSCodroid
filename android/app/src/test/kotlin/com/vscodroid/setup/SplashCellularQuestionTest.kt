@@ -7,6 +7,7 @@ import com.vscodroid.R
 import com.vscodroid.SourceScan
 import com.vscodroid.SplashActivity
 import com.vscodroid.util.Logger
+import io.mockk.MockKException
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -135,7 +136,8 @@ class SplashCellularQuestionTest {
         try {
             SplashActivity::class.java.getDeclaredMethod("onDestroy").apply { isAccessible = true }.invoke(screen)
         } catch (e: InvocationTargetException) {
-            val cause = e.cause ?: throw e
+            val raw = e.cause ?: throw e
+            val cause = if (raw is MockKException) raw.cause ?: raw else raw
             assertTrue(
                 cause is RuntimeException && cause.message?.startsWith("Method onDestroy in android.app.Activity not mocked.") == true,
                 "unexpected teardown failure: $cause",
