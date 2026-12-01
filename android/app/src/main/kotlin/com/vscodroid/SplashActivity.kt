@@ -3,6 +3,10 @@ package com.vscodroid
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.webkit.WebView
@@ -11,9 +15,6 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.pm.ShortcutInfoCompat
-import androidx.core.content.pm.ShortcutManagerCompat
-import androidx.core.graphics.drawable.IconCompat
 import androidx.core.view.doOnLayout
 import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.Lifecycle
@@ -1335,17 +1336,19 @@ class SplashActivity : AppCompatActivity() {
      */
     private fun publishToolchainShortcut() {
         try {
-            val published = ShortcutManagerCompat.pushDynamicShortcut(
-                this,
-                ShortcutInfoCompat.Builder(this, "toolchains")
-                    .setShortLabel(getString(R.string.shortcut_toolchains_short))
-                    .setLongLabel(getString(R.string.shortcut_toolchains_long))
-                    .setIcon(IconCompat.createWithResource(this, R.drawable.ic_shortcut_toolchain))
-                    .setIntent(
-                        Intent(this, ToolchainActivity::class.java)
-                            .setAction(Intent.ACTION_VIEW)
-                    )
-                    .build()
+            val shortcut = ShortcutInfo.Builder(this, "toolchains")
+                .setShortLabel(getString(R.string.shortcut_toolchains_short))
+                .setLongLabel(getString(R.string.shortcut_toolchains_long))
+                .setIcon(Icon.createWithResource(this, R.drawable.ic_shortcut_toolchain))
+                .setIntent(
+                    Intent(this, ToolchainActivity::class.java)
+                        .setAction(Intent.ACTION_VIEW)
+                )
+                .build()
+            val published = publishDynamicShortcut(
+                getSystemService(ShortcutManager::class.java),
+                shortcut,
+                Build.VERSION.SDK_INT,
             )
             // It reports refusal by returning false, not by throwing -- rate
             // limiting is the documented case. Ignoring that would make the only
@@ -1557,5 +1560,43 @@ internal object SetupHolds {
     fun givenBack(): Boolean {
         holders = (holders - 1).coerceAtLeast(0)
         return holders == 0
+    }
+}
+
+/**
+ * Publishes [shortcut] through [shortcutManager] using the platform API for [sdkInt].
+ *
+ * Uses the platform shortcut APIs directly rather than AndroidX's compat wrapper:
+ * `ShortcutManagerCompat` and `IconCompat` carry `BitmapFactory.decodeStream` calls
+ * without downsampling options for URI icons this app never creates, and every
+ * supported API level (29+) provides `ShortcutManager`, `ShortcutInfo`, and `Icon`
+ * natively.
+ *
+ * Returns false rather than throwing when the service is unavailable, the launcher
+ * advertises zero shortcut slots, or API 29 rate limiting blocks updates. From API 30,
+ * [ShortcutManager.pushDynamicShortcut] updates the single dynamic shortcut without
+ * counting against the background rate limit.
+ *
+ * File scope with an explicit [sdkInt] parameter so every branch can be exercised in
+ * JVM unit tests where `Build.VERSION.SDK_INT` is 0.
+ */
+@SuppressLint("NewApi") // pushDynamicShortcut is guarded by sdkInt >= Build.VERSION_CODES.R.
+internal fun publishDynamicShortcut(
+    shortcutManager: ShortcutManager?,
+    shortcut: ShortcutInfo,
+    sdkInt: Int = Build.VERSION.SDK_INT,
+): Boolean {
+    if (shortcutManager == null || shortcutManager.maxShortcutCountPerActivity <= 0) {
+        return false
+    }
+    return if (sdkInt >= Build.VERSION_CODES.R) {
+        shortcutManager.pushDynamicShortcut(shortcut)
+        true
+    } else {
+        if (shortcutManager.isRateLimitingActive) {
+            false
+        } else {
+            shortcutManager.setDynamicShortcuts(listOf(shortcut))
+        }
     }
 }
