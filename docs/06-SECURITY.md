@@ -261,6 +261,19 @@ Native responses on the workbench origin require `EditorGateway` to own the clie
   takes its parent's origin from its own query string, so a page that can compose a URL could
   otherwise host its script at an origin ending `.vscode-cdn.net`. Asset requests carry no
   `parentOrigin` and pass untouched.
+- **Cross-port `127.0.0.1` requests are isolated from the workbench cookie jar.** Because RFC 6265
+  cookies (including `vscode-tkn`, which workbench scripts read via `document.cookie`) are shared
+  across ports on the same host, `VSCodroidWebViewClient.interceptCrossPortLoopback` intercepts
+  every request to `127.0.0.1` on any port other than the active editor port, as well as
+  non-canonical IPv4 and IPv6-mapped or IPv6-translated `127.0.0.1` aliases on any port. Safe
+  subframe HTTP `GET` document navigations to canonical `127.0.0.1:<otherPort>` receive a `200 OK`
+  redirect document pinned by `Content-Security-Policy: default-src 'none'; script-src 'sha256-...'; base-uri 'none'`
+  with `Referrer-Policy: no-referrer`, whose static inline script calls `location.replace` onto
+  `http://localhost:<otherPort>` while preserving any runtime `#fragment` without interpolating
+  fragment bytes into HTML or JavaScript (with a `<noscript>` meta-refresh fallback when scripting
+  is disabled).
+  All other cross-port `127.0.0.1` requests, aliases, inactive editor ports, and service worker
+  fetches fail closed with `403 Forbidden`, and `WebView` third-party cookies remain disabled.
 - **The web extension host is same-origin with the workbench.** `product.json` carries no
   `webEndpointUrlTemplate`, and without one the workbench starts that host in a same-origin iframe
   and says so in the console. Browser extensions themselves execute inside a Dedicated Web Worker
@@ -357,7 +370,7 @@ location. Clear Data wipes both.
 | App ↔ GitHub                      | HTTPS or SSH     | TLS 1.2+ or SSH                                   |
 | Extension host ↔ GitHub Copilot   | HTTPS            | Prompts and attached source, after a GitHub sign-in |
 | App ↔ Play Store (Asset Delivery) | HTTPS            | Managed by Play Store                             |
-| Antigravity panel ↔ relay in the server | HTTP and WebSocket (127.0.0.1, the port the extension chose) | Only while `vscodroid.antigravity.runEngine` is on; refuses a Host that is not its own and checks no token, so any app on the phone can connect; 32 connections at most |
+| Antigravity panel ↔ relay in the server | HTTP and WebSocket (127.0.0.1, the port the extension chose) | Only while `vscodroid.antigravity.runEngine` is on; accepts `127.0.0.1` and `localhost` on its own port, maps exact relay `Origin` and `Referer` headers to the engine port while leaving foreign origins untouched, and checks no token, so any app on the phone can connect; 32 connections at most |
 | Relay ↔ Antigravity engine        | HTTP and WebSocket (127.0.0.1, a port of the engine's own) | The engine's port answers any app on the phone too, and its page hands out the key its calls need |
 | Antigravity engine ↔ its services | HTTPS            | What its extension's own privacy policy covers     |
 | Built-in language features ↔ Schema and package registries | HTTPS | `json.schemastore.org`, the other schema hosts in `json.schemaDownload.trustedDomains`, and `registry.npmjs.org` when editing JSON, `package.json`, or JS/TS files; see `docs/PRIVACY_POLICY.md` |

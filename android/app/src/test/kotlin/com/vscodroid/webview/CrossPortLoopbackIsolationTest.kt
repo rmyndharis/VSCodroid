@@ -22,12 +22,16 @@ import io.mockk.slot
 import io.mockk.unmockkAll
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Base64
 
 /**
  * Cross-port loopback isolation for `127.0.0.1:<otherPort>`.
@@ -37,9 +41,11 @@ import java.nio.charset.StandardCharsets
  * exposed to `document.cookie` inside an `allow-same-origin` iframe. Android's
  * `WebResourceResponse` throws `IllegalArgumentException` for any 3xx status
  * code, so safe subframe `http` `GET` document navigations return a `200 OK`
- * static meta-refresh document (`Content-Security-Policy: default-src 'none'`)
- * moving the frame to `http://localhost:<port>`, while every other cross-port
- * `127.0.0.1` request fails closed with `403 Forbidden`.
+ * redirect document pinned by a strict SHA-256 CSP (`default-src 'none';
+ * script-src 'sha256-...'; base-uri 'none'`) whose constant inline script
+ * preserves runtime `#fragment` values via `location.replace(...)` (with a
+ * `<noscript>` meta-refresh fallback for script-disabled frames), while every
+ * other cross-port `127.0.0.1` request fails closed with `403 Forbidden`.
  */
 class CrossPortLoopbackIsolationTest {
 
@@ -126,10 +132,13 @@ class CrossPortLoopbackIsolationTest {
     }
 
     private fun expectRedirectDocument(expectedTargetUrlEscaped: String) {
-        val expectedBody = "<!doctype html><meta http-equiv=\"refresh\" content=\"0;url=$expectedTargetUrlEscaped\">"
+        val expectedBody = "<!doctype html>" +
+            "<meta name=\"vscodroid-target\" content=\"$expectedTargetUrlEscaped\">" +
+            "<script>${VSCodroidWebViewClient.LOCALHOST_REDIRECT_SCRIPT}</script>" +
+            "<noscript><meta http-equiv=\"refresh\" content=\"0;url=$expectedTargetUrlEscaped\"></noscript>"
         val expectedHeaders = mapOf(
             "Cache-Control" to "no-store",
-            "Content-Security-Policy" to "default-src 'none'",
+            "Content-Security-Policy" to VSCodroidWebViewClient.LOCALHOST_REDIRECT_CSP,
             "Referrer-Policy" to "no-referrer",
             "X-Content-Type-Options" to "nosniff",
         )
@@ -203,6 +212,7 @@ class CrossPortLoopbackIsolationTest {
         isForMainFrame: Boolean = false,
         headers: Map<String, String> = mapOf("Sec-Fetch-Mode" to "navigate"),
         encodedUserInfo: String? = null,
+        encodedFragment: String? = null,
     ): WebResourceRequest {
         val uri = mockk<Uri>(relaxed = true)
         every { uri.scheme } returns scheme
@@ -212,6 +222,8 @@ class CrossPortLoopbackIsolationTest {
         every { uri.path } returns encodedPath
         every { uri.encodedQuery } returns encodedQuery
         every { uri.query } returns encodedQuery
+        every { uri.encodedFragment } returns encodedFragment
+        every { uri.fragment } returns encodedFragment
         every { uri.encodedUserInfo } returns encodedUserInfo
         every { uri.userInfo } returns encodedUserInfo
         every { uri.encodedAuthority } returns buildString {
@@ -401,12 +413,65 @@ class CrossPortLoopbackIsolationTest {
             "space in path" to ("/a b" to null),
             "non-ASCII in path" to ("/caf\u00e9" to null),
             "path missing leading slash" to ("@evil.example" to null),
+            "hash in path" to ("/app#frag" to null),
+            "hash in query" to ("/app" to "a=1#frag"),
         )
         for ((label, pair) in unsafeCases) {
             val (path, query) = pair
             val req = request(encodedPath = path, encodedQuery = query)
             assertForbidden(c.shouldInterceptRequest(view, req), label)
         }
+    }
+
+    @Test
+    fun `percent-encoded hash in path and query is preserved without triggering raw hash rejection`() {
+        expectRedirectDocument("http://localhost:3000/app%23part?a=1%23frag&amp;b=2")
+        val req = request(
+            host = "127.0.0.1",
+            port = 3000,
+            encodedPath = "/app%23part",
+            encodedQuery = "a=1%23frag&b=2",
+            method = "GET",
+            isForMainFrame = false,
+            headers = mapOf("Sec-Fetch-Mode" to "navigate"),
+        )
+        assertRedirectDocument(client().shouldInterceptRequest(view, req), "percent-encoded hash")
+    }
+
+    @Test
+    fun `redirect script CSP hash matches SHA-256 of static script and never reads cookies`() {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(VSCodroidWebViewClient.LOCALHOST_REDIRECT_SCRIPT.toByteArray(StandardCharsets.UTF_8))
+        val expectedHash = Base64.getEncoder().encodeToString(digest)
+        assertEquals(
+            "default-src 'none'; script-src 'sha256-$expectedHash'; base-uri 'none'",
+            VSCodroidWebViewClient.LOCALHOST_REDIRECT_CSP,
+        )
+        assertFalse(
+            VSCodroidWebViewClient.LOCALHOST_REDIRECT_CSP.contains("unsafe-inline"),
+            "redirect CSP must never allow unsafe-inline",
+        )
+        assertFalse(
+            VSCodroidWebViewClient.LOCALHOST_REDIRECT_SCRIPT.contains("cookie"),
+            "redirect script must never access document.cookie",
+        )
+        assertTrue(
+            VSCodroidWebViewClient.LOCALHOST_REDIRECT_SCRIPT.contains("location.replace"),
+            "redirect script must navigate via location.replace",
+        )
+    }
+
+    @Test
+    fun `request encodedFragment is not baked into meta target so runtime script never duplicates fragments`() {
+        expectRedirectDocument("http://localhost:3000/app?x=1&amp;y=2")
+        val req = request(
+            host = "127.0.0.1",
+            port = 3000,
+            encodedPath = "/app",
+            encodedQuery = "x=1&y=2",
+            encodedFragment = "t=bootstrap",
+        )
+        assertRedirectDocument(client().shouldInterceptRequest(view, req), "fragment left to runtime location.href")
     }
 
     @Test
