@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Bundled OpenSSH `scp` and `sftp` alongside `ssh` and `ssh-keygen`, configured to use `~/.ssh/config` and resolve the bundled `ssh` binary through `PATH`.
 
+### Fixed
+
+- Cross-port `127.0.0.1` subframe redirects to `localhost` now preserve URL fragments and rewrite Antigravity relay `Origin` and `Referer` headers, restoring Antigravity panel authentication.
+
 ## [1.11.0] - 2026-11-24
 
 ### Added

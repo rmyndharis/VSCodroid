@@ -667,6 +667,42 @@ if (process.platform === 'android') {
     return value === '127.0.0.1:' + front || value === 'localhost:' + front;
   }
 
+  /**
+   * Rewrites an exact relay-origin `Origin` header (`http://127.0.0.1:<front>` or
+   * `http://localhost:<front>`) to the engine's bound origin (`http://127.0.0.1:<back>`).
+   * Foreign origins, other ports, and other schemes pass through unchanged so the
+   * engine's own origin check still rejects them.
+   */
+  function rewriteOwnOrigin(value, front, back) {
+    var text = String(value || '');
+    var lower = text.toLowerCase();
+    if (lower === 'http://127.0.0.1:' + front || lower === 'http://localhost:' + front) {
+      return 'http://127.0.0.1:' + back;
+    }
+    return value;
+  }
+
+  /**
+   * Rewrites a `Referer` header whose origin is `http://127.0.0.1:<front>` or
+   * `http://localhost:<front>` (terminated by end-of-string, `/`, `?`, or `#`) to
+   * `http://127.0.0.1:<back>`, preserving the path, query, and fragment verbatim.
+   */
+  function rewriteOwnReferer(value, front, back) {
+    var text = String(value || '');
+    var lower = text.toLowerCase();
+    var prefixes = ['http://127.0.0.1:' + front, 'http://localhost:' + front];
+    for (var i = 0; i < prefixes.length; i++) {
+      var prefix = prefixes[i];
+      if (lower.indexOf(prefix) === 0) {
+        var next = text.charAt(prefix.length);
+        if (next === '' || next === '/' || next === '?' || next === '#') {
+          return 'http://127.0.0.1:' + back + text.slice(prefix.length);
+        }
+      }
+    }
+    return value;
+  }
+
   // Any app on the phone can open connections to the relay, and it runs in the editor server, which shares
   // its file descriptors with the extension host and the terminal host. So it holds at most this many, each
   // with one more to the engine. A request has HEADERS_MS for its headers and REQUEST_MS for its body too,
@@ -685,6 +721,7 @@ if (process.platform === 'android') {
     var net = require('net');
     var pipeline = require('stream').pipeline;
     var sockets = new Set();
+    var backOrigin = 'http://127.0.0.1:' + back;
     // The relay's own answer for an engine that gave none. The connection goes with it: a request body
     // the engine never read may still be on its way, and a connection kept alive would wait behind it.
     function refuse(res) {
@@ -697,18 +734,58 @@ if (process.platform === 'android') {
         res.end();
         return;
       }
+      var originCount = 0;
+      var refererCount = 0;
+      for (var r = 0; r < req.rawHeaders.length; r += 2) {
+        if (/^origin$/i.test(req.rawHeaders[r])) originCount++;
+        else if (/^referer$/i.test(req.rawHeaders[r])) refererCount++;
+      }
       var headers = {};
       Object.keys(req.headers).forEach(function (name) {
         if (!HOP_BY_HOP.test(name)) headers[name] = req.headers[name];
       });
       headers.host = '127.0.0.1:' + back;
+      var originalOrigin = null;
+      if (originCount === 1 && typeof headers.origin === 'string') {
+        var rewrittenOrigin = rewriteOwnOrigin(headers.origin, front, back);
+        if (rewrittenOrigin !== headers.origin) {
+          originalOrigin = headers.origin;
+          headers.origin = rewrittenOrigin;
+        }
+      }
+      if (refererCount === 1 && typeof headers.referer === 'string') {
+        headers.referer = rewriteOwnReferer(headers.referer, front, back);
+      }
       var up = http.request({ host: '127.0.0.1', port: back, method: req.method, path: req.url, headers: headers, agent: false }, function (answer) {
         var sent = [];
+        var remappedAcao = false;
+        var hasVaryOrigin = false;
+        var lastVaryIndex = -1;
         for (var i = 0; i < answer.rawHeaders.length; i += 2) {
           var name = answer.rawHeaders[i];
           var value = answer.rawHeaders[i + 1];
           if (HOP_BY_HOP.test(name)) continue;
-          sent.push(name, /^content-security-policy$/i.test(name) ? widenFrameAncestors(value) : value);
+          if (/^content-security-policy$/i.test(name)) {
+            value = widenFrameAncestors(value);
+          } else if (originalOrigin !== null && /^access-control-allow-origin$/i.test(name) && value.toLowerCase() === backOrigin) {
+            value = originalOrigin;
+            remappedAcao = true;
+          } else if (/^vary$/i.test(name)) {
+            lastVaryIndex = sent.length + 1;
+            var varyTokens = value.split(',');
+            for (var v = 0; v < varyTokens.length; v++) {
+              var token = varyTokens[v].trim().toLowerCase();
+              if (token === 'origin' || token === '*') hasVaryOrigin = true;
+            }
+          }
+          sent.push(name, value);
+        }
+        if (remappedAcao && !hasVaryOrigin) {
+          if (lastVaryIndex >= 0) {
+            sent[lastVaryIndex] = sent[lastVaryIndex].trim() ? sent[lastVaryIndex] + ', Origin' : 'Origin';
+          } else {
+            sent.push('Vary', 'Origin');
+          }
         }
         try {
           res.writeHead(answer.statusCode, answer.statusMessage, sent);
@@ -751,9 +828,24 @@ if (process.platform === 'android') {
         return;
       }
       var up = net.connect(back, '127.0.0.1', function () {
+        var originCount = 0;
+        var refererCount = 0;
+        for (var j = 0; j < req.rawHeaders.length; j += 2) {
+          if (/^origin$/i.test(req.rawHeaders[j])) originCount++;
+          else if (/^referer$/i.test(req.rawHeaders[j])) refererCount++;
+        }
         var lines = [req.method + ' ' + req.url + ' HTTP/1.1'];
         for (var i = 0; i < req.rawHeaders.length; i += 2) {
-          lines.push(req.rawHeaders[i] + ': ' + (/^host$/i.test(req.rawHeaders[i]) ? '127.0.0.1:' + back : req.rawHeaders[i + 1]));
+          var rawName = req.rawHeaders[i];
+          var rawValue = req.rawHeaders[i + 1];
+          if (/^host$/i.test(rawName)) {
+            rawValue = '127.0.0.1:' + back;
+          } else if (originCount === 1 && /^origin$/i.test(rawName)) {
+            rawValue = rewriteOwnOrigin(rawValue, front, back);
+          } else if (refererCount === 1 && /^referer$/i.test(rawName)) {
+            rawValue = rewriteOwnReferer(rawValue, front, back);
+          }
+          lines.push(rawName + ': ' + rawValue);
         }
         up.write(lines.join('\r\n') + '\r\n\r\n');
         if (head && head.length) up.write(head);
