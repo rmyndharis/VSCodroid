@@ -46,8 +46,21 @@ THROWABLE_SUPER = re.compile(
 SEED_MEMBER = re.compile(r"^(?P<cls>[^:\s]+):\s+(?P<ret>\S+)\s+(?P<name>[^(\s]+)\(")
 MAPPING_CLASS = re.compile(r"^(?P<orig>[^\s#]+)\s+->\s+(?P<mapped>[^\s:]+):\s*$")
 MAPPING_METHOD = re.compile(
-    r"^    (?:\d+:\d+:)?(?P<ret>\S+)\s+(?P<name>[^(\s]+)\([^)]*\)"
+    r"^    (?:\d+:\d+:)?(?P<ret>\S+)\s+(?P<name>[^(\s]+)\((?P<params>[^)]*)\)"
     r"(?::\d+(?::\d+)?)?\s+->\s+(?P<mapped>\S+)\s*$"
+)
+MAPPING_FIELD = re.compile(
+    r"^    (?P<ftype>\S+)\s+(?P<name>[^(\s]+)\s+->\s+(?P<mapped>\S+)\s*$"
+)
+
+# AndroidX compat wrappers that pull BitmapFactory.decodeStream without
+# BitmapFactory.Options into the release DEX (flagged by Play Console).
+FORBIDDEN_CLASS_PREFIXES = (
+    "androidx.core.content.pm.ShortcutManagerCompat",
+    "androidx.core.content.pm.ShortcutInfoCompat",
+)
+FORBIDDEN_METHODS = (
+    ("androidx.core.graphics.drawable.IconCompat", "getUriInputStream"),
 )
 
 
@@ -367,6 +380,64 @@ def parse_mapping(mapping_path: pathlib.Path) -> tuple[dict[str, str], dict[str,
     return class_map, method_targets
 
 
+def matches_class_prefix(cls: str, prefix: str) -> bool:
+    return cls == prefix or cls.startswith(prefix + "$")
+
+
+def find_forbidden_mapping_entries(mapping_path: pathlib.Path) -> list[str]:
+    """Scan class headers and indented member lines in mapping.txt for forbidden APIs.
+
+    R8 horizontally merges static helpers and inlines methods across classes so a
+    reintroduced class often has no top-level header of its own, appearing only on
+    indented member lines or under a `$` inner-class name.
+    """
+    hits: set[str] = set()
+    current_class: str | None = None
+    for line in mapping_path.read_text(encoding="utf-8").splitlines():
+        if not line or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith("    "):
+            m = MAPPING_CLASS.match(line)
+            if m:
+                current_class = m.group("orig")
+                for prefix in FORBIDDEN_CLASS_PREFIXES:
+                    if matches_class_prefix(current_class, prefix):
+                        hits.add(f"class {current_class} -> {m.group('mapped')}")
+            else:
+                current_class = None
+            continue
+        if current_class is None:
+            continue
+        mm = MAPPING_METHOD.match(line)
+        if mm:
+            orig_name = mm.group("name")
+            if "." in orig_name:
+                owner, method_name = orig_name.rsplit(".", 1)
+                via = f"in {current_class} -> {mm.group('mapped')}"
+            else:
+                owner, method_name = current_class, orig_name
+                via = f"-> {mm.group('mapped')}"
+            ref_types = [owner, mm.group("ret").rstrip("[]")]
+            if mm.group("params"):
+                ref_types.extend(p.strip().rstrip("[]") for p in mm.group("params").split(",") if p.strip())
+            for prefix in FORBIDDEN_CLASS_PREFIXES:
+                if any(matches_class_prefix(t, prefix) for t in ref_types):
+                    hits.add(f"method {owner}.{method_name} ({via})")
+            for forbidden_cls, forbidden_method in FORBIDDEN_METHODS:
+                if owner == forbidden_cls and method_name == forbidden_method:
+                    hits.add(f"method {owner}.{method_name} ({via})")
+            continue
+        mf = MAPPING_FIELD.match(line)
+        if mf:
+            orig_name = mf.group("name")
+            ftype = mf.group("ftype").rstrip("[]")
+            owner = orig_name.rsplit(".", 1)[0] if "." in orig_name else current_class
+            for prefix in FORBIDDEN_CLASS_PREFIXES:
+                if matches_class_prefix(owner, prefix) or matches_class_prefix(ftype, prefix):
+                    hits.add(f"field {mf.group('ftype')} {orig_name} (in {current_class} -> {mf.group('mapped')})")
+    return sorted(hits)
+
+
 def class_kept_unrenamed(
     fqcn: str,
     seed_classes: set[str],
@@ -480,6 +551,20 @@ def verify(
         else:
             report(True, f"all {len(throwables)} com.vscodroid Throwable subclasses kept unrenamed")
 
+    # ShortcutManagerCompat, ShortcutInfoCompat (including `$` inner classes and
+    # horizontally merged/inlined member frames), and IconCompat.getUriInputStream
+    # pull BitmapFactory.decodeStream without downsampling options into the release
+    # DEX. Checking the full mapping catches both direct and transitive regressions.
+    leaked_compat = find_forbidden_mapping_entries(mapping_path)
+    if leaked_compat:
+        for item in leaked_compat:
+            report(False, "forbidden bitmap-decoding compat API absent from release mapping", item)
+    else:
+        names = [c.rsplit(".", 1)[-1] for c in FORBIDDEN_CLASS_PREFIXES] + [
+            f"{cls.rsplit('.', 1)[-1]}.{m}" for cls, m in FORBIDDEN_METHODS
+        ]
+        report(True, f"forbidden bitmap-decoding compat APIs absent from release mapping ({', '.join(names)})")
+
     return 1 if failed else 0
 
 
@@ -556,6 +641,8 @@ def self_test() -> int:
             "    6:9:void openFolder(java.lang.String):20:23 -> openFolder",
             "com.vscodroid.setup.Outer$NestedFailure -> com.vscodroid.setup.Outer$NestedFailure:",
             "com.vscodroid.setup.TopFailure -> com.vscodroid.setup.TopFailure:",
+            "androidx.core.graphics.drawable.IconCompat -> androidx.core.graphics.drawable.IconCompat:",
+            "    1:4:androidx.core.graphics.drawable.IconCompat createWithResource(android.content.res.Resources,java.lang.String,int):239:239 -> a",
         ]) + "\n"
 
         def run_case(seeds: str, mapping: str) -> tuple[int, str]:
@@ -631,6 +718,61 @@ def self_test() -> int:
                     "com.vscodroid.setup.Outer$NestedFailure -> R8$$REMOVED$$CLASS$$1:",
                 ),
                 "Outer$NestedFailure",
+            ),
+            (
+                "reintroduced ShortcutManagerCompat",
+                good_seeds,
+                good_mapping + "androidx.core.content.pm.ShortcutManagerCompat -> s50:\n",
+                "ShortcutManagerCompat",
+            ),
+            (
+                "reintroduced ShortcutInfoCompat",
+                good_seeds,
+                good_mapping + "androidx.core.content.pm.ShortcutInfoCompat -> q50:\n",
+                "ShortcutInfoCompat",
+            ),
+            (
+                "horizontally merged/inlined ShortcutManagerCompat method without class header",
+                good_seeds,
+                good_mapping.replace(
+                    "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n",
+                    "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n"
+                    "    1:8:boolean androidx.core.content.pm.ShortcutManagerCompat.pushDynamicShortcut(android.content.Context,androidx.core.content.pm.ShortcutInfoCompat):100:107 -> a\n",
+                ),
+                "ShortcutManagerCompat.pushDynamicShortcut",
+            ),
+            (
+                "reintroduced ShortcutManagerCompat inner class header",
+                good_seeds,
+                good_mapping + "androidx.core.content.pm.ShortcutManagerCompat$Api25Impl -> x1:\n",
+                "ShortcutManagerCompat$Api25Impl",
+            ),
+            (
+                "inlined ShortcutInfoCompat inner class frame without class header",
+                good_seeds,
+                good_mapping.replace(
+                    "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n",
+                    "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n"
+                    "    1:4:androidx.core.content.pm.ShortcutInfoCompat androidx.core.content.pm.ShortcutInfoCompat$Builder.build():50:53 -> b\n",
+                ),
+                "ShortcutInfoCompat$Builder.build",
+            ),
+            (
+                "IconCompat.getUriInputStream under IconCompat header",
+                good_seeds,
+                good_mapping
+                + "    1:10:java.io.InputStream getUriInputStream(android.content.Context):610:619 -> c\n",
+                "IconCompat.getUriInputStream",
+            ),
+            (
+                "inlined IconCompat.getUriInputStream frame under another class",
+                good_seeds,
+                good_mapping.replace(
+                    "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n",
+                    "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n"
+                    "    1:10:java.io.InputStream androidx.core.graphics.drawable.IconCompat.getUriInputStream(android.content.Context):610:619 -> d\n",
+                ),
+                "IconCompat.getUriInputStream",
             ),
         ]
         for label, seeds, mapping, needle in cases:

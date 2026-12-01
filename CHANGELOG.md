@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Color picker now opens on swatch click or tap by default (`editor.colorDecoratorsActivatedOn: "click"`) instead of on hover, and uses a compact layout on narrow or short viewports.
+- Toolchain launcher shortcut publication now uses the platform `ShortcutManager`, `ShortcutInfo`, and `Icon` APIs directly, removing AndroidX compat `BitmapFactory.decodeStream` calls flagged by Play Console.
 
 ### Fixed
 
