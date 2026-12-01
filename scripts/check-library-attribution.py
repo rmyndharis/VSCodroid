@@ -300,13 +300,19 @@ TOOLCHAIN_LIBRARIES = {
 #
 # Almost every entry is `usr/share/doc/<termux package>`, which is where
 # `termux_copy_notices` (scripts/lib/termux-packages.sh) places what upstream
-# ships. Three are not, the first two measured rather than assumed:
+# ships. Five are not, each measured rather than assumed:
 #
 #   * ripgrep arrives with the server tree rather than from Termux, and
 #     @vscode/ripgrep-universal already carries its LICENSE inside the package;
 #   * musl's Alpine .apk carries no notice at all (three entries: the loader,
 #     the libc symlink, the metadata), so download-musl-loader.sh places
 #     licenses/COPYRIGHT.musl instead;
+#   * libicu's Termux .deb ships a 14-byte "404: Not Found" stub as its
+#     LICENSE (measured on 78.3 and 79.1), so download-termux-tools.sh replaces
+#     it with licenses/LICENSE.ICU;
+#   * libuuid's Termux .deb carries no usr/share/doc directory at all
+#     (measured on 2.42.4), so download-python.sh places
+#     licenses/COPYRIGHT.libuuid into usr/share/doc/libuuid/COPYRIGHT instead;
 #   * termux-exec never passes through a package here: build-termux-exec.sh
 #     compiles it from the upstream tarballs and copies both LICENSE files, the
 #     texts they point at, the headers of the three files with terms of their

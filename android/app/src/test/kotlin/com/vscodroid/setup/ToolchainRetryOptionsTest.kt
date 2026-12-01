@@ -16,6 +16,7 @@ import io.mockk.verify
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 import java.lang.reflect.Modifier
 import java.lang.reflect.InvocationTargetException
@@ -107,11 +108,13 @@ class ToolchainRetryOptionsTest {
         val destroy = ToolchainActivity::class.java.getDeclaredMethod("onDestroy").apply { isAccessible = true }
         try {
             destroy.invoke(screen)
+            fail("expected super.onDestroy() stub exception")
         } catch (e: InvocationTargetException) {
             val raw = e.cause ?: throw e
             val cause = if (raw is MockKException) raw.cause ?: raw else raw
             assertTrue(
                 cause is RuntimeException &&
+                    cause !is MockKException &&
                     cause.message?.startsWith("Method onDestroy in android.app.Activity not mocked.") == true,
                 "unexpected teardown failure: $cause",
             )

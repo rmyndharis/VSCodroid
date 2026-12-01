@@ -28,6 +28,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
@@ -146,6 +147,7 @@ class SplashDownloadLifetimeTest {
         val destroy = SplashActivity::class.java.getDeclaredMethod("onDestroy").apply { isAccessible = true }
         try {
             destroy.invoke(screen)
+            fail("expected super.onDestroy() stub exception")
         } catch (e: InvocationTargetException) {
             // Framework state is absent on a JVM mock; the real override runs before its super call.
             // MockK 1.14.13 wraps Android mockable-jar stub exceptions in MockKException.
@@ -153,6 +155,7 @@ class SplashDownloadLifetimeTest {
             val cause = if (raw is MockKException) raw.cause ?: raw else raw
             assertTrue(
                 cause is RuntimeException &&
+                    cause !is MockKException &&
                     cause.message?.startsWith("Method onDestroy in android.app.Activity not mocked.") == true,
                 "unexpected teardown failure: $cause",
             )

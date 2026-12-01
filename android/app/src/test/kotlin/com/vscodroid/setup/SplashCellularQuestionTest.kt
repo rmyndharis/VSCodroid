@@ -19,6 +19,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.lang.reflect.InvocationTargetException
@@ -135,11 +136,14 @@ class SplashCellularQuestionTest {
         destroyed = true
         try {
             SplashActivity::class.java.getDeclaredMethod("onDestroy").apply { isAccessible = true }.invoke(screen)
+            fail("expected super.onDestroy() stub exception")
         } catch (e: InvocationTargetException) {
             val raw = e.cause ?: throw e
             val cause = if (raw is MockKException) raw.cause ?: raw else raw
             assertTrue(
-                cause is RuntimeException && cause.message?.startsWith("Method onDestroy in android.app.Activity not mocked.") == true,
+                cause is RuntimeException &&
+                    cause !is MockKException &&
+                    cause.message?.startsWith("Method onDestroy in android.app.Activity not mocked.") == true,
                 "unexpected teardown failure: $cause",
             )
         }

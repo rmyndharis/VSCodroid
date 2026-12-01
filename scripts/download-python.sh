@@ -397,6 +397,7 @@ if [ ! -f "$LIBUUID_NOTICE" ]; then
     echo "  ERROR: $LIBUUID_NOTICE is missing; libuuid would ship with no notice." >&2
     exit 1
 fi
+rm -rf "$ASSETS_DIR/usr/share/doc/libuuid"
 mkdir -p "$ASSETS_DIR/usr/share/doc/libuuid"
 cp "$LIBUUID_NOTICE" "$ASSETS_DIR/usr/share/doc/libuuid/COPYRIGHT"
 echo "  libuuid: placed BSD-3-Clause notice from licenses/COPYRIGHT.libuuid"
