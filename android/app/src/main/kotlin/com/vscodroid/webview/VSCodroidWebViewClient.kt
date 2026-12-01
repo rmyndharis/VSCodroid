@@ -1942,6 +1942,29 @@ class VSCodroidWebViewClient(
         }
 
         /**
+         * Static inline script embedded in the cross-port loopback redirect document.
+         *
+         * A bare `<meta http-equiv="refresh">` does not inherit `location.hash`, and
+         * interpolating fragments from `WebResourceRequest.url` into a meta-refresh
+         * attribute fails when a WebView omits fragments at the interception layer or
+         * when a fragment carries characters rejected by `isSafeMetaRefreshUrl`.
+         * Keeping the script body compile-time constant and pinned by its SHA-256
+         * hash in CSP preserves the runtime fragment (such as Antigravity's
+         * `#t=<bootstrapToken>`) without interpolating any request-controlled bytes
+         * into JavaScript.
+         */
+        internal const val LOCALHOST_REDIRECT_SCRIPT =
+            "(function(){var m=document.querySelector('meta[name=\"vscodroid-target\"]');" +
+                "if(!m)return;var i=location.href.indexOf('#');" +
+                "location.replace(m.content+(i<0?'':location.href.slice(i)));})();"
+
+        private const val LOCALHOST_REDIRECT_SCRIPT_SHA256 =
+            "12S0/MiWkbc/DxjB+EURR2Z2QX9aY2WLWhzAv3LvtkQ="
+
+        internal const val LOCALHOST_REDIRECT_CSP =
+            "default-src 'none'; script-src 'sha256-$LOCALHOST_REDIRECT_SCRIPT_SHA256'; base-uri 'none'"
+
+        /**
          * Isolates requests targeting `127.0.0.1` on another port, as well as
          * non-canonical IPv4 and IPv6-mapped or IPv6-translated `127.0.0.1`
          * host aliases on any port, from the editor's `127.0.0.1` cookie jar.
@@ -1956,9 +1979,12 @@ class VSCodroidWebViewClient(
          * pass-through and for safe subframe redirect to `http://localhost:<port>`.
          * Because Android's `WebResourceResponse` throws `IllegalArgumentException`
          * for any status code in `[300, 399]`, safe subframe `http` `GET` document
-         * navigations receive a static `200 OK` meta-refresh document
-         * (`Content-Security-Policy: default-src 'none'`) that moves the frame
-         * onto `http://localhost:<port>` without contacting `127.0.0.1:<port>`.
+         * navigations receive a `200 OK` redirect document pinned by a strict CSP
+         * (`default-src 'none'; script-src 'sha256-...'; base-uri 'none'`) whose
+         * constant inline script preserves `location.href`'s `#fragment` via
+         * `location.replace(...)` (with a `<noscript>` meta-refresh fallback for
+         * script-disabled frames), moving the frame onto
+         * `http://localhost:<port>` without contacting `127.0.0.1:<port>`.
          * Every other cross-port `127.0.0.1` request, every non-canonical IPv4
          * or IPv6 `127.0.0.1` alias (even on `editorPort`), inactive editor
          * ports, and all service worker fetches fail closed with `403 Forbidden`.
@@ -1979,7 +2005,11 @@ class VSCodroidWebViewClient(
             if (isCanonicalIpv4Loopback && editorPort > 0 && allowDocumentRedirect) {
                 val targetUrl = safeLocalhostRedirectTarget(request, uri)
                 if (targetUrl != null) {
-                    val body = "<!doctype html><meta http-equiv=\"refresh\" content=\"0;url=${escapeHtmlAttribute(targetUrl)}\">"
+                    val escaped = escapeHtmlAttribute(targetUrl)
+                    val body = "<!doctype html>" +
+                        "<meta name=\"vscodroid-target\" content=\"$escaped\">" +
+                        "<script>$LOCALHOST_REDIRECT_SCRIPT</script>" +
+                        "<noscript><meta http-equiv=\"refresh\" content=\"0;url=$escaped\"></noscript>"
                     return WebResourceResponse(
                         "text/html",
                         "utf-8",
@@ -1987,7 +2017,7 @@ class VSCodroidWebViewClient(
                         "OK",
                         mapOf(
                             "Cache-Control" to "no-store",
-                            "Content-Security-Policy" to "default-src 'none'",
+                            "Content-Security-Policy" to LOCALHOST_REDIRECT_CSP,
                             "Referrer-Policy" to "no-referrer",
                             "X-Content-Type-Options" to "nosniff",
                         ),
@@ -2207,7 +2237,7 @@ class VSCodroidWebViewClient(
         private fun isSafeMetaRefreshUrl(url: String): Boolean =
             url.all { c ->
                 c.code in 0x21..0x7E &&
-                    c != '"' && c != '\'' && c != '<' && c != '>' && c != ';' && c != '\\'
+                    c != '"' && c != '\'' && c != '<' && c != '>' && c != ';' && c != '\\' && c != '#'
             }
 
         private fun escapeHtmlAttribute(value: String): String = buildString(value.length) {

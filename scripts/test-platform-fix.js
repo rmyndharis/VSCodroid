@@ -763,14 +763,70 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
             res.socket.write('HTTP/1.1 200 O\\x01K\\r\\nContent-Length: 5\\r\\n\\r\\nab');
             return;
         }
+        if (req.method === 'OPTIONS' && req.url === '/echo-preflight') {
+            seen.preflight = {
+                method: req.method,
+                host: req.headers.host || null,
+                origin: req.headers.origin || null,
+                acrm: req.headers['access-control-request-method'] || null,
+                acrh: req.headers['access-control-request-headers'] || null,
+            };
+            if (req.headers.origin === 'http://127.0.0.1:' + back) {
+                res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+                res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+                res.setHeader('Access-Control-Allow-Headers', 'content-type, x-codeium-csrf-token');
+            }
+            res.writeHead(204);
+            res.end();
+            return;
+        }
+        if (req.url === '/echo-headers' || req.url === '/echo-acao' || req.url.startsWith('/echo-vary')) {
+            if (req.url === '/echo-acao' || req.url.startsWith('/echo-vary')) {
+                res.setHeader('Access-Control-Allow-Origin', 'http://127.0.0.1:' + back);
+            } else if (req.headers.origin === 'http://127.0.0.1:' + back) {
+                res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+            }
+            if (req.url === '/echo-vary-merge') {
+                res.setHeader('Vary', 'Accept-Encoding');
+            } else if (req.url === '/echo-vary-present') {
+                res.setHeader('Vary', 'Accept-Encoding, Origin');
+            } else if (req.url === '/echo-vary-xorigin') {
+                res.setHeader('Vary', 'X-Origin');
+            } else if (req.url === '/echo-vary-star') {
+                res.setHeader('Vary', '*');
+            }
+            const payload = JSON.stringify({
+                host: req.headers.host || null,
+                origin: req.headers.origin || null,
+                referer: req.headers.referer || null,
+            });
+            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Content-Length', Buffer.byteLength(payload));
+            res.end(payload);
+            return;
+        }
         res.setHeader('Content-Security-Policy', req.url === '/plain'
             ? "frame-ancestors 'self'; report-uri https://example.test/r"
             : "frame-ancestors 'self' http://127.0.0.1:* vscode-webview: vscode-file:; report-uri https://example.test/r");
         res.setHeader('Set-Cookie', ['a=1', 'b=2']);
         res.end('hello ' + req.url);
     });
+    seen.upgrades = [];
     engine.on('upgrade', (req, socket) => {
         seen.upgradeHost = req.headers.host;
+        const rawOrigins = [];
+        const rawReferers = [];
+        for (let i = 0; i < req.rawHeaders.length; i += 2) {
+            if (/^origin$/i.test(req.rawHeaders[i])) rawOrigins.push(req.rawHeaders[i + 1]);
+            else if (/^referer$/i.test(req.rawHeaders[i])) rawReferers.push(req.rawHeaders[i + 1]);
+        }
+        seen.upgrades.push({
+            host: req.headers.host || null,
+            origin: req.headers.origin || null,
+            rawOrigins,
+            referer: req.headers.referer || null,
+            rawReferers,
+        });
         socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n');
         socket.on('data', (d) => socket.write(d));
     });
@@ -785,6 +841,184 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
     out.foreignHostPort = await getAs(front, '/page', '127.0.0.1:' + (front + 1));
     out.noHostReached = seen.requests - before;
     out.localhostHost = await getAs(front, '/page', 'localhost:' + front);
+    const reqWithHeaders = (method, path, headers) => new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port: front, method, path, agent: false, timeout: 3000, headers }, (res) => {
+            let body = ''; res.on('data', (c) => { body += c; });
+            res.on('end', () => {
+                const rawVary = [];
+                for (let i = 0; i < res.rawHeaders.length; i += 2) {
+                    if (/^vary$/i.test(res.rawHeaders[i])) rawVary.push(res.rawHeaders[i + 1]);
+                }
+                resolve({
+                    status: res.statusCode,
+                    acao: res.headers['access-control-allow-origin'] || null,
+                    acam: res.headers['access-control-allow-methods'] || null,
+                    vary: res.headers['vary'] || null,
+                    rawVary,
+                    seen: body ? JSON.parse(body) : null,
+                });
+            });
+        });
+        req.on('timeout', () => req.destroy(new Error('no answer from ' + path)));
+        req.on('error', reject);
+        req.end();
+    });
+    const rawHttp = (method, path, rawHeaderLines) => new Promise((resolve, reject) => {
+        const socket = net.connect(front, '127.0.0.1', () => {
+            socket.write(
+                method + ' ' + path + ' HTTP/1.1\\r\\n' +
+                rawHeaderLines.join('\\r\\n') +
+                '\\r\\nConnection: close\\r\\nContent-Length: 0\\r\\n\\r\\n',
+            );
+        });
+        let data = '';
+        socket.on('data', (d) => { data += d; });
+        socket.on('end', () => {
+            const sep = data.indexOf('\\r\\n\\r\\n');
+            const head = sep >= 0 ? data.slice(0, sep).split('\\r\\n') : [];
+            const body = sep >= 0 ? data.slice(sep + 4) : '';
+            const status = Number((head[0] || '').split(' ')[1] || 0);
+            const rawVary = [];
+            let acao = null;
+            for (let i = 1; i < head.length; i++) {
+                const colon = head[i].indexOf(':');
+                if (colon <= 0) continue;
+                const k = head[i].slice(0, colon).trim().toLowerCase();
+                const v = head[i].slice(colon + 1).trim();
+                if (k === 'access-control-allow-origin') acao = v;
+                if (k === 'vary') rawVary.push(v);
+            }
+            resolve({ status, acao, rawVary, seen: body ? JSON.parse(body) : null });
+        });
+        socket.setTimeout(3000, () => { socket.destroy(); reject(new Error('raw http timed out for ' + path)); });
+        socket.on('error', reject);
+    });
+    out.headerRewrites = {
+        localhostAuth: await reqWithHeaders('POST', '/echo-headers', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+            Referer: 'http://localhost:' + front + '/?extensionView=true&x=1',
+        }),
+        ipv4Auth: await reqWithHeaders('POST', '/echo-headers', {
+            Host: '127.0.0.1:' + front,
+            Origin: 'http://127.0.0.1:' + front,
+            Referer: 'http://127.0.0.1:' + front,
+        }),
+        queryAndHashRef: await reqWithHeaders('GET', '/echo-headers', {
+            Host: 'localhost:' + front,
+            Origin: 'HTTP://LOCALHOST:' + front,
+            Referer: 'http://localhost:' + front + '?a=1#frag',
+        }),
+        foreignOrigin: await reqWithHeaders('POST', '/echo-headers', {
+            Host: 'localhost:' + front,
+            Origin: 'http://evil.example',
+            Referer: 'http://evil.example/page',
+        }),
+        httpsOrigin: await reqWithHeaders('POST', '/echo-headers', {
+            Host: 'localhost:' + front,
+            Origin: 'https://localhost:' + front,
+            Referer: 'https://localhost:' + front + '/',
+        }),
+        wrongPortOrigin: await reqWithHeaders('POST', '/echo-headers', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + (front + 1),
+            Referer: 'http://localhost:' + front + '0/path',
+        }),
+        userinfoAndSubdomainRef: await reqWithHeaders('POST', '/echo-headers', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front + '.evil.example',
+            Referer: 'http://localhost:' + front + '@evil.example/',
+        }),
+        dotSuffixRef: await reqWithHeaders('POST', '/echo-headers', {
+            Host: 'localhost:' + front,
+            Referer: 'http://localhost:' + front + '.evil.example/',
+        }),
+        acaoGuardForeign: await reqWithHeaders('POST', '/echo-acao', {
+            Host: 'localhost:' + front,
+            Origin: 'http://evil.example',
+        }),
+        acaoGuardNull: await reqWithHeaders('POST', '/echo-acao', {
+            Host: 'localhost:' + front,
+            Origin: 'null',
+        }),
+        acaoGuardBackOrigin: await reqWithHeaders('POST', '/echo-acao', {
+            Host: 'localhost:' + front,
+            Origin: 'http://127.0.0.1:' + back,
+        }),
+        preflight: await reqWithHeaders('OPTIONS', '/echo-preflight', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+            'Access-Control-Request-Method': 'POST',
+            'Access-Control-Request-Headers': 'content-type, x-codeium-csrf-token',
+        }),
+        varyMerge: await reqWithHeaders('POST', '/echo-vary-merge', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        varyPresent: await reqWithHeaders('POST', '/echo-vary-present', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        varyXOrigin: await reqWithHeaders('POST', '/echo-vary-xorigin', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        varyStar: await reqWithHeaders('POST', '/echo-vary-star', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        dupRefererHttp: await rawHttp('POST', '/echo-headers', [
+            'Host: localhost:' + front,
+            'Origin: http://localhost:' + front,
+            'Referer: http://localhost:' + front + '/first',
+            'Referer: http://evil.example/second',
+        ]),
+        dupOriginHttp: await rawHttp('POST', '/echo-acao', [
+            'Host: localhost:' + front,
+            'Origin: http://localhost:' + front,
+            'Origin: http://evil.example',
+            'Referer: http://localhost:' + front + '/single',
+        ]),
+    };
+    out.preflightSeen = seen.preflight || null;
+    const upgradeRaw = (extraHeaders) => new Promise((resolve, reject) => {
+        const socket = net.connect(front, '127.0.0.1', () => {
+            socket.write(
+                'GET /ws HTTP/1.1\\r\\n' + extraHeaders.join('\\r\\n') +
+                '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n',
+            );
+        });
+        let data = '';
+        socket.on('data', (d) => {
+            data += d;
+            if (data.includes('\\r\\n\\r\\n')) { socket.destroy(); resolve(data.split('\\r\\n')[0]); }
+        });
+        socket.setTimeout(3000, () => { socket.destroy(); reject(new Error('upgrade check timed out')); });
+        socket.on('error', reject);
+    });
+    await upgradeRaw([
+        'Host: localhost:' + front,
+        'Origin: http://localhost:' + front,
+        'Referer: http://localhost:' + front + '/chat?x=1',
+    ]);
+    await upgradeRaw([
+        'Host: localhost:' + front,
+        'Origin: http://evil.example',
+        'Referer: http://localhost:' + front + '@evil.example/',
+    ]);
+    await upgradeRaw([
+        'Host: localhost:' + front,
+        'Origin: http://localhost:' + front,
+        'Origin: http://evil.example',
+        'Referer: http://localhost:' + front + '/dup',
+    ]);
+    await upgradeRaw([
+        'Host: localhost:' + front,
+        'Origin: http://localhost:' + front,
+        'Referer: http://localhost:' + front + '/ok',
+        'Referer: http://evil.example/bad',
+    ]);
+    out.upgradeHeaderChecks = seen.upgrades.slice();
     out.foreignUpgrade = await new Promise((resolve) => {
         const socket = net.connect(front, '127.0.0.1', () => socket.write('GET /ws HTTP/1.1\\r\\nHost: evil.example:' + front + '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n'));
         let data = '';
@@ -1649,6 +1883,124 @@ assert.strictEqual(hubRun.foreignHost.status, 403, 'a request naming another hos
 assert.strictEqual(hubRun.foreignHostPort.status, 403, 'a request naming this host with another port was let through');
 assert.strictEqual(hubRun.noHostReached, 0, 'the engine saw a request that named another host');
 assert.strictEqual(hubRun.localhostHost.status, 200, 'a request naming localhost and the relay\'s own port was refused');
+{
+    const backOrigin = `http://127.0.0.1:${hubRun.back}`;
+    const hr = hubRun.headerRewrites;
+    assert.deepStrictEqual(hr.localhostAuth.seen, {
+        host: `127.0.0.1:${hubRun.back}`,
+        origin: backOrigin,
+        referer: `${backOrigin}/?extensionView=true&x=1`,
+    }, 'localhost Origin and Referer were not rewritten to the engine port');
+    assert.strictEqual(hr.localhostAuth.acao, `http://localhost:${hubRun.front}`, 'Access-Control-Allow-Origin was not mapped back to the client localhost origin');
+    assert.deepStrictEqual(hr.localhostAuth.rawVary, ['Origin'], 'Vary: Origin was not added when Access-Control-Allow-Origin was remapped');
+    assert.deepStrictEqual(hr.ipv4Auth.seen, {
+        host: `127.0.0.1:${hubRun.back}`,
+        origin: backOrigin,
+        referer: backOrigin,
+    }, '127.0.0.1 Origin and bare Referer were not rewritten to the engine port');
+    assert.strictEqual(hr.ipv4Auth.acao, `http://127.0.0.1:${hubRun.front}`, 'Access-Control-Allow-Origin was not mapped back to the client 127.0.0.1 origin');
+    assert.deepStrictEqual(hr.ipv4Auth.rawVary, ['Origin'], 'Vary: Origin was not added for remapped 127.0.0.1 ACAO');
+    assert.deepStrictEqual(hr.queryAndHashRef.seen, {
+        host: `127.0.0.1:${hubRun.back}`,
+        origin: backOrigin,
+        referer: `${backOrigin}?a=1#frag`,
+    }, 'case-insensitive Origin or query/hash Referer was not rewritten');
+    assert.strictEqual(hr.queryAndHashRef.acao, `HTTP://LOCALHOST:${hubRun.front}`, 'Access-Control-Allow-Origin did not preserve the original incoming Origin value');
+    assert.deepStrictEqual(hr.queryAndHashRef.rawVary, ['Origin'], 'Vary: Origin was not added for case-insensitive Origin remap');
+    assert.deepStrictEqual(hr.foreignOrigin.seen, {
+        host: `127.0.0.1:${hubRun.back}`,
+        origin: 'http://evil.example',
+        referer: 'http://evil.example/page',
+    }, 'a foreign Origin or Referer was rewritten');
+    assert.strictEqual(hr.foreignOrigin.acao, null, 'Access-Control-Allow-Origin was forged for a foreign origin');
+    assert.deepStrictEqual(hr.httpsOrigin.seen, {
+        host: `127.0.0.1:${hubRun.back}`,
+        origin: `https://localhost:${hubRun.front}`,
+        referer: `https://localhost:${hubRun.front}/`,
+    }, 'an https Origin or Referer was rewritten');
+    assert.deepStrictEqual(hr.wrongPortOrigin.seen, {
+        host: `127.0.0.1:${hubRun.back}`,
+        origin: `http://localhost:${hubRun.front + 1}`,
+        referer: `http://localhost:${hubRun.front}0/path`,
+    }, 'a different-port Origin or digit-extended Referer was rewritten');
+    assert.deepStrictEqual(hr.userinfoAndSubdomainRef.seen, {
+        host: `127.0.0.1:${hubRun.back}`,
+        origin: `http://localhost:${hubRun.front}.evil.example`,
+        referer: `http://localhost:${hubRun.front}@evil.example/`,
+    }, 'a host-suffixed Origin or userinfo Referer was rewritten');
+    assert.strictEqual(hr.dotSuffixRef.seen.referer, `http://localhost:${hubRun.front}.evil.example/`, 'a dot-suffixed Referer was rewritten');
+    assert.strictEqual(hr.acaoGuardForeign.acao, backOrigin, 'Access-Control-Allow-Origin was remapped for an unrewritten foreign Origin');
+    assert.deepStrictEqual(hr.acaoGuardForeign.rawVary, [], 'Vary: Origin was added when Access-Control-Allow-Origin was not remapped');
+    assert.strictEqual(hr.acaoGuardNull.acao, backOrigin, 'Access-Control-Allow-Origin was remapped for an unrewritten null Origin');
+    assert.deepStrictEqual(hr.acaoGuardNull.rawVary, [], 'Vary: Origin was added for an unrewritten null Origin');
+    assert.strictEqual(hr.acaoGuardBackOrigin.seen.origin, backOrigin, 'Origin targeting the backend port was altered');
+    assert.strictEqual(hr.acaoGuardBackOrigin.acao, backOrigin, 'Access-Control-Allow-Origin was remapped when incoming Origin already named the backend port');
+    assert.deepStrictEqual(hr.acaoGuardBackOrigin.rawVary, [], 'Vary: Origin was added when incoming Origin already named the backend port');
+    assert.strictEqual(hr.preflight.status, 204, 'OPTIONS preflight did not return 204');
+    assert.strictEqual(hr.preflight.acao, `http://localhost:${hubRun.front}`, 'OPTIONS preflight Access-Control-Allow-Origin was not mapped back to localhost');
+    assert.strictEqual(hr.preflight.acam, 'POST, OPTIONS', 'OPTIONS preflight Access-Control-Allow-Methods did not pass through');
+    assert.deepStrictEqual(hr.preflight.rawVary, ['Origin'], 'OPTIONS preflight missed Vary: Origin on remapped ACAO');
+    assert.deepStrictEqual(hubRun.preflightSeen, {
+        method: 'OPTIONS',
+        host: `127.0.0.1:${hubRun.back}`,
+        origin: backOrigin,
+        acrm: 'POST',
+        acrh: 'content-type, x-codeium-csrf-token',
+    }, 'OPTIONS preflight headers were not rewritten and forwarded cleanly');
+    assert.strictEqual(hr.varyMerge.acao, `http://localhost:${hubRun.front}`, 'Vary merge case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyMerge.rawVary, ['Accept-Encoding, Origin'], 'Vary: Accept-Encoding was not merged with Origin');
+    assert.strictEqual(hr.varyPresent.acao, `http://localhost:${hubRun.front}`, 'Vary present case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyPresent.rawVary, ['Accept-Encoding, Origin'], 'Vary already containing Origin was duplicated');
+    assert.strictEqual(hr.varyXOrigin.acao, `http://localhost:${hubRun.front}`, 'Vary X-Origin case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyXOrigin.rawVary, ['X-Origin, Origin'], 'Vary: X-Origin falsely suppressed Origin token');
+    assert.strictEqual(hr.varyStar.acao, `http://localhost:${hubRun.front}`, 'Vary * case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyStar.rawVary, ['*'], 'Vary: * was modified unexpectedly');
+    assert.deepStrictEqual(hr.dupRefererHttp.seen, {
+        host: `127.0.0.1:${hubRun.back}`,
+        origin: backOrigin,
+        referer: `http://localhost:${hubRun.front}/first`,
+    }, 'duplicate HTTP Referer headers were rewritten instead of failing closed');
+    assert.strictEqual(hr.dupRefererHttp.acao, `http://localhost:${hubRun.front}`, 'duplicate HTTP Referer broke single-Origin ACAO remap');
+    assert.deepStrictEqual(hr.dupRefererHttp.rawVary, ['Origin'], 'duplicate HTTP Referer missed Vary: Origin on remapped ACAO');
+    assert.deepStrictEqual(hr.dupOriginHttp.seen, {
+        host: `127.0.0.1:${hubRun.back}`,
+        origin: `http://localhost:${hubRun.front}, http://evil.example`,
+        referer: `${backOrigin}/single`,
+    }, 'duplicate HTTP Origin headers were rewritten or broke single-Referer rewrite');
+    assert.strictEqual(hr.dupOriginHttp.acao, backOrigin, 'duplicate HTTP Origin triggered ACAO remap');
+    assert.deepStrictEqual(hr.dupOriginHttp.rawVary, [], 'duplicate HTTP Origin added Vary: Origin');
+    assert.deepStrictEqual(hubRun.upgradeHeaderChecks, [
+        {
+            host: `127.0.0.1:${hubRun.back}`,
+            origin: backOrigin,
+            rawOrigins: [backOrigin],
+            referer: `${backOrigin}/chat?x=1`,
+            rawReferers: [`${backOrigin}/chat?x=1`],
+        },
+        {
+            host: `127.0.0.1:${hubRun.back}`,
+            origin: 'http://evil.example',
+            rawOrigins: ['http://evil.example'],
+            referer: `http://localhost:${hubRun.front}@evil.example/`,
+            rawReferers: [`http://localhost:${hubRun.front}@evil.example/`],
+        },
+        {
+            host: `127.0.0.1:${hubRun.back}`,
+            origin: `http://localhost:${hubRun.front}, http://evil.example`,
+            rawOrigins: [`http://localhost:${hubRun.front}`, 'http://evil.example'],
+            referer: `${backOrigin}/dup`,
+            rawReferers: [`${backOrigin}/dup`],
+        },
+        {
+            host: `127.0.0.1:${hubRun.back}`,
+            origin: backOrigin,
+            rawOrigins: [backOrigin],
+            referer: `http://localhost:${hubRun.front}/ok`,
+            rawReferers: [`http://localhost:${hubRun.front}/ok`, 'http://evil.example/bad'],
+        },
+    ], 'WebSocket upgrade Origin/Referer rewriting did not match the HTTP rules');
+    checked += 23;
+}
 assert.ok(/^HTTP\/1\.1 403 /.test(hubRun.foreignUpgrade), 'a WebSocket upgrade naming another host was tunnelled: ' + hubRun.foreignUpgrade);
 assert.deepStrictEqual(hubRun.uncaughtAfterRefusedUpgrade, [], 'a client that reset the connection after a refused upgrade made the relay raise an error nobody listens for');
 assert.strictEqual(hubRun.badReason.status, 502, 'a client got no status for an engine answer whose text the relay cannot write: ' + JSON.stringify(hubRun.badReason));

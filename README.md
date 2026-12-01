@@ -47,6 +47,8 @@
 > VSCodroid is publicly available on Google Play. Download it now and start coding on your Android device.
 >
 > 🔗 **[Get VSCodroid on Google Play](https://play.google.com/store/apps/details?id=com.vscodroid)**
+>
+> The official Google Play package ID is `com.vscodroid`. Verify this package ID to make sure you are installing the official app.
 
 
 
@@ -188,7 +190,7 @@ flowchart TD
 
 ### Install from Google Play
 
-1. **Install** from [Google Play](https://play.google.com/store/apps/details?id=com.vscodroid).
+1. **Install** from [Google Play](https://play.google.com/store/apps/details?id=com.vscodroid) (official package ID: `com.vscodroid`).
 2. Open the app. Core binaries extract automatically the first time, behind a progress bar.
 3. Pick your languages (Ruby, Java 25, C/C++). They install automatically.
 4. Start coding. Editor, terminal, and tools are ready.
