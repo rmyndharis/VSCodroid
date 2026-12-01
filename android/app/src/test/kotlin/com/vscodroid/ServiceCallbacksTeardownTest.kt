@@ -3,6 +3,7 @@ package com.vscodroid
 import com.vscodroid.keyboard.KeyboardDismissal
 import com.vscodroid.service.NodeService
 import com.vscodroid.webview.DownloadCoordinator
+import io.mockk.MockKException
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
@@ -11,6 +12,7 @@ import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 import java.lang.reflect.InvocationTargetException
 
@@ -66,11 +68,16 @@ class ServiceCallbacksTeardownTest {
     private fun destroy(screen: MainActivity) {
         try {
             MainActivity::class.java.getDeclaredMethod("onDestroy").apply { isAccessible = true }.invoke(screen)
+            fail("expected super.onDestroy() stub exception")
         } catch (e: InvocationTargetException) {
             // The framework's own onDestroy, last in the override, has no state on a JVM mock.
-            val cause = e.cause ?: throw e
+            // MockK 1.14.13 wraps Android mockable-jar stub exceptions in MockKException.
+            val raw = e.cause ?: throw e
+            val cause = if (raw is MockKException) raw.cause ?: raw else raw
             assertTrue(
-                cause.message?.startsWith("Method onDestroy in android.app.Activity not mocked.") == true,
+                cause is RuntimeException &&
+                    cause !is MockKException &&
+                    cause.message?.startsWith("Method onDestroy in android.app.Activity not mocked.") == true,
                 "unexpected teardown failure: $cause",
             )
         }

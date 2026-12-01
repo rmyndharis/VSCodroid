@@ -78,7 +78,7 @@ anything here can run it.
 
 Excluded as first-party: `libglibc-shim.so` and its companion stubs, which carry glibc's soname but are built from this repository's own source, and `libexec-trampoline.so`, `libclaude-launch.so`, `libseccomp-shim.so`, `libmove-noreplace.so` and `libselfexe.so`, built from `scripts/exec-trampoline.c`, `scripts/claude-launch.c`, `scripts/seccomp-shim.c`, `scripts/move-noreplace.c` and `scripts/selfexe-shim.c` here.
 
-Naming a project is not the notice. MIT, the BSD family, ISC, NCSA, the Unicode and ICU licences and Apache-2.0 section 4 all ask for the copyright and permission text to be handed over with the binary, so every component below ships its own upstream notice beside it, almost all of them under `usr/share/doc/<termux package>`. Termux's `libicu` and Alpine's `musl` carry no usable notice of their own, so `licenses/LICENSE.ICU` and `licenses/COPYRIGHT.musl` are placed in their stead, and ripgrep's travels inside the npm package the server tree brings it in. `docs/LEGAL_NOTICES.md` records why for each.
+Naming a project is not the notice. MIT, the BSD family, ISC, NCSA, the Unicode and ICU licences and Apache-2.0 section 4 all ask for the copyright and permission text to be handed over with the binary, so every component below ships its own upstream notice beside it, almost all of them under `usr/share/doc/<termux package>`. Termux's `libicu` and `libuuid` and Alpine's `musl` carry no usable notice of their own, so `licenses/LICENSE.ICU`, `licenses/COPYRIGHT.libuuid` and `licenses/COPYRIGHT.musl` are placed in their stead, and ripgrep's travels inside the npm package the server tree brings it in. `docs/LEGAL_NOTICES.md` records why for each.
 
 The copyleft rows need a licence text as well. GPL-2.0 section 1, GPL-3.0
 section 4, LGPL-2.1 section 1 and LGPL-3.0 section 4 each require a copy of the
@@ -99,7 +99,7 @@ verbatim; `docs/LEGAL_NOTICES.md` records which text covers which component.
 | Kerberos 5 | MIT | Kerberos 5, OpenSSH |
 | ldns | BSD-3-Clause | OpenSSH |
 | libandroid-glob | BSD-3-Clause | Kerberos 5, tmux |
-| libandroid-posix-semaphore | MIT | Python |
+| libandroid-posix-semaphore | MIT | Python, libuuid |
 | libandroid-support | Apache-2.0, MIT | Bash, Kerberos 5, OpenSSH, Python, readline, tmux |
 | libc++ | NCSA | ICU, Node.js, and the on-demand C/C++ toolchain |
 | libcrypt | BSD-2-Clause | bundled tool in its own right |
@@ -110,6 +110,7 @@ verbatim; `docs/LEGAL_NOTICES.md` records which text covers which component.
 | libiconv | LGPL-2.1, GPL-3.0 | Bash, Git, and the on-demand C/C++ toolchain through libxml2 |
 | libresolv-wrapper | BSD-3-Clause | Kerberos 5 |
 | libssh2 | BSD-3-Clause | libcurl |
+| libuuid | BSD-3-Clause | Python |
 | musl libc | MIT | bundled tool in its own right |
 | ncurses | MIT | Python, libedit, ncurses, readline, tmux |
 | nghttp2 | MIT | libcurl |
