@@ -53,20 +53,21 @@ class ColorPickerCompactCssTest {
     }
 
     private fun rulesIn(css: String): List<Pair<String, String>> {
+        val stripped = css.replace(Regex("""/\*[\s\S]*?\*/"""), "")
         val out = mutableListOf<Pair<String, String>>()
         var i = 0
-        while (i < css.length) {
-            val open = css.indexOf('{', i)
+        while (i < stripped.length) {
+            val open = stripped.indexOf('{', i)
             if (open == -1) break
-            val header = css.substring(i, open).trim()
+            val header = stripped.substring(i, open).trim()
             var depth = 1
             var j = open + 1
-            while (j < css.length && depth > 0) {
-                if (css[j] == '{') depth++ else if (css[j] == '}') depth--
+            while (j < stripped.length && depth > 0) {
+                if (stripped[j] == '{') depth++ else if (stripped[j] == '}') depth--
                 j++
             }
             assertEquals(0, depth, "unbalanced braces in CSS near `$header`")
-            val body = css.substring(open + 1, j - 1)
+            val body = stripped.substring(open + 1, j - 1)
             if (header.startsWith("@")) {
                 out += rulesIn(body)
             } else if (header.isNotEmpty()) {
@@ -93,7 +94,15 @@ class ColorPickerCompactCssTest {
         assertNotNull(decls, "missing CSS rule for `$selector`")
         val match = Regex("""(?<![-\w])padding\s*:\s*([^;!]+)""").find(decls!!)
         assertNotNull(match, "missing `padding` in `$selector` ($decls)")
-        val values = Regex("""(\d+)px""").findAll(match!!.groupValues[1]).map { it.groupValues[1].toInt() }.toList()
+        val tokens = match!!.groupValues[1].trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        val values = tokens.map { token ->
+            if (token == "0") {
+                0
+            } else {
+                Regex("""^(\d+)px$""").matchEntire(token)?.groupValues?.get(1)?.toInt()
+                    ?: error("unsupported padding token `$token` in `$selector`: ${match.groupValues[1]}")
+            }
+        }
         return when (values.size) {
             1 -> values[0] * 2
             2, 3 -> values[1] * 2
@@ -198,6 +207,13 @@ class ColorPickerCompactCssTest {
         )
         val standalonePickedWidth = pxProp(rules, ".colorpicker-header.standalone-colorpicker .picked-color", "width")
         val standaloneOrigWidth = pxProp(rules, ".colorpicker-header.standalone-colorpicker .original-color", "width")
+        // Positive controls: horizontalPaddingPx must parse unitless 0 tokens across 1/2/3/4-value shorthands.
+        assertEquals(0, horizontalPaddingPx(rulesIn(".sample { padding: 0 !important; }"), ".sample"))
+        assertEquals(0, horizontalPaddingPx(rulesIn(".sample { padding: 3px 0 !important; }"), ".sample"))
+        assertEquals(6, horizontalPaddingPx(rulesIn(".sample { padding: 0 3px !important; }"), ".sample"))
+        assertEquals(0, horizontalPaddingPx(rulesIn(".sample { padding: 2px 0 4px !important; }"), ".sample"))
+        assertEquals(3, horizontalPaddingPx(rulesIn(".sample { padding: 2px 0 2px 3px !important; }"), ".sample"))
+
         // Close button width = 1px border-left + 16px codicon + horizontal padding of .close-icon.
         val closeButtonWidth = 1 + 16 + horizontalPaddingPx(rules, ".colorpicker-header .close-icon")
         assertEquals(
@@ -255,10 +271,19 @@ class ColorPickerCompactCssTest {
         val compactRules = rulesIn(compactBlock)
         val widgetHeight = pxProp(compactRules, ".colorpicker-widget", "height")
 
-        // Positive control: a multi-line selector list mixing a plain selector and :has() must be caught.
+        // Positive controls: multi-line selector lists and rules inside a commented @media block
+        // mixing a plain selector and :has() must both be caught.
         assertNotNull(
             hasMixedHasSelector(".plain,\n  .foo:has(.bar) { color: red; }"),
             "rulesIn() must parse multi-line selector lists so mixed :has() rules cannot slip past isolation checks",
+        )
+        assertNotNull(
+            hasMixedHasSelector("/* leading comment */\n@media (pointer: coarse) {\n  .plain, .foo:has(.bar) { color: red; }\n}"),
+            "rulesIn() must strip block comments before recursing into @media blocks so mixed :has() rules inside commented blocks cannot slip past",
+        )
+        assertTrue(
+            rulesIn(fullCss).any { it.first.contains(".action-item:has(> .action-label.separator)") },
+            "rulesIn(fullCss) must descend into @media (pointer: coarse) past its leading block comment",
         )
 
         // Never mix :has() with a non-:has() selector in a single rule, so pre-Chromium-105
@@ -339,10 +364,30 @@ class ColorPickerCompactCssTest {
             firstRowBorder,
             "compact block must restore border-top on DOM-first .hover-row reordered below .colorpicker-widget",
         )
+        val firstRowDecls = firstRowBorder!!.second
+            .split(";")
+            .map { it.trim().replace(Regex("""\s+"""), " ") }
+            .filter { it.isNotEmpty() }
+        val solidBorderIdx = firstRowDecls.indexOfFirst {
+            Regex("""^border-top\s*:\s*1px solid var\(--vscode-editorHoverWidget-border\)\s*!important$""").matches(it)
+        }
+        val colorMixBorderIdx = firstRowDecls.indexOfFirst {
+            it.startsWith("border-top:") &&
+                it.contains("color-mix(") &&
+                it.contains("var(--vscode-editorHoverWidget-border)") &&
+                it.endsWith("!important")
+        }
         assertTrue(
-            firstRowBorder!!.second.contains("border-top:") &&
-                firstRowBorder.second.contains("--vscode-editorHoverWidget-border"),
-            "reordered DOM-first .hover-row must draw the upstream editorHoverWidget-border divider",
+            solidBorderIdx >= 0,
+            "reordered DOM-first .hover-row must declare a solid var(--vscode-editorHoverWidget-border) border-top fallback for Chromium 105-110",
+        )
+        assertTrue(
+            colorMixBorderIdx >= 0,
+            "reordered DOM-first .hover-row must declare a color-mix() border-top override for Chromium 111+",
+        )
+        assertTrue(
+            solidBorderIdx < colorMixBorderIdx,
+            "solid var(--vscode-editorHoverWidget-border) border-top fallback must precede color-mix() in the diagnostic divider rule",
         )
 
         val shortRules = rulesIn(mediaBlock(shortPhoneMedia))

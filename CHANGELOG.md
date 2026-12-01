@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Cross-port `127.0.0.1` subframe redirects to `localhost` now preserve URL fragments and rewrite Antigravity relay `Origin` and `Referer` headers, restoring Antigravity panel authentication.
+- Cross-port `127.0.0.1` subframe redirects to `localhost` now preserve URL fragments, and the Antigravity relay rewrites its own `Origin` and `Referer` headers, restoring Antigravity panel authentication.
 
 ## [1.11.0] - 2026-11-24
 

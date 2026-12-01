@@ -393,8 +393,8 @@ termux_copy_notices "$ASSETS_DIR/usr" "${REQUIRED_PACKAGES[@]}"
 # in share/doc either). Place its BSD-3-Clause copyright and permission notice
 # from the repository beside the other per-component notices.
 LIBUUID_NOTICE="$ROOT_DIR/licenses/COPYRIGHT.libuuid"
-if [ ! -f "$LIBUUID_NOTICE" ]; then
-    echo "  ERROR: $LIBUUID_NOTICE is missing; libuuid would ship with no notice." >&2
+if [ ! -s "$LIBUUID_NOTICE" ]; then
+    echo "  ERROR: $LIBUUID_NOTICE is missing or empty; libuuid would ship with no notice." >&2
     exit 1
 fi
 rm -rf "$ASSETS_DIR/usr/share/doc/libuuid"
