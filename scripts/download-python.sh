@@ -50,6 +50,10 @@ REQUIRED_PACKAGES=(
     # panel layer was the missing half while curses itself worked.
     zstd
     ncurses-ui-libs
+    # _uuid links libuuid.so (a util-linux subpackage not listed in python's
+    # Depends); libuuid itself depends only on libandroid-posix-semaphore,
+    # already in this list.
+    libuuid
     # Not a component that ships: it carries usr/share/LICENSES, the shared
     # licence texts gdbm, liblzma and zstd point their copyright symlink at.
     # See termux_copy_notices in scripts/lib/termux-packages.sh.
@@ -81,6 +85,8 @@ get_sonames() {
         # _curses_panel needs libpanelw; libncursesw beneath it already arrives
         # with the terminal tools, which is why only the panel layer was missing.
         ncurses-ui-libs)             echo "libpanelw.so.6" ;;
+        # _uuid links libuuid.so from util-linux's libuuid subpackage.
+        libuuid)                     echo "libuuid.so" ;;
         *)                           echo "" ;;
     esac
 }
@@ -88,7 +94,7 @@ get_sonames() {
 # Packages that have shared libraries to extract
 LIB_PACKAGES=(
     libffi libbz2 liblzma libsqlite libcrypt
-    libandroid-posix-semaphore gdbm zstd ncurses-ui-libs
+    libandroid-posix-semaphore gdbm zstd ncurses-ui-libs libuuid
 )
 
 echo "=== Downloading Python ${PYTHON_MAJOR_MINOR} + pip ==="
@@ -381,6 +387,19 @@ echo "  $LIBPYTHON_UNVERSIONED ($(du -sh "$LIBPYTHON_DST" | cut -f1))"
 # it again would delete the notices for every package that is not in this
 # script's list.
 termux_copy_notices "$ASSETS_DIR/usr" "${REQUIRED_PACKAGES[@]}"
+
+# libuuid is split out of util-linux with no usr/share/doc directory in its
+# .deb (measured on libuuid 2.42.4, and util-linux itself ships no licence file
+# in share/doc either). Place its BSD-3-Clause copyright and permission notice
+# from the repository beside the other per-component notices.
+LIBUUID_NOTICE="$ROOT_DIR/licenses/COPYRIGHT.libuuid"
+if [ ! -f "$LIBUUID_NOTICE" ]; then
+    echo "  ERROR: $LIBUUID_NOTICE is missing; libuuid would ship with no notice." >&2
+    exit 1
+fi
+mkdir -p "$ASSETS_DIR/usr/share/doc/libuuid"
+cp "$LIBUUID_NOTICE" "$ASSETS_DIR/usr/share/doc/libuuid/COPYRIGHT"
+echo "  libuuid: placed BSD-3-Clause notice from licenses/COPYRIGHT.libuuid"
 
 # --- Step 8: Size summary ---
 echo ""

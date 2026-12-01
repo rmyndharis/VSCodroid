@@ -869,6 +869,7 @@ class MaintenanceScriptsTest(unittest.TestCase):
         self.assertNotEqual(0, unkeyed.returncode, unkeyed.stdout + unkeyed.stderr)
         self.assertIn("licenses/LICENSE.ICU", unkeyed.stdout)
         self.assertIn("licenses/COPYRIGHT.musl", unkeyed.stdout)
+        self.assertIn("licenses/COPYRIGHT.libuuid", unkeyed.stdout)
 
     def test_workflow_step_check_refuses_an_unbounded_package_index_refresh(self):
         """An apt-get update with no bound on it can hold a stalled mirror for the whole job's budget."""

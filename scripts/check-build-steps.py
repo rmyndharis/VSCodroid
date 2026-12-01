@@ -586,10 +586,11 @@ def _main() -> int:
                   "the assets cache key")
 
     # The same question of what the build job's scripts copy in from the repository
-    # itself rather than produce. download-termux-tools.sh and
-    # download-musl-loader.sh place licenses/LICENSE.ICU and licenses/COPYRIGHT.musl
-    # under assets/usr/share/doc, which the assets cache restores whole, so an edit
-    # to either text alone met an exact hit and the debug APK kept the old notice.
+    # itself rather than produce. download-termux-tools.sh, download-musl-loader.sh
+    # and download-python.sh place licenses/LICENSE.ICU, licenses/COPYRIGHT.musl
+    # and licenses/COPYRIGHT.libuuid under assets/usr/share/doc, which the assets
+    # cache restores whole, so an edit to any of those texts alone met an exact hit
+    # and the debug APK kept the old notice.
     if workflow.is_file():
         notices = set()
         for script in sorted(ci_pr):

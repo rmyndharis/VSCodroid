@@ -233,6 +233,9 @@ LIBRARIES = {
     # libcrypt and not libxcrypt -- the LGPL one is a different project with a
     # confusingly similar soname. `libcrypt.so.1` beside it is our own stub.
     "libcrypt.so": ("libcrypt", "BSD-2-Clause"),
+    # util-linux's libuuid subpackage, BSD-3-Clause (all files under libuuid/src
+    # plus lib/randutils.c; lib/md5.c and lib/sha1.c are public domain).
+    "libuuid.so": ("libuuid", "BSD-3-Clause"),
     "libldns.so": ("ldns", "BSD-3-Clause"),
     "libcares.so": ("c-ares", "MIT"),
     "libsqlite3.so": ("SQLite", "Public Domain"),
@@ -351,6 +354,7 @@ NOTICE_DIRS = {
     "utf8proc": "usr/share/doc/utf8proc",
     "libedit": "usr/share/doc/libedit",
     "libcrypt": "usr/share/doc/libcrypt",
+    "libuuid": "usr/share/doc/libuuid",
     "ldns": "usr/share/doc/ldns",
     "c-ares": "usr/share/doc/c-ares",
     "SQLite": "usr/share/doc/libsqlite",
