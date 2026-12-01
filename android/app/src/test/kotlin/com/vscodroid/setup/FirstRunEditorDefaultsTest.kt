@@ -199,6 +199,60 @@ class FirstRunEditorDefaultsTest {
     }
 
     /**
+     * With an external mouse attached to a phone, hovering across color literals
+     * under upstream's `clickAndHover` default opens the color picker unexpectedly
+     * over the editor. Defaulting `editor.colorDecoratorsActivatedOn` to `"click"`
+     * in `configurationDefaults` opens the picker only on swatch click or touch
+     * swatch tap (via patch 0045) while keeping `Machine/settings.json` clean so
+     * a user's own setting always wins and survives upgrades untouched.
+     */
+    @Test
+    fun `color picker defaults to opening on swatch click or tap`() {
+        val contributed = JSONObject(welcomeManifest())
+            .getJSONObject("contributes")
+            .getJSONObject("configurationDefaults")
+
+        assertEquals(
+            "click",
+            contributed.optString("editor.colorDecoratorsActivatedOn"),
+            "editor.colorDecoratorsActivatedOn must default to click in configurationDefaults " +
+                "so hovering color literals with an external mouse does not auto-open the picker",
+        )
+
+        createDefaultSettings()
+        val cleanMachine = settingsText()
+        assertTrue(
+            !cleanMachine.contains("\"editor.colorDecoratorsActivatedOn\""),
+            "editor.colorDecoratorsActivatedOn must not be written into Machine/settings.json, " +
+                "which outranks the user's own settings:\n$cleanMachine",
+        )
+
+        val settingsFile = File(Environment.getMachineSettingsPath(context))
+        settingsFile.writeText(
+            """
+            {
+                "editor.colorDecoratorsActivatedOn": "clickAndHover",
+                "editor.wordWrap": "on",
+                "git.path": "/stale/libgit.so"
+            }
+            """.trimIndent(),
+        )
+        FirstRunSetup(context).updateSettingsNativeLibPaths()
+
+        val afterUpgradePass = JSONObject(settingsFile.readText())
+        assertTrue(
+            !afterUpgradePass.has("editor.wordWrap"),
+            "the fixture did not run the one-shot prune pass on the existing settings file",
+        )
+        assertEquals(
+            "clickAndHover",
+            afterUpgradePass.optString("editor.colorDecoratorsActivatedOn"),
+            "an existing settings file with editor.colorDecoratorsActivatedOn set by hand " +
+                "must keep its value across the settings refresh and one-shot migration pass",
+        )
+    }
+
+    /**
      * Bundled Prettier (`esbenp.prettier-vscode`) ships alongside the built-in
      * TypeScript/JavaScript, JSON, CSS/SCSS/Less and HTML/Handlebars formatters,
      * and is the sole bundled formatter for Markdown, YAML, Docker Compose,

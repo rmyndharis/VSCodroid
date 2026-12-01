@@ -2870,8 +2870,10 @@ internal fun MainActivity.injectTouchTargetCSS() {
                 '  .context-view .action-item:has(> .action-label.separator) { min-height: 0 !important; }',
                 // Unprefixed, so it is wider than its name: the workbench also uses
                 // .slider for the colour picker, not only the scrollbar. Harmless
-                // there because that strip is already far wider than 12px, but
-                // narrow it and this rule starts deciding its width.
+                // there because both the default 25px strip and the compact 22px
+                // strip below give .colorpicker-body .slider calc(100% + 4px)
+                // (29px / 26px), well above 12px; narrowing a strip below 8px would
+                // make this rule start deciding its width.
                 '  .slider { min-width: 12px !important; }',
                 // The chrome's own text, which no setting of the workbench's reaches.
                 // `editor.fontSize` governs the editor and nothing else; the
@@ -2947,6 +2949,72 @@ internal fun MainActivity.injectTouchTargetCSS() {
                 '  .gettingStartedSlideDetails .getting-started-step .shortcut-message { flex-wrap: wrap !important; white-space: normal !important; row-gap: 4px !important; }',
                 '  .gettingStartedSlideDetails .getting-started-step .shortcut-message .monaco-keybinding { flex-wrap: wrap !important; row-gap: 2px !important; }',
                 '  .gettingStartedSlideDetails .getting-started-step .step-description-container .monaco-button { max-width: 100% !important; min-width: 0 !important; }',
+                '}',
+                // Compact color picker for phone-sized viewports (portrait narrow or
+                // landscape short, including with an external mouse attached where
+                // pointer is fine). Upstream sizes .colorpicker-widget at 314x190px
+                // (header 240+74, body 8+220+8+25+8+25+8 x 150) and calls
+                // setMinimumDimensions(302, lineHeight+8), which ContentHoverWidget
+                // lowers to Math.min(_contentWidth, _minimumSize.width) after
+                // measuring the rendered DOM. SaturationBox and Strip compute drag
+                // coordinates dynamically from offsetWidth, offsetHeight and
+                // getBoundingClientRect().
+                //
+                // Compact target: 220x138px (49% less area). The height-triggered
+                // clause is bounded by max-width: 960px so a landscape tablet (e.g.
+                // 1024x600) raising its soft keyboard (1024x300) never crosses the
+                // compact breakpoint mid-session and desynchronizes an open picker,
+                // while portrait phones (<= 533px), landscape phones (<= 960x500),
+                // and narrow split-screens (<= 533px) stay compact continuously.
+                // Hover header widths use :not(.standalone-colorpicker) with
+                // !important, while standalone header widths omit !important at
+                // higher specificity (0,3,0) so they beat upstream's 240+74px before
+                // StandaloneColorPickerWidget._render measures
+                // saturationBox.clientWidth (152px), while still letting JS write
+                // inline widths (160px + 38px beside the 23px close button).
+                '@media (max-width: 533px), (max-height: 500px) and (max-width: 960px) {',
+                '  .colorpicker-widget { height: 138px !important; }',
+                '  .colorpicker-header { height: 22px !important; }',
+                '  .colorpicker-header .picked-color { line-height: 22px !important; font-size: 12px !important; }',
+                '  .colorpicker-header:not(.standalone-colorpicker) .picked-color { width: 170px !important; }',
+                '  .colorpicker-header:not(.standalone-colorpicker) .original-color { width: 50px !important; }',
+                '  .colorpicker-header.standalone-colorpicker .picked-color { width: 159px; }',
+                '  .colorpicker-header.standalone-colorpicker .original-color { width: 38px; }',
+                '  .colorpicker-header .close-icon { padding: 2px 3px !important; }',
+                '  .colorpicker-body { padding: 6px !important; }',
+                '  .colorpicker-body .saturation-wrap { height: 104px !important; min-width: 152px !important; }',
+                '  .colorpicker-body .saturation-box { width: 100% !important; height: 100% !important; }',
+                '  .colorpicker-body .strip { width: 22px !important; height: 104px !important; }',
+                '  .colorpicker-body .strip .overlay { height: 104px !important; }',
+                '  .colorpicker-body .standalone-strip { width: 22px !important; height: 80px !important; }',
+                '  .colorpicker-body .standalone-strip .standalone-overlay { height: 80px !important; }',
+                '  .colorpicker-body .hue-strip, .colorpicker-body .opacity-strip { margin-left: 6px !important; }',
+                '  .colorpicker-body .insert-button { height: 18px !important; width: 50px !important; right: 6px !important; bottom: 6px !important; font-size: 11px !important; }',
+                // Kept in their own :has() rules so pre-Chromium-105 WebViews ignore
+                // only these clamps. Clamping .hover-row (including copy-button
+                // padding, verbosity actions, diagnostic markers, markdown/code
+                // blocks and status bar rows) keeps every sibling row within 220px
+                // so the flex saturation box cannot be stretched wide. Ordering
+                // .colorpicker-widget first inside the flex column prevents a
+                // wrapped diagnostic marker (hoverOrdinal 1) from pushing the
+                // 138px picker past Monaco's 250px portrait hover cap or the
+                // short-viewport cap below while diagnostics and docs scroll under it;
+                // restoring border-top on :first-child keeps the divider between the
+                // reordered picker and a DOM-first diagnostic row.
+                '  .monaco-hover:has(.colorpicker-widget) .hover-row { max-width: min(220px, calc(100vw - 24px)) !important; box-sizing: border-box !important; }',
+                '  .monaco-hover:has(.colorpicker-widget) .hover-row .hover-contents { max-width: 100% !important; min-width: 0 !important; box-sizing: border-box !important; overflow-wrap: anywhere !important; }',
+                '  .monaco-hover:has(.colorpicker-widget) .hover-row.status-bar .actions { flex-wrap: wrap !important; }',
+                '  .monaco-hover:has(.colorpicker-widget) .monaco-hover-content { display: flex !important; flex-direction: column !important; }',
+                '  .monaco-hover:has(.colorpicker-widget) .monaco-hover-content > .colorpicker-widget { order: -1 !important; flex-shrink: 0 !important; }',
+                '  .monaco-hover:has(.colorpicker-widget) .monaco-hover-content > .hover-row { flex-shrink: 0 !important; }',
+                '  .monaco-hover:has(.colorpicker-widget) .monaco-hover-content > .hover-row:first-child:not(:empty) { border-top: 1px solid color-mix(in srgb, var(--vscode-editorHoverWidget-border) 50%, transparent) !important; }',
+                '}',
+                // On short landscape phone viewports, cap a combined color-picker
+                // hover (including its resizable wrapper so dragging a sash leaves no
+                // blank band) so the 138px picker stays fully visible while
+                // diagnostics and docs scroll below it.
+                '@media (max-height: 500px) and (max-width: 960px) {',
+                '  .monaco-resizable-hover:has(> .monaco-hover .colorpicker-widget), .monaco-hover:has(.colorpicker-widget), .monaco-hover:has(.colorpicker-widget) > .monaco-scrollable-element, .monaco-hover:has(.colorpicker-widget) .monaco-hover-content { max-height: min(220px, max(144px, 55vh)) !important; }',
                 '}'
             ].join('\n');
             document.head.appendChild(s);
