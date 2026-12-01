@@ -52,14 +52,14 @@ class ColorPickerCompactCssTest {
         error("media block `$header` is not closed")
     }
 
-    private fun rulesIn(css: String): List<Pair<String, String>> {
+    private fun blocksIn(css: String): List<Pair<String, String>> {
         val stripped = css.replace(Regex("""/\*[\s\S]*?\*/"""), "")
         val out = mutableListOf<Pair<String, String>>()
         var i = 0
         while (i < stripped.length) {
             val open = stripped.indexOf('{', i)
             if (open == -1) break
-            val header = stripped.substring(i, open).trim()
+            val header = stripped.substring(i, open).trim().replace(Regex("""\s+"""), " ")
             var depth = 1
             var j = open + 1
             while (j < stripped.length && depth > 0) {
@@ -67,16 +67,19 @@ class ColorPickerCompactCssTest {
                 j++
             }
             assertEquals(0, depth, "unbalanced braces in CSS near `$header`")
-            val body = stripped.substring(open + 1, j - 1)
-            if (header.startsWith("@")) {
-                out += rulesIn(body)
-            } else if (header.isNotEmpty()) {
-                out += header.replace(Regex("""\s+"""), " ") to body.trim()
+            val body = stripped.substring(open + 1, j - 1).trim()
+            if (header.isNotEmpty()) {
+                out += header to body
             }
             i = j
         }
         return out
     }
+
+    private fun rulesIn(css: String): List<Pair<String, String>> =
+        blocksIn(css).flatMap { (header, body) ->
+            if (header.startsWith("@")) rulesIn(body) else listOf(header to body)
+        }
 
     private val compactMedia = "@media (max-width: 533px), (max-height: 500px) and (max-width: 960px)"
     private val shortPhoneMedia = "@media (max-height: 500px) and (max-width: 960px)"
@@ -253,10 +256,84 @@ class ColorPickerCompactCssTest {
         )
     }
 
+    private fun declarations(body: String): List<String> =
+        body.split(";")
+            .map { it.trim().replace(Regex("""\s+"""), " ") }
+            .filter { it.isNotEmpty() }
+
+    private fun hasIacvtBorderTopFallback(css: String): String? {
+        for ((selector, body) in rulesIn(css)) {
+            val borderDecls = declarations(body).filter { Regex("""^border-top\s*:""").containsMatchIn(it) }
+            if (borderDecls.any { !it.contains("color-mix(") } &&
+                borderDecls.any { it.contains("color-mix(") && it.contains("var(") }
+            ) {
+                return selector
+            }
+        }
+        return null
+    }
+
+    private fun splitTopLevelCommas(selector: String): List<String> {
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var parenDepth = 0
+        var bracketDepth = 0
+        var quote: Char? = null
+        var escaped = false
+        for (ch in selector) {
+            if (escaped) {
+                current.append(ch)
+                escaped = false
+                continue
+            }
+            if (ch == '\\') {
+                current.append(ch)
+                escaped = true
+                continue
+            }
+            if (quote != null) {
+                if (ch == quote) quote = null
+                current.append(ch)
+                continue
+            }
+            when (ch) {
+                '"', '\'' -> {
+                    quote = ch
+                    current.append(ch)
+                }
+                '(' -> {
+                    parenDepth++
+                    current.append(ch)
+                }
+                ')' -> {
+                    if (parenDepth > 0) parenDepth--
+                    current.append(ch)
+                }
+                '[' -> {
+                    bracketDepth++
+                    current.append(ch)
+                }
+                ']' -> {
+                    if (bracketDepth > 0) bracketDepth--
+                    current.append(ch)
+                }
+                ',' -> if (parenDepth == 0 && bracketDepth == 0) {
+                    parts += current.toString().trim()
+                    current.setLength(0)
+                } else {
+                    current.append(ch)
+                }
+                else -> current.append(ch)
+            }
+        }
+        parts += current.toString().trim()
+        return parts
+    }
+
     private fun hasMixedHasSelector(css: String): String? {
         for ((selector, _) in rulesIn(css)) {
             if (selector.contains(":has(")) {
-                val parts = selector.split(",").map { it.trim() }
+                val parts = splitTopLevelCommas(selector)
                 if (parts.any { !it.contains(":has(") }) {
                     return selector
                 }
@@ -271,8 +348,9 @@ class ColorPickerCompactCssTest {
         val compactRules = rulesIn(compactBlock)
         val widgetHeight = pxProp(compactRules, ".colorpicker-widget", "height")
 
-        // Positive controls: multi-line selector lists and rules inside a commented @media block
-        // mixing a plain selector and :has() must both be caught.
+        // Positive and negative controls for hasMixedHasSelector(): multi-line selector lists
+        // and commented @media blocks mixing plain + :has() must be caught, while commas inside
+        // :has(.a, .b) must not false-positive.
         assertNotNull(
             hasMixedHasSelector(".plain,\n  .foo:has(.bar) { color: red; }"),
             "rulesIn() must parse multi-line selector lists so mixed :has() rules cannot slip past isolation checks",
@@ -280,6 +358,15 @@ class ColorPickerCompactCssTest {
         assertNotNull(
             hasMixedHasSelector("/* leading comment */\n@media (pointer: coarse) {\n  .plain, .foo:has(.bar) { color: red; }\n}"),
             "rulesIn() must strip block comments before recursing into @media blocks so mixed :has() rules inside commented blocks cannot slip past",
+        )
+        assertEquals(
+            null,
+            hasMixedHasSelector(".monaco-hover:has(.a, .b) { color: red; }"),
+            "hasMixedHasSelector() must split on top-level commas only so valid :has(.a, .b) selectors do not false-positive",
+        )
+        assertNotNull(
+            hasMixedHasSelector(".monaco-hover:has(.a, .b), .plain { color: red; }"),
+            "hasMixedHasSelector() must still catch a plain selector paired with :has(.a, .b)",
         )
         assertTrue(
             rulesIn(fullCss).any { it.first.contains(".action-item:has(> .action-label.separator)") },
@@ -357,37 +444,63 @@ class ColorPickerCompactCssTest {
             "compact .hover-row must set flex-shrink: 0 so diagnostics and docs scroll cleanly below the picker",
         )
 
-        val firstRowBorder = compactRules.find {
-            it.first == ".monaco-hover:has(.colorpicker-widget) .monaco-hover-content > .hover-row:first-child:not(:empty)"
+        val firstRowSelector =
+            ".monaco-hover:has(.colorpicker-widget) .monaco-hover-content > .hover-row:first-child:not(:empty)"
+        val solidBorderPattern =
+            Regex("""^border-top\s*:\s*1px solid var\(--vscode-editorHoverWidget-border\)\s*!important$""")
+        val compactBlocks = blocksIn(compactBlock)
+
+        val unguardedFirstRowIdx = compactBlocks.indexOfFirst { (header, body) ->
+            header == firstRowSelector &&
+                declarations(body).any { solidBorderPattern.matches(it) }
         }
+        assertTrue(
+            unguardedFirstRowIdx >= 0,
+            "compact block must declare an unguarded solid var(--vscode-editorHoverWidget-border) border-top fallback for Chromium 105-110",
+        )
+        assertFalse(
+            declarations(compactBlocks[unguardedFirstRowIdx].second).any { it.contains("color-mix(") },
+            "unguarded solid border-top fallback rule must not contain color-mix(), which triggers CSS IACVT on Chromium 105-110",
+        )
+
+        val colorMixSupportsIdx = compactBlocks.indexOfFirst { (header, body) ->
+            header.startsWith("@supports") &&
+                Regex("""@supports\s*\(\s*color\s*:\s*color-mix\(""").containsMatchIn(header) &&
+                rulesIn(body).any { (selector, declBody) ->
+                    selector == firstRowSelector &&
+                        declarations(declBody).any { decl ->
+                            decl.startsWith("border-top:") &&
+                                decl.contains("color-mix(") &&
+                                decl.contains("var(--vscode-editorHoverWidget-border)") &&
+                                decl.endsWith("!important")
+                        }
+                }
+        }
+        assertTrue(
+            colorMixSupportsIdx >= 0,
+            "reordered DOM-first .hover-row color-mix() border-top override must live inside @supports (color: color-mix(...))",
+        )
+        assertFalse(
+            compactBlocks[colorMixSupportsIdx].first.contains("var("),
+            "@supports condition for color-mix() must use a literal color, never var(), so Chromium 105-110 evaluates it to false",
+        )
+        assertTrue(
+            unguardedFirstRowIdx < colorMixSupportsIdx,
+            "unguarded solid border-top fallback must precede the @supports color-mix() override",
+        )
+
+        // Positive control: a single rule combining a border-top fallback with color-mix()+var()
+        // fails on Chromium 105-110 due to CSS IACVT and must be rejected.
         assertNotNull(
-            firstRowBorder,
-            "compact block must restore border-top on DOM-first .hover-row reordered below .colorpicker-widget",
+            hasIacvtBorderTopFallback(
+                ".sample { border-top: 1px solid var(--x) !important; border-top: 1px solid color-mix(in srgb, var(--x) 50%, transparent) !important; }",
+            ),
+            "hasIacvtBorderTopFallback() must catch dual border-top declarations mixing a fallback and color-mix()+var()",
         )
-        val firstRowDecls = firstRowBorder!!.second
-            .split(";")
-            .map { it.trim().replace(Regex("""\s+"""), " ") }
-            .filter { it.isNotEmpty() }
-        val solidBorderIdx = firstRowDecls.indexOfFirst {
-            Regex("""^border-top\s*:\s*1px solid var\(--vscode-editorHoverWidget-border\)\s*!important$""").matches(it)
-        }
-        val colorMixBorderIdx = firstRowDecls.indexOfFirst {
-            it.startsWith("border-top:") &&
-                it.contains("color-mix(") &&
-                it.contains("var(--vscode-editorHoverWidget-border)") &&
-                it.endsWith("!important")
-        }
+        val iacvtDualBorderRule = hasIacvtBorderTopFallback(fullCss)
         assertTrue(
-            solidBorderIdx >= 0,
-            "reordered DOM-first .hover-row must declare a solid var(--vscode-editorHoverWidget-border) border-top fallback for Chromium 105-110",
-        )
-        assertTrue(
-            colorMixBorderIdx >= 0,
-            "reordered DOM-first .hover-row must declare a color-mix() border-top override for Chromium 111+",
-        )
-        assertTrue(
-            solidBorderIdx < colorMixBorderIdx,
-            "solid var(--vscode-editorHoverWidget-border) border-top fallback must precede color-mix() in the diagnostic divider rule",
+            iacvtDualBorderRule == null,
+            "rule `$iacvtDualBorderRule` combines a border-top fallback with color-mix()+var() in one rule; guard color-mix() with @supports instead",
         )
 
         val shortRules = rulesIn(mediaBlock(shortPhoneMedia))

@@ -782,7 +782,8 @@ if (process.platform === 'android') {
         }
         if (remappedAcao && !hasVaryOrigin) {
           if (lastVaryIndex >= 0) {
-            sent[lastVaryIndex] = sent[lastVaryIndex].trim() ? sent[lastVaryIndex] + ', Origin' : 'Origin';
+            var trimmed = sent[lastVaryIndex].replace(/[\s,]+$/, '');
+            sent[lastVaryIndex] = trimmed ? trimmed + ', Origin' : 'Origin';
           } else {
             sent.push('Vary', 'Origin');
           }

@@ -818,6 +818,10 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
                 res.setHeader('Vary', '   ');
             } else if (req.url === '/echo-vary-mixedcase') {
                 res.setHeader('Vary', 'Accept-Encoding, origin');
+            } else if (req.url === '/echo-vary-trailing-comma') {
+                res.setHeader('Vary', 'Accept-Encoding,');
+            } else if (req.url === '/echo-vary-comma-only') {
+                res.setHeader('Vary', ',');
             }
             res.setHeader('Content-Type', 'application/json');
             res.setHeader('Content-Length', Buffer.byteLength(payload));
@@ -995,6 +999,14 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
             Origin: 'http://localhost:' + front,
         }),
         varyMixedCase: await reqWithHeaders('POST', '/echo-vary-mixedcase', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        varyTrailingComma: await reqWithHeaders('POST', '/echo-vary-trailing-comma', {
+            Host: 'localhost:' + front,
+            Origin: 'http://localhost:' + front,
+        }),
+        varyCommaOnly: await reqWithHeaders('POST', '/echo-vary-comma-only', {
             Host: 'localhost:' + front,
             Origin: 'http://localhost:' + front,
         }),
@@ -2000,6 +2012,10 @@ assert.strictEqual(hubRun.localhostHost.status, 200, 'a request naming localhost
     assert.deepStrictEqual(hr.varyWhitespace.rawVary, ['Origin'], 'whitespace-only Vary was not replaced with Origin');
     assert.strictEqual(hr.varyMixedCase.acao, `http://localhost:${hubRun.front}`, 'mixed-case Vary case did not remap ACAO');
     assert.deepStrictEqual(hr.varyMixedCase.rawVary, ['Accept-Encoding, origin'], 'Vary already containing lowercase origin was duplicated');
+    assert.strictEqual(hr.varyTrailingComma.acao, `http://localhost:${hubRun.front}`, 'trailing-comma Vary case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyTrailingComma.rawVary, ['Accept-Encoding, Origin'], 'trailing-comma Vary emitted duplicate commas or failed to append Origin');
+    assert.strictEqual(hr.varyCommaOnly.acao, `http://localhost:${hubRun.front}`, 'comma-only Vary case did not remap ACAO');
+    assert.deepStrictEqual(hr.varyCommaOnly.rawVary, ['Origin'], 'comma-only Vary was not replaced with Origin');
     assert.strictEqual(hr.varyMultiMerge.acao, `http://localhost:${hubRun.front}`, 'multi-line Vary merge case did not remap ACAO');
     assert.deepStrictEqual(hr.varyMultiMerge.rawVary, ['Accept-Encoding', 'Accept-Language, Origin'], 'multi-line Vary did not append Origin to the last Vary header');
     assert.strictEqual(hr.varyMultiPresent.acao, `http://localhost:${hubRun.front}`, 'multi-line Vary present case did not remap ACAO');
@@ -2048,7 +2064,7 @@ assert.strictEqual(hubRun.localhostHost.status, 200, 'a request naming localhost
             rawReferers: [`http://localhost:${hubRun.front}/ok`, 'http://evil.example/bad'],
         },
     ], 'WebSocket upgrade Origin/Referer rewriting did not match the HTTP rules');
-    checked += 28;
+    checked += 30;
 }
 assert.ok(/^HTTP\/1\.1 403 /.test(hubRun.foreignUpgrade), 'a WebSocket upgrade naming another host was tunnelled: ' + hubRun.foreignUpgrade);
 assert.deepStrictEqual(hubRun.uncaughtAfterRefusedUpgrade, [], 'a client that reset the connection after a refused upgrade made the relay raise an error nobody listens for');
