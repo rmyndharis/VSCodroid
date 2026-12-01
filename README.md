@@ -49,6 +49,8 @@
 > 🔗 **[Get VSCodroid on Google Play](https://play.google.com/store/apps/details?id=com.vscodroid)**
 
 
+
+
 > _What if the next great developer is holding a phone, not a laptop?_
 > _What if a career in software could start without buying expensive hardware?_
 > _What if all you needed was curiosity, effort, and the device already in your pocket?_
