@@ -534,8 +534,8 @@ const root = path.resolve(process.argv[2]);
 const scratch = path.resolve(process.argv[3]);
 
 // What each file has to show: every title listed ran and passed, so a file that loads and registers nothing is
-// no pass. 0024 adds the five of cursor.test.ts; 0037 adds the suite of configurationStartup.test.ts; 0056 adds
-// the suite of androidFolderTrust.test.ts; 0057 adds the suite of androidUntitledWorkspaces.test.ts.
+// no pass. 0024 adds the five of cursor.test.ts; 0037 adds the suite of configurationStartup.test.ts, where 0056
+// adds two; 0056 adds the suite of androidFolderTrust.test.ts; 0057 adds the suite of androidUntitledWorkspaces.test.ts.
 const FILES = [
     {
         file: 'src/vs/editor/test/browser/controller/cursor.test.ts',
@@ -556,6 +556,8 @@ const FILES = [
             'a folder cache is usable before a pending provider read completes',
             'an older provider initialization cannot install after another workspace: empty=false',
             'an older provider initialization cannot install after another workspace: empty=true',
+            'a workspace entered after the start has its folders at once: readFile=true',
+            'a workspace entered after the start has its folders at once: readFile=false',
         ],
     },
     {
@@ -566,6 +568,7 @@ const FILES = [
             'a folder on another scheme is asked about by its text',
             'a page whose bridge has no token yet asks',
             'a bridge that throws asks',
+            'a workspace entered in place keeps the folders the page has and takes the trusted others',
             'the page reloads once for a set of folders, and again for another set',
         ],
     },

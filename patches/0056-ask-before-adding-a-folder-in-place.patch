@@ -13,15 +13,19 @@ without asking keeps them out rather than reloading again.
 
 A page that enters another workspace without a load (Add Folder to Workspace
 in a folder window, Save Workspace As) loads it right after, and that load
-asks. Until then the page takes none of its folders that are not trusted and
-does not reload: a reload would load the page's old address and drop the
-workspace it was entering.
+asks. Until then the page keeps the folders it has, takes no other folder it
+does not trust, and does not reload: a reload would load the page's old
+address and drop the workspace it was entering. The workbench reloads a
+remote page itself when the first folder changes, so the page also reads the
+entered workspace from its file and not from the configuration cache, which
+misses for an untitled workspace just made: from the cache its folders came
+seconds later, as such a change.
 
 diff --git a/src/vs/workbench/browser/androidFolderTrust.ts b/src/vs/workbench/browser/androidFolderTrust.ts
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/browser/androidFolderTrust.ts
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,72 @@
 +/*---------------------------------------------------------------------------------------------
 +*  Copyright (c) Microsoft Corporation. All rights reserved.
 +*  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -31,7 +35,7 @@ new file mode 100644
 +import { Schemas } from '../../base/common/network.js';
 +import { URI } from '../../base/common/uri.js';
 +
-+/** What of the page the two functions below read: the Android bridge, its token and the session's storage. */
++/** What of the page the functions below read: the Android bridge, its token and the session's storage. */
 +export interface IFolderTrustWindow {
 +	AndroidBridge?: { workspaceFoldersTrusted?(token: string, pathsJson: string): boolean };
 +	__vscodroid?: { authToken?: string };
@@ -69,6 +73,16 @@ new file mode 100644
 +}
 +
 +/**
++ * The folders of a workspace the page enters without a load that it takes until the load that follows,
++ * which asks: those it already has, trusted or not, and of the others the ones the app trusts. A folder
++ * taken out would change the page's folders in place, and a change of the first one makes the workbench
++ * reload the page's old address.
++ */
++export function foldersEnteringInPlace<T extends { readonly uri: URI }>(entered: readonly T[], current: readonly { readonly uri: URI }[], target: IFolderTrustWindow = mainWindow as unknown as IFolderTrustWindow): T[] {
++	return entered.filter(folder => current.some(kept => kept.uri.toString() === folder.uri.toString()) || addedFoldersAreTrusted([folder.uri], target));
++}
++
++/**
 + * Whether to reload the page for the folders [added]: once for each set, so that a load that lets the set
 + * through without asking cannot reload for ever. The second time, the caller keeps the folders out.
 + */
@@ -84,6 +98,25 @@ new file mode 100644
 +	}
 +	return true;
 +}
+diff --git a/src/vs/workbench/services/configuration/browser/configuration.ts b/src/vs/workbench/services/configuration/browser/configuration.ts
+--- a/src/vs/workbench/services/configuration/browser/configuration.ts
++++ b/src/vs/workbench/services/configuration/browser/configuration.ts
+@@ -663,12 +663,13 @@ export class WorkspaceConfiguration extends Disposable {
+ 		this._workspaceConfiguration = this._cachedConfiguration = new CachedWorkspaceConfiguration(configurationCache, logService);
+ 	}
+ 
+-	async initialize(workspaceIdentifier: IWorkspaceIdentifier, workspaceTrusted: boolean, initialContents?: string | null): Promise<void> {
++	async initialize(workspaceIdentifier: IWorkspaceIdentifier, workspaceTrusted: boolean, initialContents?: string | null, readFile?: boolean): Promise<void> {
+ 		const generation = ++this.initializationGeneration;
+ 		this._workspaceIdentifier = workspaceIdentifier;
+ 		this._isWorkspaceTrusted = workspaceTrusted;
+ 		if (!this._initialized) {
+-			if (this.configurationCache.needsCaching(this._workspaceIdentifier.configPath)) {
++			/* The cache stands in for a remote that is not connected yet: a caller that knows it is reads the file, which the cache misses for a workspace just made */
++			if (!readFile && this.configurationCache.needsCaching(this._workspaceIdentifier.configPath)) {
+ 				this._workspaceConfiguration = this._cachedConfiguration;
+ 				this._cachedConfiguration.initialContents = initialContents;
+ 				this.waitAndInitialize(this._workspaceIdentifier, generation);
 diff --git a/src/vs/workbench/services/configuration/browser/configurationService.ts b/src/vs/workbench/services/configuration/browser/configurationService.ts
 --- a/src/vs/workbench/services/configuration/browser/configurationService.ts
 +++ b/src/vs/workbench/services/configuration/browser/configurationService.ts
@@ -91,7 +124,7 @@ diff --git a/src/vs/workbench/services/configuration/browser/configurationServic
  import { IJSONSchema, IJSONSchemaMap } from '../../../../base/common/jsonSchema.js';
  import { mark } from '../../../../base/common/performance.js';
  import { claimSafMirrorPaths } from '../../../browser/safMirrorUsage.js';
-+import { addedFoldersAreTrusted, reloadOnceFor } from '../../../browser/androidFolderTrust.js';
++import { addedFoldersAreTrusted, foldersEnteringInPlace, reloadOnceFor } from '../../../browser/androidFolderTrust.js';
  import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
  import { IFileService } from '../../../../platform/files/common/files.js';
  import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
@@ -104,19 +137,45 @@ diff --git a/src/vs/workbench/services/configuration/browser/configurationServic
  	private readonly workspaceEditingQueue: Queue<void>;
  
  	private readonly _onDidChangeConfiguration: Emitter<IConfigurationChangeEvent> = this._register(new Emitter<IConfigurationChangeEvent>());
-@@ -454,6 +457,11 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -453,7 +456,12 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 
  		const trigger = this.initialized;
  		this.initialized = false;
- 		const workspace = await this.createWorkspace(arg);
-+		/* A workspace this page enters opens with a load of its own, where the app asks: until then no folder it does not trust joins this page */
+-		const workspace = await this.createWorkspace(arg);
++		const workspace = await this.createWorkspace(arg, trigger);
++		/* A workspace this page enters opens with a load of its own, where the app asks: until then the page keeps the folders it has and takes no other it does not trust */
 +		if (trigger) {
 +			this.enteredInPlace = true;
-+			workspace.folders = workspace.folders.filter(folder => addedFoldersAreTrusted([folder.uri]));
++			workspace.folders = foldersEnteringInPlace(workspace.folders, this.workspace.folders);
 +		}
  		await claimSafMirrorPaths([...workspace.folders.map(folder => folder.uri), ...(workspace.configuration ? [workspace.configuration] : [])]).catch(error => this.logService.warn('Could not claim initial workspace paths', error));
  		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger);
  		await claimSafMirrorPaths([...this.workspace.folders.map(folder => folder.uri), ...(this.workspace.configuration ? [this.workspace.configuration] : [])], true).catch(error => this.logService.warn('Could not publish workspace resource roots', error));
-@@ -846,6 +854,16 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -518,9 +526,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 		return Array.isArray(allProfilesSettings) && allProfilesSettings.includes(key);
+ 	}
+ 
+-	private async createWorkspace(arg: IAnyWorkspaceIdentifier): Promise<Workspace> {
++	private async createWorkspace(arg: IAnyWorkspaceIdentifier, inPlace: boolean): Promise<Workspace> {
+ 		if (isWorkspaceIdentifier(arg)) {
+-			return this.createMultiFolderWorkspace(arg);
++			return this.createMultiFolderWorkspace(arg, inPlace);
+ 		}
+ 
+ 		if (isSingleFolderWorkspaceIdentifier(arg)) {
+@@ -530,8 +538,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 		return this.createEmptyWorkspace(arg);
+ 	}
+ 
+-	private async createMultiFolderWorkspace(workspaceIdentifier: IWorkspaceIdentifier): Promise<Workspace> {
+-		await this.workspaceConfiguration.initialize({ id: workspaceIdentifier.id, configPath: workspaceIdentifier.configPath }, this.isWorkspaceTrusted, this.initialWorkspaceSettings);
++	private async createMultiFolderWorkspace(workspaceIdentifier: IWorkspaceIdentifier, inPlace: boolean): Promise<Workspace> {
++		/* Entered in place, a workspace is read from its file: from the cache, which misses for one just made, its folders would come seconds later, and a change of the first folder then makes the workbench reload the page's old address */
++		await this.workspaceConfiguration.initialize({ id: workspaceIdentifier.id, configPath: workspaceIdentifier.configPath }, this.isWorkspaceTrusted, this.initialWorkspaceSettings, inPlace);
+ 		const workspaceConfigPath = workspaceIdentifier.configPath;
+ 		const workspaceFolders = toWorkspaceFolders(Array.isArray(this.workspaceConfiguration.getFolders()) ? this.workspaceConfiguration.getFolders() : [], workspaceConfigPath, this.uriIdentityService.extUri);
+ 		const workspaceId = workspaceIdentifier.id;
+@@ -846,6 +855,16 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  			if (this.workspace.initialized) {
  				const { added, removed, changed } = this.compareFolders(this.workspace.folders, newFolders);
  
@@ -133,11 +192,41 @@ diff --git a/src/vs/workbench/services/configuration/browser/configurationServic
  				/* If changed validate new folders */
  				if (added.length || removed.length || changed.length) {
  					newFolders = await this.toValidWorkspaceFolders(newFolders);
+diff --git a/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts b/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
+--- a/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
++++ b/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
+@@ -82,6 +82,26 @@ suite('Remote configuration completion order', () => {
+         assert.strictEqual((await subject.loadConfiguration()).getValue(probe), 'file');
+     });
+ 
++    for (const readFile of [true, false]) {
++        test('a workspace entered after the start has its folders at once: readFile=' + readFile, async () => {
++            const f = await files();
++            store.add(f.fileService.registerProvider(f.scheme, f.provider));
++            const b: IWorkspaceIdentifier = { id: 'b', configPath: joinPath(f.root, 'b.code-workspace') };
++            const cache: IConfigurationCache = { needsCaching: () => true,
++                read: async () => { throw new Error('not cached'); },
++                write: async () => {}, remove: async () => {} };
++            const subject = store.add(new WorkspaceConfiguration(cache, f.fileService, f.identity, f.log));
++            const waiting = sinon.spy(subject as unknown as { waitAndInitialize(identifier: IWorkspaceIdentifier, generation?: number): Promise<void> }, 'waitAndInitialize');
++            try {
++                await subject.initialize(b, true, undefined, readFile);
++                assert.deepStrictEqual(subject.getFolders(), readFile ? [{ path: 'b' }] : [], 'the folders right after initialize');
++                await waiting.returnValues[0];
++                assert.deepStrictEqual(subject.getFolders(), [{ path: 'b' }]);
++                assert.strictEqual(waiting.callCount, readFile ? 0 : 1);
++            } finally { waiting.restore(); }
++        });
++    }
++
+     for (const emptyB of [false, true]) {
+         test('an older provider initialization cannot install after another workspace: empty=' + emptyB, async () => {
+             const f = await files();
 diff --git a/src/vs/workbench/test/browser/androidFolderTrust.test.ts b/src/vs/workbench/test/browser/androidFolderTrust.test.ts
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/test/browser/androidFolderTrust.test.ts
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,78 @@
 +/*---------------------------------------------------------------------------------------------
 +*  Copyright (c) Microsoft Corporation. All rights reserved.
 +*  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -145,7 +234,7 @@ new file mode 100644
 +
 +import assert from 'assert';
 +import { URI } from '../../../base/common/uri.js';
-+import { addedFoldersAreTrusted, IFolderTrustWindow, reloadOnceFor } from '../../browser/androidFolderTrust.js';
++import { addedFoldersAreTrusted, foldersEnteringInPlace, IFolderTrustWindow, reloadOnceFor } from '../../browser/androidFolderTrust.js';
 +
 +suite('Android folder trust', () => {
 +
@@ -199,6 +288,14 @@ new file mode 100644
 +			__vscodroid: { authToken: 'token' },
 +		};
 +		assert.strictEqual(addedFoldersAreTrusted([folder('/projects/a')], target), false);
++	});
++
++	test('a workspace entered in place keeps the folders the page has and takes the trusted others', () => {
++		const target = page(['/projects/b']);
++		const entered = ['/projects/a', '/projects/b', '/projects/c'].map(path => ({ uri: folder(path) }));
++		const taken = foldersEnteringInPlace(entered, [{ uri: folder('/projects/a') }], target);
++		assert.deepStrictEqual(taken.map(kept => kept.uri.path), ['/projects/a', '/projects/b']);
++		assert.deepStrictEqual(target.asked, [['/projects/b'], ['/projects/c']]);
 +	});
 +
 +	test('the page reloads once for a set of folders, and again for another set', () => {
