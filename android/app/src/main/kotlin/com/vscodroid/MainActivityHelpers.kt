@@ -724,9 +724,10 @@ internal fun workbenchTarget(
  * Only the resource interceptor wants this. It publishes the open workspace as a
  * resource root, and [com.vscodroid.webview.resourceRootsInForce] matches a root
  * by path prefix, so a root that is a single `.code-workspace` file matches only
- * that file and every resource beside it is refused. The statically published
- * roots cover the mirrors and projects trees, so this is the difference only for
- * a workspace held outside both, which is exactly the case nothing else covers.
+ * that file and every resource beside it is refused. Nothing else covers the
+ * folder: the fixed roots are the server tree and the extensions, and the projects
+ * and mirror trees are not roots, so before the page has published its members
+ * this directory is the whole of what a webview of a workspace file can read.
  *
  * The other two readers of the field want the prefix and get it either way:
  * `folderForOpenedPath` and `mirrorNameFor` both reduce a path to the mirror

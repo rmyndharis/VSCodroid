@@ -254,6 +254,17 @@ Native responses on the workbench origin require `EditorGateway` to own the clie
   `Access-Control-Allow-Origin: <the requesting origin>` and `Vary: Origin`. A request with no
   `Origin` gets no such header: those are the no-cors subresource loads (`<img>`, `<link>`,
   `<script src>`), whose bodies are opaque to the page whatever the response says.
+- **Until the page has published its workspace, a webview reads the fixed roots and the folder the
+  URL names, and nothing wider.** The fixed roots are the server tree and the extensions directory;
+  the projects folder and the device-folder copies are not roots of their own. The workbench
+  publishes its members through `publishWorkspaceRoots` (patch 0038) and that call can fail (its
+  token can be late, and a failure is only logged), and a page has no published set from every
+  main-frame navigation until the new document has made one. That has two costs. A workspace opened
+  from a `.code-workspace` file reads only the directory of that file until its members are
+  published, so a member folder elsewhere serves nothing to a webview until then. And in a folder
+  switch the workbench makes by itself, the folder is derived at `onPageFinished`, so the early
+  requests of the new document still see the previous folder, and the new one is refused, until the
+  page finishes loading or publishes.
 - **A no-cors request is judged by its `Referer`.** Opaque is not inert: a workspace `.js` goes out
   as `application/javascript`, so a page on another origin could name it in `<script src>` and run
   it in its own realm, and `<img onerror>` against a guessed path told that page which files exist.

@@ -511,10 +511,9 @@ internal fun resourceRootsInForce(
  * `publishWorkspaceRoots` is a call that can fail (the token it needs can be late, and a failure is only
  * logged), and every folder of the install would then be readable by any webview in the meantime.
  *
- * What that costs a multi-root workspace is stated here and not left to be found: opened from a
- * `.code-workspace` file, only the directory of that file is a root until the members are published,
- * and a member folder elsewhere (another project, another device-folder copy) serves nothing to a
- * webview until then.
+ * A multi-root workspace pays for it: opened from a `.code-workspace` file, only the directory of that
+ * file is a root until the members are published, and a member folder elsewhere (another project,
+ * another device-folder copy) serves nothing to a webview until then.
  */
 internal fun workspaceResourceRootsInForce(
     published: List<String>,
@@ -2767,7 +2766,7 @@ class VSCodroidWebViewClient(
                 // makes an asset safe to keep forever belongs to the URL the *other*
                 // arm proxies, `/{quality}-{commit}/static/...`; what this one serves
                 // is a plain filesystem path resolved against roots that include the
-                // open workspace, the projects tree and the SAF mirrors, all of which
+                // open workspace, a folder of the projects tree or a SAF mirror, which
                 // the user rewrites in place. `immutable` forbids revalidation, so an
                 // image regenerated from the terminal or pulled with `git pull` went
                 // on rendering from the old bytes in the markdown preview for the life
@@ -3061,8 +3060,8 @@ class VSCodroidWebViewClient(
          * The resource authority is excluded, and that exclusion is the gate on a
          * real escalation rather than tidiness. `guessMimeType` answers `text/html`
          * for any `.html` under a published root, and a published root is the open
-         * workspace, the projects tree or a SAF mirror -- a checked-out repository,
-         * routinely. A navigation carries no `Origin` header, so a frame pointed at
+         * workspace, a folder of the projects tree or a SAF mirror -- a checked-out
+         * repository, routinely. A navigation carries no `Origin` header, so a frame pointed at
          * `https://file+.vscode-resource.vscode-cdn.net/<path to that file>` is
          * served it as a document and runs its script at that origin. While this
          * accepted it, that script could then read every other file under every
