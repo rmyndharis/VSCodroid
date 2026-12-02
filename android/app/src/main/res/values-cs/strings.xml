@@ -134,6 +134,14 @@
          when it does help git, is a paragraph rather than a toast: it is in the
          user guide, and the full reason is in logcat on every refusal. -->
     <string name="tls_blocked_untrusted">Blokováno: %1$s. Certifikát není důvěryhodný, použijte http.</string>
+    <!-- The question asked once about a folder before it is opened as the workspace, when this
+         app has not been told to trust it: opening a folder runs code from the files inside it,
+         the editor and linter configuration among them. `%1$s` is the folder's own name, which
+         the folder chooses, so it stands alone in the title and nothing is built around it. The
+         buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title">Otevřít složku %1$s?</string>
+    <string name="workspace_trust_message">Otevření složky může spustit kód ze souborů v ní, například konfiguraci editoru a linteru. Otevírejte jen složky z důvěryhodných zdrojů.</string>
+    <string name="workspace_trust_open">Důvěřovat a otevřít</string>
     <string name="tls_blocked_hostname">Blokováno: %1$s. Certifikát patří jinému názvu hostitele.</string>
     <string name="tls_blocked_date">Blokováno: %1$s. Certifikát vypršel nebo ještě neplatí.</string>
     <string name="tls_blocked_invalid">Blokováno: %1$s. Certifikát se nepodařilo ověřit.</string>

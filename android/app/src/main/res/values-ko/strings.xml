@@ -134,6 +134,14 @@
          when it does help git, is a paragraph rather than a toast: it is in the
          user guide, and the full reason is in logcat on every refusal. -->
     <string name="tls_blocked_untrusted">%1$s 차단됨: 인증서를 신뢰할 수 없습니다. http를 사용하세요.</string>
+    <!-- The question asked once about a folder before it is opened as the workspace, when this
+         app has not been told to trust it: opening a folder runs code from the files inside it,
+         the editor and linter configuration among them. `%1$s` is the folder's own name, which
+         the folder chooses, so it stands alone in the title and nothing is built around it. The
+         buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title">%1$s 폴더를 열까요?</string>
+    <string name="workspace_trust_message">폴더를 열면 편집기와 린터 설정처럼 폴더 안 파일의 코드가 실행될 수 있습니다. 신뢰할 수 있는 출처의 폴더만 여세요.</string>
+    <string name="workspace_trust_open">신뢰하고 열기</string>
     <string name="tls_blocked_hostname">%1$s 차단됨: 인증서가 다른 호스트 이름으로 발급되었습니다.</string>
     <string name="tls_blocked_date">%1$s 차단됨: 인증서가 만료되었거나 아직 유효하지 않습니다.</string>
     <string name="tls_blocked_invalid">%1$s 차단됨: 인증서를 검증할 수 없습니다.</string>

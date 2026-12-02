@@ -134,6 +134,14 @@
          when it does help git, is a paragraph rather than a toast: it is in the
          user guide, and the full reason is in logcat on every refusal. -->
     <string name="tls_blocked_untrusted">Blocked %1$s: certificate not trusted. Use http instead.</string>
+    <!-- The question asked once about a folder before it is opened as the workspace, when this
+         app has not been told to trust it: opening a folder runs code from the files inside it,
+         the editor and linter configuration among them. `%1$s` is the folder's own name, which
+         the folder chooses, so it stands alone in the title and nothing is built around it. The
+         buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title">Open folder %1$s?</string>
+    <string name="workspace_trust_message">Opening a folder can run code from the files inside it, such as editor and linter configuration. Open only folders from sources you trust.</string>
+    <string name="workspace_trust_open">Trust and open</string>
     <string name="tls_blocked_hostname">Blocked %1$s: its certificate is issued for a different host name.</string>
     <string name="tls_blocked_date">Blocked %1$s: its certificate is expired or not yet valid.</string>
     <string name="tls_blocked_invalid">Blocked %1$s: its certificate could not be validated.</string>
