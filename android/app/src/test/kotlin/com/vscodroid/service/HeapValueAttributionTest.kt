@@ -146,7 +146,7 @@ class HeapValueAttributionTest {
         val failure = AtomicReference<Throwable?>()
         try {
             assertTrue(manager.startServer())
-            assertTrue(manager.heapOverrideInEffect(), "the ended process must actually honor the raised value")
+            assertTrue(manager.heapOverrideValueInEffect(manager.serverEpoch) != null, "the ended process must actually honor the raised value")
             assertEquals(640, synchronized(values) { values[PREF_HEAP_VALUE_SEEN] })
             assertEquals(2, synchronized(values) { values[PREF_HEAP_KILLS] })
             val epoch = manager.serverEpoch
@@ -185,7 +185,7 @@ class HeapValueAttributionTest {
             assertNull(service.lastStartupNotice(), "the old death published a warning into the replacement")
             stopAndJoin()
             assertTrue(manager.startServer())
-            assertEquals(replacementValue != 640, manager.heapOverrideInEffect(), "the next start applied the wrong value's budget")
+            assertEquals(replacementValue != 640, manager.heapOverrideValueInEffect(manager.serverEpoch) != null, "the next start applied the wrong value's budget")
         } finally {
             finishCommit.countDown()
             replacement?.join(5_000)

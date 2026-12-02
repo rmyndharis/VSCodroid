@@ -53,14 +53,7 @@ class ProcessManager internal constructor(
 
     private val tag = "ProcessManager"
 
-    /**
-     * Where the server's own output is kept for a bug report to pick up.
-     *
-     * Fed directly from [startOutputReader] rather than through [onServerOutput].
-     * That seam is public and documented as one, so a consumer assigning it would
-     * silently replace this writer, and the symptom would be a report that is
-     * empty again with nothing to say why.
-     */
+    /** Where the server's own output is kept for a bug report to pick up, fed by [startOutputReader]. */
     private val serverLog = ServerLog(File(Environment.getLogsDir(context), "server.log"))
 
     /**
@@ -83,6 +76,16 @@ class ProcessManager internal constructor(
     private var serverRunId: String? = null
     @Volatile
     private var watchdogThread: Thread? = null
+
+    /** The thread asking a ready, spawned server whether it still answers; see [startHealthWatch]. */
+    @Volatile
+    private var healthWatchThread: Thread? = null
+
+    /**
+     * The epoch [healthWatchThread] was started for, guarded by [readinessLock]: [probeReadiness] can
+     * publish readiness more than once for one run, and one watch is enough.
+     */
+    private var healthWatchEpoch = -1
 
     /**
      * The public origin port, fixed once the application gateway binds.
@@ -332,9 +335,6 @@ class ProcessManager internal constructor(
      * nothing holding home. If home is taken between the check and the bind, the
      * start stays on the port it had.
      */
-    private fun leaveUnadoptedSurvivorsPort(gateway: EditorGateway, home: Int): Boolean =
-        rebindAfterUnadoptedSurvivor(gateway, home, _port) > 0
-
     private fun rebindAfterUnadoptedSurvivor(gateway: EditorGateway, home: Int, away: Int): Int {
         if (home <= 0 || away == home || !PortFinder.isPortAvailable(home) || !gateway.release(away)) return away
         _port = 0
@@ -363,24 +363,19 @@ class ProcessManager internal constructor(
     }
 
     /**
-     * Whether the running server was started with a user-chosen heap ceiling that
-     * is HIGHER than the one this device would have been given anyway.
-     *
-     * False whenever no process of ours is running with one, which covers more
-     * than the plain case: a server that was adopted rather than spawned, and a
-     * server that has been stopped, both answer false. Both matter, because a
-     * crash attributed to a value the dead process never carried would spend the
+     * The value the process whose kill is being charged was started with, or null when it carried none
+     * of the user's: a server that was adopted rather than spawned, one that has been stopped, and one
+     * given a ceiling that is not above what the device would have had anyway all answer null. Each
+     * matters, because a crash attributed to a value the dead process never carried would spend the
      * user's budget on something they did not do.
      *
-     * The direction is part of the question, not a detail of the answer. The only
-     * consumer is the kill latch in `NodeService.chargeHeapOverride`, whose remedy
-     * is to ignore the user's number and fall back to the derived one, and that
-     * remedy is only a remedy when the user's number was the larger of the two.
-     * See [heapOverrideRaisesCeiling] for what a direction-blind flag cost.
+     * The direction is part of the question, not a detail of the answer. The only consumer is the kill
+     * latch in `NodeService.chargeHeapOverride`, whose remedy is to ignore the user's number and fall
+     * back to the derived one, and that remedy is only a remedy when the user's number was the larger
+     * of the two. See [heapOverrideRaisesCeiling] for what a direction-blind flag cost.
+     *
+     * Asked about one server epoch, so the answer cannot belong to a replacement started meanwhile.
      */
-    fun heapOverrideInEffect(): Boolean = heapOverrideActive
-
-    /** The requested value used by the process whose kill is being charged. */
     internal fun heapOverrideValueInEffect(epoch: Int): Int? = synchronized(readinessLock) {
         if (readinessEpoch.get() == epoch && heapOverrideActive) heapOverrideAskedMb else null
     }
@@ -388,9 +383,9 @@ class ProcessManager internal constructor(
     /**
      * Whether the ceiling in `settings.json` is currently being ignored.
      *
-     * The counterpart to [heapOverrideInEffect] and not its negation: that one is
+     * The counterpart to [heapOverrideValueInEffect] and not its negation: that one is
      * "the running server was given the user's number", this one is "the user has
-     * a number and the last start refused to use it". Both are false in the
+     * a number and the last start refused to use it". Both are empty in the
      * ordinary case where nobody set anything.
      *
      * Exists because the suspension has no other lasting voice. It is raised once,
@@ -538,6 +533,12 @@ class ProcessManager internal constructor(
      */
     internal var nanoClock: () -> Long = { System.nanoTime() }
 
+    /**
+     * How often a ready server is asked whether it still answers, by both watches. A `var` for the same
+     * reason [nanoClock] is one: the suite cannot wait out [ADOPTED_WATCH_INTERVAL_MS] twice per case.
+     */
+    internal var watchIntervalMs: Long = ADOPTED_WATCH_INTERVAL_MS
+
     // Read only by [probeReadiness], off the main thread, and kept in [cachedToken]
     // until the next readiness replaces it: the getter is asked on every
     // intercepted request, and the workbench issues hundreds during a cold load.
@@ -607,9 +608,6 @@ class ProcessManager internal constructor(
      * are gone rather than documented as dead.
      */
     var onServerCrashed: ((exitCode: Int) -> Unit)? = null
-
-    /** Invoked on the output-reader thread for every line of server stdout/stderr. */
-    var onServerOutput: ((line: String) -> Unit)? = null
 
     // -- Lifecycle --
 
@@ -1209,24 +1207,39 @@ class ProcessManager internal constructor(
             return false
         }
 
-        val served = probeVersion(origin)
-        if (served == null) {
-            Logger.w(
-                tag,
-                "An editor server of ours is recorded on port $origin but nothing is " +
-                    "answering there; spawning rather than adopting it",
-            )
-            return false
+        // Asked twice before a recorded editor is given up on. This is reached only for a live process
+        // whose command line names the editor, and the answer decides whether the survivor, with the
+        // open editor and the terminals it keeps, is ended. One missed probe is not that: the watch of a
+        // running editor needs two, and a survivor that is busy for two seconds as the app starts would
+        // otherwise be reaped on the first. A different build is a definite answer and is not asked again.
+        repeat(ADOPTION_PROBES) { attempt ->
+            if (attempt > 0) {
+                try {
+                    Thread.sleep(ADOPTION_PROBE_PAUSE_MS)
+                } catch (_: InterruptedException) {
+                    // A stop landing inside the pause: keep the interrupt, and decline as the stop will.
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+            val served = probeVersion(origin)
+            if (served == null) return@repeat
+            if (served != expected) {
+                Logger.w(
+                    tag,
+                    "Port $origin is held by something reporting \"$served\" rather than this " +
+                        "build's $expected; spawning rather than adopting it",
+                )
+                return false
+            }
+            if (provesRecordedRun(editorNote, origin)) return true
         }
-        if (served != expected) {
-            Logger.w(
-                tag,
-                "Port $origin is held by something reporting \"$served\" rather than this " +
-                    "build's $expected; spawning rather than adopting it",
-            )
-            return false
-        }
-        return provesRecordedRun(editorNote, origin)
+        Logger.w(
+            tag,
+            "An editor server of ours is recorded on port $origin but nothing is " +
+                "answering there as it; spawning rather than adopting it",
+        )
+        return false
     }
 
     /**
@@ -1440,6 +1453,7 @@ class ProcessManager internal constructor(
         val stoppingProcess: Process?
         val stoppingRunId: String?
         val stoppingWatchdog: Thread?
+        val stoppingHealthWatch: Thread?
         val stoppingAdopted: Boolean
         val stoppingEditorNote: String?
         val stoppingPort: Int
@@ -1450,18 +1464,21 @@ class ProcessManager internal constructor(
             stoppingRunId = serverRunId
             stoppingRunId?.let { editorGateway.withdrawBackend(it) }
             stoppingWatchdog = watchdogThread
+            stoppingHealthWatch = healthWatchThread
             stoppingAdopted = adopted
             stoppingEditorNote = serverEditorNote
             stoppingPort = _port
             serverProcess = null
             serverRunId = null
             watchdogThread = null
+            healthWatchThread = null
             adopted = false
             heapOverrideActive = false
             heapOverrideSuspendedNow = false
             clearReadiness()
         }
         stoppingWatchdog?.interrupt()
+        stoppingHealthWatch?.interrupt()
         if (stoppingProcess == null && !stoppingAdopted && stoppingRunId == null) return null
         return {
             synchronized(startLock) {
@@ -1490,6 +1507,7 @@ class ProcessManager internal constructor(
         val stoppingProcess: Process?
         val stoppingRunId: String?
         val stoppingWatchdog: Thread?
+        val stoppingHealthWatch: Thread?
         val stoppingAdopted: Boolean
         val stoppingEditorNote: String?
         val stoppingPort: Int
@@ -1500,6 +1518,7 @@ class ProcessManager internal constructor(
             stoppingRunId = serverRunId
             stoppingRunId?.let { editorGateway.withdrawBackend(it) }
             stoppingWatchdog = watchdogThread
+            stoppingHealthWatch = healthWatchThread
             stoppingAdopted = adopted
             stoppingEditorNote = serverEditorNote
             stoppingPort = _port
@@ -1540,13 +1559,25 @@ class ProcessManager internal constructor(
             }
         }
         Logger.i(tag, "Stopping server...")
-        stoppingProcess?.let { stopOwnedProcess(it, stoppingRunId, stoppingPort) }
+        // The health watch is told first: a wedged editor is what it is waiting to end, and it need not
+        // be the one to find the process already going.
+        stoppingHealthWatch?.interrupt()
+        if (stoppingProcess != null) {
+            stopOwnedProcess(stoppingProcess, stoppingRunId, stoppingPort)
+        } else if (!stoppingAdopted && stoppingRunId != null) {
+            // An adopted editor the watch declared lost keeps its run id and no longer counts as
+            // adopted: a Stop that lands in the restart backoff finds nothing above to end, and the
+            // editor, which stopped answering rather than died, kept running with its socket and its
+            // slot among the phantom processes.
+            reapOwnedEditor(stoppingRunId, stoppingPort)
+        }
         synchronized(readinessLock) {
             if (serverProcess === stoppingProcess && serverRunId == stoppingRunId) {
                 serverProcess = null
                 serverRunId = null
             }
             if (watchdogThread === stoppingWatchdog) watchdogThread = null
+            if (healthWatchThread === stoppingHealthWatch) healthWatchThread = null
         }
         stoppingWatchdog?.interrupt()
     }
@@ -2060,6 +2091,12 @@ class ProcessManager internal constructor(
             serverEditorNote = readyNote
             cachedToken = token
             _isReady = true
+            // A spawned run is asked about from its first answer on; an adopted one has its own watch.
+            val spawned = serverProcess
+            if (editorNote == null && runId != null && spawned != null && healthWatchEpoch != epoch) {
+                healthWatchEpoch = epoch
+                startHealthWatch(spawned, runId, epoch)
+            }
         }
         return true
     }
@@ -2068,13 +2105,14 @@ class ProcessManager internal constructor(
 
     /**
      * Starts a daemon thread that reads every line from the process stdout/stderr
-     * (merged via redirectErrorStream) and forwards it to [onServerOutput] and the
-     * debug log.
+     * (merged via redirectErrorStream) and mirrors it into the debug log and
+     * `server.log`. A line is cut at [SERVER_LINE_MAX_CHARS], and one that cannot
+     * be handled does not end the drain: see [readBoundedLine].
      *
      * It is also where [listenUnreported] is cleared, and that placement is the
      * reason the flag identifies this spawn's startup progress: only a process
      * this class spawned can write to the pipe. The fresh run proof separately
-     * authenticates the current listener. Cleared before [onServerOutput] runs.
+     * authenticates the current listener.
      */
     private fun startOutputReader() {
         val process = serverProcess ?: return
@@ -2084,19 +2122,31 @@ class ProcessManager internal constructor(
         thread(name = "node-stdout", isDaemon = true) {
             try {
                 BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
-                    reader.lineSequence().forEach { line ->
+                    var handlingFailed = false
+                    while (true) {
+                        val line = reader.readBoundedLine(SERVER_LINE_MAX_CHARS) ?: break
                         // Not a message: see [isSettingsProbeMiss].
-                        if (isSettingsProbeMiss(line)) return@forEach
-                        Logger.d(tag, "[node] $line")
-                        serverLog.append(line)
-                        // For the current process only. A restart replaces
-                        // `serverProcess` before it raises the flag again, so a
-                        // reader still draining the previous pipe cannot lower it
-                        // for a spawn it knows nothing about.
-                        if (line == listeningLine && serverProcess === process) {
-                            listenUnreported = false
+                        if (isSettingsProbeMiss(line)) continue
+                        // One line, one failure. A throw out of the loop ends the drain, the pipe
+                        // fills and the server blocks on its next write. Not logged with the line,
+                        // which may carry a credential, and said once: a failure that repeats
+                        // for every line would otherwise be the whole log.
+                        try {
+                            Logger.d(tag, "[node] $line")
+                            serverLog.append(line)
+                            // For the current process only. A restart replaces
+                            // `serverProcess` before it raises the flag again, so a reader
+                            // still draining the previous pipe cannot lower it for a spawn
+                            // it knows nothing about.
+                            if (line == listeningLine && serverProcess === process) {
+                                listenUnreported = false
+                            }
+                        } catch (e: Exception) {
+                            if (!handlingFailed) {
+                                handlingFailed = true
+                                Logger.w(tag, "A line of server output could not be handled: ${e.javaClass.simpleName}")
+                            }
                         }
-                        onServerOutput?.invoke(line)
                     }
                 }
             } catch (e: Exception) {
@@ -2133,37 +2183,86 @@ class ProcessManager internal constructor(
      */
     private fun startAdoptionWatch(editorNote: String) {
         val epoch = readinessEpoch.get()
-        watchdogThread = thread(name = "adopted-watch", isDaemon = true) {
-            var misses = 0
-            try {
-                while (!isShuttingDown && adopted) {
-                    Thread.sleep(ADOPTED_WATCH_INTERVAL_MS)
-                    if (isShuttingDown || !adopted) return@thread
-                    if (portHeldByOurEditorServer(editorNote) && isServerHealthy() && provesRecordedRun(editorNote)) {
-                        misses = 0
-                        continue
-                    }
-                    if (++misses < ADOPTED_WATCH_MISSES) continue
-
-                    val exitEpoch = synchronized(readinessLock) {
-                        if (isShuttingDown || !adopted || readinessEpoch.get() != epoch) return@thread
-                        clearReadiness()
-                        adopted = false
-                        runCatching { JSONObject(editorNote).optString("runId", "") }.getOrNull()
-                            ?.let { editorGateway.withdrawBackend(it) }
-                        readinessEpoch.get()
-                    }
-                    Logger.w(tag, "Adopted editor is gone or stopped answering; treating it as lost")
-                    synchronized(readinessLock) {
-                        if (!isShuttingDown && readinessEpoch.get() == exitEpoch) {
-                            onServerCrashed?.invoke(ADOPTED_SERVER_LOST)
-                        }
-                    }
-                    return@thread
-                }
-            } catch (e: InterruptedException) {
-                Logger.d(tag, "Adoption watch interrupted")
+        watchdogThread = watchServing(
+            "adopted-watch",
+            owned = { !isShuttingDown && adopted },
+            answering = { portHeldByOurEditorServer(editorNote) && isServerHealthy() && provesRecordedRun(editorNote) },
+        ) {
+            val exitEpoch = synchronized(readinessLock) {
+                if (isShuttingDown || !adopted || readinessEpoch.get() != epoch) return@watchServing
+                clearReadiness()
+                adopted = false
+                runCatching { JSONObject(editorNote).optString("runId", "") }.getOrNull()
+                    ?.let { editorGateway.withdrawBackend(it) }
+                readinessEpoch.get()
             }
+            Logger.w(tag, "Adopted editor is gone or stopped answering; treating it as lost")
+            synchronized(readinessLock) {
+                if (!isShuttingDown && readinessEpoch.get() == exitEpoch) {
+                    onServerCrashed?.invoke(ADOPTED_SERVER_LOST)
+                }
+            }
+        }
+    }
+
+    /**
+     * Watches a server this instance spawned, from its first answer on.
+     *
+     * [startWatchdog] waits for the process to exit and nothing else, so an editor whose main thread is
+     * wedged while its process lives stayed ready for ever: the page hung, [isReady] said true, and no
+     * crash was ever reported to restart anything. A run that never answers is not this watch's
+     * business, `NodeService.awaitLateReadiness` waits for those and never gives up, so it starts at
+     * the moment the run becomes ready, once per run.
+     *
+     * Two consecutive misses, as for an adopted server, and for the same reason. What it does about
+     * them is end the process and nothing more. The watchdog then sees the exit, withdraws readiness
+     * and reports the crash through [onServerCrashed], so the restart goes through the same backoff
+     * and budget as any other death. Withdrawing readiness here first would be wrong: the watchdog
+     * compares the epoch it captured with the current one and returns without reporting when it has
+     * moved. The gateway is told at once, so a page held on the wedged editor gets a 503 and not a
+     * wait for the process to be gone.
+     */
+    private fun startHealthWatch(process: Process, runId: String, epoch: Int) {
+        fun ours() = !isShuttingDown && serverProcess === process && readinessEpoch.get() == epoch
+        healthWatchThread = watchServing(
+            "server-health",
+            owned = ::ours,
+            answering = { provesRun(runId) },
+        ) {
+            if (!synchronized(readinessLock) { ours() }) return@watchServing
+            Logger.w(tag, "The server stopped answering while its process is alive; ending it so that it restarts")
+            serverLog.append("Server stopped answering; ending it")
+            editorGateway.withdrawBackend(runId)
+            stopOwnedProcess(process, runId)
+        }
+    }
+
+    /**
+     * The loop both watches run: every [watchIntervalMs], while [owned], ask [answering]; after
+     * [ADOPTED_WATCH_MISSES] answers in a row that are no, hand over to [lost] and end. One loop for
+     * both so that the count and the order of its checks cannot drift apart.
+     */
+    private fun watchServing(
+        name: String,
+        owned: () -> Boolean,
+        answering: () -> Boolean,
+        lost: () -> Unit,
+    ): Thread = thread(name = name, isDaemon = true) {
+        var misses = 0
+        try {
+            while (owned()) {
+                Thread.sleep(watchIntervalMs)
+                if (!owned()) return@thread
+                if (answering()) {
+                    misses = 0
+                    continue
+                }
+                if (++misses < ADOPTED_WATCH_MISSES) continue
+                lost()
+                return@thread
+            }
+        } catch (e: InterruptedException) {
+            Logger.d(tag, "$name interrupted")
         }
     }
 
@@ -2323,6 +2422,15 @@ internal const val ADOPTED_WATCH_INTERVAL_MS = 5_000L
  * wrong the other way costs an editor that stopped working with nothing said.
  */
 internal const val ADOPTED_WATCH_MISSES = 2
+
+/**
+ * How many times a recorded editor is asked before it is declared not serving and ended, and the
+ * pause between the asks. The count is the watch's own, for the same reason; the pause is a second
+ * where the watch's is five, because a start is waiting and the editor asked about is, in the
+ * case this is for, alive.
+ */
+internal const val ADOPTION_PROBES = ADOPTED_WATCH_MISSES
+internal const val ADOPTION_PROBE_PAUSE_MS = 1_000L
 
 /**
  * The exit code reported when an adopted server stops answering.
@@ -2764,4 +2872,39 @@ internal const val HEAP_OVERRIDE_FATAL_EXIT = 137
  */
 internal fun isSettingsProbeMiss(line: String): Boolean =
     line.startsWith("File not found: ") && line.endsWith("/.vscode/settings.json")
+
+/**
+ * The longest line of server output that is kept. A line of a stack trace or of a logged request is a
+ * few hundred characters; this is room for the long ones and no more.
+ */
+internal const val SERVER_LINE_MAX_CHARS = 16 * 1024
+
+/**
+ * The next line of this reader, at most [limit] characters of it, or null at the end of the stream.
+ *
+ * `readLine` keeps a line whole however long it grows, and the server's output is not only its own: the
+ * extension host's stdout is echoed into it, so one burst with no newline in it grows a string until the
+ * heap gives out. That is an `OutOfMemoryError`, which the drain's `catch (e: Exception)` does not stop.
+ * What lies past [limit] is read and dropped, the line says it was cut, and the lines after it are
+ * still seen. A line ends at `\n`, `\r` or `\r\n`, as `readLine` ends it.
+ */
+internal fun BufferedReader.readBoundedLine(limit: Int): String? {
+    val line = StringBuilder()
+    var cut = false
+    fun finished() = if (cut) line.append(" [line cut]").toString() else line.toString()
+    while (true) {
+        val c = read()
+        when {
+            c < 0 -> return if (line.isEmpty() && !cut) null else finished()
+            c == '\n'.code -> return finished()
+            c == '\r'.code -> {
+                mark(1)
+                if (read() != '\n'.code) reset()
+                return finished()
+            }
+            line.length < limit -> line.append(c.toChar())
+            else -> cut = true
+        }
+    }
+}
 
