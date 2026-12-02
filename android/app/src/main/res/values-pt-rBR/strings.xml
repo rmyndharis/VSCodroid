@@ -526,7 +526,7 @@
          quoted exactly as the palette lists it because the reader's next action
          is to type it, and it is the one part of this sentence a translator must
          leave in English. -->
-    <string name="storage_low_warning">Pouco armazenamento (%1$s disponível). Execute \"Pocode: Manage Device Folder Storage\" na Paleta de Comandos.</string>
+    <string name="storage_low_warning">Pouco armazenamento (%1$s disponível). Execute \"VSCodroid: Manage Device Folder Storage\" na Paleta de Comandos.</string>
 
     <!-- An Android System WebView older than the one this app is tested against.
          Both versions are arguments: the installed one is read off the device and

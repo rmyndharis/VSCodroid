@@ -512,7 +512,7 @@
          quoted exactly as the palette lists it because the reader's next action
          is to type it, and it is the one part of this sentence a translator must
          leave in English. -->
-    <string name="storage_low_warning">저장 공간이 부족합니다(%1$s 남음). 명령 팔레트에서 \"Pocode: Manage Device Folder Storage\"를 실행하세요.</string>
+    <string name="storage_low_warning">저장 공간이 부족합니다(%1$s 남음). 명령 팔레트에서 \"VSCodroid: Manage Device Folder Storage\"를 실행하세요.</string>
 
     <!-- An Android System WebView older than the one this app is tested against.
          Both versions are arguments: the installed one is read off the device and
