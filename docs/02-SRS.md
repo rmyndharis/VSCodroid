@@ -419,7 +419,6 @@ Detailed in [API Spec § Android Bridge API](./05-API_SPEC.md#2-a-android-bridge
 
 - [ ] `python3 --version` and `pip install requests` work in terminal
 - [ ] `git clone` and `git push` work in terminal
-- [ ] On-demand toolchain install works (test: Ruby)
 - [ ] Pre-bundled extensions available without internet
 
 ### M4 (Polish) Acceptance
@@ -433,7 +432,11 @@ Detailed in [API Spec § Android Bridge API](./05-API_SPEC.md#2-a-android-bridge
 - [ ] GitHub OAuth push/pull works
 - [ ] Tested on 4 device models (see Testing Strategy §3.5 Compatibility Tests and §4.3 Reference Devices)
 
-### M5 (Release) Acceptance
+### M5 (Toolchain) Acceptance
+
+- [ ] On-demand toolchain install works (test: Ruby)
+
+### M6 (Release) Acceptance
 
 - [ ] Published on Play Store
 - [ ] Passes Play Store policy review

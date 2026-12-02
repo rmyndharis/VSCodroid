@@ -248,7 +248,7 @@ Manual test scenarios that verify the full user experience:
 | E2E-11 | **Phantom process count** | Open editor + 3 terminals + 1 extension with LSP → check `adb shell ps` | The idle count plus one per terminal and one for the language server, well under the 14 at which the monitor calls it a problem |
 | E2E-12 | **Python terminal** | Open terminal → `python3 --version` → `pip install requests` | Correct version, pip works |
 | E2E-13 | **Low-memory handling** | Simulate low-memory via `adb shell am send-trim-memory` | App reduces memory, no crash |
-| E2E-14 | **Package manager** | Terminal → `vscodroid pkg search curl` → `vscodroid pkg install curl` | Package installs successfully (planned Tier 3 package manager) |
+| E2E-14 | **Package manager** | Terminal → `vscodroid pkg search curl` → `vscodroid pkg install curl` | Not built. The Tier 3 package manager is on the post-release roadmap (FR-DEV-06 in the SRS), so this scenario cannot run and is outside every gate and the full suite until it exists |
 
 **Run**: Before each milestone release, on physical devices
 
@@ -439,6 +439,7 @@ Each milestone must pass its test gate before proceeding:
 | M0 (POC) | Manual E2E-01, E2E-03 (node + git only) | Node.js runs, WebView loads |
 | M1 (Core) | Unit tests, Instrumented (Node, WebView, Extensions, Terminal), E2E 1-6 | All pass on Pixel 8, phantom processes with nothing open at or below `IDLE_BASELINE` in `process-monitor.js` |
 | M2 (Mobile) | + E2E 7-10, Compatibility (2 devices) | All pass on 2 devices |
-| M3 (Dev Env) | + E2E-12, E2E-14, Python/Git tests, Toolchain install, RAM check after Python+toolchains | All pass on 2 devices |
+| M3 (Dev Env) | + E2E-12, Python/Git tests, RAM check after Python | All pass on 2 devices |
 | M4 (Polish) | Full suite incl. E2E-11/E2E-13, Performance tests, Compatibility (4 devices), Backup & Restore tests, phantom process count gate (idle at or below `IDLE_BASELINE`) | All targets met |
-| M5 (Release) | Full suite, Security tests (see 06-SECURITY §7), 48-hour beta soak | Zero S1/S2 bugs, security checklist pass |
+| M5 (Toolchain) | + Toolchain install, RAM check after the toolchains | All pass on 2 devices |
+| M6 (Release) | Full suite, Security tests (see 06-SECURITY §7), 48-hour beta soak | Zero S1/S2 bugs, security checklist pass |
