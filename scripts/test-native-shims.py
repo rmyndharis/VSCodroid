@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 """Compile native compatibility helpers with local fixtures."""
 
+import contextlib
+import importlib.util
+import io
 from pathlib import Path
+import platform
 import re
 import subprocess
 import sys
@@ -529,6 +533,31 @@ int main(void) {
 """.replace("RENAMES", renames).replace("BODY", body).replace("ORIGINALS", originals)
 
 
+def sysconf_names():
+    """The (name, glibc number) pairs of the shim's sysconf table, in the order the shim lists them."""
+    source = (ROOT / "scripts/glibc-shim.c").read_text()
+    start = source.index("#define SHIM_SC_NAMES(X)")
+    return [(name, int(number)) for name, number in re.findall(r"X\((\w+), (\d+)\)", source[start:source.index("\n\n", start)])]
+
+
+def sysconf_code():
+    """The table and __shim_sysconf, which is all the shim's sysconf is."""
+    source = (ROOT / "scripts/glibc-shim.c").read_text()
+    start = source.index("#define SHIM_SC_NAMES(X)")
+    function_start = source.index("long __shim_sysconf(int name) {", start)
+    return source[start:source.index("\n}\n", function_start) + 3]
+
+
+def load_generator():
+    spec = importlib.util.spec_from_file_location("gen_glibc_forwarders", ROOT / "scripts/gen-glibc-forwarders.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+IS_GLIBC = sys.platform.startswith("linux") and platform.libc_ver()[0] == "glibc"
+
+
 class NativeShimTest(unittest.TestCase):
     def test_reserved_and_out_of_range_signals_leave_the_action_unchanged(self):
         compile_and_run(sigaction_fixture() + r'''
@@ -998,7 +1027,6 @@ int main(int argc, char **argv) {
         self.assertNotIn("static int looked_up;", source_text,
                          "glibc-shim.c still uses non-atomic looked_up lazy dlsym caches")
 
-        addchdir = function("scripts/glibc-shim.c", "int posix_spawn_file_actions_addchdir(", "\n}\n") + "\n}\n"
         copy_range = function("scripts/glibc-shim.c", "ssize_t copy_file_range(", "\n}\n") + "\n}\n"
         statx_fn = function("scripts/glibc-shim.c", "int statx(", "\n}\n") + "\n}\n"
         unwind_offset = source_text.index("#define SHIM_URC_END_OF_STACK ")
@@ -1028,7 +1056,6 @@ static int __android_log_print(int priority, const char *tag, const char *format
     return 0;
 }
 
-typedef int mock_spawn_actions_t;
 typedef int64_t mock_off64_t;
 struct mock_statx {
     uint32_t stx_mask;
@@ -1059,10 +1086,6 @@ static _Atomic(void *) shim_libc = (void *)1;
 static void shim_open_handles(void) {}
 static int provide_symbols;
 
-static int fake_addchdir(mock_spawn_actions_t *acts, const char *path) {
-    (void)acts; (void)path;
-    return 42;
-}
 static ssize_t fake_copy_file_range(int fi, mock_off64_t *oi, int fo, mock_off64_t *oo, size_t len, unsigned fl) {
     (void)fi; (void)oi; (void)fo; (void)oo; (void)fl;
     return (ssize_t)len;
@@ -1087,7 +1110,6 @@ static ssize_t copy_file_range_fallback(int fi, mock_off64_t *oi, int fo, mock_o
 static void *mock_dlsym(void *handle, const char *name) {
     (void)handle;
     if (!provide_symbols) return NULL;
-    if (!strcmp(name, "posix_spawn_file_actions_addchdir_np")) return (void *)&fake_addchdir;
     if (!strcmp(name, "copy_file_range")) return (void *)&fake_copy_file_range;
     if (!strcmp(name, "statx")) return (void *)&fake_statx;
     if (!strcmp(name, "_Unwind_Backtrace")) return (void *)&fake_unwind_backtrace;
@@ -1095,10 +1117,8 @@ static void *mock_dlsym(void *handle, const char *name) {
     return NULL;
 }
 #define dlsym mock_dlsym
-#define posix_spawn_file_actions_t mock_spawn_actions_t
 #define off64_t mock_off64_t
 #define statx mock_statx
-#define posix_spawn_file_actions_addchdir shim_addchdir
 #define copy_file_range shim_copy_file_range
 #define _Unwind_Backtrace shim_Unwind_Backtrace
 #define _Unwind_FindEnclosingFunction shim_Unwind_FindEnclosingFunction
@@ -1113,7 +1133,6 @@ static void *mock_dlsym(void *handle, const char *name) {
 #define _Unwind_SetGR shim_Unwind_SetGR
 #define _Unwind_SetIP shim_Unwind_SetIP
 
-ADDCHDIR
 COPY_RANGE
 STATX_FN
 UNWIND_BLOCK
@@ -1137,9 +1156,6 @@ static void *worker(void *arg) {
     pthread_mutex_unlock(&start_lock);
 
     for (int i = 0; i < 64; i++) {
-        mock_spawn_actions_t acts = 0;
-        int rc = shim_addchdir(&acts, "/tmp");
-        assert(rc == (provide_symbols ? 42 : ENOSYS));
         ssize_t n = shim_copy_file_range(0, NULL, 0, NULL, 7, 0);
         assert(n == (provide_symbols ? 7 : 11));
         struct mock_statx st;
@@ -1161,7 +1177,7 @@ int main(int argc, char **argv) {
     for (int i = 0; i < THREADS; i++) assert(pthread_join(threads[i], NULL) == 0);
     return 0;
 }
-'''.replace("ADDCHDIR", addchdir).replace("COPY_RANGE", copy_range).replace("STATX_FN", statx_fn).replace("UNWIND_BLOCK", unwind_block)
+'''.replace("COPY_RANGE", copy_range).replace("STATX_FN", statx_fn).replace("UNWIND_BLOCK", unwind_block)
 
         for sanitizer in sanitizers_for_concurrency():
             for args in ((), ("present",)):
@@ -1419,6 +1435,137 @@ int main(void) {
                     "--preload=/tmp/x.so",
                     "--flag",
                 ], result.stdout.splitlines())
+
+    def test_sysconf_table_names_the_pairs_it_was_read_from(self):
+        pairs = dict(sysconf_names())
+        # The four numbers the shipped addons ask for, from glibc's bits/confname.h (libc6-dev 2.36).
+        self.assertEqual({name: pairs[name] for name in ("PAGESIZE", "GETPW_R_SIZE_MAX", "NPROCESSORS_ONLN", "OPEN_MAX")},
+                         {"PAGESIZE": 30, "GETPW_R_SIZE_MAX": 70, "NPROCESSORS_ONLN": 84, "OPEN_MAX": 4})
+        numbers = [number for _, number in sysconf_names()]
+        self.assertEqual(len(numbers), len(set(numbers)), "a glibc number is listed twice, so the second name is never asked")
+        self.assertGreater(len(numbers), 100)
+
+    @unittest.skipUnless(IS_GLIBC, "needs glibc's own header to compare the numbers with")
+    def test_every_glibc_number_in_the_sysconf_table_is_the_hosts_for_that_name(self):
+        # The numbers in the table were read from glibc's header once. This compiles each pair against the
+        # header of whatever glibc runs the test, so a number written wrong stops the compile, and a glibc
+        # number the table does not name has to be answered as an unknown one. glibc's numbers are part of
+        # its ABI, so a header of another version agrees.
+        compile_and_run("""
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stddef.h>
+#include <unistd.h>
+""" + sysconf_code().replace("long __shim_sysconf", "static long shim_sysconf") + """
+#define X(name, glibc_number) _Static_assert(glibc_number == _SC_##name, "_SC_" #name);
+SHIM_SC_NAMES(X)
+#undef X
+int main(void) {
+    /* The host's sysconf stands for Bionic's, numbered as glibc is, so the wrapper must change nothing. */
+    for (int number = -2; number < 400; number++) {
+        long real = sysconf(number);
+        errno = 0;
+        long shim = shim_sysconf(number);
+        int named = 0;
+        for (size_t i = 0; i < sizeof(sc_names) / sizeof(sc_names[0]); i++) named |= sc_names[i].glibc == number;
+        /* The count of free pages moves between two calls, so it is the one answer not compared. */
+        if (named && number != _SC_AVPHYS_PAGES && real != shim) return 1;
+        if (!named && (shim != -1 || errno != EINVAL)) return 2;
+    }
+    return 0;
+}
+""")
+
+    def test_sysconf_goes_to_bionics_name_for_each_glibc_number_and_to_nothing_for_the_rest(self):
+        # Bionic is numbered differently here on purpose, a fictitious sequence with no number in common with
+        # glibc's, and its sysconf answers by number, so a call that reached it with a glibc number would be
+        # answered for a different name, or not at all. This is the part the old forwarding failed.
+        names = sysconf_names()
+        renumbering = "\n".join(f"#undef _SC_{name}\n#define _SC_{name} ({1000 + 2 * number + 1})" for name, number in names)
+        compile_and_run("""
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stddef.h>
+#include <unistd.h>
+""" + renumbering + """
+static int calls;
+static long fake_bionic_sysconf(int name) {
+    calls++;
+    if (name >= 1000 && name < 2000) return 100000 + name;
+    errno = EINVAL;
+    return -1;
+}
+#define sysconf fake_bionic_sysconf
+""" + sysconf_code() + """
+static int checked;
+int main(void) {
+#define X(name, glibc_number) \\
+    if (__shim_sysconf(glibc_number) != 100000 + (_SC_##name)) return 1; \\
+    checked++;
+    SHIM_SC_NAMES(X)
+#undef X
+    if (checked != (int)(sizeof(sc_names) / sizeof(sc_names[0]))) return 2;
+    calls = 0;
+    for (int number = -5; number < 600; number++) {
+        int named = 0;
+        for (size_t i = 0; i < sizeof(sc_names) / sizeof(sc_names[0]); i++) named |= sc_names[i].glibc == number;
+        if (named) continue;
+        errno = 0;
+        if (__shim_sysconf(number) != -1 || errno != EINVAL) return 3;
+    }
+    return calls != 0 ? 4 : 0;
+}
+""")
+
+    @unittest.skipUnless(IS_GLIBC, "needs a glibc-linked object to read the imports of")
+    def test_the_stub_generated_for_a_sysconf_import_points_at_the_wrapper(self):
+        generator = load_generator()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "addon.c").write_text("#include <unistd.h>\nlong page(void) { return sysconf(_SC_PAGESIZE); }\n")
+            subprocess.run(["cc", "-shared", "-fPIC", "-o", str(root / "addon.node"), str(root / "addon.c")],
+                           check=True, timeout=30)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(generator.generate([root / "addon.node"], root / "stubs"), 0)
+            stub = (root / "stubs" / "libc_so_6.c").read_text()
+        # The old forwarding looked sysconf up in Bionic by name and branched to it with glibc's numbers.
+        self.assertIn("&__shim_sysconf", stub)
+        self.assertNotIn('__shim_resolve("sysconf")', stub)
+
+    @unittest.skipUnless(IS_GLIBC, "needs glibc-linked objects to read the imports of")
+    def test_a_weak_import_the_shim_defines_is_refused_unless_its_caller_handles_the_answer(self):
+        generator = load_generator()
+        # (what the case is, the name the addon imports weak, the name the shim defines, whether it is accepted)
+        chdir = "posix_spawn_file_actions_addchdir"
+        cases = (
+            ("a name whose caller takes the shim's answer for a function: refused", chdir, chdir, False),
+            ("a name std checks the answer of: accepted", "pidfd_spawnp", "pidfd_spawnp", True),
+            ("the same import with nothing defined for it: accepted", chdir, "other", True),
+        )
+        for label, imported, defined, accepted in cases:
+            with self.subTest(label):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    lib = root / "lib"
+                    lib.mkdir()
+                    (root / "addon.c").write_text(f"extern int {imported}(void) __attribute__((weak));\n"
+                                                  f"int use(void) {{ return {imported} ? {imported}() : -1; }}\n")
+                    (root / "shim.c").write_text(f"int {defined}(void) {{ return 38; }}\n")
+                    for source, target in (("addon.c", "addon.node"), ("shim.c", "lib/libglibc-shim.so")):
+                        subprocess.run(["cc", "-shared", "-fPIC", "-nostdlib", "-o", str(root / target), str(root / source)],
+                                       check=True, timeout=30)
+                    captured = io.StringIO()
+                    with contextlib.redirect_stdout(captured), contextlib.redirect_stderr(captured):
+                        status = generator.verify_shipped([root / "addon.node"], lib)
+                self.assertEqual(status, 0 if accepted else 1, captured.getvalue())
+                if not accepted:
+                    self.assertIn(imported, captured.getvalue())
+
+    def test_the_shim_defines_no_posix_spawn_chdir_function(self):
+        # A guard on the one name the rule above exists for, on the source, so that it fails on a host with no glibc too.
+        source = (ROOT / "scripts/glibc-shim.c").read_text()
+        self.assertIsNone(re.search(r"^[A-Za-z_][\w \*]*\bposix_spawn_file_actions_addchdir\w*\s*\(", source, re.M),
+                          "a definition of posix_spawn_file_actions_addchdir is back in glibc-shim.c: std binds its weak import to it and fails a spawn with a working directory below API 34")
 
 
 if __name__ == "__main__":

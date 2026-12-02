@@ -409,7 +409,13 @@ int __isoc99_vscanf(const char *fmt, va_list ap) { return vfscanf(stdin, fmt, ap
 /*
  * pidfd helpers, glibc 2.36 and later. Bionic has the syscalls but not these
  * wrappers. Reporting "not implemented" is honest and is a case callers of these
- * already handle -- they exist precisely because older kernels lack them.
+ * already handle -- they exist precisely because older kernels lack them. Both are
+ * imported weak, so a definition here is what the import binds to, and that is safe only
+ * for a name whose caller handles this answer: std checks ENOSYS from pidfd_spawnp and
+ * spawns without a pidfd, and calls pidfd_getpid only after its own ioctl on a pidfd
+ * failed, returning a failure either way. A name whose caller does not (the addchdir
+ * below was one) has to stay undefined.
+ * gen-glibc-forwarders.py lists the names it has accepted on those terms.
  */
 int pidfd_getpid(int fd) { (void)fd; errno = ENOSYS; return -1; }
 int pidfd_spawnp(int *pidfd, const char *file, const void *facts,
@@ -420,48 +426,15 @@ int pidfd_spawnp(int *pidfd, const char *file, const void *facts,
 }
 
 /*
- * posix_spawn's chdir action. Bionic has it under the _np name POSIX had not yet
- * standardised when it was added -- but only from API 34, the same dividing line
- * copy_file_range sits on.
- *
- * This used to declare the _np name by hand and call it directly, on the
- * reasoning that the header's API guard was the only thing in the way. The
- * guard was not the obstacle; it was the warning. Declaring a symbol does not
- * make it exist, it only moves the failure from compile time to load time, and
- * load time is far worse here: the reference was a strong undefined symbol, so
- * on an API 33 device Bionic's loader failed to bind it and dlopen of
- * libglibc-shim.so failed outright -- taking every stub and therefore every
- * glibc addon with it, on exactly the devices the minimum supports. Nothing
- * caught it because every test ran on an API 36 emulator, where the symbol is
- * present. It was the only undefined symbol in this library that Bionic could
- * not supply.
- *
- * Resolved at runtime instead, like copy_file_range, so the library loads
- * everywhere and only this one action is unavailable below 34. The
- * posix_spawn_file_actions_* family reports errors by return value rather than
- * through errno, so ENOSYS is returned directly.
+ * posix_spawn_file_actions_addchdir is deliberately not defined here. Bionic has only the _np name, and only from
+ * API 34. The addons import both names weak and unversioned, and Rust's std takes whichever is not null for a
+ * spawn with a working directory, going back to fork and exec only when BOTH are null. A definition here binds to
+ * those imports, because this library is in the addon's lookup scope, so on API 29 to 33, where the _np name is
+ * absent, std took a function, called it, was answered ENOSYS and failed the spawn with os error 38 instead of
+ * using fork and exec. With none, the import stays null there and the fallback runs; from API 34 std uses
+ * Bionic's own _np. gen-glibc-forwarders.py refuses a build whose shim defines a name an addon imports weak and
+ * that its caller does not handle the answer of (SHIM_ANSWERS).
  */
-int posix_spawn_file_actions_addchdir(posix_spawn_file_actions_t *acts,
-                                      const char *path) {
-    typedef int (*addchdir_fn)(posix_spawn_file_actions_t *, const char *);
-    /* 0 = unresolved, 1 = absent in Bionic, otherwise the resolved function address. */
-    static _Atomic(uintptr_t) cached = 0;
-
-    uintptr_t addr = atomic_load_explicit(&cached, memory_order_acquire);
-    if (addr == 0) {
-        void *libc_handle = atomic_load_explicit(&shim_libc, memory_order_acquire);
-        if (!libc_handle) {
-            shim_open_handles();
-            libc_handle = atomic_load_explicit(&shim_libc, memory_order_acquire);
-        }
-        void *sym = libc_handle ? dlsym(libc_handle, "posix_spawn_file_actions_addchdir_np") : 0;
-        addr = sym ? (uintptr_t)sym : (uintptr_t)1;
-        atomic_store_explicit(&cached, addr, memory_order_release);
-    }
-
-    if (addr == (uintptr_t)1) return ENOSYS;
-    return ((addchdir_fn)addr)(acts, path);
-}
 
 /*
  * copy_file_range, which Bionic gained at API 34.
@@ -984,6 +957,79 @@ void __shim_freeaddrinfo(struct glibc_addrinfo *res) {
         n->ai_addr = addr;
     }
     freeaddrinfo((struct addrinfo *)res);
+}
+
+/*
+ * sysconf, the same boundary with a number for an argument. The two libcs number their _SC_ names
+ * differently: glibc's bits/confname.h counts them off in an enum, Bionic's bits/sysconf.h gives each a fixed
+ * value, and the two sequences agree on almost nothing. Forwarded unchanged, a glibc addon's question reached
+ * Bionic as another one. From the shipped addons' disassembly and Bionic's sysconf.cpp, not run on a device:
+ * sysconf(30), the page size, was Bionic's _SC_XOPEN_ENH_I18N and answered 1; sysconf(84), the processor
+ * count asked when sched_getaffinity fails, was _SC_THREAD_PRIO_PROTECT and answered -1; sysconf(70), the
+ * getpwuid_r buffer, was _SC_TIMERS and answered 200809; sysconf(4), the descriptor limit, was
+ * _SC_BC_STRING_MAX; and the three cache sizes (188, 191, 194) were past the end of Bionic's table.
+ *
+ * The table pairs the two by NAME. glibc's number is written beside the name, read from libc6-dev 2.36's
+ * confname.h, and the Linux test compiles each pair against the header of the host it runs on. Bionic's comes
+ * from _SC_##name, so the NDK's header supplies the number and a name Bionic lacks stops the build. A glibc name
+ * Bionic does not have (the PII and the V6 and legacy limit names) is answered as Bionic answers a number it does
+ * not know, -1 with EINVAL. The aliases glibc gives one number (_SC_PAGE_SIZE for _SC_PAGESIZE, _SC_UIO_MAXIOV for
+ * _SC_IOV_MAX) are listed once.
+ */
+#define SHIM_SC_NAMES(X) \
+    X(ARG_MAX, 0) X(CHILD_MAX, 1) X(CLK_TCK, 2) X(NGROUPS_MAX, 3) X(OPEN_MAX, 4) \
+    X(STREAM_MAX, 5) X(TZNAME_MAX, 6) X(JOB_CONTROL, 7) X(SAVED_IDS, 8) X(REALTIME_SIGNALS, 9) \
+    X(PRIORITY_SCHEDULING, 10) X(TIMERS, 11) X(ASYNCHRONOUS_IO, 12) X(PRIORITIZED_IO, 13) \
+    X(SYNCHRONIZED_IO, 14) X(FSYNC, 15) X(MAPPED_FILES, 16) X(MEMLOCK, 17) X(MEMLOCK_RANGE, 18) \
+    X(MEMORY_PROTECTION, 19) X(MESSAGE_PASSING, 20) X(SEMAPHORES, 21) \
+    X(SHARED_MEMORY_OBJECTS, 22) X(AIO_LISTIO_MAX, 23) X(AIO_MAX, 24) X(AIO_PRIO_DELTA_MAX, 25) \
+    X(DELAYTIMER_MAX, 26) X(MQ_OPEN_MAX, 27) X(MQ_PRIO_MAX, 28) X(VERSION, 29) X(PAGESIZE, 30) \
+    X(RTSIG_MAX, 31) X(SEM_NSEMS_MAX, 32) X(SEM_VALUE_MAX, 33) X(SIGQUEUE_MAX, 34) \
+    X(TIMER_MAX, 35) X(BC_BASE_MAX, 36) X(BC_DIM_MAX, 37) X(BC_SCALE_MAX, 38) \
+    X(BC_STRING_MAX, 39) X(COLL_WEIGHTS_MAX, 40) X(EXPR_NEST_MAX, 42) X(LINE_MAX, 43) \
+    X(RE_DUP_MAX, 44) X(2_VERSION, 46) X(2_C_BIND, 47) X(2_C_DEV, 48) X(2_FORT_DEV, 49) \
+    X(2_FORT_RUN, 50) X(2_SW_DEV, 51) X(2_LOCALEDEF, 52) X(IOV_MAX, 60) X(THREADS, 67) \
+    X(THREAD_SAFE_FUNCTIONS, 68) X(GETGR_R_SIZE_MAX, 69) X(GETPW_R_SIZE_MAX, 70) \
+    X(LOGIN_NAME_MAX, 71) X(TTY_NAME_MAX, 72) X(THREAD_DESTRUCTOR_ITERATIONS, 73) \
+    X(THREAD_KEYS_MAX, 74) X(THREAD_STACK_MIN, 75) X(THREAD_THREADS_MAX, 76) \
+    X(THREAD_ATTR_STACKADDR, 77) X(THREAD_ATTR_STACKSIZE, 78) X(THREAD_PRIORITY_SCHEDULING, 79) \
+    X(THREAD_PRIO_INHERIT, 80) X(THREAD_PRIO_PROTECT, 81) X(THREAD_PROCESS_SHARED, 82) \
+    X(NPROCESSORS_CONF, 83) X(NPROCESSORS_ONLN, 84) X(PHYS_PAGES, 85) X(AVPHYS_PAGES, 86) \
+    X(ATEXIT_MAX, 87) X(PASS_MAX, 88) X(XOPEN_VERSION, 89) X(XOPEN_XCU_VERSION, 90) \
+    X(XOPEN_UNIX, 91) X(XOPEN_CRYPT, 92) X(XOPEN_ENH_I18N, 93) X(XOPEN_SHM, 94) \
+    X(2_CHAR_TERM, 95) X(2_C_VERSION, 96) X(2_UPE, 97) X(XBS5_ILP32_OFF32, 125) \
+    X(XBS5_ILP32_OFFBIG, 126) X(XBS5_LP64_OFF64, 127) X(XBS5_LPBIG_OFFBIG, 128) \
+    X(XOPEN_LEGACY, 129) X(XOPEN_REALTIME, 130) X(XOPEN_REALTIME_THREADS, 131) \
+    X(ADVISORY_INFO, 132) X(BARRIERS, 133) X(CLOCK_SELECTION, 137) X(CPUTIME, 138) \
+    X(THREAD_CPUTIME, 139) X(MONOTONIC_CLOCK, 149) X(READER_WRITER_LOCKS, 153) \
+    X(SPIN_LOCKS, 154) X(REGEXP, 155) X(SHELL, 157) X(SPAWN, 159) X(SPORADIC_SERVER, 160) \
+    X(THREAD_SPORADIC_SERVER, 161) X(TIMEOUTS, 164) X(TYPED_MEMORY_OBJECTS, 165) X(2_PBS, 168) \
+    X(2_PBS_ACCOUNTING, 169) X(2_PBS_LOCATE, 170) X(2_PBS_MESSAGE, 171) X(2_PBS_TRACK, 172) \
+    X(SYMLOOP_MAX, 173) X(2_PBS_CHECKPOINT, 175) X(HOST_NAME_MAX, 180) X(TRACE, 181) \
+    X(TRACE_EVENT_FILTER, 182) X(TRACE_INHERIT, 183) X(TRACE_LOG, 184) \
+    X(LEVEL1_ICACHE_SIZE, 185) X(LEVEL1_ICACHE_ASSOC, 186) X(LEVEL1_ICACHE_LINESIZE, 187) \
+    X(LEVEL1_DCACHE_SIZE, 188) X(LEVEL1_DCACHE_ASSOC, 189) X(LEVEL1_DCACHE_LINESIZE, 190) \
+    X(LEVEL2_CACHE_SIZE, 191) X(LEVEL2_CACHE_ASSOC, 192) X(LEVEL2_CACHE_LINESIZE, 193) \
+    X(LEVEL3_CACHE_SIZE, 194) X(LEVEL3_CACHE_ASSOC, 195) X(LEVEL3_CACHE_LINESIZE, 196) \
+    X(LEVEL4_CACHE_SIZE, 197) X(LEVEL4_CACHE_ASSOC, 198) X(LEVEL4_CACHE_LINESIZE, 199) \
+    X(IPV6, 235) X(RAW_SOCKETS, 236) X(V7_ILP32_OFF32, 237) X(V7_ILP32_OFFBIG, 238) \
+    X(V7_LP64_OFF64, 239) X(V7_LPBIG_OFFBIG, 240) X(SS_REPL_MAX, 241) \
+    X(TRACE_EVENT_NAME_MAX, 242) X(TRACE_NAME_MAX, 243) X(TRACE_SYS_MAX, 244) \
+    X(TRACE_USER_EVENT_MAX, 245) X(XOPEN_STREAMS, 246) X(THREAD_ROBUST_PRIO_INHERIT, 247) \
+    X(THREAD_ROBUST_PRIO_PROTECT, 248)
+
+static const struct { int glibc, bionic; } sc_names[] = {
+#define X(name, glibc_number) { glibc_number, _SC_##name },
+    SHIM_SC_NAMES(X)
+#undef X
+};
+
+long __shim_sysconf(int name) {
+    for (size_t i = 0; i < sizeof(sc_names) / sizeof(sc_names[0]); i++) {
+        if (sc_names[i].glibc == name) return sysconf(sc_names[i].bionic);
+    }
+    errno = EINVAL;
+    return -1;
 }
 
 /*
