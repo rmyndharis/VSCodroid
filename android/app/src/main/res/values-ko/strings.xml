@@ -686,6 +686,7 @@
     <string name="download_saved">%1$s을(를) 저장했습니다</string>
     <string name="download_cancelled">다운로드를 취소했습니다</string>
     <string name="download_not_saved">%1$s을(를) 저장하지 못했습니다</string>
+    <string name="download_refused">이 페이지의 다운로드를 저장하지 못했습니다</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

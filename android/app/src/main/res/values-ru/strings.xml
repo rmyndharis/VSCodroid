@@ -716,6 +716,7 @@
     <string name="download_saved">Сохранено: %1$s</string>
     <string name="download_cancelled">Загрузка отменена</string>
     <string name="download_not_saved">Не удалось сохранить %1$s</string>
+    <string name="download_refused">Не удалось сохранить загрузку с этой страницы</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

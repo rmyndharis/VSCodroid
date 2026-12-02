@@ -16,8 +16,15 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** How a download ended, which is the one thing the user has to be told. */
-enum class DownloadOutcome { SAVED, CANCELLED, FAILED }
+/**
+ * How a download ended, which is the one thing the user has to be told.
+ *
+ * [REFUSED] is a download turned away before anything was asked of the user, because the page cannot
+ * read it. It carries no name: the name of such a download is the remote page's to write (a
+ * `Content-Disposition` of up to 200 bytes), and from Android 12 a notice longer than two toast lines is
+ * a dialog, so quoting it would give any page in the Simple Browser a dialog of its own words.
+ */
+enum class DownloadOutcome { SAVED, CANCELLED, FAILED, REFUSED }
 
 /**
  * How many download names the page may have outstanding.
@@ -218,7 +225,10 @@ interface DownloadHost {
      */
     fun releaseBytes(url: String)
 
-    /** Tells the user how a download ended. [detail] is for the log, not the screen. */
+    /**
+     * Tells the user how a download ended. [detail] is for the log, not the screen. [fileName] is empty
+     * for [DownloadOutcome.REFUSED], which never says what the page called the download.
+     */
     fun report(outcome: DownloadOutcome, fileName: String, detail: String?)
 
     /**
@@ -715,7 +725,8 @@ class DownloadCoordinator(
 
     /**
      * Turns away a download the page cannot read, before any picker or queue, and says so once per
-     * [UNREADABLE_NOTICE_MS]. The URL stays out of the log: a `data:` URL is the file itself.
+     * [UNREADABLE_NOTICE_MS], without the name the page gave it (see [DownloadOutcome.REFUSED]). The URL
+     * stays out of the log: a `data:` URL is the file itself.
      */
     private fun refuseUnreadable(fileName: String) {
         val now = monotonicMs()
@@ -725,7 +736,7 @@ class DownloadCoordinator(
             return
         }
         unreadableNoticeAt = now
-        host.report(DownloadOutcome.FAILED, fileName, "the editor page cannot read this download")
+        host.report(DownloadOutcome.REFUSED, "", "the editor page cannot read this download")
     }
 
     /** Hands [request] the picker. Only ever called with nothing else holding it. */

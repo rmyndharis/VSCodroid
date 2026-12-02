@@ -730,7 +730,13 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             // in, which is how this site was missed while its siblings in
             // `AndroidBridge` were redacted.
             if (detail != null) {
-                Logger.w(tag, "Download of ${redactToken(fileName)}: ${redactToken(detail)}")
+                // A refusal has no name to quote: the page that started it chose the name, and it is
+                // not written to a shipping log any more than it is put on screen.
+                if (outcome == DownloadOutcome.REFUSED) {
+                    Logger.w(tag, "A download was refused: ${redactToken(detail)}")
+                } else {
+                    Logger.w(tag, "Download of ${redactToken(fileName)}: ${redactToken(detail)}")
+                }
             }
             // Resources rather than literals, and the reason is that these three
             // are the whole user-visible outcome of the download feature. A
@@ -742,6 +748,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 DownloadOutcome.SAVED -> getString(R.string.download_saved, fileName)
                 DownloadOutcome.CANCELLED -> getString(R.string.download_cancelled)
                 DownloadOutcome.FAILED -> getString(R.string.download_not_saved, fileName)
+                // Without the name the page gave it, which could be up to 200 bytes of its own words
+                // and, from Android 12, a dialog of them.
+                DownloadOutcome.REFUSED -> getString(R.string.download_refused)
             }
             // Hopped because the bytes arrive on the WebView's bridge thread, so
             // the end of a download is reported from a thread that cannot touch

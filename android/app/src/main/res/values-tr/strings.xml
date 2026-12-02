@@ -696,6 +696,7 @@
     <string name="download_saved">%1$s kaydedildi</string>
     <string name="download_cancelled">İndirme iptal edildi</string>
     <string name="download_not_saved">%1$s kaydedilemedi</string>
+    <string name="download_refused">Bu sayfadan yapılan indirme kaydedilemedi</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

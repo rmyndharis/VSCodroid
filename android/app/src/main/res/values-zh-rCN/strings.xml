@@ -686,6 +686,7 @@
     <string name="download_saved">已保存 %1$s</string>
     <string name="download_cancelled">下载已取消</string>
     <string name="download_not_saved">无法保存 %1$s</string>
+    <string name="download_refused">无法保存此页面的下载内容</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

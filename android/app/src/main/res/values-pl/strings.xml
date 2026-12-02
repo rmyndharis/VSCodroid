@@ -716,6 +716,7 @@
     <string name="download_saved">Zapisano %1$s</string>
     <string name="download_cancelled">Pobieranie anulowane</string>
     <string name="download_not_saved">Nie udało się zapisać %1$s</string>
+    <string name="download_refused">Nie udało się zapisać pliku pobranego z tej strony</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so
