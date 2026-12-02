@@ -317,8 +317,16 @@ jobs:
       # file that decides the tree differs from the commit the server tag points
       # at, which each publish moves to the commit it built.
       #
+      # It also compares the digest of the asset the release carries now with SERVER_SHA256,
+      # the line committed after the last publish. The asset is replaced in place by every
+      # publish and the digest the fetch step reads comes from the same release, so without
+      # the committed line a replaced asset is accepted. gh needs the token, which only
+      # reads release metadata.
+      #
       # No `if:`, so a dispatched dry run answers the way the tag would.
       - name: Check the published server was built from the same inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/check-server-published.py
 
       - name: Set up JDK 17
@@ -610,7 +618,9 @@ jobs:
 
       # Download and prepare all core assets
       # Built from the MIT source by build-vscode-oss.yml and published as a
-      # server-<version> release; this only downloads and checks it. Before the
+      # server-<version> release; this only downloads and checks it, against the
+      # release's digest and, because no digest or URL is named here, against
+      # SERVER_SHA256 in this commit. Before the
       # pivot the tree came pre-built from Microsoft's update CDN, which is
       # covered by the Microsoft pre-release licence rather than MIT and so could
       # not be modified and redistributed inside an APK.

@@ -77,6 +77,23 @@ jobs:
           name: vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}
           path: ${{ runner.temp }}/codeoss
 
+      # What the release carries before this run replaces it. The upload overwrites
+      # the asset, so this is the only time its old size and digest can be read, and
+      # the summary at the end sets them beside the new ones: that comparison is how a
+      # republish is checked. A rebuild of the same inputs is not always byte for byte
+      # the same, so an identical digest says nothing changed and a different one asks
+      # for a comparison of the two trees before the new line is committed.
+      - name: Note the asset published before this run
+        id: before
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: server-${{ needs.build.outputs.version }}
+          ASSET: vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}.tar.gz
+        run: |
+          previous=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+            --jq ".assets[] | select(.name == \"$ASSET\") | [.size, .digest] | @tsv" 2>/dev/null || true)
+          echo "previous=${previous:-none}" >> "$GITHUB_OUTPUT"
+
       # The artifact above expires; this does not. release.yml and local builds
       # fetch from here, so the tree a release ships is the one the build job
       # built rather than whatever a maintainer happened to have on disk.
@@ -150,3 +167,56 @@ jobs:
             exit 1
           }
           echo "Moved $TAG from $at to $GITHUB_SHA"
+
+      # The repository's record of this publish, which fetch-vscode-oss.sh and the release
+      # gate hold the tarball to. The asset is replaced in place by every publish, so the
+      # digest the release states is only as good as the release; the line printed here
+      # is committed as SERVER_SHA256, after the comparison below, in a commit that changes
+      # no input of the server tree (that file is not one, on purpose).
+      #
+      # The file is hashed again here and has to equal what the build job reported: it went
+      # through an artifact upload and download on the way, and the release carries what
+      # this job holds.
+      - name: Print the line that pins this server
+        env:
+          TARBALL: ${{ runner.temp }}/codeoss/vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}.tar.gz
+          BUILT: ${{ needs.build.outputs.sha256 }}
+          PREVIOUS: ${{ steps.before.outputs.previous }}
+        run: |
+          digest=$(sha256sum "$TARBALL" | cut -d' ' -f1)
+          if [ "$digest" != "$BUILT" ]; then
+            echo "::error::The tarball this job published hashes to $digest and the build job reported $BUILT. The transfer between the two jobs changed it."
+            exit 1
+          fi
+          size=$(wc -c < "$TARBALL" | tr -d ' ')
+          line="$digest  $(basename "$TARBALL")"
+          before_size=none
+          before_digest=none
+          if [ "$PREVIOUS" != none ]; then
+            read -r before_size before_digest <<< "$PREVIOUS"
+            before_digest=${before_digest#sha256:}
+          fi
+          if [ "$PREVIOUS" = none ]; then
+            verdict="No asset was published before this run."
+          elif [ "$before_digest" = "$digest" ]; then
+            verdict="Identical to the asset it replaced: nothing changed."
+          else
+            verdict="Different from the asset it replaced: compare the two trees before committing the line."
+          fi
+          {
+            echo "### Pin this server"
+            echo
+            echo "Commit this line as \`SERVER_SHA256\`, in a commit of its own:"
+            echo
+            echo '```'
+            echo "$line"
+            echo '```'
+            echo
+            echo "| | size | sha256 |"
+            echo "| --- | --- | --- |"
+            echo "| published before this run | $before_size | $before_digest |"
+            echo "| published now | $size | $digest |"
+            echo
+            echo "$verdict"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$line"

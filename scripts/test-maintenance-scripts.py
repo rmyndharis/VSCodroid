@@ -1997,6 +1997,92 @@ termux_download_packages fixture
                 self.assertIn("Run fetch-vscode-oss.sh first", packaged["stderr"], packaged)
                 self.assertFalse(shipped.exists(), packaged)
 
+    def test_the_release_path_holds_the_tarball_to_the_digest_committed_with_the_checkout(self):
+        """With no digest and no URL given, fetch-vscode-oss.sh checks the tarball against SERVER_SHA256, whatever
+        the release says; a digest or a URL named by the caller still decides on its own."""
+        rg = "node_modules/@vscode/ripgrep-universal/bin/linux-arm64/rg"
+        version, name = "1.139.1", "vscode-reh-web-linux-arm64-1.139.1.tar.gz"
+        tree = self.root / "pinned-tree"
+        write(tree / "product.json", json.dumps({"commit": "pinned-commit", "version": version,
+                                                 "nameShort": "VSCodroid"}))
+        write(tree / rg, "rg\n", executable=True)
+        tarball = self.root / name
+        subprocess.run(["tar", "-czf", str(tarball), "-C", str(tree), "."], check=True,
+                       env={**os.environ, "COPYFILE_DISABLE": "1"})
+        digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
+        other = "0" * 64
+
+        def fetch(label, pin, extra=None, cached=False):
+            case = self.root / label
+            write(case / "scripts/fetch-vscode-oss.sh", (SOURCE / "scripts/fetch-vscode-oss.sh").read_text(),
+                  executable=True)
+            for stub in ("verify-server-tree.py", "check-patch-fingerprints.py", "verify-android-elf.py"):
+                write(case / "scripts" / stub, "import sys\nsys.exit(0)\n")
+            write(case / "VSCODE_VERSION", version + "\n")
+            write(case / "VSCODE_COMMIT", "pinned-commit\n")
+            write(case / "branding/product.json", json.dumps({"set": {"nameShort": "VSCodroid"}, "remove": []}))
+            if pin is not None:
+                write(case / "SERVER_SHA256", pin)
+            if cached:
+                (case / "server").mkdir(parents=True)
+                shutil.copyfile(tarball, case / "server" / name)
+            # Answers the two calls the script makes of gh, from the fixture alone.
+            write(case / "bin/gh", '#!/bin/sh\ncase "$1 $2" in\n'
+                  '"release view") printf "sha256:%s\\n" "$RELEASE_DIGEST" ;;\n'
+                  '"release download") while [ $# -gt 0 ]; do case "$1" in --dir) dir=$2; shift 2 ;; *) shift ;; esac; done\n'
+                  '  cp "$FIXTURE_TARBALL" "$dir/$ASSET_NAME" ;;\n'
+                  '*) echo "unexpected gh call: $*" >&2; exit 97 ;;\nesac\n', executable=True)
+            (case / "bin/python3").symlink_to(sys.executable)
+            # Serves file:// URLs only, so the run cannot reach a network.
+            write(case / "bin/curl", '#!/bin/sh\nout=; url=\nwhile [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2 ;; '
+                  '-*) shift ;; *) url=$1; shift ;; esac; done\ncase "$url" in file://*) cp "${url#file://}" "$out" ;; '
+                  '*) exit 22 ;; esac\n', executable=True)
+            (case / "android/app/src/main/assets").mkdir(parents=True)
+            env = {"PATH": f"{case / 'bin'}:/usr/bin:/bin", "RELEASE_DIGEST": digest,
+                   "FIXTURE_TARBALL": str(tarball), "ASSET_NAME": name, **(extra or {})}
+            return case, run(["bash", str(case / "scripts/fetch-vscode-oss.sh")], case, env)
+
+        line = f"{digest}  {name}\n"
+        case, result = fetch("pin-matches", line)
+        self.assertEqual(0, result["status"], result)
+        self.assertIn("digest  : matches SERVER_SHA256", result["stdout"], result)
+        self.assertTrue((case / "server/vscode-reh" / rg).is_file(), result)
+
+        case, result = fetch("pin-matches-the-cache", line, cached=True)
+        self.assertEqual(0, result["status"], result)
+        self.assertIn("matches SERVER_SHA256", result["stdout"], result)
+
+        # The release says the replaced bytes are right, and the committed line is what refuses them.
+        case, result = fetch("asset-replaced", f"{other}  {name}\n")
+        self.assertEqual(1, result["status"], result)
+        self.assertIn("is not the one SERVER_SHA256 pins", result["stderr"], result)
+        self.assertIn(f"pinned   {other}", result["stderr"], result)
+        self.assertIn(f"got      {digest}", result["stderr"], result)
+        self.assertFalse((case / "server/vscode-reh").exists(), result)
+
+        case, result = fetch("another-version", f"{digest}  vscode-reh-web-linux-arm64-1.0.0.tar.gz\n")
+        self.assertEqual(1, result["status"], result)
+        self.assertIn("SERVER_SHA256 pins vscode-reh-web-linux-arm64-1.0.0.tar.gz", result["stderr"], result)
+
+        for label, text in (("no-pin-file", None), ("empty-pin", ""), ("not-a-digest", f"abc  {name}\n"),
+                            ("two-lines", line + line), ("no-name", digest + "\n"),
+                            ("one-space", f"{digest} {name}\n"), ("binary-mode-star", f"{digest} *{name}\n"),
+                            ("upper-case-digest", f"{digest.upper()}  {name}\n"), ("a-second-field", f"{digest}  {name} x\n")):
+            case, result = fetch(label, text)
+            self.assertEqual(1, result["status"], (label, result))
+            self.assertIn("does not hold one line", result["stderr"], (label, result))
+
+        # What the caller names decides, and the committed line is not consulted.
+        case, result = fetch("named-digest", f"{other}  {name}\n", extra={"VSCODE_OSS_SHA256": f"sha256:{digest}"})
+        self.assertEqual(0, result["status"], result)
+        self.assertIn("matches VSCODE_OSS_SHA256", result["stdout"], result)
+        case, result = fetch("named-wrong-digest", line, extra={"VSCODE_OSS_SHA256": other})
+        self.assertEqual(1, result["status"], result)
+        self.assertIn("does not match VSCODE_OSS_SHA256", result["stderr"], result)
+        case, result = fetch("local-file", f"{other}  {name}\n", extra={"VSCODE_OSS_URL": tarball.as_uri()})
+        self.assertEqual(0, result["status"], result)
+        self.assertIn("UNCHECKED", result["stdout"], result)
+
     # -- check-patches-apply.sh ------------------------------------------
 
     @staticmethod

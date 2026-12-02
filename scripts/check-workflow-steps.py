@@ -243,6 +243,7 @@ REQUIRED_STEPS = {
     ),
     "build-vscode-oss.yml": (
         "Point the tag at the commit that was built",
+        "Print the line that pins this server",
     ),
     "release.yml": (
         "Check the tag matches the app version",
