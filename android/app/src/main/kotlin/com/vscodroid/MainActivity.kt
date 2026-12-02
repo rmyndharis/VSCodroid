@@ -3824,8 +3824,12 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         /** The preferences file `PortFinder` and `SplashActivity` already use. */
         private const val WORKSPACE_PREFS = "vscodroid"
 
-        /** The workspace to reopen when there is no page left to read one from. */
-        private const val KEY_LAST_FOLDER = "last_workspace_folder"
+        /**
+         * The workspace to reopen when there is no page left to read one from. Internal for
+         * [com.vscodroid.webview.WorkspaceTrust], which reads it once, at the first launch of the
+         * build that asks before opening a folder.
+         */
+        internal const val KEY_LAST_FOLDER = "last_workspace_folder"
 
         /** Whether the user has hidden the Extra Key Row. Absent means shown. */
         private const val KEY_EXTRA_KEY_ROW_HIDDEN = "extra_key_row_hidden"
