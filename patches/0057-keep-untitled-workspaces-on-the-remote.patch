@@ -94,7 +94,7 @@ index a448fc10..2eaee6d0 100644
  	@memoize
  	get agentSessionsWorkspace(): URI { return joinPath(this.userRoamingDataHome, 'agent-sessions.code-workspace'); }
 diff --git a/src/vs/workbench/services/host/browser/browserHostService.ts b/src/vs/workbench/services/host/browser/browserHostService.ts
-index 38157134..834afafd 100644
+index 38157134..add0e74b 100644
 --- a/src/vs/workbench/services/host/browser/browserHostService.ts
 +++ b/src/vs/workbench/services/host/browser/browserHostService.ts
 @@ -20,7 +20,7 @@ import { Disposable, DisposableSet, DisposableStore, toDisposable } from '../../
@@ -106,17 +106,18 @@ index 38157134..834afafd 100644
  import { IWorkspaceEditingService } from '../../workspaces/common/workspaceEditing.js';
  import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
  import { ILifecycleService, BeforeShutdownEvent, ShutdownReason } from '../../lifecycle/common/lifecycle.js';
-@@ -45,6 +45,9 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
+@@ -45,6 +45,10 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
  import { MarkdownString } from '../../../../base/common/htmlContent.js';
  import { CancellationToken } from '../../../../base/common/cancellation.js';
  import { showBrowserToast } from './toasts.js';
 +import { isEqual, joinPath } from '../../../../base/common/resources.js';
 +import { IndexedDBStorageDatabase } from '../../storage/browser/storageService.js';
++import { IStorageService } from '../../../../platform/storage/common/storage.js';
 +import { moveLegacyUntitledWorkspace } from '../../../browser/androidUntitledWorkspaces.js';
  
  enum HostShutdownReason {
  
-@@ -505,7 +508,10 @@ export class BrowserHostService extends Disposable implements IHostService {
+@@ -505,7 +509,10 @@ export class BrowserHostService extends Disposable implements IHostService {
  			await this.handleExpectedShutdown(ShutdownReason.LOAD);
  		}
  
@@ -128,7 +129,7 @@ index 38157134..834afafd 100644
  		if (!opened) {
  			await this.dialogService.prompt({
  				type: Severity.Warning,
-@@ -518,7 +524,7 @@ export class BrowserHostService extends Disposable implements IHostService {
+@@ -518,7 +525,7 @@ export class BrowserHostService extends Disposable implements IHostService {
  				buttons: [
  					{
  						label: localize({ key: 'retry', comment: ['&& denotes a mnemonic'] }, "&&Retry"),
@@ -137,7 +138,7 @@ index 38157134..834afafd 100644
  					}
  				],
  				cancelButton: true
-@@ -526,6 +532,52 @@ export class BrowserHostService extends Disposable implements IHostService {
+@@ -526,6 +533,55 @@ export class BrowserHostService extends Disposable implements IHostService {
  		}
  	}
  
@@ -179,7 +180,10 @@ index 38157134..834afafd 100644
 +					}
 +				}
 +
-+				await this.instantiationService.invokeFunction(accessor => accessor.get(IWorkspacesService).removeRecentlyOpened([from]));
++				// Its old entry in the recently opened list, written before the page goes: the flush a leaving page starts is not waited for
++				const [workspacesService, storageService] = this.instantiationService.invokeFunction(accessor => [accessor.get(IWorkspacesService), accessor.get(IStorageService)] as const);
++				await workspacesService.removeRecentlyOpened([from]);
++				await storageService.flush();
 +			});
 +		} catch (error) {
 +			this.logService.error('Could not move an untitled workspace of an earlier version', error);
