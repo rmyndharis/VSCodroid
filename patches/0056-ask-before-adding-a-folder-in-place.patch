@@ -124,7 +124,7 @@ new file mode 100644
 +
 +	const folder = (path: string) => URI.from({ scheme: 'vscode-remote', authority: 'localhost:1', path });
 +
-+	function page(trusted: readonly string[], token: string | undefined = 'token'): IFolderTrustWindow & { asked: string[][] } {
++	function page(trusted: readonly string[], token: string | null = 'token'): IFolderTrustWindow & { asked: string[][] } {
 +		const asked: string[][] = [];
 +		const stored = new Map<string, string>();
 +		return {
@@ -137,7 +137,7 @@ new file mode 100644
 +					return paths.every(path => trusted.includes(path));
 +				}
 +			},
-+			__vscodroid: token === undefined ? {} : { authToken: token },
++			__vscodroid: token === null ? {} : { authToken: token },
 +			sessionStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); } },
 +		};
 +	}
@@ -161,7 +161,7 @@ new file mode 100644
 +	});
 +
 +	test('a page whose bridge has no token yet asks', () => {
-+		const target = page(['/projects/a'], undefined);
++		const target = page(['/projects/a'], null);
 +		assert.strictEqual(addedFoldersAreTrusted([folder('/projects/a')], target), false);
 +		assert.deepStrictEqual(target.asked, []);
 +	});
