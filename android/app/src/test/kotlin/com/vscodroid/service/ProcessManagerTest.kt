@@ -2610,7 +2610,9 @@ class HeldPortReadinessTest {
 
     /**
      * A child that reports its listen and then stays alive, as an editor whose main thread is wedged
-     * does: the process lives, so [ProcessManager.startWatchdog] has nothing to report.
+     * does: the process lives, so [ProcessManager.startWatchdog] has nothing to report. It ignores
+     * SIGTERM, as a wedged event loop does, so that it ends by SIGKILL and exits with 137, the status
+     * a user's raised heap ceiling is charged for.
      */
     private fun childStaysAliveAfterListening() {
         val node = File(tempDir, "node-alive.sh").apply {
@@ -2621,11 +2623,18 @@ class HeldPortReadinessTest {
                         --socket-path=*) echo "$SERVER_LISTENING_LINE ${'$'}{arg#*=}" ;;
                     esac
                 done
-                exec sleep 60
+                trap '' TERM
+                while :; do sleep 0.2; done
             """.trimIndent() + "\n")
             setExecutable(true)
         }
         every { Environment.getNodePath(any()) } returns node.path
+        // The child ignores SIGTERM, so every stop of it, the watch's and the teardown's, ends in the kill
+        // hook, whose default is `android.os.Process`, a stub here that throws. The shell's own kill, as
+        // `EditorEndOnLinuxTest` sends its signals.
+        manager.killRecordedProcess = { pid ->
+            ProcessBuilder("/bin/sh", "-c", "kill -s KILL $pid").start().waitFor(5, TimeUnit.SECONDS)
+        }
     }
 
     /** Waits until the output reader has read the child's listening line, and answers the run id. */
@@ -2664,6 +2673,10 @@ class HeldPortReadinessTest {
         )
         assertFalse(process.isAlive, "the wedged process was reported without being ended")
         assertFalse(manager.isReady(), "a server that stopped answering is not serving")
+        assertEquals(
+            ENDED_WHEN_SILENT, reported.get(),
+            "the kill was reported as the 137 the heap latch charges to a user's raised ceiling",
+        )
         val gateway = EditorGateway.instance
         verify(atLeast = 1) { gateway.withdrawBackend(runId) }
     }

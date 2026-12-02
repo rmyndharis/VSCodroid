@@ -82,6 +82,17 @@ class ProcessManager internal constructor(
     private var healthWatchThread: Thread? = null
 
     /**
+     * The process the health watch ended because it had stopped answering, or null.
+     *
+     * Read by [startWatchdog] when that process exits, to report [ENDED_WHEN_SILENT] and not the status
+     * the bootstrap exits with: a wedged editor ignores the SIGTERM and is SIGKILLed, so the bootstrap
+     * leaves with 137, which `heapKillsAfter` charges to a user's raised heap ceiling. We ended it;
+     * the ceiling did not.
+     */
+    @Volatile
+    private var endedWhenSilent: Process? = null
+
+    /**
      * The epoch [healthWatchThread] was started for, guarded by [readinessLock]: [probeReadiness] can
      * publish readiness more than once for one run, and one watch is enough.
      */
@@ -2230,6 +2241,7 @@ class ProcessManager internal constructor(
             answering = { provesRun(runId) },
         ) {
             if (!synchronized(readinessLock) { ours() }) return@watchServing
+            endedWhenSilent = process
             Logger.w(tag, "The server stopped answering while its process is alive; ending it so that it restarts")
             serverLog.append("Server stopped answering; ending it")
             editorGateway.withdrawBackend(runId)
@@ -2303,7 +2315,9 @@ class ProcessManager internal constructor(
                     Logger.i(tag, "Server shut down gracefully")
                     return@thread
                 }
+                val silenced = endedWhenSilent === process
                 val ending = when {
+                    silenced -> "Server ended after it stopped answering"
                     exitCode == 0 -> "Server exited cleanly"
                     exitCode == 137 -> "Server killed (OOM or phantom limit)"
                     // The bootstrap reports a killed child as 128 + signal, so any
@@ -2315,7 +2329,7 @@ class ProcessManager internal constructor(
                     else -> "Server crashed with exit code $exitCode"
                 }
                 when {
-                    exitCode == 0 -> Logger.i(tag, ending)
+                    silenced || exitCode == 0 -> Logger.i(tag, ending)
                     exitCode in 129..192 -> Logger.w(tag, ending)
                     else -> Logger.e(tag, ending)
                 }
@@ -2328,7 +2342,7 @@ class ProcessManager internal constructor(
                 // Logging can overlap a stop or restart, so delivery needs the same owner check.
                 synchronized(readinessLock) {
                     if (!isShuttingDown && serverProcess === process && readinessEpoch.get() == exitEpoch) {
-                        onServerCrashed?.invoke(exitCode)
+                        onServerCrashed?.invoke(if (silenced) ENDED_WHEN_SILENT else exitCode)
                     }
                 }
             } catch (e: InterruptedException) {
@@ -2440,6 +2454,15 @@ internal const val ADOPTION_PROBE_PAUSE_MS = 1_000L
  * it exists so a log line naming it is not mistaken for a signal.
  */
 internal const val ADOPTED_SERVER_LOST = -1
+
+/**
+ * The exit code reported when the health watch ended a spawned server that had stopped answering.
+ *
+ * Negative for the reason [ADOPTED_SERVER_LOST] is, and not the 137 the bootstrap leaves with after it
+ * SIGKILLs a wedged editor: `heapKillsAfter` charges 137 to a user's raised heap ceiling, and three of
+ * those suspend it, for a kill the ceiling had nothing to do with.
+ */
+internal const val ENDED_WHEN_SILENT = -2
 
 /**
  * Where `assets/server.js` records the pid of the editor server it forked.
