@@ -825,6 +825,55 @@ class MaintenanceScriptsTest(unittest.TestCase):
         self.assertEqual(1, rc, out.getvalue())
         self.assertIn("2026-01-06", out.getvalue())
 
+    def test_server_packages_without_a_notice_file_have_to_be_named(self):
+        """A server package that ships no notice file is found at any depth, named from its
+        path, and has to be named in each attribution document."""
+        script = SOURCE / "scripts/check-library-attribution.py"
+        spec = importlib.util.spec_from_file_location("fixture_library_attribution", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.ASSETS = self.root / "assets"
+        tree = module.ASSETS / "vscode-reh"
+
+        def package(path, notice=None, licence="MIT"):
+            write(tree / path / "package.json", json.dumps({"name": "misstated", "license": licence}))
+            if notice:
+                write(tree / path / notice, "text\n")
+
+        package("node_modules/plain")
+        package("node_modules/with-licence", notice="LICENSE")
+        package("node_modules/with-copying", notice="COPYING.md")
+        package("node_modules/@scope/scoped", licence="BSD-2-Clause")
+        package("node_modules/@scope/with-notice", notice="NOTICE.txt")
+        package("extensions/copilot/node_modules/deep")
+        package("extensions/copilot/node_modules/deep/node_modules/@a/inner")
+        # A manifest outside any node_modules is the application's own, not a package.
+        write(tree / "extensions/copilot/package.json", "{}")
+        write(tree / "node_modules/plain/lib/package.json", "{}")
+
+        packages = module.unnoticed_packages()
+        self.assertEqual(
+            {"plain": "MIT", "@scope/scoped": "BSD-2-Clause", "deep": "MIT", "@a/inner": "MIT"},
+            packages,
+        )
+
+        docs = {
+            "LEGAL_NOTICES.md": module.attributed_in("| plain | MIT | x |\n### deep\n"),
+            "NOTICE.md": {"plain", "@scope/scoped", "deep", "@a/inner"},
+        }
+        self.assertEqual(
+            [
+                "@a/inner (MIT), absent from LEGAL_NOTICES.md",
+                "@scope/scoped (BSD-2-Clause), absent from LEGAL_NOTICES.md",
+            ],
+            module.unattributed_packages(packages, docs),
+        )
+        docs["LEGAL_NOTICES.md"] |= {"@a/inner", "@scope/scoped"}
+        self.assertEqual([], module.unattributed_packages(packages, docs))
+
+        module.ASSETS = self.root / "no-assets"
+        self.assertEqual({}, module.unnoticed_packages())
+
     def test_r8_keep_verifier_self_test_and_cli(self):
         """R8 keep verifier self-test passes and rejects unknown flags."""
         verifier = SOURCE / "scripts/verify-r8-keeps.py"

@@ -298,6 +298,28 @@ A WebAssembly helper the Copilot Chat extension uses for code indexing.
 - **License**: MIT License, declared by the package
 - **Ships**: `external_ingest_utils_bg.wasm`, both inside the package and inlined into the extension's `dist/`.
 
+### Server packages without a notice file
+
+These npm packages ship in the server tree with no licence file inside them, and upstream's `ThirdPartyNotices.txt` does not name them either, so no copyright and permission text travels with them. This table is what a reader of the app is given in its place. The licence is the one each package's own `package.json` declares; none of them states a copyright line there, so none is reproduced here. The paths are relative to the server tree (`assets/vscode-reh`). `scripts/check-library-attribution.py` fails a build whose server tree holds a package of this kind that is missing from this table or from `NOTICE.md`.
+
+| Package | Where it ships | Declared licence | Source |
+|---------|----------------|------------------|--------|
+| @github/copilot-sdk | `node_modules/@github/copilot-sdk` | MIT | https://www.npmjs.com/package/@github/copilot-sdk, authored by GitHub. The repository its `package.json` names, https://github.com/github/copilot-agent-runtime, is not publicly readable |
+| @microsoft/fast-element | `extensions/copilot/node_modules` | MIT | https://github.com/Microsoft/fast |
+| @microsoft/fast-foundation | `extensions/copilot/node_modules` | MIT | https://github.com/Microsoft/fast |
+| @microsoft/fast-react-wrapper | `extensions/copilot/node_modules` | MIT | https://github.com/Microsoft/fast |
+| @microsoft/fast-web-utilities | `extensions/copilot/node_modules` | MIT | https://github.com/Microsoft/fast |
+| @vscode/copilot-typescript-server-plugin | `extensions/copilot/node_modules` | MIT | A private package of the Copilot Chat extension, which is MIT (`extensions/copilot/LICENSE.txt`); it declares no repository |
+| @vscode/fs-copyfile | `node_modules` and `extensions/git/node_modules` | MIT | https://www.npmjs.com/package/@vscode/fs-copyfile; it declares no repository |
+| @vscode/l10n | `extensions/copilot/node_modules` | MIT | https://github.com/Microsoft/vscode-l10n |
+| @xterm/addon-serialize | `node_modules` | MIT | https://github.com/xtermjs/xterm.js, authored by The xterm.js authors |
+| @xterm/headless | `node_modules` and `extensions/copilot/node_modules`, in two versions | MIT | https://github.com/xtermjs/xterm.js |
+| data-uri-to-buffer | `extensions/copilot/node_modules` | MIT | https://github.com/TooTallNate/node-data-uri-to-buffer |
+| emitter-listener | `extensions/copilot/node_modules` | BSD-2-Clause | https://github.com/othiym23/emitter-listener |
+| https-proxy-agent | `node_modules` | MIT | https://github.com/TooTallNate/proxy-agents |
+| typescript | `extensions/node_modules/typescript` | Apache-2.0; the licence text is at https://www.apache.org/licenses/LICENSE-2.0 | https://github.com/microsoft/TypeScript |
+| vscode-tas-client | `extensions/copilot/node_modules` | MIT | https://www.npmjs.com/package/vscode-tas-client; it declares no repository |
+
 ### GitHub Copilot Chat extension
 
 The extension itself, which is open source and MIT, and a different component
