@@ -438,6 +438,12 @@ fun claimWorkspacePaths(authToken: String, pathsJson: String): Boolean
 // False rejects malformed input, a stale session, or a copy being removed or gone.
 
 @JavascriptInterface
+fun workspaceFoldersTrusted(authToken: String, pathsJson: String): Boolean
+// Whether every absolute path in the list is a folder the person has trusted, asked by
+// patch 0056 before folders join an open workspace in place. False reloads the page, and
+// the load asks; malformed input, a relative path and a stale session all answer false.
+
+@JavascriptInterface
 fun publishWorkspaceRoots(authToken: String, pageGeneration: Long, pathsJson: String): Boolean
 // Replaces the current document's complete workspace resource-root set.
 // Empty input closes the set; stale sessions, generations, and relative paths are refused.

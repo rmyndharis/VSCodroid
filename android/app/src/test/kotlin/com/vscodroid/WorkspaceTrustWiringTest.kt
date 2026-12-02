@@ -72,6 +72,9 @@ class WorkspaceTrustWiringTest {
         assertTrue("mirrorIsTrusted = { workspaceTrust.isTrusted(it.path) }" in wiring) {
             "the bridge is not told which copies are trusted, so it claims every one"
         }
+        assertTrue("folderIsTrusted = { workspaceTrust.isTrusted(it) }" in wiring) {
+            "the bridge cannot tell the page which folders may join an open workspace, so every one reloads the page"
+        }
     }
 
     @Test

@@ -96,6 +96,8 @@ class BridgeTokenUniformityTest {
         // before it claims the copy. Watched for the reason the others are: asked past a rejected
         // token, it would be the method having acted.
         val mirrorIsTrusted: (File) -> Boolean = mockk(relaxed = true)
+        // Whether a folder may join the open workspace in place, which workspaceFoldersTrusted asks.
+        val folderIsTrusted: (String) -> Boolean = mockk(relaxed = true)
 
         val bridge = AndroidBridge(
             context = context,
@@ -118,6 +120,7 @@ class BridgeTokenUniformityTest {
             diskWork = diskWork,
             onWorkspaceRoots = onWorkspaceRoots,
             mirrorIsTrusted = mirrorIsTrusted,
+            folderIsTrusted = folderIsTrusted,
         )
 
         /** Everything the bridge can reach except the validator it is allowed to consult. */
@@ -127,6 +130,7 @@ class BridgeTokenUniformityTest {
             safManager,
             onDownloadNamed, onDownloadChunk, onDownloadComplete,
             onListMirrors, onReclaimMirror, onAsyncAnswer, diskWork, onWorkspaceRoots, mirrorIsTrusted,
+            folderIsTrusted,
         )
 
         init {

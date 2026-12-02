@@ -1,0 +1,183 @@
+Ask before a folder joins an open workspace in place
+
+On Android the app asks before a folder or a workspace opens, by holding the
+main-frame request for the page. A folder added to a workspace that is
+already open (Add Folder to Workspace, an extension's updateWorkspaceFolders,
+an edit of the workspace file) never reaches that request: the workbench
+applies it in place, and its configuration runs without the question.
+
+Before applying added folders, ask the app through the bridge whether they
+are trusted. If not, reload the page instead, so that the load asks about
+them. Reload once for each set of folders: a load that lets them through
+without asking keeps them out rather than reloading again.
+
+diff --git a/src/vs/workbench/browser/androidFolderTrust.ts b/src/vs/workbench/browser/androidFolderTrust.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/workbench/browser/androidFolderTrust.ts
+@@ -0,0 +1,62 @@
++/*---------------------------------------------------------------------------------------------
++*  Copyright (c) Microsoft Corporation. All rights reserved.
++*  Licensed under the MIT License. See License.txt in the project root for license information.
++*--------------------------------------------------------------------------------------------*/
++
++import { mainWindow } from '../../base/browser/window.js';
++import { Schemas } from '../../base/common/network.js';
++import { URI } from '../../base/common/uri.js';
++
++/** What of the page the two functions below read: the Android bridge, its token and the session's storage. */
++export interface IFolderTrustWindow {
++	AndroidBridge?: { workspaceFoldersTrusted?(token: string, pathsJson: string): boolean };
++	__vscodroid?: { authToken?: string };
++	sessionStorage?: { getItem(key: string): string | null; setItem(key: string, value: string): void };
++}
++
++const RELOAD_KEY = 'vscodroid.folderTrustReload';
++
++/**
++ * Whether folders about to join the open workspace may join it in place.
++ *
++ * On Android the app asks before a folder opens, when the page loads, and a folder added to a workspace
++ * that is already open never reaches that question. Without the bridge (any other platform) every folder
++ * may. A folder on the device is asked about by its path; one on any other scheme by its text, which the
++ * app never trusts in place, so it is asked about at the load too. False when the bridge cannot answer.
++ */
++export function addedFoldersAreTrusted(added: readonly URI[], target: IFolderTrustWindow = mainWindow as unknown as IFolderTrustWindow): boolean {
++	const bridge = target.AndroidBridge;
++	if (!bridge) {
++		return true;
++	}
++	const paths = [...new Set(added.map(uri => uri.scheme === Schemas.file || uri.scheme === Schemas.vscodeRemote ? uri.path : uri.toString()))];
++	if (!paths.length) {
++		return true;
++	}
++	const token = target.__vscodroid?.authToken;
++	if (!token || typeof bridge.workspaceFoldersTrusted !== 'function') {
++		return false;
++	}
++	try {
++		return bridge.workspaceFoldersTrusted(token, JSON.stringify(paths)) === true;
++	} catch {
++		return false;
++	}
++}
++
++/**
++ * Whether to reload the page for the folders [added]: once for each set, so that a load that lets the set
++ * through without asking cannot reload for ever. The second time, the caller keeps the folders out.
++ */
++export function reloadOnceFor(added: readonly URI[], target: IFolderTrustWindow = mainWindow as unknown as IFolderTrustWindow): boolean {
++	const key = JSON.stringify(added.map(uri => uri.toString()).sort());
++	try {
++		if (target.sessionStorage?.getItem(RELOAD_KEY) === key) {
++			return false;
++		}
++		target.sessionStorage?.setItem(RELOAD_KEY, key);
++	} catch {
++		// A storage that refuses keeps no record, and the reload is still the way to the question.
++	}
++	return true;
++}
+diff --git a/src/vs/workbench/services/configuration/browser/configurationService.ts b/src/vs/workbench/services/configuration/browser/configurationService.ts
+--- a/src/vs/workbench/services/configuration/browser/configurationService.ts
++++ b/src/vs/workbench/services/configuration/browser/configurationService.ts
+@@ -25,6 +25,7 @@ import { WorkspaceConfiguration, FolderConfiguration, RemoteUserConfiguration, U
+ import { IJSONSchema, IJSONSchemaMap } from '../../../../base/common/jsonSchema.js';
+ import { mark } from '../../../../base/common/performance.js';
+ import { claimSafMirrorPaths } from '../../../browser/safMirrorUsage.js';
++import { addedFoldersAreTrusted, reloadOnceFor } from '../../../browser/androidFolderTrust.js';
+ import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
+ import { IFileService } from '../../../../platform/files/common/files.js';
+ import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
+@@ -846,6 +847,16 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 			if (this.workspace.initialized) {
+ 				const { added, removed, changed } = this.compareFolders(this.workspace.folders, newFolders);
+ 
++				/* A folder joining in place is asked about first, at a load of the page: on Android the app asks there */
++				if (added.length && !addedFoldersAreTrusted(added.map(folder => folder.uri))) {
++					if (reloadOnceFor(added.map(folder => folder.uri))) {
++						mainWindow.location.reload();
++						return;
++					}
++					/* The load let them through without asking: keep them out rather than reload again */
++					newFolders = newFolders.filter(folder => !added.includes(folder));
++				}
++
+ 				/* If changed validate new folders */
+ 				if (added.length || removed.length || changed.length) {
+ 					newFolders = await this.toValidWorkspaceFolders(newFolders);
+diff --git a/src/vs/workbench/test/browser/androidFolderTrust.test.ts b/src/vs/workbench/test/browser/androidFolderTrust.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/workbench/test/browser/androidFolderTrust.test.ts
+@@ -0,0 +1,70 @@
++/*---------------------------------------------------------------------------------------------
++*  Copyright (c) Microsoft Corporation. All rights reserved.
++*  Licensed under the MIT License. See License.txt in the project root for license information.
++*--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { URI } from '../../../base/common/uri.js';
++import { addedFoldersAreTrusted, IFolderTrustWindow, reloadOnceFor } from '../../browser/androidFolderTrust.js';
++
++suite('Android folder trust', () => {
++
++	const folder = (path: string) => URI.from({ scheme: 'vscode-remote', authority: 'localhost:1', path });
++
++	function page(trusted: readonly string[], token: string | undefined = 'token'): IFolderTrustWindow & { asked: string[][] } {
++		const asked: string[][] = [];
++		const stored = new Map<string, string>();
++		return {
++			asked,
++			AndroidBridge: {
++				workspaceFoldersTrusted(given: string, pathsJson: string): boolean {
++					assert.strictEqual(given, token);
++					const paths: string[] = JSON.parse(pathsJson);
++					asked.push(paths);
++					return paths.every(path => trusted.includes(path));
++				}
++			},
++			__vscodroid: token === undefined ? {} : { authToken: token },
++			sessionStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); } },
++		};
++	}
++
++	test('without the bridge every folder joins in place', () => {
++		assert.strictEqual(addedFoldersAreTrusted([folder('/a')], {}), true);
++	});
++
++	test('a folder the app trusts joins in place, one it does not is asked about', () => {
++		const target = page(['/projects/a']);
++		assert.strictEqual(addedFoldersAreTrusted([folder('/projects/a')], target), true);
++		assert.strictEqual(addedFoldersAreTrusted([folder('/projects/a'), folder('/projects/c')], target), false);
++		assert.deepStrictEqual(target.asked, [['/projects/a'], ['/projects/a', '/projects/c']]);
++	});
++
++	test('a folder on another scheme is asked about by its text', () => {
++		const target = page(['/projects/a']);
++		const other = URI.parse('memfs:/projects/a');
++		assert.strictEqual(addedFoldersAreTrusted([other], target), false);
++		assert.deepStrictEqual(target.asked, [[other.toString()]]);
++	});
++
++	test('a page whose bridge has no token yet asks', () => {
++		const target = page(['/projects/a'], undefined);
++		assert.strictEqual(addedFoldersAreTrusted([folder('/projects/a')], target), false);
++		assert.deepStrictEqual(target.asked, []);
++	});
++
++	test('a bridge that throws asks', () => {
++		const target: IFolderTrustWindow = {
++			AndroidBridge: { workspaceFoldersTrusted() { throw new Error('gone'); } },
++			__vscodroid: { authToken: 'token' },
++		};
++		assert.strictEqual(addedFoldersAreTrusted([folder('/projects/a')], target), false);
++	});
++
++	test('the page reloads once for a set of folders, and again for another set', () => {
++		const target = page([]);
++		assert.strictEqual(reloadOnceFor([folder('/projects/c'), folder('/projects/d')], target), true);
++		assert.strictEqual(reloadOnceFor([folder('/projects/d'), folder('/projects/c')], target), false);
++		assert.strictEqual(reloadOnceFor([folder('/projects/e')], target), true);
++	});
++});

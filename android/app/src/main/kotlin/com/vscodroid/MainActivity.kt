@@ -3309,6 +3309,8 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             // Asked on the bridge thread, off the one the record is written on: a read of the
             // preferences, which is safe there.
             mirrorIsTrusted = { workspaceTrust.isTrusted(it.path) },
+            // The same, for a folder the page is about to add to an open workspace (patch 0056).
+            folderIsTrusted = { workspaceTrust.isTrusted(it) },
         )
         androidBridge = bridge
         wv.addJavascriptInterface(bridge, "AndroidBridge")

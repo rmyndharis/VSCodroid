@@ -518,7 +518,7 @@ step "Tests the patches add"
 #
 # A file that loads and registers nothing is no pass: every test the patches add must have run and passed, by
 # title, as well as the rest of each file. The cases that run are upstream's whole cursor suite (all of it
-# exercises the CompositionOperation that 0024 rewrote) and the suite 0037 adds.
+# exercises the CompositionOperation that 0024 rewrote), the suite 0037 adds and the suite 0056 adds.
 t0=$SECONDS
 mkdir -p "$WORK/patch-tests"
 node - "$SRC" "$WORK/patch-tests" <<'JS'
@@ -534,7 +534,8 @@ const root = path.resolve(process.argv[2]);
 const scratch = path.resolve(process.argv[3]);
 
 // What each file has to show: every title listed ran and passed, so a file that loads and registers nothing is
-// no pass. 0024 adds the five of cursor.test.ts; 0037 adds the suite of configurationStartup.test.ts.
+// no pass. 0024 adds the five of cursor.test.ts; 0037 adds the suite of configurationStartup.test.ts; 0056 adds
+// the suite of androidFolderTrust.test.ts.
 const FILES = [
     {
         file: 'src/vs/editor/test/browser/controller/cursor.test.ts',
@@ -555,6 +556,17 @@ const FILES = [
             'a folder cache is usable before a pending provider read completes',
             'an older provider initialization cannot install after another workspace: empty=false',
             'an older provider initialization cannot install after another workspace: empty=true',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/test/browser/androidFolderTrust.test.ts',
+        titles: [
+            'without the bridge every folder joins in place',
+            'a folder the app trusts joins in place, one it does not is asked about',
+            'a folder on another scheme is asked about by its text',
+            'a page whose bridge has no token yet asks',
+            'a bridge that throws asks',
+            'the page reloads once for a set of folders, and again for another set',
         ],
     },
 ];
