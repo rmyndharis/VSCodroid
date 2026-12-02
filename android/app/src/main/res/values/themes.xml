@@ -83,7 +83,7 @@
     </style>
 
     <style name="Widget.VSCodroid.Button.Dialog" parent="Widget.Material3.Button.TextButton.Dialog">
-        <item name="android:textColor">@color/colorDialogButtonText</item>
+        <item name="android:textColor">@color/dialog_button_text</item>
     </style>
 
     <!-- The theme keepStartColor names for a light editor. Empty here on purpose:
