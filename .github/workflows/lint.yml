@@ -17,9 +17,12 @@ on:
   push:
     branches: [main]
 
+# Only a pull request supersedes its own earlier run; every push to main keeps
+# its own group, and so its own verdict. See build.yml for why the group is the
+# commit and not the ref.
 concurrency:
-  group: lint-${{ github.ref }}
-  cancel-in-progress: true
+  group: lint-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Read by default. Nothing here publishes, and nothing here reaches the network
 # except the Gradle and Node toolchain downloads. Without this block the token's

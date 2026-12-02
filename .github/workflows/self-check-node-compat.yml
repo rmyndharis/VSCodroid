@@ -15,9 +15,10 @@ on:
 permissions:
   contents: read
 
+# Only a pull request supersedes its own earlier run, as in the other checks.
 concurrency:
   group: self-check-node-compat-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   node-20-diagnostic:

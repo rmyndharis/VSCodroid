@@ -78,14 +78,15 @@ on:
       - "android/app/src/main/AndroidManifest.xml"
 
 concurrency:
-  group: r8-${{ github.event_name }}-${{ github.ref }}
-  # A branch supersedes its own earlier run, on a pull request and on main alike:
-  # only the newest configuration on that ref is worth a verdict, and without this
-  # a run of pushes to main queues a release compile per commit. The event is in
-  # the group so that superseding stays inside one trigger -- a manual run would
-  # otherwise cancel the weekly one mid-build, and that week would record a
-  # cancellation instead of a verdict.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+  group: r8-${{ github.event_name }}-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # Only a pull request supersedes its own earlier run. Every push to main has a
+  # group of its own, the commit, so a run of pushes no longer cancels the release
+  # compile of the commit before it: that cancelled run is what the commit was left
+  # with, and a compile per commit is the price of a verdict on each. The event is
+  # in the group so that a manual run never shares one with the weekly run, and
+  # neither of them is ever cancelled, so that week records a verdict and not a
+  # cancellation.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Reading the checkout and writing an artifact is all this needs. Like every
 # other workflow here, this declares its scope rather than inheriting the
