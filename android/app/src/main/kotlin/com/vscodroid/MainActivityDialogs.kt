@@ -237,8 +237,11 @@ internal fun MainActivity.scrollableNotice(document: String): ScrollView {
  * Suspending rather than launching its own coroutine, because the crash
  * dialog has work of its own to do after it and that work has to follow the
  * copy rather than race it.
+ *
+ * [sdkInt] is the release the device runs, a parameter only because `SDK_INT` is 0 on the JVM and
+ * the flag below is API 33: `BugReportClipTest` runs this at both sides of it.
  */
-internal suspend fun MainActivity.copyBugReport() {
+internal suspend fun MainActivity.copyBugReport(sdkInt: Int = Build.VERSION.SDK_INT) {
     // Off the main thread: generateBugReport reads three crash files and all
     // of server.log under the lock a rotation holds, and a button fires on
     // the main thread, which on both of these screens is the one thing the
@@ -264,7 +267,7 @@ internal suspend fun MainActivity.copyBugReport() {
     //
     // The key is API 33, and so is the preview it silences: before that there
     // is nothing drawn, and an extra no release reads is not worth carrying.
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
         clip.description.extras = android.os.PersistableBundle().apply {
             putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
         }

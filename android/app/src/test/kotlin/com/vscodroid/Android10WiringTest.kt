@@ -21,10 +21,11 @@ class Android10WiringTest {
 
     @Test
     fun `the workspace location is asked for the release the device is running`() {
+        // Only the forwarding is read, with any name for the parameter and any return type: what the
+        // function answers on Android 10 is asked of `projectsDirFor` directly, by `EnvironmentTest`.
         assertTrue(
-            source("src/main/kotlin/com/vscodroid/util/Environment.kt").contains(
-                "fun getProjectsDir(context: Context): String = projectsDirFor(context, Build.VERSION.SDK_INT)",
-            ),
+            Regex("""fun getProjectsDir\(\w+: Context\)[^=]*= projectsDirFor\(\w+, Build\.VERSION\.SDK_INT\)""")
+                .containsMatchIn(source("src/main/kotlin/com/vscodroid/util/Environment.kt")),
             "getProjectsDir no longer hands projectsDirFor the release the device runs, so the " +
                 "Android 10 answer is never given, or is given everywhere.",
         )
