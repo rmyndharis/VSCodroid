@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">VSCodroid</string>
-    <string name="notification_channel_name">VSCodroid 伺服器</string>
+    <string name="app_name">Pocode</string>
+    <string name="notification_channel_name">Pocode 伺服器</string>
     <string name="notification_channel_description">讓本機開發伺服器持續執行</string>
-    <string name="notification_title">VSCodroid 執行中</string>
+    <string name="notification_title">Pocode 執行中</string>
     <!-- The card the service puts up while first-run setup unpacks. Its own pair
          rather than the server's, because no server is running yet and the whole
          point of the hold is that the process survives a user who leaves. -->
-    <string name="notification_title_setup">VSCodroid 正在初始設定</string>
+    <string name="notification_title_setup">Pocode 正在初始設定</string>
     <string name="notification_text_setup">正在解壓縮編輯器與相關工具。這需要幾分鐘。</string>
     <string name="notification_text">本機開發伺服器運作中</string>
     <!-- There was a second line here, shown when the server was adopted rather
@@ -25,7 +25,7 @@
     <!-- Shown once the automatic restart budget is spent. Replaces the two
          strings above in the same notification, which then carries no Stop
          action because there is nothing left to stop. -->
-    <string name="notification_title_stopped">VSCodroid 伺服器已停止</string>
+    <string name="notification_title_stopped">Pocode 伺服器已停止</string>
     <string name="notification_text_stopped">伺服器多次當機，請重新啟動應用程式。</string>
     <string name="extracting_message">正在解壓縮核心檔案\u2026</string>
 
@@ -70,7 +70,7 @@
          about to become reachable again, and a user who is not told which
          setting to look for has nothing to search on. -->
     <string name="heap_override_suspended">settings.json 中的自訂記憶體上限已在多次當機後關閉。請修改 vscodroid.server.heapCeilingMb 並重新啟動應用程式，以試用其他數值。</string>
-    <string name="notice_editor_away_from_home">另一個應用程式正在使用連接埠 %1$d，因此你的設定和登入資訊未能載入。這些資料並未遺失：請關閉該應用程式，點選「停止伺服器」（或從通知停止 VSCodroid），然後重新開啟 VSCodroid。</string>
+    <string name="notice_editor_away_from_home">另一個應用程式正在使用連接埠 %1$d，因此你的設定和登入資訊未能載入。這些資料並未遺失：請關閉該應用程式，點選「停止伺服器」（或從通知停止 Pocode），然後重新開啟 Pocode。</string>
     <!-- The figure is passed in rather than written here, and it is the
          SHORTFALL the refusal measured, not the size of the unpack: this asks
          the user to free it, and what they have to free is what the device is
@@ -151,11 +151,11 @@
     <string name="server_starting">正在啟動伺服器…</string>
     <!-- Shown on the page, with the reload control, once the editor's renderer
          has died several times in a minute and the app stops reopening it. -->
-    <string name="error_renderer_crash_loop">編輯器接連多次意外關閉，因此 VSCodroid 不再重新開啟它。你的檔案與伺服器都未受影響。先關閉一些其他應用程式，可降低再次發生的機會。</string>
-    <string name="legal_disclaimer">VSCodroid 是以 MIT 授權的 Code - OSS 原始碼建置而成。\n與 Microsoft Corporation 並無隸屬關係，也未獲其背書。\n「Visual Studio Code」與「VS Code」是 Microsoft 的商標。\n使用 Open VSX 擴充功能登錄庫，而非 Microsoft Marketplace。</string>
+    <string name="error_renderer_crash_loop">編輯器接連多次意外關閉，因此 Pocode 不再重新開啟它。你的檔案與伺服器都未受影響。先關閉一些其他應用程式，可降低再次發生的機會。</string>
+    <string name="legal_disclaimer">Pocode 是以 MIT 授權的 Code - OSS 原始碼建置而成。\n與 Microsoft Corporation 並無隸屬關係，也未獲其背書。\n「Visual Studio Code」與「VS Code」是 Microsoft 的商標。\n使用 Open VSX 擴充功能登錄庫，而非 Microsoft Marketplace。</string>
 
     <!-- About dialog -->
-    <string name="about_title">關於 VSCodroid</string>
+    <string name="about_title">關於 Pocode</string>
     <string name="about_version_format">版本 %s</string>
     <string name="about_licenses">授權條款</string>
     <string name="licenses_title">開放原始碼授權</string>
@@ -237,7 +237,7 @@
     <!-- Shown when a save could not be written out to the device folder. Names the
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
-    <string name="saf_write_back_failed">%1$s 未送達裝置資料夾。唯一的副本在 VSCodroid 內。</string>
+    <string name="saf_write_back_failed">%1$s 未送達裝置資料夾。唯一的副本在 Pocode 內。</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
@@ -256,7 +256,7 @@
          because it holds documents that never reached the editor and deleting the
          directory would have taken them with it. Names the device as where the files
          are: the local copy is gone, so saf_write_back_failed's "the only copy is
-         inside VSCodroid" would be backwards here. -->
+         inside Pocode" would be backwards here. -->
     <string name="saf_directory_kept">%1$s 已保留在裝置資料夾中：其中有從未複製到編輯器的檔案。若不再需要，請在該處刪除。</string>
 
     <!-- The same refusal one level down: a single document that never reached the
@@ -319,7 +319,7 @@
     <!-- The widest of the three. A write-back drain outlives the folder switch that
          stopped it and can still be streaming out of the copy, so a restart is what
          makes the copy safe to remove rather than closing the folder. -->
-    <string name="saf_mirror_folder_this_session">該資料夾在這次工作階段中開啟過。請重新啟動 VSCodroid，然後再移除。</string>
+    <string name="saf_mirror_folder_this_session">該資料夾在這次工作階段中開啟過。請重新啟動 Pocode，然後再移除。</string>
 
     <!-- Reasons a bridge call did not do what it was asked. These are returned to the
          page and rendered by the bundled extension's showErrorMessage, which is the
@@ -329,31 +329,31 @@
     <!-- The caller's session token did not match. Used by both the external-URL and
          the folder-removal calls; one string because it is one situation and one
          instruction. -->
-    <string name="bridge_stale_session">VSCodroid 未接受這項要求。請重新載入視窗後再試一次。</string>
+    <string name="bridge_stale_session">Pocode 未接受這項要求。請重新載入視窗後再試一次。</string>
     <!-- Too many storage commands already outstanding. The four that walk the disk share
          one thread with a bounded queue, so this is a wait and not a fault, and it needs
          its own sentence: bridge_stale_session above tells the reader to reload the
          window, which does not drain that thread and costs them their editor state on the
          way to waiting exactly as long. Named by AndroidBridge.STORAGE_BUSY. -->
-    <string name="bridge_storage_busy">VSCodroid 正在處理另一項儲存空間要求。請稍候再試一次。</string>
+    <string name="bridge_storage_busy">Pocode 正在處理另一項儲存空間要求。請稍候再試一次。</string>
     <!-- No Activity wired the removal callback, so nothing could have been removed.
          Distinct from a refusal with a reason: this is a mistake in the app rather
          than a state the user can act on, and saying "that folder is in use" would
          send them looking for a folder to close. -->
-    <string name="bridge_reclaim_unavailable">VSCodroid 目前無法管理裝置資料夾的儲存空間。</string>
+    <string name="bridge_reclaim_unavailable">Pocode 目前無法管理裝置資料夾的儲存空間。</string>
     <!-- Nothing on the device claimed the link. The one refusal the user can act on. -->
-    <string name="open_url_no_handler">VSCodroid 未開啟該連結。這部裝置上沒有應用程式可處理這類連結。</string>
+    <string name="open_url_no_handler">Pocode 未開啟該連結。這部裝置上沒有應用程式可處理這類連結。</string>
     <!-- Every other launch failure, with the class name of the exception substituted. The
          class name and never its message: ActivityNotFoundException quotes the whole
          Intent and FileUriExposedException quotes the file, so the message would hand
          the address back to the page that supplied it. -->
-    <string name="open_url_failed">VSCodroid 無法開啟該連結：%1$s</string>
+    <string name="open_url_failed">Pocode 無法開啟該連結：%1$s</string>
 
     <!-- A folder copied out to the device that did not arrive whole. Counts entries
          rather than naming them, because the failure is usually folder-wide and forty
          separate notices is another way of telling the user nothing. Deliberately not
          worded like saf_write_back_failed: most of the folder did arrive, so "the only
-         copy is inside VSCodroid" would overstate. Also said once when a folder opens, for
+         copy is inside Pocode" would overstate. Also said once when a folder opens, for
          the files only the app's copy holds that the open tried to send and could not. -->
     <plurals name="saf_upload_incomplete">
         <item quantity="other">%2$s：有 %1$d 個項目未送達裝置資料夾。</item>
@@ -361,7 +361,7 @@
     <!-- The same folder stopped by the enumeration cap rather than by a refusal. Named
          separately because the cause is a limit this app chose, not the device saying
          no, and the user's next move is to copy the rest out by hand. -->
-    <string name="saf_upload_capped">%1$s 太大，無法整個複製出去。其餘部分留在 VSCodroid 內。</string>
+    <string name="saf_upload_capped">%1$s 太大，無法整個複製出去。其餘部分留在 Pocode 內。</string>
     <!-- Files only the app's copy holds that an open keeps inside the app because it cannot
          tell them from a document deleted in the device folder: an earlier version may have
          lost its note of them, or the folder lists as empty, or its record cannot be read.
@@ -370,13 +370,13 @@
          the device, which saving again does not send. Saving a kept file again in the editor
          does send it. The string is for one file (%1$s the folder, %2$s the file); the plural
          is used for two or more and names the first of them (%3$s). -->
-    <string name="saf_file_kept_in_app">%1$s：%2$s 可能已在裝置資料夾中刪除，因此只保留在 VSCodroid 內。再次儲存即可將其傳送到裝置資料夾。</string>
+    <string name="saf_file_kept_in_app">%1$s：%2$s 可能已在裝置資料夾中刪除，因此只保留在 Pocode 內。再次儲存即可將其傳送到裝置資料夾。</string>
     <plurals name="saf_files_kept_in_app">
-        <item quantity="other">%2$s：包括 %3$s 在內的 %1$d 個檔案可能已在裝置資料夾中刪除，因此只保留在 VSCodroid 內。再次儲存其中某個檔案即可將其傳送到裝置資料夾。</item>
+        <item quantity="other">%2$s：包括 %3$s 在內的 %1$d 個檔案可能已在裝置資料夾中刪除，因此只保留在 Pocode 內。再次儲存其中某個檔案即可將其傳送到裝置資料夾。</item>
     </plurals>
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
-         save that stays inside VSCodroid, a deletion the device did not make, and a rename it
+         save that stays inside Pocode, a deletion the device did not make, and a rename it
          did not make. The folder already open, whose watcher a failed switch to another
          folder put back, has a sentence of its own, saf_switch_changes_unsent: it did not
          open then. -->
@@ -426,7 +426,7 @@
          updated, rather than because it is being installed for the first time.
          Distinct from extracting_message so that a user who did not expect a
          wait learns why there is one. -->
-    <string name="status_updating_app">正在更新 VSCodroid…</string>
+    <string name="status_updating_app">正在更新 Pocode…</string>
 
     <!-- Opening a device folder. The sync can take a while on a large folder and
          the dialog is not cancellable, so it has to say what is happening.
@@ -502,7 +502,7 @@
     <!-- Shown once on the launch after a crash. The report is quoted into the
          message because the audience is developers, and truncated by the caller
          before it arrives. -->
-    <string name="crash_title">VSCodroid 已當機</string>
+    <string name="crash_title">Pocode 已當機</string>
     <string name="crash_message">應用程式在先前的工作階段中當機。\n\n%1$s</string>
     <string name="crash_dismiss">關閉</string>
     <string name="crash_copy_report">複製報告</string>
@@ -512,7 +512,7 @@
          quoted exactly as the palette lists it because the reader's next action
          is to type it, and it is the one part of this sentence a translator must
          leave in English. -->
-    <string name="storage_low_warning">儲存空間不足（可用 %1$s）。請從命令選擇區執行 \"VSCodroid: Manage Device Folder Storage\"。</string>
+    <string name="storage_low_warning">儲存空間不足（可用 %1$s）。請從命令選擇區執行 \"Pocode: Manage Device Folder Storage\"。</string>
 
     <!-- An Android System WebView older than the one this app is tested against.
          Both versions are arguments: the installed one is read off the device and
@@ -524,7 +524,7 @@
          changes when it does, and passing it as a number invites a translator to
          treat "%2$s or newer" as a count to inflect. -->
     <string name="webview_below_minimum_title">Android System WebView 版本過舊</string>
-    <string name="webview_below_minimum">此裝置上的 Android System WebView 版本為 %1$s。VSCodroid 需要 %2$s 以上版本，低於此版本時，Markdown 預覽和聊天等擴充功能面板會保持空白。請從 Play Store 更新 Android System WebView。</string>
+    <string name="webview_below_minimum">此裝置上的 Android System WebView 版本為 %1$s。Pocode 需要 %2$s 以上版本，低於此版本時，Markdown 預覽和聊天等擴充功能面板會保持空白。請從 Play Store 更新 Android System WebView。</string>
     <string name="webview_update">更新</string>
 
     <!-- The extra key row, all of it spoken rather than drawn.
@@ -663,5 +663,5 @@
          one English word survived inside an otherwise translated About dialog. -->
     <string name="about_version_unknown">不明</string>
     <string name="saf_folder_unavailable">此裝置資料夾的本機副本已無法使用。請從裝置重新開啟該資料夾。</string>
-    <string name="saf_workspace_multiple_folders">此工作區包含多個裝置資料夾。每次僅同步一個裝置資料夾；其他資料夾中的修改會保留在 VSCodroid 內，直到直接開啟這些資料夾。</string>
+    <string name="saf_workspace_multiple_folders">此工作區包含多個裝置資料夾。每次僅同步一個裝置資料夾；其他資料夾中的修改會保留在 Pocode 內，直到直接開啟這些資料夾。</string>
 </resources>

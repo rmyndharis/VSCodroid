@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">VSCodroid</string>
-    <string name="notification_channel_name">Server VSCodroid</string>
+    <string name="app_name">Pocode</string>
+    <string name="notification_channel_name">Server Pocode</string>
     <string name="notification_channel_description">Mantiene in esecuzione il server di sviluppo locale</string>
-    <string name="notification_title">VSCodroid è in esecuzione</string>
+    <string name="notification_title">Pocode è in esecuzione</string>
     <!-- The card the service puts up while first-run setup unpacks. Its own pair
          rather than the server's, because no server is running yet and the whole
          point of the hold is that the process survives a user who leaves. -->
-    <string name="notification_title_setup">Configurazione di VSCodroid</string>
+    <string name="notification_title_setup">Configurazione di Pocode</string>
     <string name="notification_text_setup">Estrazione dell\'editor e dei suoi strumenti. Richiede qualche minuto.</string>
     <string name="notification_text">Server di sviluppo locale attivo</string>
     <!-- There was a second line here, shown when the server was adopted rather
@@ -25,7 +25,7 @@
     <!-- Shown once the automatic restart budget is spent. Replaces the two
          strings above in the same notification, which then carries no Stop
          action because there is nothing left to stop. -->
-    <string name="notification_title_stopped">Server VSCodroid arrestato</string>
+    <string name="notification_title_stopped">Server Pocode arrestato</string>
     <string name="notification_text_stopped">Arresti anomali ripetuti del server. Riavvia l\'app.</string>
     <string name="extracting_message">Estrazione dei file principali\u2026</string>
 
@@ -70,7 +70,7 @@
          about to become reachable again, and a user who is not told which
          setting to look for has nothing to search on. -->
     <string name="heap_override_suspended">Il limite di memoria personalizzato in settings.json è stato disattivato dopo ripetuti arresti anomali. Modifica vscodroid.server.heapCeilingMb e riavvia l\'app per provare un valore diverso.</string>
-    <string name="notice_editor_away_from_home">Le tue impostazioni e i tuoi accessi non sono stati caricati perché un\'altra app sta usando la porta %1$d. Sono al sicuro: chiudi quell\'app, tocca Arresta server (o arresta VSCodroid dalla sua notifica) e riaprilo.</string>
+    <string name="notice_editor_away_from_home">Le tue impostazioni e i tuoi accessi non sono stati caricati perché un\'altra app sta usando la porta %1$d. Sono al sicuro: chiudi quell\'app, tocca Arresta server (o arresta Pocode dalla sua notifica) e riaprilo.</string>
     <!-- The figure is passed in rather than written here, and it is the
          SHORTFALL the refusal measured, not the size of the unpack: this asks
          the user to free it, and what they have to free is what the device is
@@ -151,11 +151,11 @@
     <string name="server_starting">Avvio del server…</string>
     <!-- Shown on the page, with the reload control, once the editor's renderer
          has died several times in a minute and the app stops reopening it. -->
-    <string name="error_renderer_crash_loop">L\'editor si è chiuso in modo imprevisto più volte di seguito, quindi VSCodroid ha smesso di riaprirlo. I tuoi file e il server sono intatti. Chiudere prima qualche altra app rende il problema meno probabile.</string>
-    <string name="legal_disclaimer">VSCodroid è compilato dal codice sorgente di Code - OSS, con licenza MIT.\nNon è affiliato a Microsoft Corporation né da essa approvato.\n\"Visual Studio Code\" e \"VS Code\" sono marchi di Microsoft.\nUtilizza il registro di estensioni Open VSX, non il Microsoft Marketplace.</string>
+    <string name="error_renderer_crash_loop">L\'editor si è chiuso in modo imprevisto più volte di seguito, quindi Pocode ha smesso di riaprirlo. I tuoi file e il server sono intatti. Chiudere prima qualche altra app rende il problema meno probabile.</string>
+    <string name="legal_disclaimer">Pocode è compilato dal codice sorgente di Code - OSS, con licenza MIT.\nNon è affiliato a Microsoft Corporation né da essa approvato.\n\"Visual Studio Code\" e \"VS Code\" sono marchi di Microsoft.\nUtilizza il registro di estensioni Open VSX, non il Microsoft Marketplace.</string>
 
     <!-- About dialog -->
-    <string name="about_title">Informazioni su VSCodroid</string>
+    <string name="about_title">Informazioni su Pocode</string>
     <string name="about_version_format">Versione %s</string>
     <string name="about_licenses">Licenze</string>
     <string name="licenses_title">Licenze open source</string>
@@ -237,7 +237,7 @@
     <!-- Shown when a save could not be written out to the device folder. Names the
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
-    <string name="saf_write_back_failed">%1$s non è arrivato nella cartella del dispositivo. L\'unica copia è dentro VSCodroid.</string>
+    <string name="saf_write_back_failed">%1$s non è arrivato nella cartella del dispositivo. L\'unica copia è dentro Pocode.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
@@ -260,7 +260,7 @@
          because it holds documents that never reached the editor and deleting the
          directory would have taken them with it. Names the device as where the files
          are: the local copy is gone, so saf_write_back_failed's "the only copy is
-         inside VSCodroid" would be backwards here. -->
+         inside Pocode" would be backwards here. -->
     <string name="saf_directory_kept">%1$s è stata mantenuta nella cartella del dispositivo: contiene file mai copiati nell\'editor. Eliminala lì se non ti servono più.</string>
 
     <!-- The same refusal one level down: a single document that never reached the
@@ -327,7 +327,7 @@
     <!-- The widest of the three. A write-back drain outlives the folder switch that
          stopped it and can still be streaming out of the copy, so a restart is what
          makes the copy safe to remove rather than closing the folder. -->
-    <string name="saf_mirror_folder_this_session">Quella cartella è stata aperta in questa sessione. Riavvia VSCodroid, poi rimuovila.</string>
+    <string name="saf_mirror_folder_this_session">Quella cartella è stata aperta in questa sessione. Riavvia Pocode, poi rimuovila.</string>
 
     <!-- Reasons a bridge call did not do what it was asked. These are returned to the
          page and rendered by the bundled extension's showErrorMessage, which is the
@@ -337,31 +337,31 @@
     <!-- The caller's session token did not match. Used by both the external-URL and
          the folder-removal calls; one string because it is one situation and one
          instruction. -->
-    <string name="bridge_stale_session">VSCodroid non ha accettato la richiesta. Ricarica la finestra e riprova.</string>
+    <string name="bridge_stale_session">Pocode non ha accettato la richiesta. Ricarica la finestra e riprova.</string>
     <!-- Too many storage commands already outstanding. The four that walk the disk share
          one thread with a bounded queue, so this is a wait and not a fault, and it needs
          its own sentence: bridge_stale_session above tells the reader to reload the
          window, which does not drain that thread and costs them their editor state on the
          way to waiting exactly as long. Named by AndroidBridge.STORAGE_BUSY. -->
-    <string name="bridge_storage_busy">VSCodroid sta elaborando un\'altra richiesta di archiviazione. Riprova tra poco.</string>
+    <string name="bridge_storage_busy">Pocode sta elaborando un\'altra richiesta di archiviazione. Riprova tra poco.</string>
     <!-- No Activity wired the removal callback, so nothing could have been removed.
          Distinct from a refusal with a reason: this is a mistake in the app rather
          than a state the user can act on, and saying "that folder is in use" would
          send them looking for a folder to close. -->
-    <string name="bridge_reclaim_unavailable">Al momento VSCodroid non può gestire l\'archiviazione delle cartelle del dispositivo.</string>
+    <string name="bridge_reclaim_unavailable">Al momento Pocode non può gestire l\'archiviazione delle cartelle del dispositivo.</string>
     <!-- Nothing on the device claimed the link. The one refusal the user can act on. -->
-    <string name="open_url_no_handler">VSCodroid non lo ha aperto. Nessuna app su questo dispositivo gestisce quel link.</string>
+    <string name="open_url_no_handler">Pocode non lo ha aperto. Nessuna app su questo dispositivo gestisce quel link.</string>
     <!-- Every other launch failure, with the class name of the exception substituted. The
          class name and never its message: ActivityNotFoundException quotes the whole
          Intent and FileUriExposedException quotes the file, so the message would hand
          the address back to the page that supplied it. -->
-    <string name="open_url_failed">VSCodroid non è riuscito ad aprire quel link: %1$s</string>
+    <string name="open_url_failed">Pocode non è riuscito ad aprire quel link: %1$s</string>
 
     <!-- A folder copied out to the device that did not arrive whole. Counts entries
          rather than naming them, because the failure is usually folder-wide and forty
          separate notices is another way of telling the user nothing. Deliberately not
          worded like saf_write_back_failed: most of the folder did arrive, so "the only
-         copy is inside VSCodroid" would overstate. Also said once when a folder opens, for
+         copy is inside Pocode" would overstate. Also said once when a folder opens, for
          the files only the app's copy holds that the open tried to send and could not. -->
     <plurals name="saf_upload_incomplete">
         <item quantity="one">%2$s: un elemento non è arrivato nella cartella del dispositivo.</item>
@@ -371,7 +371,7 @@
     <!-- The same folder stopped by the enumeration cap rather than by a refusal. Named
          separately because the cause is a limit this app chose, not the device saying
          no, and the user's next move is to copy the rest out by hand. -->
-    <string name="saf_upload_capped">%1$s è troppo grande per essere copiata per intero. Il resto è rimasto dentro VSCodroid.</string>
+    <string name="saf_upload_capped">%1$s è troppo grande per essere copiata per intero. Il resto è rimasto dentro Pocode.</string>
     <!-- Files only the app's copy holds that an open keeps inside the app because it cannot
          tell them from a document deleted in the device folder: an earlier version may have
          lost its note of them, or the folder lists as empty, or its record cannot be read.
@@ -380,15 +380,15 @@
          the device, which saving again does not send. Saving a kept file again in the editor
          does send it. The string is for one file (%1$s the folder, %2$s the file); the plural
          is used for two or more and names the first of them (%3$s). -->
-    <string name="saf_file_kept_in_app">%1$s: il file %2$s resta solo in VSCodroid, perché potrebbe essere stato eliminato nella cartella del dispositivo. Salvalo di nuovo per inviarlo lì.</string>
+    <string name="saf_file_kept_in_app">%1$s: il file %2$s resta solo in Pocode, perché potrebbe essere stato eliminato nella cartella del dispositivo. Salvalo di nuovo per inviarlo lì.</string>
     <plurals name="saf_files_kept_in_app">
-        <item quantity="one">%2$s: %1$d file, %3$s, resta solo in VSCodroid, perché potrebbe essere stato eliminato nella cartella del dispositivo. Salvalo di nuovo per inviarlo lì.</item>
-        <item quantity="many">%2$s: %1$d file, tra cui %3$s, restano solo in VSCodroid, perché potrebbero essere stati eliminati nella cartella del dispositivo. Salva di nuovo un file per inviarlo lì.</item>
-        <item quantity="other">%2$s: %1$d file, tra cui %3$s, restano solo in VSCodroid, perché potrebbero essere stati eliminati nella cartella del dispositivo. Salva di nuovo un file per inviarlo lì.</item>
+        <item quantity="one">%2$s: %1$d file, %3$s, resta solo in Pocode, perché potrebbe essere stato eliminato nella cartella del dispositivo. Salvalo di nuovo per inviarlo lì.</item>
+        <item quantity="many">%2$s: %1$d file, tra cui %3$s, restano solo in Pocode, perché potrebbero essere stati eliminati nella cartella del dispositivo. Salva di nuovo un file per inviarlo lì.</item>
+        <item quantity="other">%2$s: %1$d file, tra cui %3$s, restano solo in Pocode, perché potrebbero essere stati eliminati nella cartella del dispositivo. Salva di nuovo un file per inviarlo lì.</item>
     </plurals>
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
-         save that stays inside VSCodroid, a deletion the device did not make, and a rename it
+         save that stays inside Pocode, a deletion the device did not make, and a rename it
          did not make. The folder already open, whose watcher a failed switch to another
          folder put back, has a sentence of its own, saf_switch_changes_unsent: it did not
          open then. -->
@@ -438,7 +438,7 @@
          updated, rather than because it is being installed for the first time.
          Distinct from extracting_message so that a user who did not expect a
          wait learns why there is one. -->
-    <string name="status_updating_app">Aggiornamento di VSCodroid…</string>
+    <string name="status_updating_app">Aggiornamento di Pocode…</string>
 
     <!-- Opening a device folder. The sync can take a while on a large folder and
          the dialog is not cancellable, so it has to say what is happening.
@@ -516,7 +516,7 @@
     <!-- Shown once on the launch after a crash. The report is quoted into the
          message because the audience is developers, and truncated by the caller
          before it arrives. -->
-    <string name="crash_title">Arresto anomalo di VSCodroid</string>
+    <string name="crash_title">Arresto anomalo di Pocode</string>
     <string name="crash_message">L\'app si è arrestata in modo anomalo in una sessione precedente.\n\n%1$s</string>
     <string name="crash_dismiss">Chiudi</string>
     <string name="crash_copy_report">Copia report</string>
@@ -526,7 +526,7 @@
          quoted exactly as the palette lists it because the reader's next action
          is to type it, and it is the one part of this sentence a translator must
          leave in English. -->
-    <string name="storage_low_warning">Spazio quasi esaurito (%1$s disponibili). Esegui \"VSCodroid: Manage Device Folder Storage\" dal Riquadro comandi.</string>
+    <string name="storage_low_warning">Spazio quasi esaurito (%1$s disponibili). Esegui \"Pocode: Manage Device Folder Storage\" dal Riquadro comandi.</string>
 
     <!-- An Android System WebView older than the one this app is tested against.
          Both versions are arguments: the installed one is read off the device and
@@ -538,7 +538,7 @@
          changes when it does, and passing it as a number invites a translator to
          treat "%2$s or newer" as a count to inflect. -->
     <string name="webview_below_minimum_title">Android System WebView non è aggiornato</string>
-    <string name="webview_below_minimum">La versione di Android System WebView su questo dispositivo è %1$s. VSCodroid richiede la %2$s o successive: con versioni precedenti, le anteprime Markdown e i pannelli delle estensioni, come la chat, restano vuoti. Aggiorna Android System WebView dal Play Store.</string>
+    <string name="webview_below_minimum">La versione di Android System WebView su questo dispositivo è %1$s. Pocode richiede la %2$s o successive: con versioni precedenti, le anteprime Markdown e i pannelli delle estensioni, come la chat, restano vuoti. Aggiorna Android System WebView dal Play Store.</string>
     <string name="webview_update">Aggiorna</string>
 
     <!-- The extra key row, all of it spoken rather than drawn.
@@ -677,5 +677,5 @@
          one English word survived inside an otherwise translated About dialog. -->
     <string name="about_version_unknown">sconosciuta</string>
     <string name="saf_folder_unavailable">La copia locale di questa cartella del dispositivo non è più disponibile. Apri di nuovo la cartella dal dispositivo.</string>
-    <string name="saf_workspace_multiple_folders">Questa area di lavoro comprende più di una cartella del dispositivo. Viene sincronizzata solo una cartella del dispositivo alla volta; le modifiche nelle altre restano in VSCodroid finché quelle cartelle non vengono aperte direttamente.</string>
+    <string name="saf_workspace_multiple_folders">Questa area di lavoro comprende più di una cartella del dispositivo. Viene sincronizzata solo una cartella del dispositivo alla volta; le modifiche nelle altre restano in Pocode finché quelle cartelle non vengono aperte direttamente.</string>
 </resources>
