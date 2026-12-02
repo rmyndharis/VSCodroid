@@ -447,7 +447,7 @@ class KeyboardGuardWiringTest {
     fun `a Back seen ahead of the keyboard reaches keyboardDismissal and every hidden report is logged`() {
         val layout = SourceScan.read("src/main/res/layout/activity_main.xml")
         assertTrue(
-            Regex("""<com\.vscodroid\.keyboard\.BackObserverLayout\b[^>]*android:id="@\+id/webViewContainer"""").containsMatchIn(layout),
+            Regex("""<com\.jayvirbhai\.pocode\.keyboard\.BackObserverLayout\b[^>]*android:id="@\+id/webViewContainer"""").containsMatchIn(layout),
             "the root of activity_main.xml is no longer the BackObserverLayout, so no Back is seen ahead of the keyboard and a Back inside a turn's window is taken for the turn's.",
         )
         val observer = SourceScan.withoutComments(SourceScan.read("src/main/kotlin/com/jayvirbhai/pocode/keyboard/BackObserverLayout.kt"))
@@ -549,7 +549,7 @@ class KeyboardGuardWiringTest {
     fun `the editor answer is held through a turn that found the keyboard up, and ends with a Back, a dismissal and a pause`() {
         val layout = SourceScan.read("src/main/res/layout/activity_main.xml")
         assertTrue(
-            Regex("""<com\.vscodroid\.webview\.EditorWebView\b[^>]*android:id="@\+id/webView"""").containsMatchIn(layout),
+            Regex("""<com\.jayvirbhai\.pocode\.webview\.EditorWebView\b[^>]*android:id="@\+id/webView"""").containsMatchIn(layout),
             "the WebView of activity_main.xml is no longer an EditorWebView, so no turn holds the editor answer.",
         )
         val activity = mainActivity()
