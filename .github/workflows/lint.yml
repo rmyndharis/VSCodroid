@@ -262,6 +262,13 @@ jobs:
       - name: Check packaging and device maintenance commands offline
         run: python3 scripts/test-maintenance-scripts.py
 
+      # The script release.yml signs the toolchain manifest with. Its self-test
+      # writes, signs and checks manifests in a throwaway tree with throwaway
+      # keys, and holds every way the secret and the embedded key can disagree
+      # to a refusal. ToolchainManifestSignatureTest runs it into the app's reader.
+      - name: Check the toolchain manifest is written and signed as the app reads it
+        run: bash scripts/sign-toolchain-manifest.sh --self-test
+
       - name: Check native shim behavior
         run: python3 scripts/test-native-shims.py
 

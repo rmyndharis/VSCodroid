@@ -7,6 +7,7 @@ import android.os.StatFs
 import com.google.android.play.core.assetpacks.AssetPackManager
 import com.google.android.play.core.assetpacks.AssetPackManagerFactory
 import com.google.android.play.core.assetpacks.model.AssetPackStatus
+import com.vscodroid.BuildConfig
 import com.vscodroid.util.Logger
 import io.mockk.Runs
 import io.mockk.every
@@ -355,6 +356,93 @@ class ToolchainManifestSignatureTest {
         assertTrue(ToolchainManifestVerifier.verify(manifestBytes, sigBytes, decodedSpki))
         val tampered = manifestBytes.copyOf().also { it[it.lastIndex] = 'X'.code.toByte() }
         assertFalse(ToolchainManifestVerifier.verify(tampered, sigBytes, decodedSpki))
+    }
+
+    // -- The script that signs releases, against the code that reads what it signs --
+
+    /**
+     * Runs `scripts/sign-toolchain-manifest.sh` from the repository root. The signing secret is taken
+     * out of its environment whatever the host has: nothing here may sign with a real key.
+     */
+    private fun signer(vararg args: String): Pair<Int, String> {
+        val builder = ProcessBuilder("bash", "scripts/sign-toolchain-manifest.sh", *args)
+            .directory(File("../..")).redirectErrorStream(true)
+        builder.environment().remove("TOOLCHAIN_SIGNING_KEY_PEM")
+        return finishTestProcess(builder.start(), timeoutMillis = 60_000)
+    }
+
+    private fun spkiOf(publicKeyPem: File): ByteArray =
+        Base64.getDecoder().decode(
+            publicKeyPem.readLines().filterNot { it.startsWith("-----") }.joinToString("")
+        )
+
+    /**
+     * What the workflow publishes is made by this script, and what the app accepts is read by this code. They
+     * are written apart in two languages and met only on a device, so this runs the one into the other: a
+     * manifest the script wrote, signed by a key it made, has to verify, name its release and give each ZIP's
+     * digest as the app reads them.
+     */
+    @Test
+    fun `a manifest and a signature made by the release script are read by the app`() {
+        val work = File(filesDir, "script-interop").apply { mkdirs() }
+        val key = File(work, "key.pem")
+        val pub = File(work, "pub.pem")
+        val zips = File(work, "zips").apply { mkdirs() }
+        File(zips, "toolchain_alpha.zip").writeBytes(ByteArray(100_000) { (it * 7).toByte() })
+        File(zips, "toolchain_beta.zip").writeBytes("beta".toByteArray())
+        File(zips, "notes.txt").writeText("not a toolchain")
+
+        val generated = signer("--generate-key", key.absolutePath, "--public-out", pub.absolutePath)
+        assertEquals(0, generated.first, generated.second)
+        val made = signer("--manifest", zips.absolutePath, "v9.9.9")
+        assertEquals(0, made.first, made.second)
+        val manifestFile = File(zips, "toolchains.sha256")
+        val signatureFile = File(zips, "toolchains.sha256.sig")
+        val signed = signer("--sign", key.absolutePath, manifestFile.absolutePath, signatureFile.absolutePath)
+        assertEquals(0, signed.first, signed.second)
+
+        val manifestBytes = manifestFile.readBytes()
+        assertTrue(ToolchainManifestVerifier.verify(manifestBytes, signatureFile.readBytes(), spkiOf(pub)))
+        val manifest = manifestBytes.toString(Charsets.UTF_8)
+        assertEquals("v9.9.9", releaseFromManifest(manifest))
+        assertEquals(sha256Of(File(zips, "toolchain_alpha.zip")), digestFromManifest(manifest, "toolchain_alpha.zip"))
+        assertEquals(sha256Of(File(zips, "toolchain_beta.zip")), digestFromManifest(manifest, "toolchain_beta.zip"))
+        assertNull(digestFromManifest(manifest, "notes.txt"), "a file that is not a ZIP was vouched for")
+    }
+
+    /**
+     * The tag the script writes when it is not told one has to be the tag the app builds from its own
+     * version, or every install of the first release carrying it is refused for naming another release.
+     * Both read `versionName` out of the same declaration; this holds them to each other.
+     */
+    @Test
+    fun `the release the script names by default is the one the app computes for itself`() {
+        val zips = File(filesDir, "default-tag").apply { mkdirs() }
+        File(zips, "toolchain_alpha.zip").writeBytes("alpha".toByteArray())
+
+        val made = signer("--manifest", zips.absolutePath)
+
+        assertEquals(0, made.first, made.second)
+        assertEquals(
+            appReleaseTag(BuildConfig.VERSION_NAME),
+            releaseFromManifest(File(zips, "toolchains.sha256").readText()),
+        )
+    }
+
+    /**
+     * The workflow takes the key it checks signatures against out of the Kotlin source rather than from a
+     * second copy. That extraction used to run only on a release, three times, and was never held to the
+     * constant it reads.
+     */
+    @Test
+    fun `the key the release script reads out of the verifier source is the key the app embeds`() {
+        val extracted = signer("--embedded-spki")
+
+        assertEquals(0, extracted.first, extracted.second)
+        assertEquals(
+            ToolchainManifestVerifier.TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64.filterNot { it.isWhitespace() },
+            extracted.second.trim(),
+        )
     }
 
     // -- End-to-end loopback HTTP integration tests --

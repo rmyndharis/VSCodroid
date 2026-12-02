@@ -187,6 +187,7 @@ REQUIRED_STEPS = {
         "Check the move helper with the host compiler",
         "Check release version declarations are read exactly",
         "Check packaging and device maintenance commands offline",
+        "Check the toolchain manifest is written and signed as the app reads it",
         "Check native shim behavior",
         "Check the release refuses a server built from other inputs",
         "Check no document offers a withdrawn toolchain",
