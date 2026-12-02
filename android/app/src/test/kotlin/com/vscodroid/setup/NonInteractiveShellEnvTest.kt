@@ -119,7 +119,7 @@ class NonInteractiveShellEnvTest {
         // installed as a library and its console script is a #! file SELinux
         // will not execute, so the walkthrough's "Python + pip: ready" was
         // answered by `bash: pip: command not found`.
-        for (name in listOf("npm()", "npx()", "claude()", "pip()", "pip3()")) {
+        for (name in listOf("function npm {", "function npx {", "function claude {", "function pip {", "function pip3 {")) {
             assertTrue(written.contains(name), "$name is missing, so a task cannot run it")
         }
         assertTrue(
@@ -151,7 +151,7 @@ class NonInteractiveShellEnvTest {
         FirstRunSetup(context).createBashEnvFile()
 
         val written = bashEnvFile().readText()
-        val wrapper = written.substringAfter("claude()", "").substringBefore("\n}")
+        val wrapper = written.substringAfter("function claude {", "").substringBefore("\n}")
         assertTrue(wrapper.isNotEmpty(), "the claude wrapper is gone")
         assertTrue(
             wrapper.contains("libclaude-launch.so"),
@@ -215,7 +215,7 @@ class NonInteractiveShellEnvTest {
             envFile.readText().contains("from-an-older-release"),
             "the previous generation survived, so a fix to a wrapper never lands",
         )
-        assertTrue(envFile.readText().contains("npx()"), "the rewrite did not happen at all")
+        assertTrue(envFile.readText().contains("function npx {"), "the rewrite did not happen at all")
     }
 
     /**
@@ -521,7 +521,7 @@ class NonInteractiveShellEnvTest {
     fun `pip starts the module the way python3 -m pip does`() {
         FirstRunSetup(context).createBashEnvFile()
 
-        val wrapper = bashEnvFile().readText().substringAfter("pip()", "").substringBefore("\n}")
+        val wrapper = bashEnvFile().readText().substringAfter("function pip {", "").substringBefore("\n}")
         assertTrue(wrapper.isNotEmpty(), "the pip wrapper is gone")
         assertTrue(
             wrapper.contains("runpy._run_module_as_main(\"pip\")"),
@@ -758,7 +758,7 @@ claude() {
         assertFalse(updated.contains("    libldmusl.so "))
         assertTrue(updated.contains(alias))
         assertArrayEquals(prefix, bashrc.readBytes().copyOf(prefix.size))
-        assertEquals(1, Regex("(?m)^claude\\(\\)").findAll(updated).count())
+        assertEquals(1, Regex("(?m)^function claude \\{").findAll(updated).count())
         setup.createNpmWrappers()
         assertEquals(updated, bashrc.readText())
     }
@@ -785,7 +785,7 @@ claude() {
         assertTrue(updated.contains("    libclaude-launch.so "))
         assertFalse(updated.contains("    libldmusl.so "))
         assertTrue(updated.contains(alias))
-        assertEquals(1, Regex("(?m)^claude\\(\\)").findAll(updated).count())
+        assertEquals(1, Regex("(?m)^function claude \\{").findAll(updated).count())
     }
 
     @Test

@@ -400,7 +400,10 @@ internal fun isShellFunctionName(name: String): Boolean {
     return name.none { it in SHELL_UNSAFE || it.isWhitespace() || it.isISOControl() }
 }
 
-/** Bash reserved words that cannot appear unquoted as a `name() { ...; }` function identifier. */
+/**
+ * Bash reserved words. As a command word each is a keyword, so a function of that name could never be called by
+ * it, and in the spelling `name() { ...; }` it does not parse at all (`function name { ...; }` accepts it).
+ */
 private val SHELL_RESERVED_WORDS = setOf(
     "if", "then", "else", "elif", "fi",
     "case", "esac", "for", "select", "while", "until", "do", "done", "in",

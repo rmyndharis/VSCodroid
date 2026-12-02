@@ -389,7 +389,7 @@ class TruncatedRepairRetryTest {
         // succeed where the rewrite above failed.
         blocker.close()
         setup.createNpmWrappers()
-        assertTrue(bashrc.readText().contains("npm()"), "the append under test never ran")
+        assertTrue(bashrc.readText().contains("function npm {"), "the append under test never ran")
         assertFalse(
             bashrc.readText().contains("export PROJECTS_DIR"),
             "the append was supposed to leave the file still needing repair",

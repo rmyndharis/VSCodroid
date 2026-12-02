@@ -1174,7 +1174,13 @@ internal const val SPACE_BUFFER = 50_000_000L
  */
 internal val RETIRED_TOOLCHAINS = mapOf("go" to 179_000_000L)
 
-/** Emits a bash wrapper line for an ELF toolchain binary into `toolchain-env.sh`. */
+/**
+ * Emits a bash wrapper line for an ELF toolchain binary into `toolchain-env.sh`.
+ *
+ * `function name { ...; }` and not `name() { ...; }`: with an alias of the same name (`alias java=...`)
+ * the second is a syntax error in an interactive bash, and bash stops reading the file there, so no
+ * wrapper after it exists. See [npmBashFunctions].
+ */
 internal fun appendToolchainBinaryWrapperLine(
     lines: MutableList<String>,
     command: String,
@@ -1184,18 +1190,18 @@ internal fun appendToolchainBinaryWrapperLine(
     properties: String?,
 ) {
     if (properties != null) {
-        lines.add("$command() { $systemLoader \"\$PREFIX/../$relPath\" $toolFlags$properties \"\$@\"; }")
+        lines.add("function $command { $systemLoader \"\$PREFIX/../$relPath\" $toolFlags$properties \"\$@\"; }")
     } else {
-        lines.add("$command() { $systemLoader \"\$PREFIX/../$relPath\" $toolFlags\"\$@\"; }")
+        lines.add("function $command { $systemLoader \"\$PREFIX/../$relPath\" $toolFlags\"\$@\"; }")
     }
 }
 
-/** Emits a bash wrapper line for an interpreted toolchain script into `toolchain-env.sh`. */
+/** Emits a bash wrapper line for an interpreted toolchain script into `toolchain-env.sh`, spelled as above. */
 internal fun appendToolchainScriptWrapperLine(
     lines: MutableList<String>,
     scriptName: String,
     interpreter: String,
     scriptPath: String,
 ) {
-    lines.add("$scriptName() { $interpreter \"\$PREFIX/../$scriptPath\" \"\$@\"; }")
+    lines.add("function $scriptName { $interpreter \"\$PREFIX/../$scriptPath\" \"\$@\"; }")
 }
