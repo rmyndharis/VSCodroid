@@ -286,6 +286,17 @@ Native responses on the workbench origin require `EditorGateway` to own the clie
   is disabled).
   All other cross-port `127.0.0.1` requests, aliases, inactive editor ports, and service worker
   fetches fail closed with `403 Forbidden`, and `WebView` third-party cookies remain disabled.
+- **The app writes the editor's `vscode-tkn` cookie itself, and only while it holds the port.** The
+  server sets that cookie (`Max-Age=604800; SameSite=Lax`, host-only, path `/`) only on the one request
+  that carries `tkn`, and every route but `/version`, `/delay-shutdown` and `/callback` needs it, so an
+  editor left open for a week reloaded into "Forbidden." The app now writes the same cookie from the
+  token it holds, at every load (a restart makes a new token) and on every return to the foreground,
+  before any reload. `VSCodroidWebViewClient.connectionTokenCookie` writes nothing unless
+  `EditorGateway` holds the port the page was loaded from, and nothing for a token the server would not
+  have accepted from its token file (`[0-9A-Za-z_-]+`), which also keeps a rewritten token file from
+  adding cookie attributes. The value is never logged. The cookie is shared across ports like any other,
+  which is what the cross-port isolation above answers. Not covered: a page that stays on screen, with
+  no navigation and no return from the background, for more than a week.
 - **The web extension host is same-origin with the workbench.** `product.json` carries no
   `webEndpointUrlTemplate`, and without one the workbench starts that host in a same-origin iframe
   and says so in the console. Browser extensions themselves execute inside a Dedicated Web Worker

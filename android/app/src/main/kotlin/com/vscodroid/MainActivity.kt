@@ -1674,6 +1674,12 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // or not this passes, which is the behaviour that was here before.
         if (!shouldActOnResume(nodeService?.isServerReady(), ts, serverPort)) return
 
+        // Before any reload below, and whatever the absence was. The server's cookie lasts seven days
+        // from the load that set it and the foreground service keeps this activity as long as that, so
+        // a reload, or a folder switch the workbench makes by itself, meets "Forbidden." with a cookie
+        // that has lapsed. Rewritten here, it also starts its week again.
+        applyConnectionToken(serverPort)
+
         val bgMs = SystemClock.elapsedRealtime() - ts
         when (resumeAction(bgMs, signInIsPending(), fileChooserIsPending(), savePickerIsPending())) {
             ResumeAction.RELOAD -> {
@@ -1686,11 +1692,11 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 // the default projects directory instead.
                 //
                 // Authentication is not a reason to rebuild here: the cookie the
-                // connection token rides in lasts a week and this branch fires at
-                // five minutes. A process idle long enough for it to expire will
-                // have been killed by Android first, and the cold start that
-                // follows re-sends the token in the query, which the server turns
-                // into a fresh cookie.
+                // connection token rides in is written again by the line above, from
+                // the token the app holds, so the reload sends a live one however
+                // long the app was away. The server's own cookie lasts a week, and a
+                // foreground service keeps this process, and so the page, that long;
+                // this comment used to say Android would have killed it first.
                 //
                 // Nor is a server restart. Every spawn writes a new token, and
                 // every spawn is followed by onServerReady, whose loadVSCode
@@ -2867,6 +2873,10 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         initBridge(port)
         applyEditorLanguage()
         applySecretStorage()
+        // The server's own cookie for this page, written from the token it holds. A load that carries
+        // `tkn` makes the server set it again, and a restart's new token is replaced here before the
+        // navigation that needs it. See [applyConnectionToken].
+        applyConnectionToken(port)
         // Before the folder chain, because a closed folder is the one state that
         // chain cannot name and would otherwise fall through to the remembered
         // folder, reopening the workspace the user had just closed. [fromUrl] is

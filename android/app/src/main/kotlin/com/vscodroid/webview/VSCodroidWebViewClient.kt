@@ -1841,6 +1841,38 @@ class VSCodroidWebViewClient(
         /** The cookie that switches the workbench's persistent secret storage on. */
         internal fun secretStorageCookie(): String = "vscode-secret-key-path=$SECRET_KEY_PATH; path=/"
 
+        /** The cookie the editor server authenticates every route but three by, and sets from `tkn`. */
+        internal const val CONNECTION_TOKEN_COOKIE = "vscode-tkn"
+
+        /** What the server's own `Set-Cookie` gives it: seven days. */
+        internal const val CONNECTION_TOKEN_MAX_AGE_SECONDS = 3600 * 24 * 7
+
+        /** The tokens the server keeps from its token file, which is what it writes itself. */
+        private val CONNECTION_TOKEN_SHAPE = Regex("[0-9A-Za-z_-]+")
+
+        /**
+         * The cookie that authenticates the editor's own page, from the token the app holds, or null
+         * when there is nothing it may write.
+         *
+         * The server sets it on the one request that carries `tkn` and every route but `/version`,
+         * `/delay-shutdown` and `/callback` needs it, so a page whose cookie has lapsed (a week, and
+         * the foreground service keeps an activity in Recents that long) is answered "Forbidden." by
+         * its next reload and by every asset after it. Written with the server's own name and
+         * attributes, `Max-Age=604800; SameSite=Lax`, host-only and path `/`, so that it replaces the
+         * server's cookie instead of standing beside it. It has to stay readable by the page, which
+         * reads it from `document.cookie`, so no `HttpOnly`.
+         *
+         * A cookie is shared by every port of its host and any app can bind a loopback port, so the
+         * token is written only while [EditorGateway] holds [port] ([tokenWhileBound]), which is the
+         * rule every other carrier of it follows. A value the server would not have kept from its token
+         * file is not written either: in a cookie it would be another attribute, and the file is
+         * writable by anything running as the app.
+         */
+        internal fun connectionTokenCookie(port: Int, token: () -> String?): String? {
+            val value = tokenWhileBound(port, token)()?.takeIf { CONNECTION_TOKEN_SHAPE.matches(it) } ?: return null
+            return "$CONNECTION_TOKEN_COOKIE=$value; Max-Age=$CONNECTION_TOKEN_MAX_AGE_SECONDS; SameSite=Lax; path=/"
+        }
+
         /**
          * The locale in an interface-bundle request, or null if this is not one.
          *
