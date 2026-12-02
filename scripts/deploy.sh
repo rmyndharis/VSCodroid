@@ -59,8 +59,8 @@ echo "  ✓ Installed"
 echo ""
 echo "Launching VSCodroid..."
 # The debug build type sets applicationIdSuffix = ".debug", so the package this
-# script just installed is com.vscodroid.debug. Launching com.vscodroid resolved
-# nothing ("Activity class {com.vscodroid/com.vscodroid.SplashActivity} does not
+# script just installed is com.jayvirbhai.pocode.debug. Launching com.jayvirbhai.pocode resolved
+# nothing ("Activity class {com.jayvirbhai.pocode/com.jayvirbhai.pocode.SplashActivity} does not
 # exist") unless a release build happened to be installed beside it, in which
 # case it started that one instead and the install above was wasted.
 #
@@ -69,8 +69,8 @@ echo "Launching VSCodroid..."
 # runs on every launch, so after the reinstall above the session would run on
 # dangling usr/bin symlinks and settings paths naming the old native library
 # directory.
-PKG="${PKG:-com.vscodroid.debug}"
-adb shell am start -n "$PKG/com.vscodroid.SplashActivity"
+PKG="${PKG:-com.jayvirbhai.pocode.debug}"
+adb shell am start -n "$PKG/com.jayvirbhai.pocode.SplashActivity"
 echo "  ✓ Launched $PKG"
 
 echo ""

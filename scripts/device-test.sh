@@ -79,7 +79,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 APK_PATH="$ROOT_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
-PKG="com.vscodroid.debug"
+PKG="com.jayvirbhai.pocode.debug"
 
 # ── Derived expectations ───────────────────────────────────────────
 # Every version this suite asserts is read from the tree rather than written
@@ -843,7 +843,7 @@ sleep 2
 # Clear logcat before launch so we only see fresh output
 $ADB logcat -c 2>/dev/null
 
-LAUNCH_OUT=$($ADB shell am start -n "$PKG/com.vscodroid.SplashActivity" 2>&1)
+LAUNCH_OUT=$($ADB shell am start -n "$PKG/com.jayvirbhai.pocode.SplashActivity" 2>&1)
 if echo "$LAUNCH_OUT" | grep -q "Error\|Exception"; then
     fail "launch_app" "am start failed"
     vlog "$LAUNCH_OUT"
