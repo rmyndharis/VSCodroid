@@ -43,6 +43,11 @@
     <string name="setup_step_extensions">확장 설정 중\u2026</string>
     <string name="setup_step_environment">환경 구성 중\u2026</string>
     <string name="setup_step_done">완료!</string>
+    <!-- Shown once on the splash screen when the launch repair replaced the person's .bashrc, which opened with
+         this app's first line and ended where a cut-short copy of ours would. What the file held is kept as
+         ~/.vscodroid/bashrc.before-repair and the sentence names it. A .bashrc a person edited is not replaced,
+         so this is not said for one. The paths are written out as they are typed in the terminal. -->
+    <string name="setup_bashrc_replaced">~/.bashrc가 중간에 잘려 있어서 VSCodroid가 새 파일을 작성했습니다. 기존 내용은 ~/.vscodroid/bashrc.before-repair로 저장되어 있습니다.</string>
     <string name="error_server_start">개발 서버를 시작하지 못했습니다</string>
     <string name="error_server_timeout">서버 시작에 시간이 너무 오래 걸렸습니다</string>
 
@@ -200,6 +205,7 @@
     <string name="toolchain_failed_storage">저장 공간이 부족합니다. 공간을 확보하고 다시 시도하세요.</string>
     <string name="toolchain_failed_not_published">이 툴체인은 현재 릴리스에 포함되어 있지 않습니다. 다음 앱 업데이트 후에 다시 시도하세요.</string>
     <string name="toolchain_failed_digest">다운로드한 파일이 릴리스에 게시된 내용과 일치하지 않습니다. 다시 시도하세요.</string>
+    <string name="toolchain_failed_release">다운로드한 파일이 이 앱이 예상하는 것과 다른 릴리스의 파일입니다. 나중에 다시 시도하거나 앱을 업데이트하세요.</string>
     <string name="toolchain_failed_corrupt">다운로드가 완료되지 않았습니다. 다시 시도하세요.</string>
     <string name="toolchain_failed_play">이 툴체인은 Play Store로 설치한 앱에만 제공됩니다. Play Store에서 설치한 뒤 다시 시도하세요.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is
@@ -207,8 +213,13 @@
          that got there first, and the only thing the user needs is to stop tapping. -->
     <string name="toolchain_already_installing">해당 툴체인은 이미 설치 중입니다.</string>
     <string name="toolchain_failed_internal">설치에 실패했습니다. 자세한 내용은 앱 로그에 있습니다.</string>
-    <!-- Shown when Remove did not take a toolchain away: its record could not be read, a file it names
-         could not be deleted, or the removal stopped on an error. Its own sentence rather than "Install failed",
+    <!-- Shown when an install or a Remove is refused because ~/.vscodroid/toolchains.json, the list of what is
+         installed, holds text that is not a list. It may be a person's edit or the cut half of the real list,
+         so the app does not write over it, and the sentence says what to do instead of sending the person to
+         the log. -->
+    <string name="toolchain_failed_record">~/.vscodroid/toolchains.json의 툴체인 목록이 손상되었습니다. 해당 파일의 이름을 바꾼 뒤 다시 시도하세요.</string>
+    <!-- Shown when Remove did not take a toolchain away: a file it names could not be deleted, or the
+         removal stopped on an error. Its own sentence rather than "Install failed",
          and the card stays on Remove, because the record still names the toolchain. -->
     <string name="toolchain_remove_failed">해당 툴체인을 제거하지 못했습니다. 자세한 내용은 앱 로그에 있습니다.</string>
     <!-- Shown on the splash screen when Install or Retry was tapped on the Toolchains screen while this
@@ -246,6 +257,20 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">%1$s이(가) 기기 폴더에 저장되지 않았습니다. 사본은 VSCodroid 안에만 있습니다.</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="other">%1$s 외 %2$d개 파일이 기기 폴더에 저장되지 않았습니다. 사본은 VSCodroid 안에만 있습니다.</item>
+    </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">%1$s의 폴더 수가 VSCodroid가 감시할 수 있는 한도를 넘었습니다. 더 깊은 폴더에서 저장한 내용은 폴더를 다시 열 때만 기기 폴더에 반영됩니다.</string>
+    <!-- Told once per folder open when the rescan that follows lost file events could not read what
+         the device folder holds, so some changes may be inside VSCodroid only until the folder is
+         opened again. -->
+    <string name="saf_rescan_incomplete">%1$s의 일부 변경 사항이 기기 폴더에 반영되지 않았을 수 있습니다. 폴더를 다시 열면 전송됩니다.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
@@ -485,6 +510,24 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s 이미 열려 있는 폴더에는 영향이 없습니다.</string>
     <string name="saf_sync_failed_no_write_back">%1$s 다시 열기 전까지는 변경 사항이 이 폴더에 동기화되지 않습니다.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="other">%2$s: 폴더 %1$d개를 읽지 못했습니다. 여기에서는 비어 있거나 오래된 내용으로 보일 수 있습니다. 폴더를 다시 열어 보세요.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="other">%2$s: 50 MiB를 넘는 파일 %1$d개를 편집기로 복사하지 않았습니다. 기기 폴더에는 그대로 남아 있습니다.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="other">%2$s: 이름을 여기에서 사용할 수 없는 항목 %1$d개를 제외했습니다. 기기 폴더에는 그대로 남아 있습니다. 기기에서 이름을 바꾸면 여기에 표시됩니다.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,
@@ -665,6 +708,7 @@
     <string name="download_saved">%1$s을(를) 저장했습니다</string>
     <string name="download_cancelled">다운로드를 취소했습니다</string>
     <string name="download_not_saved">%1$s을(를) 저장하지 못했습니다</string>
+    <string name="download_refused">이 페이지의 다운로드를 저장하지 못했습니다</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

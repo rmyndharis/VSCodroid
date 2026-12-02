@@ -37,6 +37,14 @@ out, and anything still buffered was cut off mid-write with nothing logged. The
 wait is still bounded, by WORKER_EXIT_GRACE_MS, because a Worker keeps its host
 process alive and a module that never exits would otherwise hold the server open.
 
+stdout and stderr follow the fork option `silent`, as a fork's do. The Extension Host forks with
+`silent: true` and reads both, so its Worker hands them over as readable streams. The Pty Host sets
+nothing, which for a fork means the parent's own stdio, and its Worker used to be given the same
+readable streams that nothing reads. A Worker with 64 KiB written to a stream that was never read
+keeps its event loop alive after its port is closed, so the disconnect kill() asks for was not
+enough and the stop waited out the three seconds before terminate(). Now its output goes to the
+server's own, as a fork's would.
+
 ipc.cp.ts picks between them on an explicit useWorker option, set at the Pty Host
 construction site in nodePtyHostStarter.ts. It used to compare serverName against
 the literal 'Pty Host', which is a log label: upstream renaming it would have
@@ -118,10 +126,10 @@ index 09b88058..40ba90b7 100644
  
 diff --git a/src/vs/base/node/workerAsChildProcess.ts b/src/vs/base/node/workerAsChildProcess.ts
 new file mode 100644
-index 00000000..7635fcb6
+index 00000000..91f65adb
 --- /dev/null
 +++ b/src/vs/base/node/workerAsChildProcess.ts
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,219 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -192,13 +200,22 @@ index 00000000..7635fcb6
 +			}
 +		}
 +
++		// A fork's `silent` decides what becomes of the child's output, and a Worker is given the same
++		// choice under two other names. With `stdout` and `stderr` set the output is a stream the parent
++		// has to read, as the Extension Host's connection does (it forks with `silent: true`). Without
++		// them it goes to the parent's own, which is what a fork does by default and what the Pty Host
++		// asks for by setting nothing. Held in a stream nobody reads, 64 KiB of output (a stream's
++		// high-water mark) keeps the Worker's event loop alive after its port is closed, so a stop waits
++		// out WORKER_EXIT_GRACE_MS, and nothing the Pty Host wrote straight to them reached the server's
++		// own output.
++		const piped = !!options.silent;
 +		this._worker = new Worker(modulePath, {
 +			argv: args,
 +			env: options.env as NodeJS.ProcessEnv,
 +			execArgv,
 +			resourceLimits: maxOldGenerationSizeMb ? { maxOldGenerationSizeMb } : undefined,
-+			stdout: true,
-+			stderr: true
++			stdout: piped,
++			stderr: piped
 +		});
 +
 +		this._worker.on('message', (message: unknown) => this.emit('message', message));

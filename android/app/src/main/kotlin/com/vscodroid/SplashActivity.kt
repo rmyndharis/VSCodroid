@@ -237,6 +237,7 @@ class SplashActivity : AppCompatActivity() {
 
         // The rest, as another block; its returns end the launch, as they did.
         fun continueAfterRepairs() {
+            showRepairNotices()
             // A toolchain keeps the manifest it was installed with, so a
             // packaging fix never reaches an install that already exists. This
             // gives those binaries back the execute bit they should have had.
@@ -394,6 +395,17 @@ class SplashActivity : AppCompatActivity() {
         } catch (e: Exception) {
             Logger.e(tag, "Launch-time refresh of $what failed", e)
         }
+    }
+
+    /**
+     * Says what the file repairs recorded for the person, for example that a `.bashrc` they could miss was replaced.
+     *
+     * The repairs ran off the main thread, where nothing can be shown, so it is said from here once they have ended
+     * ([FirstRunSetup.takeRepairNotices]), through [AppNotices] like every other notice: a text too long for a toast
+     * is a dialog, and [launchMain] waits for it instead of finishing the screen over it.
+     */
+    private fun showRepairNotices() {
+        FirstRunSetup.takeRepairNotices().forEach { AppNotices.showNotice(this, it) }
     }
 
     /**

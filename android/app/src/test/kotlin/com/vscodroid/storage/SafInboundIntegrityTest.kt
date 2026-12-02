@@ -77,7 +77,9 @@ class SafInboundIntegrityTest : SafInitialSyncTestBase() {
 
         assertEquals(if (fails) null else "replacement edit", written["doc-uri:doc:notes.txt"]?.toString(), "an unstable upload retired its unread guard")
         assertEquals("later undelivered edit", local.readText())
-        assertEquals(listOf("notes.txt"), lost)
+        // A write that failed was told of when it failed, and a file is told of once until it reaches the device:
+        // the refusal that follows says nothing a person does not know. What shows the guard held is `written`.
+        assertEquals(if (fails) emptyList<String>() else listOf("notes.txt"), lost)
     }
 
     private fun openWithUnreadGuard(tree: android.net.Uri, ancestorOnly: Boolean): SafSyncEngine {

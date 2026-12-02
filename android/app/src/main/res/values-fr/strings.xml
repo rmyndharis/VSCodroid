@@ -43,6 +43,11 @@
     <string name="setup_step_extensions">Préparation des extensions\u2026</string>
     <string name="setup_step_environment">Configuration de l\'environnement\u2026</string>
     <string name="setup_step_done">Terminé !</string>
+    <!-- Shown once on the splash screen when the launch repair replaced the person's .bashrc, which opened with
+         this app's first line and ended where a cut-short copy of ours would. What the file held is kept as
+         ~/.vscodroid/bashrc.before-repair and the sentence names it. A .bashrc a person edited is not replaced,
+         so this is not said for one. The paths are written out as they are typed in the terminal. -->
+    <string name="setup_bashrc_replaced">Votre fichier ~/.bashrc était incomplet, donc VSCodroid en a écrit un nouveau. L\'ancien texte est enregistré sous ~/.vscodroid/bashrc.before-repair.</string>
     <string name="error_server_start">Impossible de démarrer le serveur de développement</string>
     <string name="error_server_timeout">Le serveur a mis trop de temps à démarrer</string>
 
@@ -200,6 +205,7 @@
     <string name="toolchain_failed_storage">Stockage insuffisant. Libérez de l\'espace et réessayez.</string>
     <string name="toolchain_failed_not_published">Cette chaîne d\'outils ne fait pas partie de la version actuelle. Réessayez après la prochaine mise à jour de l\'application.</string>
     <string name="toolchain_failed_digest">Le téléchargement ne correspond pas à ce que la version a publié. Réessayez.</string>
+    <string name="toolchain_failed_release">Le téléchargement provient d\'une autre version que celle attendue par l\'application. Réessayez plus tard ou mettez l\'application à jour.</string>
     <string name="toolchain_failed_corrupt">Le téléchargement est incomplet. Réessayez.</string>
     <string name="toolchain_failed_play">Play ne fournit cette chaîne d\'outils qu\'aux applications qu\'il a installées. Installez l\'application depuis le Play Store, puis réessayez.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is
@@ -207,8 +213,13 @@
          that got there first, and the only thing the user needs is to stop tapping. -->
     <string name="toolchain_already_installing">Cette chaîne d\'outils est déjà en cours d\'installation.</string>
     <string name="toolchain_failed_internal">Échec de l\'installation. Les détails figurent dans le journal de l\'application.</string>
-    <!-- Shown when Remove did not take a toolchain away: its record could not be read, a file it names
-         could not be deleted, or the removal stopped on an error. Its own sentence rather than "Install failed",
+    <!-- Shown when an install or a Remove is refused because ~/.vscodroid/toolchains.json, the list of what is
+         installed, holds text that is not a list. It may be a person's edit or the cut half of the real list,
+         so the app does not write over it, and the sentence says what to do instead of sending the person to
+         the log. -->
+    <string name="toolchain_failed_record">La liste des chaînes d\'outils dans ~/.vscodroid/toolchains.json est endommagée. Renommez ce fichier, puis réessayez.</string>
+    <!-- Shown when Remove did not take a toolchain away: a file it names could not be deleted, or the
+         removal stopped on an error. Its own sentence rather than "Install failed",
          and the card stays on Remove, because the record still names the toolchain. -->
     <string name="toolchain_remove_failed">Impossible de supprimer cette chaîne d\'outils. Les détails figurent dans le journal de l\'application.</string>
     <!-- Shown on the splash screen when Install or Retry was tapped on the Toolchains screen while this
@@ -246,6 +257,22 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">%1$s n\'est pas arrivé dans le dossier de l\'appareil. La seule copie se trouve dans VSCodroid.</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="one">%1$s et %2$d autre fichier ne sont pas arrivés dans le dossier de l\'appareil. Les seules copies se trouvent dans VSCodroid.</item>
+        <item quantity="many">%1$s et %2$d autres fichiers ne sont pas arrivés dans le dossier de l\'appareil. Les seules copies se trouvent dans VSCodroid.</item>
+        <item quantity="other">%1$s et %2$d autres fichiers ne sont pas arrivés dans le dossier de l\'appareil. Les seules copies se trouvent dans VSCodroid.</item>
+    </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">%1$s contient plus de dossiers que VSCodroid ne peut en surveiller. Les enregistrements dans les plus profonds n\'arrivent dans le dossier de l\'appareil que lorsque vous le rouvrez.</string>
+    <!-- Told once per folder open when the rescan that follows lost file events could not read what
+         the device folder holds, so some changes may be inside VSCodroid only until the folder is
+         opened again. -->
+    <string name="saf_rescan_incomplete">Certaines modifications dans %1$s n\'ont peut-être pas atteint le dossier de l\'appareil. Rouvrez le dossier pour les envoyer.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
@@ -499,6 +526,30 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s Le dossier déjà ouvert n\'est pas affecté.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Les modifications ne seront pas synchronisées vers ce dossier tant que vous ne l\'aurez pas rouvert.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s : %1$d dossier n\'a pas pu être lu, il peut donc sembler vide ou obsolète ici. Rouvrez le dossier pour réessayer.</item>
+        <item quantity="many">%2$s : %1$d dossiers n\'ont pas pu être lus, ils peuvent donc sembler vides ou obsolètes ici. Rouvrez le dossier pour réessayer.</item>
+        <item quantity="other">%2$s : %1$d dossiers n\'ont pas pu être lus, ils peuvent donc sembler vides ou obsolètes ici. Rouvrez le dossier pour réessayer.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s : %1$d fichier de plus de 50 Mio n\'a pas été copié dans l\'éditeur. Il reste inchangé dans le dossier de l\'appareil.</item>
+        <item quantity="many">%2$s : %1$d fichiers de plus de 50 Mio n\'ont pas été copiés dans l\'éditeur. Ils restent inchangés dans le dossier de l\'appareil.</item>
+        <item quantity="other">%2$s : %1$d fichiers de plus de 50 Mio n\'ont pas été copiés dans l\'éditeur. Ils restent inchangés dans le dossier de l\'appareil.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s : %1$d élément a été ignoré, car son nom ne peut pas être utilisé ici. Il reste inchangé dans le dossier de l\'appareil ; renommez-le là-bas pour qu\'il apparaisse ici.</item>
+        <item quantity="many">%2$s : %1$d éléments ont été ignorés, car leurs noms ne peuvent pas être utilisés ici. Ils restent inchangés dans le dossier de l\'appareil ; renommez-les là-bas pour qu\'ils apparaissent ici.</item>
+        <item quantity="other">%2$s : %1$d éléments ont été ignorés, car leurs noms ne peuvent pas être utilisés ici. Ils restent inchangés dans le dossier de l\'appareil ; renommez-les là-bas pour qu\'ils apparaissent ici.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,
@@ -679,6 +730,7 @@
     <string name="download_saved">%1$s enregistré</string>
     <string name="download_cancelled">Téléchargement annulé</string>
     <string name="download_not_saved">Impossible d\'enregistrer %1$s</string>
+    <string name="download_refused">Impossible d\'enregistrer un téléchargement de cette page</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

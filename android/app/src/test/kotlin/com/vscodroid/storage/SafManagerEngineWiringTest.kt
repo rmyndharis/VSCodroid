@@ -148,31 +148,47 @@ class SafManagerEngineWiringTest : SafInitialSyncTestBase() {
     }
 
     /**
-     * A failed write-back is told through the manager's throttle, which reads the clock that
+     * A failed write-back is told through the manager's pacing, which reads the clock that
      * cannot move backwards. A wall clock set back by more than the interval would leave every
      * later difference below it, and a folder refusing every save would say nothing until the
-     * clock caught up; told beside the claim rather than through it, a provider refusing
+     * clock caught up; told beside the pacing rather than through it, a provider refusing
      * everything buries the editor in notices.
      *
      * The clock ([now]) starts three seconds after boot, inside one interval of zero, so the first
      * failure also shows that nothing announced yet is not mistaken for an announcement at boot.
+     * A failure inside the interval is not dropped: it waits for the interval to end and is told then.
      */
     @Test
-    fun `a write-back failure is told through the throttle, on the clock that cannot move backwards`() {
+    fun `a write-back failure is told through the pacing, on the clock that cannot move backwards`() {
         val told = mutableListOf<String>()
+        val scheduled = mutableListOf<Pair<Long, () -> Unit>>()
+        manager.failureScheduler = { delay, task -> scheduled += delay to task }
         manager.onWriteBackFailed { told += it.name }
 
         engine.onWriteBackFailed(File("first.txt"))
-        now += SafStorageManager.FAILURE_NOTICE_INTERVAL_MS - 1
-        engine.onWriteBackFailed(File("inside.txt"))
+        assertEquals(
+            listOf(SafStorageManager.FAILURE_COALESCE_MS), scheduled.map { it.first },
+            "the first failure of a session waits only for the rest of its burst: a clock three seconds " +
+                "after boot read as an announcement at boot makes it wait a whole interval",
+        )
+        now += SafStorageManager.FAILURE_COALESCE_MS
+        scheduled.removeAt(0).second()
+        assertEquals(listOf("first.txt"), told)
+
         now += 1
-        engine.onWriteBackFailed(File("after.txt"))
+        engine.onWriteBackFailed(File("inside.txt"))
+        val wait = scheduled.single().first
+        assertEquals(
+            SafStorageManager.FAILURE_NOTICE_INTERVAL_MS - 1, wait,
+            "a failure inside the interval is told when the interval ends, by the monotonic clock",
+        )
+        assertEquals(listOf("first.txt"), told, "`inside.txt` was told before the interval had ended")
+        now += wait
+        scheduled.removeAt(0).second()
 
         assertEquals(
-            listOf("first.txt", "after.txt"), told,
-            "the first failure, then none inside the interval, then the next one after it: " +
-                "`inside.txt` told means the throttle is not consulted or its stamp never moves, and " +
-                "`after.txt` missing means the reading is not the monotonic clock",
+            listOf("first.txt", "inside.txt"), told,
+            "a failure inside the interval was dropped instead of told with the next notice",
         )
     }
 }

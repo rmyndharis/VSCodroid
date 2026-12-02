@@ -265,7 +265,7 @@ class ToolchainCppPackTest {
         val launchedCommands = launched.map { it.substringAfterLast('/') }.toSet()
         for (command in commands) {
             assertFalse(
-                env.lineSequence().any { it.startsWith("$command() ") },
+                env.lineSequence().any { it.startsWith("function $command ") },
                 "a bash wrapper was written for $command, which would start it through linker64:\n$env",
             )
             if (command in launchedCommands) continue

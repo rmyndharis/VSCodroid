@@ -208,8 +208,8 @@ class ToolchainOwnershipLifecycleTest {
         assertTrue(reports.none { it.first == AssetPackStatus.COMPLETED }, "install reported completion")
         assertTrue(reports.any { it.first == AssetPackStatus.FAILED }, "install did not report refusal")
         assertEquals(
-            listOf(AssetPackStatus.FAILED to ToolchainFailure.INTERNAL), reports,
-            "an unreadable record was reported as something the user can fix by freeing space",
+            listOf(AssetPackStatus.FAILED to ToolchainFailure.RECORD), reports,
+            "an unreadable record was not given the reason that names the file",
         )
         assertEquals("old ruby bytes", rubyPayload.readText())
 
@@ -287,7 +287,8 @@ class ToolchainOwnershipLifecycleTest {
     /**
      * A removal that did not happen is said as one, and not as a failed install: FAILED drew the card as Failed with a
      * Retry that installs, which downloads the whole pack again over a record that still names every file. UNKNOWN
-     * leaves the card on Remove, which is still true.
+     * leaves the card on Remove, which is still true. The reason is the one that names the file and what to do with
+     * it, because the log pointer of a failed removal says nothing a person can act on.
      */
     @Test
     fun `uninstall keeps an unreadable record and says the removal failed`() {
@@ -298,7 +299,7 @@ class ToolchainOwnershipLifecycleTest {
 
         assertEquals(damaged, stateFile.readText())
         assertEquals("kept", payload.readText())
-        assertEquals(listOf(AssetPackStatus.UNKNOWN to ToolchainFailure.REMOVAL), reports)
+        assertEquals(listOf(AssetPackStatus.UNKNOWN to ToolchainFailure.RECORD), reports)
     }
 
     /** A removal that stops on an error is said as a removal failure too, by the catch every removal runs inside. */

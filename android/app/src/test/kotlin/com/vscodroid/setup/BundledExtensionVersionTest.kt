@@ -87,10 +87,9 @@ class BundledExtensionVersionTest {
     /**
      * `MILESTONES.md` holds the one prose inventory of these directories, and a
      * rename moves the directory without touching it. It was left naming a
-     * welcome directory that no longer existed, which sends a reader, or an
-     * agent told to check a claim against the tree, to a path nothing on disk
-     * matches. Both directions, because an inventory that omits a directory is
-     * as wrong as one that invents it.
+     * welcome directory that no longer existed, which sends a reader following
+     * it to a path nothing on disk matches. Both directions, because an
+     * inventory that omits a directory is as wrong as one that invents it.
      *
      * Scoped to that one file on purpose. `docs/12-IMPLEMENTATION_PLAN.md`
      * draws the same names at 1.0.0 inside a planned layout, which records what

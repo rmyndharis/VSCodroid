@@ -134,8 +134,9 @@ class UnreadableDownloadTest {
         assertEquals(emptyList<String>(), asked, "the picker opened for a download nothing can read")
         assertEquals(emptyList<String>(), readRequests)
         assertEquals(
-            listOf(DownloadOutcome.FAILED to "plot.png"), reported,
-            "the refusal is said, under the name the page gave it",
+            listOf(DownloadOutcome.REFUSED to ""), reported,
+            "the refusal is said, and never under the name the page gave it: from Android 12 a name " +
+                "of up to 200 bytes is a dialog of the page's own words",
         )
     }
 
@@ -152,7 +153,7 @@ class UnreadableDownloadTest {
         now += 1
         coordinator.onDownloadStart("https://example.com/c.zip", null)
         assertEquals(
-            listOf(DownloadOutcome.FAILED to "download", DownloadOutcome.FAILED to "c.zip"), reported,
+            listOf(DownloadOutcome.REFUSED to "", DownloadOutcome.REFUSED to ""), reported,
             "a refusal a whole interval later is not said",
         )
     }
@@ -182,12 +183,31 @@ class UnreadableDownloadTest {
         coordinator.onComplete(pickerIdsRead(), null)
         assertEquals(2, asked.size, "the download queued behind the first one lost its turn")
         assertEquals(
-            listOf(DownloadOutcome.FAILED to "download", DownloadOutcome.SAVED to "download"), reported,
+            listOf(DownloadOutcome.REFUSED to "", DownloadOutcome.SAVED to "download"), reported,
         )
     }
 
     /** The request id the page was last asked to read under: the coordinator numbers them. */
     private fun pickerIdsRead(): String = pickerIds.last()
+
+    /**
+     * Read off the source, because the host is an anonymous object inside the Activity: a refusal is put
+     * on screen as its own string, and neither it nor the log line beside it names what the page called
+     * the download.
+     */
+    @Test
+    fun `the editor says a refusal without the name the page gave it`() {
+        val main = SourceScan.withoutComments(SourceScan.read("src/main/kotlin/com/vscodroid/MainActivity.kt"))
+        val report = SourceScan.body(main, "override fun report(outcome: DownloadOutcome")
+
+        assertTrue(
+            report.contains("DownloadOutcome.REFUSED -> getString(R.string.download_refused)"),
+            "a refused download is no longer told with the string that has no name in it",
+        )
+        val refusedLog = report.substringAfter("DownloadOutcome.REFUSED) {").substringBefore("} else {")
+        assertTrue(refusedLog.contains("Logger.w"), "a refusal is no longer logged: $refusedLog")
+        assertFalse(refusedLog.contains("fileName"), "the refusal's shipping log line names the page's file: $refusedLog")
+    }
 
     /**
      * Read off the source, because the host is an anonymous object inside the Activity: that the

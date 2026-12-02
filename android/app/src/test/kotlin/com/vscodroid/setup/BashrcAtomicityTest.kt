@@ -253,9 +253,9 @@ class BashrcAtomicityTest {
         FirstRunSetup(context).createNpmWrappers()
 
         val written = bashrc.readText()
-        assertTrue(written.contains("npm()"), "the npm function was not appended")
-        assertTrue(written.contains("npx()"), "the npx function was not appended")
-        assertTrue(written.contains("claude()"), "the claude function was not appended")
+        assertTrue(written.contains("function npm {"), "the npm function was not appended")
+        assertTrue(written.contains("function npx {"), "the npx function was not appended")
+        assertTrue(written.contains("function claude {"), "the claude function was not appended")
         assertTrue(written.contains("alias ll="), "the append lost what was already there")
     }
 
@@ -281,11 +281,11 @@ class BashrcAtomicityTest {
 
         val written = bashrc.readText()
         assertTrue(
-            written.contains("__vscodroid_symlink_note()"),
+            written.contains("function __vscodroid_symlink_note {"),
             "an install with the older wrappers never receives a change to them",
         )
         assertTrue(
-            written.indexOf("/old/npm-cli.js") < written.lastIndexOf("npm()"),
+            written.indexOf("/old/npm-cli.js") < written.lastIndexOf("function npm {"),
             "the current definition does not come last, so the older one is what bash runs",
         )
         assertTrue(written.contains("alias ll="), "the append lost what was already there")
@@ -315,12 +315,12 @@ class BashrcAtomicityTest {
 
         val written = bashrc.readText()
         assertTrue(
-            written.contains("__vscodroid_pip_explain()"),
+            written.contains("function __vscodroid_pip_explain {"),
             "an install with the older pip wrappers never receives a change to them, so the " +
                 "line explaining why a compiled package cannot install here reaches nobody",
         )
         assertTrue(
-            written.lastIndexOf("pip()") > written.indexOf("pip() { python3 -m pip"),
+            written.lastIndexOf("function pip {") > written.indexOf("function pip { python3 -m pip"),
             "the current pip definition does not come last, so the older one is what bash runs",
         )
         assertTrue(written.contains("alias ll="), "the append lost what was already there")
@@ -350,11 +350,11 @@ pip3() { python3 -m pip "${'$'}@"; }
 
         val written = bashrc.readText()
         assertTrue(
-            written.contains("__vscodroid_pip_explain()"),
+            written.contains("function __vscodroid_pip_explain {"),
             "an install with the previous pip block keeps telling a missing package it failed to build",
         )
         assertTrue(
-            written.lastIndexOf("pip() {") > written.indexOf("__vscodroid_pip_note()"),
+            written.lastIndexOf("function pip {") > written.indexOf("__vscodroid_pip_note()"),
             "the current pip definition does not come last, so the older one is what bash runs",
         )
     }
@@ -387,7 +387,7 @@ __vscodroid_pip_note() {
 
         FirstRunSetup(context).createNpmWrappers()
 
-        assertFalse(bashrc.readText().contains("__vscodroid_pip_explain()"), "the user's pip() was overridden")
+        assertFalse(bashrc.readText().contains("function __vscodroid_pip_explain {"), "the user's pip() was overridden")
     }
 
     /**
@@ -409,7 +409,7 @@ __vscodroid_pip_note() {
             FirstRunSetup(context).createNpmWrappers()
 
             assertFalse(
-                bashrc.readText().contains("__vscodroid_pip_explain()"),
+                bashrc.readText().contains("function __vscodroid_pip_explain {"),
                 "the user's `$definition` was overridden",
             )
         }
@@ -448,7 +448,7 @@ __vscodroid_pip_note() {
         FirstRunSetup(context).createNpmWrappers()
 
         val written = bashrc.readText()
-        assertFalse(written.contains("__vscodroid_pip_explain()"), "the user's pip() was overridden")
+        assertFalse(written.contains("function __vscodroid_pip_explain {"), "the user's pip() was overridden")
         assertTrue(written.contains("--user"), "the user's pip() was lost")
     }
 
@@ -701,7 +701,7 @@ __vscodroid_pip_note() {
 
         assertTrue(Files.isSymbolicLink(bashrc.toPath()), "the link was replaced by a copy")
         assertTrue(theirs.readText().startsWith("# my own shell setup\nalias g='git'\n"), "their text did not survive")
-        assertTrue(theirs.readText().contains("npm()"), "the block went somewhere the shell does not read")
+        assertTrue(theirs.readText().contains("function npm {"), "the block went somewhere the shell does not read")
     }
 
     @Test

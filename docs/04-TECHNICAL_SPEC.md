@@ -157,6 +157,10 @@ npm ci
 #    the callback-page stage both own that file, and checking it out here
 #    would undo the intent:// relay and put the stripped logo back.
 
+# 5b. Tests the patches add: the cases patch 0024 adds to cursor.test.ts and the
+#    suite patch 0037 adds are bundled with the tree's esbuild and run under its
+#    mocha in Node. One that fails, or does not run, stops the build.
+
 # 6. Build.
 npm run gulp core-ci
 npm run gulp compile-copilot-extension-build

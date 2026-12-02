@@ -110,7 +110,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     val rootDocId = DocumentsContract.getTreeDocumentId(safUri)
     cacheDocId(safUri, "", rootDocId)  // root entry
     val skippedDirs = mutableListOf<String>()
-    val enumerationComplete = walkTreeImpl(safUri, rootDocId, "", documents, skippedDirs)
+    // What the walk could not read or leave in, which the open says at its end ([announceOpenLeftOut]).
+    val listingGaps = ListingGaps()
+    val enumerationComplete = walkTreeImpl(safUri, rootDocId, "", documents, skippedDirs, gaps = listingGaps)
     // Device content this sync deliberately did not read, which is what
     // `unfetched` means. An unread directory guards its descendants as well
     // as deletion of itself or an ancestor. Scrubbed with the rest of the mirror's
@@ -510,6 +512,12 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
             }
             val localExists = localPath.exists()
             if (!localExists) absentAtOpen += doc.relativePath
+            // What the document's bytes say of a change since the record named them, read from the provider at most
+            // once for a document and only where a decision below turns on it: [deviceReplacedUneditedCopy] asks it,
+            // and so does the arm that writes a newer copy back.
+            val deviceChanged = lazy(LazyThreadSafetyMode.NONE) {
+                previousRecord?.let { deviceChangedSinceRecord(it, doc) } != false
+            }
             if (!shouldOverwriteMirror(
                     localExists, localPath.lastModified(), localPath.length(),
                     doc.lastModified, doc.size,
@@ -520,7 +528,10 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                         identityLine(doc.relativePath, localPath) in
                             previouslyRecorded.orEmpty()
                     },
-                )
+                ) &&
+                // Time keeps a copy dated after its document, which says the copy holds an edit only while the copy
+                // differs from what the record names. A document replaced by an older file is not that: it wins.
+                !deviceReplacedUneditedCopy(doc, localPath, mirrorDir, { previousRecord }) { deviceChanged.value }
             ) {
                 keptLocal++
                 var deviceAgrees = false
@@ -616,7 +627,10 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                         // Dispatchers.IO, so it is a slow dialog and not an ANR.
                         //
                         // "Newer" says which side moved last, not that only one side
-                        // moved. The record carries the device time this file had at
+                        // moved, and not that this side moved at all: a copy that is still
+                        // the one the record names holds no edit, and a document that
+                        // changed under it wins whatever its time, so it never reaches
+                        // here ([deviceReplacedUneditedCopy]). The record carries the device time this file had at
                         // the last sync, so a device document that no longer matches it
                         // was written since by something other than this app's sync,
                         // and the write below opens it with "wt". What wrote it is not
@@ -645,8 +659,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                         // save never happening.
                         val deviceCopy = when {
                             anotherMirrorWritesDocument(doc.uri, mirrorDir) -> DeviceCopyOutcome.IN_FLIGHT
-                            previousRecord?.let { deviceChangedSinceRecord(it, doc) } != false ->
-                                setAsideDeviceCopy(doc, localPath, mirrorDir)
+                            deviceChanged.value -> setAsideDeviceCopy(doc, localPath, mirrorDir)
                             else -> null
                         }
                         if (deviceCopy == DeviceCopyOutcome.IN_FLIGHT) {
@@ -1026,7 +1039,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // Only the copies that were attempted and failed. A document skipped for size is
     // an expected, permanent condition that would toast on every open of the folder
     // holding it, and the write-back guard already keeps a local file of that name
-    // from replacing it.
+    // from replacing it. It is told once through [announceOpenLeftOut] instead, below.
     if (failedCopies > 0) {
         if (belowFloor) {
             Logger.w(
@@ -1040,8 +1053,42 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     }
     if (notReached > 0 || capped) onUploadIncomplete(mirrorDir, notReached, capped)
     keptFiles.distinct().sorted().takeIf { it.isNotEmpty() }?.let { onFilesKeptInApp(mirrorDir, it.size, it.first()) }
+    announceOpenLeftOut(mirrorDir, listingGaps.unreadFolders.size, skippedLarge, listingGaps.unusableNames)
     if ("" !in skippedDirs) unfetched.remove(mirrorDir.absolutePath)
 }
+
+
+/**
+ * Says once, for the whole open, what it left out of the editor that the device folder holds, through
+ * [SafSyncEngine.onOpenLeftOut]: the folders it could not read ([unreadFolders]), the documents over
+ * [MAX_FILE_SIZE] ([tooLarge]) and the items whose names cannot be used here ([unusableNames]). Until this said it,
+ * the open succeeded: the editor showed a folder that a provider still loading had answered empty, or a document
+ * that is not there for its size or its name, and the only trace was a line in the log.
+ *
+ * What an open can retry is told at every open it happens in: unread folders are the provider not having finished,
+ * and opening again is the way back. The other two are permanent conditions of the folder, and the choice not to
+ * announce a document over the limit at every open stands for that reason, since it would speak again at every open
+ * of the folder for as long as the document lives. So they are told when they are news: when the counts are not
+ * what this engine told of that folder last, and not again while they stay as they were. A folder that holds none
+ * forgets what was told, so a file that comes back is told again.
+ */
+internal fun SafSyncEngine.announceOpenLeftOut(mirrorDir: File, unreadFolders: Int, tooLarge: Int, unusableNames: Int) {
+    val forGood = tooLarge to unusableNames
+    if (unreadFolders > 0 || forGood != NOTHING_LEFT_OUT) {
+        // Whole, whatever the notice tells of: a bug report has to say what the open left out.
+        Logger.i(
+            tag,
+            "${mirrorDir.name} left out of the editor: $unreadFolders folder(s) unread, $tooLarge file(s) over " +
+                "the size limit, $unusableNames item(s) with unusable names",
+        )
+    }
+    val key = mirrorDir.absolutePath
+    val told = if (forGood == NOTHING_LEFT_OUT) leftOutTold.remove(key) else leftOutTold.put(key, forGood)
+    val news = if (told == forGood) NOTHING_LEFT_OUT else forGood
+    if (unreadFolders > 0 || news != NOTHING_LEFT_OUT) onOpenLeftOut(mirrorDir, unreadFolders, news.first, news.second)
+}
+
+private val NOTHING_LEFT_OUT = 0 to 0
 
 
 /**
@@ -1306,6 +1353,70 @@ internal fun SafSyncEngine.deviceChangedSinceRecord(recorded: Map<String, ByteAr
     // with its own, so the two never agree after one.
     if (doc.size <= 0 && recordedModified != doc.lastModified) return true
     return !digest.contentEquals(deviceSha256(doc.uri, recordedSize))
+}
+
+
+/**
+ * Whether the device document [doc], which a provider with a clock dates BEFORE the mirror copy at [localPath], is
+ * the side that changed, so the copy follows it and does not go over it.
+ *
+ * [shouldOverwriteMirror] keeps a copy dated after its document: a newer copy holds an edit the watcher never carried,
+ * and replacing it would lose the edit. That reads an edit out of a time. A restore from a backup, an unzip, `cp -p`
+ * and `rsync -t` stamp what they write with the time it had where it came from, so a document they replace is
+ * older than a copy nobody has touched; the copy was then written over the replacement, after the replacement was kept
+ * beside the file as `.device-<time>`. Both survived and were told of, and the person's device content was put back to
+ * an older version they had replaced on purpose.
+ *
+ * The record is what says whether the copy holds an edit: it names the copy as the last sync left it. When the copy is
+ * still exactly that one and the document is not what the record names, only the document moved, and it wins whatever
+ * its time says, as it already does for a provider that reports no time ([shouldOverwriteMirror]'s unknown-time branch
+ * answers from the same record) and for a document dated after the copy. Time still decides when both moved or when the
+ * record says nothing of the path: a copy that differs from its row, a path with no row, a record this build cannot
+ * read.
+ *
+ * True only when all of these hold: the provider reports a time and it is before the copy's; the previous record has a
+ * row with the copy's own time and length; the document differs from what that row names ([deviceChanged], the answer
+ * the write-back arm below shares, so the provider is read once whichever arm the document ends in); and the copy is
+ * the one the row names. They are asked in that order so that a folder where nothing was replaced pays nothing the
+ * write-back arm did not pay already: a copy that holds an edit has no row, and one a delivered save left under a
+ * coarser clock finds the document unchanged, so the copy's own bytes are read only for a document that did change.
+ * A row with a digest names the copy by its bytes, read here from the mirror. A row without
+ * one, as builds up to 1.9.0 wrote and as the open writes for a copy it cannot place, names it by time and length only:
+ * [isUnprovenCopyOfRecord] says the copy has not changed since the row was written, which is not a proof that the device ever
+ * held those bytes, so [setAsideDivergedMirror] keeps such a copy as a `.local-` file when the document replaces it, as it
+ * does for a document dated after it. It also answers true for a copy it cannot read; the fetch then fails at the same read
+ * and neither side changes. Nothing is lost either way.
+ *
+ * It decides the direction and nothing more. The copy is replaced by the ordinary fetch, whose own guards hold at that
+ * moment and not at this one: [setAsideDivergedMirror] proves the copy against the row again, and always when it changed
+ * during the fetch, and [installFetched] keeps a save that lands in the replaced file as `.local-<time>`. A fetch that
+ * fails leaves both sides as they are and is told as any copy that could not be made, and nothing is written to the device.
+ *
+ * Not seen here, and not seen by any open: a document replaced by bytes of the same length under the same time, which
+ * metadata cannot tell from the document the record names (the next save of the file keeps the device's bytes beside it,
+ * see [keepsDeviceEdit]). An interrupted upload is the repair arm's, which runs before the decision this serves.
+ *
+ * [previousRecord] is a function for the reason [shouldOverwriteMirror]'s argument is one: a folder where no copy is
+ * dated after its document never reads the record here.
+ */
+internal fun SafSyncEngine.deviceReplacedUneditedCopy(
+    doc: DocumentInfo,
+    localPath: File,
+    mirrorDir: File,
+    previousRecord: () -> Map<String, ByteArray?>?,
+    deviceChanged: () -> Boolean,
+): Boolean {
+    if (doc.lastModified <= 0L || localPath.lastModified() <= doc.lastModified) return false
+    val record = previousRecord() ?: return false
+    val identity = identityLine(doc.relativePath, localPath)
+    if (identity !in record) return false
+    if (!deviceChanged()) return false
+    val digest = record[identity]
+    return if (digest != null) {
+        matchesRecordedCopy(localPath, doc.relativePath, recordLine(identity, digest)) == true
+    } else {
+        isUnprovenCopyOfRecord(mirrorDir, doc.relativePath, identity)
+    }
 }
 
 

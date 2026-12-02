@@ -26,6 +26,13 @@ set -euo pipefail
 # it came from. It exists for the VSCODE_OSS_URL path, which has no release to be
 # compared against and otherwise reports its digest as UNCHECKED.
 #
+# With neither VSCODE_OSS_SHA256 nor VSCODE_OSS_URL, which is the release path and
+# the one a local build takes, the tarball is also checked against SERVER_SHA256 at
+# the root of the repository. The release's own digest only says that the bytes are
+# the ones the release carries NOW, and a publish replaces the asset in place, so a
+# replaced asset would be believed. The committed line is the anchor: it changes in a
+# commit of its own after each publish, which is what makes a replacement show.
+#
 # Everything unpacked is verified before it is usable, because the failures that
 # matter here are quiet: an x86-64 ripgrep installs fine and then returns no
 # search results, a tree from before a branding change ships Microsoft's
@@ -304,6 +311,75 @@ EOF
 elif [ -n "${VSCODE_OSS_URL:-}" ]; then
     echo "  digest  : UNCHECKED, VSCODE_OSS_URL has no release to compare against;"
     echo "            set VSCODE_OSS_SHA256 to check this tarball"
+else
+    # The release path: the digest above came from the same release that served the
+    # bytes, so this is the check that rests on the repository. One line in sha256sum
+    # format, `<digest>  <tarball name>`, the name binding it to this VSCODE_VERSION.
+    pin_file="$ROOT_DIR/SERVER_SHA256"
+    pin_line=""
+    pin_lines=0
+    if [ -f "$pin_file" ]; then
+        pin_lines="$(grep -c '' "$pin_file" || true)"
+        IFS= read -r pin_line < "$pin_file" || true
+    fi
+    # Exactly what check-server-published.py accepts: a lowercase digest, two spaces, one name.
+    # The pattern sits in a variable, which reads the same in every bash this runs under.
+    pin_pattern='^([0-9a-f]{64})  ([^[:space:]]+)$'
+    pin_digest=""
+    pin_name=""
+    if [ "$pin_lines" -eq 1 ] && [[ "$pin_line" =~ $pin_pattern ]]; then
+        pin_digest="${BASH_REMATCH[1]}"
+        pin_name="${BASH_REMATCH[2]}"
+    else
+        cat >&2 <<EOF
+
+  SERVER_SHA256 does not hold one line of the form
+
+      <64 hex digits>  $TARBALL_NAME
+
+  so there is no committed digest to check this tarball against:
+
+      $TARBALL
+
+  The "Build Code - OSS server" workflow prints the line to commit in its job
+  summary. If you trust this file instead, name its digest:
+
+      VSCODE_OSS_SHA256=<digest> VSCODE_OSS_URL=file://$TARBALL $0
+EOF
+        exit 1
+    fi
+    if [ "$pin_name" != "$TARBALL_NAME" ]; then
+        cat >&2 <<EOF
+
+  SERVER_SHA256 pins $pin_name, and this checkout fetches $TARBALL_NAME.
+
+  The pin moved on without the server: run the "Build Code - OSS server"
+  workflow for this version, then commit the line it prints as SERVER_SHA256.
+EOF
+        exit 1
+    fi
+    actual="$(tarball_sha256)"
+    if [ "$actual" != "$pin_digest" ]; then
+        cat >&2 <<EOF
+
+  The tarball is not the one SERVER_SHA256 pins.
+
+      file     $TARBALL
+      got      $actual
+      pinned   $pin_digest
+
+  The release asset is replaced in place by every publish, and the pin is the
+  line committed after the publish you meant to ship. Either the server was
+  republished and the new line was not committed (compare its size and digest
+  with the asset before, then commit the line the workflow printed), or this
+  checkout is older than the pin, or the file is not the published one. The
+  file is left in place for inspection. To use bytes you have decided to trust:
+
+      VSCODE_OSS_SHA256=<digest> VSCODE_OSS_URL=file://$TARBALL $0
+EOF
+        exit 1
+    fi
+    echo "  digest  : matches SERVER_SHA256"
 fi
 
 echo

@@ -2,6 +2,7 @@ package com.vscodroid.setup
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import com.vscodroid.R
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import io.mockk.Runs
@@ -21,6 +22,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -83,6 +86,8 @@ class TruncatedRepairRetryTest {
 
         bashrc.parentFile?.mkdirs()
         settings.parentFile?.mkdirs()
+        // The notices are process-wide, so what an earlier test left is not this one's.
+        FirstRunSetup.takeRepairNotices()
     }
 
     @AfterEach
@@ -123,29 +128,111 @@ class TruncatedRepairRetryTest {
     }
 
     /**
-     * The header proves a cut-short copy of ours only when nothing follows it. A person who kept the
-     * header and rewrote the export line (`PROJECTS_DIR=...` without `export`) has a file of their own
-     * with the same shape, so its text is kept aside before the file is replaced.
+     * What a half-written copy of ours is: our first line, and then no more than the beginning of what this
+     * app writes after it. The text the repair keeps aside, and tells the person about, is this and nothing
+     * else; any other text after the first line is theirs ([a bashrc the person wrote after our first line is
+     * left as it is]).
+     */
+    private val cutShort = "# VSCodroid bash configuration\n# >>> vscodroid prompt v4 >>>\n# PROMPT_COMMAND computes"
+
+    /** The first line, and a text of the person's own after it: the same shape, and not ours to replace. */
+    private val theirs = "# VSCodroid bash configuration\nPROJECTS_DIR=\$HOME/code\nalias ll='ls -l'\n"
+
+    /**
+     * The header proves a cut-short copy of ours only when nothing follows it but the beginning of what this
+     * app writes there. Such a copy that has text after the header is kept aside before the file is
+     * replaced, and the person is told where.
      */
     @Test
-    fun `text after the header is kept aside before the file is replaced`() {
-        val own = "# VSCodroid bash configuration\nPROJECTS_DIR=\$HOME/code\nalias ll='ls -l'\n"
-        bashrc.writeText(own)
+    fun `a cut-short copy with text after the header is kept aside before the file is replaced`() {
+        bashrc.writeText(cutShort)
 
         FirstRunSetup(context).repairTruncatedSetupFiles()
 
         assertTrue(bashrc.readText().contains("export PROJECTS_DIR"), "the file was not repaired")
         assertEquals(
-            own, File(filesDir, "home/.vscodroid/bashrc.before-repair").readText(),
-            "the person's text was replaced with no copy of it",
+            cutShort, File(filesDir, "home/.vscodroid/bashrc.before-repair").readText(),
+            "the text was replaced with no copy of it",
         )
+        assertEquals(
+            listOf(R.string.setup_bashrc_replaced), FirstRunSetup.takeRepairNotices(),
+            "the person was not told that the file was replaced and where the old text is",
+        )
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices(), "a notice is said once")
     }
 
-    /** The copy is of the file's bytes, not of what a UTF-8 decoder made of them. */
+    /**
+     * The line this repair no longer crosses. Someone who keeps our first line and writes the rest, here
+     * `PROJECTS_DIR=...` without `export`, has a file of the same shape as a cut-short one, and replacing it
+     * did the same on every launch they edited it again, with a copy nobody was told about. It is theirs: not
+     * replaced, not copied, not announced.
+     */
+    @Test
+    fun `a bashrc the person wrote after our first line is left as it is`() {
+        bashrc.writeText(theirs)
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        assertEquals(theirs, bashrc.readText(), "a file the person wrote was replaced")
+        assertFalse(File(filesDir, "home/.vscodroid/bashrc.before-repair").exists(), "a file left alone was kept aside")
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices(), "a notice was raised for a file that was not replaced")
+    }
+
+    /** Longer or shorter, a cut of the unfenced prompt v1.0.0 wrote is still a copy of ours. */
+    @Test
+    fun `a cut of the prompt v1_0_0 wrote is repaired as well`() {
+        val own = "# VSCodroid bash configuration\n# Prompt via PROMPT_COMMAND (readline can't show PS1 on pipe stdin)\n__vscodroid_prompt() {\n    local dir=\"\$PWD\"\n"
+        bashrc.writeText(own)
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        assertTrue(bashrc.readText().contains("export PROJECTS_DIR"), "a cut of what v1.0.0 wrote was left as it was")
+        assertEquals(own, File(filesDir, "home/.vscodroid/bashrc.before-repair").readText())
+    }
+
+    /**
+     * The per-launch writers add their blocks to whatever file is there, before the next launch gets to repair it,
+     * so a cut-short copy that has had our own blocks appended is still ours and still repaired. The same blocks
+     * after text of the person's make no difference to whose the file is.
+     */
+    @Test
+    fun `our own blocks appended after a cut-short copy leave it ours and after a person's text leave it theirs`() {
+        bashrc.writeText(cutShort + npmBashFunctions() + claudeBashFunction())
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        assertTrue(bashrc.readText().contains("export PROJECTS_DIR"), "a copy that is still ours was left as it was")
+
+        val own = theirs + npmBashFunctions()
+        bashrc.writeText(own)
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        assertEquals(own, bashrc.readText(), "a person's text was replaced because blocks of ours came after it")
+    }
+
+    /** One line of the prompt block changed by the person: no longer a beginning of ours, so no longer replaced. */
+    @Test
+    fun `a cut that differs from ours by one character is the person's`() {
+        val own = cutShort.replace("computes", "computed")
+        bashrc.writeText(own)
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        assertEquals(own, bashrc.readText())
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices())
+    }
+
+    /**
+     * The copy is of the file's bytes, not of what a UTF-8 decoder made of them. A cut-short copy can end in
+     * the middle of a character: the prompt block has an arrow, three bytes in UTF-8, and a cut after two of
+     * them is a beginning of ours that does not decode.
+     */
     @Test
     fun `the copy kept aside holds the bytes of the file`() {
-        val own = "# VSCodroid bash configuration\n# caf".toByteArray() +
-            byteArrayOf(0xE9.toByte()) + "\nalias ll='ls -l'\n".toByteArray()
+        val stock = ("# VSCodroid bash configuration\n" + PROMPT_BLOCK).toByteArray()
+        val arrow = stock.indices.first { stock[it] == 0xE2.toByte() && stock[it + 1] == 0x86.toByte() }
+        val own = stock.copyOf(arrow + 2)
         bashrc.writeBytes(own)
 
         FirstRunSetup(context).repairTruncatedSetupFiles()
@@ -153,13 +240,13 @@ class TruncatedRepairRetryTest {
         assertTrue(bashrc.readText().contains("export PROJECTS_DIR"), "the file was not repaired")
         assertArrayEquals(
             own, File(filesDir, "home/.vscodroid/bashrc.before-repair").readBytes(),
-            "a byte that is not UTF-8 was changed in the only copy of the file",
+            "a byte of the cut character was changed in the only copy of the file",
         )
     }
 
     @Test
     fun `a file whose text could not be kept aside is left as it is`() {
-        val own = "# VSCodroid bash configuration\nalias ll='ls -l'\n"
+        val own = cutShort
         bashrc.writeText(own)
         val blocker = block(File(filesDir, "home/.vscodroid/bashrc.before-repair"))
 
@@ -180,8 +267,8 @@ class TruncatedRepairRetryTest {
      */
     @Test
     fun `a second repair keeps the text an earlier one set aside`() {
-        val first = "# VSCodroid bash configuration\nalias first='true'\n"
-        val second = "# VSCodroid bash configuration\nalias second='true'\n"
+        val first = "# VSCodroid bash configuration\n# >>> vscodroid prompt"
+        val second = "# VSCodroid bash configuration\n# >>> vscodroid prompt v4 >>>"
         val aside = File(filesDir, "home/.vscodroid/bashrc.before-repair")
         bashrc.writeText(first)
         FirstRunSetup(context).repairTruncatedSetupFiles()
@@ -198,16 +285,18 @@ class TruncatedRepairRetryTest {
     @Test
     fun `an earlier text moves to a free name when the name of its time is taken`() {
         val aside = File(filesDir, "home/.vscodroid/bashrc.before-repair")
-        bashrc.writeText("# VSCodroid bash configuration\nalias first='true'\n")
+        val first = "# VSCodroid bash configuration\n# >>> vscodroid prompt"
+        val second = "# VSCodroid bash configuration\n# >>> vscodroid prompt v4 >>>"
+        bashrc.writeText(first)
         FirstRunSetup(context).repairTruncatedSetupFiles()
         val taken = File(aside.path + "." + aside.lastModified()).apply { writeText("held by an earlier move") }
 
-        bashrc.writeText("# VSCodroid bash configuration\nalias second='true'\n")
+        bashrc.writeText(second)
         FirstRunSetup(context).repairTruncatedSetupFiles()
 
         assertEquals("held by an earlier move", taken.readText(), "a text kept earlier was written over")
         val kept = aside.parentFile!!.listFiles { file -> file.name.startsWith(aside.name) }.orEmpty().map { it.readText() }
-        assertTrue(kept.any { it.contains("alias first") } && kept.any { it.contains("alias second") }, "$kept")
+        assertTrue(kept.any { it == first } && kept.any { it == second }, "$kept")
     }
 
     /** What is at the name and cannot be read as a file is moved aside as well, never written over. */
@@ -215,7 +304,7 @@ class TruncatedRepairRetryTest {
     fun `something at the name that is no file is moved aside before the text is kept`() {
         val aside = File(filesDir, "home/.vscodroid/bashrc.before-repair")
         File(aside, "inside").apply { parentFile!!.mkdirs(); writeText("a directory someone made") }
-        val own = "# VSCodroid bash configuration\nalias ll='ls -l'\n"
+        val own = cutShort
         bashrc.writeText(own)
 
         FirstRunSetup(context).repairTruncatedSetupFiles()
@@ -228,7 +317,7 @@ class TruncatedRepairRetryTest {
     /** A rewrite that failed after the text was kept finds the same text again, and keeps it once. */
     @Test
     fun `the same text met again is kept once`() {
-        val own = "# VSCodroid bash configuration\nalias ll='ls -l'\n"
+        val own = cutShort
         val aside = File(filesDir, "home/.vscodroid/bashrc.before-repair")
         bashrc.writeText(own)
         FirstRunSetup(context).repairTruncatedSetupFiles()
@@ -265,6 +354,7 @@ class TruncatedRepairRetryTest {
 
         assertTrue(bashrc.readText().contains("export PROJECTS_DIR"))
         assertFalse(File(filesDir, "home/.vscodroid/bashrc.before-repair").exists(), "a cut-short copy of ours was kept")
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices(), "nothing of the person's was lost, so there is nothing to say")
     }
 
     /**
@@ -279,6 +369,65 @@ class TruncatedRepairRetryTest {
 
         assertTrue(bashrc.readText().contains("export PROJECTS_DIR"), "a .bashrc of NUL bytes was left as it was")
         assertFalse(File(filesDir, "home/.vscodroid/bashrc.before-repair").exists(), "NUL bytes were kept as a person's text")
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices(), "NUL bytes are nothing of the person's, so there is nothing to say")
+    }
+
+    /** The same cut after the first block: the header was written and the rest of the text was not. */
+    @Test
+    fun `a header followed by NUL bytes is replaced with no copy kept`() {
+        bashrc.writeBytes("# VSCodroid bash configuration\n".toByteArray() + ByteArray(200))
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        assertTrue(bashrc.readText().contains("export PROJECTS_DIR"), "a header followed by NUL bytes was taken for a person's file")
+        assertFalse(File(filesDir, "home/.vscodroid/bashrc.before-repair").exists(), "NUL bytes were kept as a person's text")
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices(), "there was nothing of the person's to say anything about")
+    }
+
+    /**
+     * A power loss can leave the first part of a file and NUL bytes where the rest was: a beginning of ours, and
+     * the length of what is missing after it. The NULs are not the person's text, so it is still a cut.
+     */
+    @Test
+    fun `a beginning of ours followed by NUL bytes is kept aside and replaced`() {
+        val own = cutShort.toByteArray() + ByteArray(300)
+        bashrc.writeBytes(own)
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        assertTrue(bashrc.readText().contains("export PROJECTS_DIR"), "the file was not repaired")
+        assertArrayEquals(own, File(filesDir, "home/.vscodroid/bashrc.before-repair").readBytes())
+        assertEquals(listOf(R.string.setup_bashrc_replaced), FirstRunSetup.takeRepairNotices())
+    }
+
+    /** The same NUL tail after a person's text changes nothing about whose file it is. */
+    @Test
+    fun `a person's text followed by NUL bytes is left as it is`() {
+        val own = theirs.toByteArray() + ByteArray(50)
+        bashrc.writeBytes(own)
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        assertArrayEquals(own, bashrc.readBytes(), "a file the person wrote was replaced")
+        assertFalse(File(filesDir, "home/.vscodroid/bashrc.before-repair").exists())
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices())
+    }
+
+    /**
+     * Releases 1.1.0 to 1.4.0 wrote a prompt block of their own (version v2, in two texts), and a first-run write
+     * that stopped partway there is a beginning of those and no less ours.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = [0, 1, 2])
+    fun `a cut of the prompt an earlier release wrote is repaired too`(index: Int) {
+        val whole = "# VSCodroid bash configuration\n".toByteArray() + LEGACY_PROMPT_BLOCKS[index].toByteArray(Charsets.ISO_8859_1)
+        val own = whole.copyOf(whole.size / 2)
+        bashrc.writeBytes(own)
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        assertTrue(bashrc.readText().contains("export PROJECTS_DIR"), "a cut of prompt block $index was left as it was")
+        assertArrayEquals(own, File(filesDir, "home/.vscodroid/bashrc.before-repair").readBytes())
     }
 
     /**
@@ -389,7 +538,7 @@ class TruncatedRepairRetryTest {
         // succeed where the rewrite above failed.
         blocker.close()
         setup.createNpmWrappers()
-        assertTrue(bashrc.readText().contains("npm()"), "the append under test never ran")
+        assertTrue(bashrc.readText().contains("function npm {"), "the append under test never ran")
         assertFalse(
             bashrc.readText().contains("export PROJECTS_DIR"),
             "the append was supposed to leave the file still needing repair",
@@ -465,7 +614,7 @@ class TruncatedRepairRetryTest {
     @Test
     fun `a linked bashrc that opens with the header and holds text of its own is left alone`() {
         val target = File(filesDir, "dotfiles/bashrc").apply { parentFile.mkdirs() }
-        val own = "# VSCodroid bash configuration\nalias ll='ls -l'\n"
+        val own = cutShort
         target.writeText(own)
         Files.createSymbolicLink(bashrc.toPath(), target.toPath())
 

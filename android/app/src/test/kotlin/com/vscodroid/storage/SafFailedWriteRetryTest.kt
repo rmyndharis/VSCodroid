@@ -1,0 +1,264 @@
+package com.vscodroid.storage
+
+import android.net.Uri
+import android.os.FileObserver
+import android.os.SystemClock
+import android.provider.DocumentsContract
+import io.mockk.every
+import io.mockk.mockkStatic
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+
+/**
+ * A file the provider refused is sent once the provider works, without the person saving it again.
+ *
+ * A save that failed after the device copy was readable, and a new file the provider could not be asked
+ * about, used to end in `return false`: the notice was said once, the journal line stood, and nothing tried
+ * again until that file was saved or the folder opened. A person who pressed Save All, saw the notice and
+ * went on to other work then had files that existed only inside the app for as long as the app was used.
+ * The refused write is held for the same loop that tries a held-back save, at the same waits.
+ */
+class SafFailedWriteRetryTest : SafInitialSyncTestBase() {
+
+    private lateinit var treeUri: Uri
+
+    /** What `SystemClock.elapsedRealtime()` answers: the holds and their waits are read off it. */
+    private var clock = 1_000_000L
+
+    private val journal: File get() = File(filesDir, SafSyncEngine.UPLOADS_IN_FLIGHT_FILE)
+
+    @BeforeEach
+    fun setUpRetry() {
+        mockkStatic(SystemClock::class)
+        every { SystemClock.elapsedRealtime() } answers { clock }
+        treeUri = named("tree")
+    }
+
+    /** A device folder as [tree] describes it, which answers a read with what a write last left, opened by an engine. */
+    private fun open(tree: Map<String, List<Child>?>): SafSyncEngine {
+        deviceTree(tree)
+        // What a save put there is what the device holds. A fixture that read the old bytes back would make every
+        // retry look like another app's edit, and keep a copy of the app's own save.
+        every { resolver.openInputStream(any()) } answers {
+            val uri = firstArg<Uri>().toString()
+            ByteArrayInputStream(
+                written[uri]?.toByteArray()
+                    ?: tree.values.filterNotNull().flatten().firstOrNull { "doc-uri:${it.id}" == uri }?.contents?.toByteArray()
+                    ?: ByteArray(0),
+            )
+        }
+        acceptWrites()
+        val engine = SafSyncEngine(context)
+        engine.onWriteBackFailed = { lost += it.name }
+        runBlocking { engine.initialSync(treeUri, mirror) { _, _ -> } }
+        return engine
+    }
+
+    private fun acceptWrites() {
+        every { resolver.openOutputStream(any(), "wt") } answers {
+            ByteArrayOutputStream().also { written[firstArg<Uri>().toString()] = it }
+        }
+    }
+
+    private fun refuseWrites(failure: () -> Throwable = { IOException("the provider refused the stream") }) {
+        every { resolver.openOutputStream(any(), "wt") } answers { throw failure() }
+    }
+
+    private fun refuseCreates() {
+        every { DocumentsContract.createDocument(any(), any(), any(), any()) } returns null
+    }
+
+    private fun acceptCreates() {
+        every { DocumentsContract.createDocument(any(), any(), any(), any()) } answers {
+            created.add(thirdArg<String>() to arg<String>(3))
+            named("doc-uri:doc:${arg<String>(3)}")
+        }
+    }
+
+    private fun save(engine: SafSyncEngine, name: String, text: String, event: Int = FileObserver.MODIFY) {
+        File(mirror, name).writeText(text)
+        engine.handleMirrorEvent(event, File(mirror, name), mirror, treeUri)
+        engine.runWriteBackLoop { false }
+    }
+
+    private fun held(engine: SafSyncEngine, name: String) = engine.heldBack[File(mirror, name).absolutePath]
+
+    private fun sent(uri: String): String? = written[uri]?.toString(Charsets.UTF_8.name())
+
+    private fun retry(engine: SafSyncEngine) = engine.retryHeldBack(WatchSession(mirror))
+
+    @Test
+    fun `a save the provider refuses is sent once it works, with no further edit`() {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+        refuseWrites()
+
+        save(engine, "notes.md", "EDIT")
+
+        assertEquals(listOf("notes.md"), lost, "setup: the failed save was not announced")
+        assertNull(sent("doc-uri:doc:notes.md"), "setup: the refused save reached the device")
+        assertTrue(held(engine, "notes.md") != null, "the failed save was not held for another try")
+        assertTrue(journal.isFile, "setup: the journal no longer says the device never got the edit")
+
+        acceptWrites()
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+        assertTrue(retry(engine), "a file the provider refused was never tried again")
+
+        assertEquals("EDIT", sent("doc-uri:doc:notes.md"), "the file the person did not save again never reached the device")
+        assertEquals(listOf("notes.md"), lost, "the try that worked announced the file again")
+        assertFalse(retry(engine), "a hold outlived the write it was waiting for")
+        assertFalse(journal.isFile, "the journal still distrusts a document the retry has just written")
+    }
+
+    @Test
+    fun `a save that keeps failing is tried at doubling waits and told of once`() {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+        refuseWrites()
+        save(engine, "notes.md", "EDIT")
+        val first = SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+
+        assertEquals(first, held(engine, "notes.md")?.wait, "the first wait is not the held-back save's first wait")
+        clock += first
+        assertTrue(retry(engine), "the first try was not made when it fell due")
+        assertFalse(retry(engine), "a try that failed again was due at once, which spins the write-back loop")
+        assertEquals(first * 2, held(engine, "notes.md")?.wait, "the wait did not double")
+
+        clock += first
+        assertFalse(retry(engine), "the doubled wait was not waited")
+        clock += first
+        assertTrue(retry(engine))
+        assertEquals(first * 4, held(engine, "notes.md")?.wait)
+        assertEquals(listOf("notes.md"), lost, "a try that failed again told the person again")
+    }
+
+    @Test
+    fun `a new file the provider could not be asked about is made once it can be`() {
+        val engine = open(mapOf("root" to emptyList()))
+        every { resolver.query(any(), any(), any(), any(), any()) } throws IOException("offline")
+
+        save(engine, "new.md", "NEW", FileObserver.CREATE)
+
+        assertEquals(listOf("new.md"), lost)
+        assertTrue(created.isEmpty(), "setup: a document was made while the provider could not be asked")
+        assertTrue(held(engine, "new.md") != null, "a create that failed was not held")
+        assertNull(held(engine, "new.md")?.docUri, "a create has no document to hold")
+
+        deviceTree(mapOf("root" to emptyList()))
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+        assertTrue(retry(engine), "a file the provider could not take was never tried again")
+
+        assertEquals(listOf(SafSyncEngine.CREATED_FILE_MIME_TYPE to "new.md"), created)
+        assertEquals("NEW", sent("doc-uri:doc:new.md"))
+        assertEquals(listOf("new.md"), lost, "the try that worked announced the file again")
+        assertFalse(retry(engine))
+    }
+
+    @Test
+    fun `a create the provider answers with nothing is made once it takes one`() {
+        val engine = open(mapOf("root" to emptyList()))
+        refuseCreates()
+
+        save(engine, "new.md", "NEW", FileObserver.CREATE)
+        assertTrue(held(engine, "new.md") != null, "a refused create was not held")
+        assertEquals(listOf("new.md"), lost)
+
+        acceptCreates()
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+        assertTrue(retry(engine))
+
+        assertEquals("NEW", sent("doc-uri:doc:new.md"))
+    }
+
+    @Test
+    fun `a create that fails again is held again at the doubled wait`() {
+        val engine = open(mapOf("root" to emptyList()))
+        refuseCreates()
+        save(engine, "new.md", "NEW", FileObserver.CREATE)
+        val first = SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+
+        clock += first
+        assertTrue(retry(engine))
+
+        assertEquals(first * 2, held(engine, "new.md")?.wait, "a create that failed again was not held at the doubled wait")
+        assertFalse(retry(engine), "a create that failed again was due at once")
+        assertEquals(listOf("new.md"), lost)
+    }
+
+    @Test
+    fun `a file deleted before the provider recovers is dropped, not tried`() {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+        refuseWrites()
+        save(engine, "notes.md", "EDIT")
+        assertTrue(File(mirror, "notes.md").delete())
+
+        acceptWrites()
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+
+        assertFalse(retry(engine), "a hold for a file that is gone was tried")
+        assertNull(held(engine, "notes.md"), "a hold for a file that is gone stayed, and would spin the loop")
+    }
+
+    @Test
+    fun `a revoked grant is announced and not held, since nothing improves until the folder is granted again`() {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+        refuseWrites { SecurityException("permission revoked") }
+
+        save(engine, "notes.md", "EDIT")
+
+        assertEquals(listOf("notes.md"), lost, "a revoked grant was not announced")
+        assertNull(held(engine, "notes.md"), "a revoked grant was held and tried again every few minutes for nothing")
+    }
+
+    @Test
+    fun `a file that reached the device is told of again if it later fails again`() {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+        refuseWrites()
+        save(engine, "notes.md", "FIRST")
+        acceptWrites()
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+        assertTrue(retry(engine))
+        assertEquals("FIRST", sent("doc-uri:doc:notes.md"), "setup: the retry did not land")
+
+        refuseWrites()
+        save(engine, "notes.md", "SECOND")
+
+        assertEquals(
+            listOf("notes.md", "notes.md"), lost,
+            "a file whose notice was spent by an earlier failure, and that has reached the device since, " +
+                "failed again and was not told of",
+        )
+    }
+
+    @Test
+    fun `a refused save is held with the document it was going to, a refused create with the tree`() {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+        refuseWrites()
+        save(engine, "notes.md", "EDIT")
+        refuseCreates()
+        save(engine, "new.md", "NEW", FileObserver.CREATE)
+
+        assertTrue(held(engine, "notes.md")?.docUri != null)
+        assertNull(held(engine, "notes.md")?.tree)
+        assertNull(held(engine, "new.md")?.docUri)
+        assertEquals(treeUri, held(engine, "new.md")?.tree)
+    }
+
+    @Test
+    fun `the fixture answers a read with what a write left`() {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+
+        save(engine, "notes.md", "EDIT")
+
+        assertEquals("EDIT", sent("doc-uri:doc:notes.md"))
+        assertTrue(engine.heldBack.isEmpty())
+        assertEquals(emptyList<String>(), lost)
+    }
+}

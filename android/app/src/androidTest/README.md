@@ -98,7 +98,45 @@ ANDROID_SERIAL=emulator-5554 ./gradlew connectedDebugAndroidTest
 `scripts/device-test.sh --instrumented` is the same run with the preconditions
 checked first, and it writes what happened to
 `app/build/reports/device-run.txt`. Prefer it: the preconditions it checks both
-present as a timeout rather than as an error.
+present as a timeout rather than as an error. After a clean and whole run it
+also writes the record a release is held to, described next.
+
+## The record a release is held to
+
+A release is not tagged on a memory of having run this suite. `release.yml` runs
+`scripts/check-device-run-record.py` before anything else, on a tag and on a
+dispatched dry run alike, and refuses unless `DEVICE_RUN_RECORD` at the root of
+the repository certifies the commit being released. Only
+`scripts/device-test.sh --instrumented` writes that file, and only for a run
+that was clean and whole:
+
+- Gradle exited 0, no test failed or errored, the number of tests equals the
+  number of `@Test` in these sources, and no more than the two tests that skip by
+  design skipped (named in the table below), any skipped test the results name
+  being one of them;
+- the device was arm64, and nothing under `android/app/src/main` or
+  `android/app/src/androidTest` was uncommitted (staged, unstaged or untracked),
+  because the APK that ran is built from the working tree and the record has to
+  name the commit it certifies;
+- the server in `server/` is the one `SERVER_SHA256` pins, which is the one the
+  release ships, and the packaged `assets/vscode-reh` was copied from it.
+
+The record holds the git tree ids of those two directories (a tree id survives a
+squash merge, a commit id does not), the digest of the server, the counts, the API
+level, the ABI, the device and the date, and ends with a digest of its own lines,
+so that an edit by hand shows. It sits outside both trees, so committing it
+changes neither. Every file under the two directories counts, this README
+included, so a change to it makes the record stale too. It is not a signature: it
+stops the release that was never run, and the record left behind when the code
+moved on.
+
+The order, for whoever cuts the release: land everything, including a
+republished server and its `SERVER_SHA256` line; fetch and package that server
+(`scripts/fetch-vscode-oss.sh`, `scripts/package-assets.sh`); boot a throwaway
+arm64 AVD; run `bash scripts/device-test.sh --instrumented --device <serial>`;
+commit `DEVICE_RUN_RECORD` alone; dispatch `release.yml` as a dry run; then tag.
+A change to either tree after the run makes the record stale and the dry run says
+so. `CONTRIBUTING.md` (Cutting a release) has the whole sequence.
 
 The storage-pressure extraction case is skipped by default. The runner explicitly disables it. To run that case separately, provide `-Pandroid.testInstrumentationRunnerArguments.isolatedStoragePressureRoot=/absolute/path` to Gradle, selecting only `com.vscodroid.setup.ExtractionOnDeviceTest#aFetchedExtensionWhoseUnpackRanOutOfSpaceIsRetriedNotSkipped` with the standard `android.testInstrumentationRunnerArguments.class` property. The path must be app-writable and belong to a disposable filesystem separate from app data, with total capacity at most 128 MiB. A directory on the shared data partition is refused. Prepare and remove that filesystem outside this test; use a disposable emulator, never a personal device. The test neither mounts filesystems nor authorizes filling shared storage.
 
@@ -117,7 +155,9 @@ the build when this file disagrees with them,
 because it had said 22 and then 37 while the suite was neither, and a stale
 count in a document whose subject is coverage is worse than no count.
 
-The most recent recorded run is an API 29 AVD, 2026-11-21: 140 tests, no
+This paragraph is history: the record a release is held to is
+`DEVICE_RUN_RECORD`, described above. The most recent run written down here is
+an API 29 AVD, 2026-11-21: 140 tests, no
 failures, two skips (the two that skip by design, named in the table below),
 **89.7 s** of suite time. Where it goes is lopsided and worth knowing before you
 wait on it: `SplashActivityTest` 22.9 s, `ExtraKeyButtonTouchInstrumentedTest`

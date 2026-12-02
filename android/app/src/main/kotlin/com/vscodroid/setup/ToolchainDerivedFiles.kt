@@ -191,7 +191,7 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                     if (!isElfFile(File(manager.context.filesDir, relPath))) continue
                     if (command == "jshell") {
                         lines.add(
-                            "jshell() { local arg skip= chosen=; for arg in \"\$@\"; do " +
+                            "function jshell { local arg skip= chosen=; for arg in \"\$@\"; do " +
                                 "case \"\$arg\" in -J*) continue ;; esac; " +
                                 "if [ -n \"\$skip\" ]; then skip=; continue; fi; " +
                                 "case \"\$arg\" in --) break ;; -ex*|--ex*) chosen=1; break ;; *=*) ;; " +

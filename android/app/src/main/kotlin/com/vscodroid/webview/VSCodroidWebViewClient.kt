@@ -84,7 +84,7 @@ import androidx.core.net.toUri
  * that must stay unreadable inside that root, which is then left out, and the warning names the
  * link, never where it points.
  */
-private fun filterPublishedRoots(
+internal fun filterPublishedRoots(
     context: Context,
     candidates: List<String>,
     sensitive: List<String>,
@@ -119,25 +119,9 @@ internal fun staticResourceRoots(
     sensitive,
 )
 
-internal fun publishedResourceRoots(
-    context: Context,
-    sensitive: List<String> = sensitiveLocations(context),
-): List<String> = filterPublishedRoots(
-    context,
-    listOf(
-        Environment.getServerDir(context),
-        Environment.getExtensionsDir(context),
-        // The two places a workspace normally lives. Used only as a fallback before the
-        // workbench publishes its active workspace folder list on initial load.
-        Environment.getProjectsDir(context),
-        Environment.getSafMirrorsDir(context),
-    ),
-    sensitive,
-)
-
 /**
- * What [publishedResourceRoots] and [staticResourceRoots] publish and what
- * [sensitiveLocations] refuses, as of the last main-frame navigation. Both entry
+ * What [staticResourceRoots] publishes and what [sensitiveLocations] refuses,
+ * as of the last main-frame navigation. Both entry
  * points of the interceptor read this one holder, and
  * [VSCodroidWebViewClient.onPageStarted] marks it stale via [refresh].
  *
@@ -205,17 +189,11 @@ class ResourceRules private constructor(
         fun of(context: Context) = ResourceRules(
             {
                 val sensitive = sensitiveLocations(context)
+                // The fixed roots and no more. The projects folder and the device-folder copies are not
+                // roots of their own: the workspace is the folder the URL names, and the members the page
+                // publishes; see [workspaceResourceRootsInForce].
                 val staticRoots = staticResourceRoots(context, sensitive)
-                val workspaceDefaults = filterPublishedRoots(
-                    context,
-                    listOf(Environment.getProjectsDir(context), Environment.getSafMirrorsDir(context)),
-                    sensitive,
-                )
-                Snapshot(
-                    roots = staticRoots + workspaceDefaults,
-                    staticRoots = staticRoots,
-                    sensitive = sensitive,
-                )
+                Snapshot(roots = staticRoots, staticRoots = staticRoots, sensitive = sensitive)
             },
             Unit,
         )
@@ -525,8 +503,18 @@ internal fun resourceRootsInForce(
 }
 
 /**
- * An acknowledged member set replaces the URL fallback and broad project/mirror roots,
- * including an empty window, keeping only [staticPublished] plus safe active members.
+ * What a webview may read: the fixed roots, and the workspace.
+ *
+ * The workspace is, once the page has published it, its own members (an empty window included); an
+ * acknowledged set replaces whatever stood before it. Until it has, and again after every main-frame
+ * navigation until the new document has, it is the folder the URL names and nothing wider: the
+ * projects folder and the device-folder copies are not roots in their own right, since
+ * `publishWorkspaceRoots` is a call that can fail (the token it needs can be late, and a failure is only
+ * logged), and every folder of the install would then be readable by any webview in the meantime.
+ *
+ * A multi-root workspace pays for it: opened from a `.code-workspace` file, only the directory of that
+ * file is a root until the members are published, and a member folder elsewhere (another project,
+ * another device-folder copy) serves nothing to a webview until then.
  */
 internal fun workspaceResourceRootsInForce(
     published: List<String>,
@@ -535,7 +523,7 @@ internal fun workspaceResourceRootsInForce(
     members: List<String>?,
     staticPublished: List<String> = published,
 ): List<String> = if (members == null) {
-    resourceRootsInForce(published, sensitive, workspaceRoot)
+    resourceRootsInForce(staticPublished, sensitive, workspaceRoot)
 } else {
     (staticPublished + members.mapNotNull { workspaceRootOrNull(it, sensitive) }).distinct()
 }
@@ -1316,6 +1304,14 @@ class VSCodroidWebViewClient(
             Logger.d(tag, "Refused to load a server path other than the workbench as the page")
             return true
         }
+        // The same rule for a frame as the line above for the page, here for the navigation and in
+        // `shouldInterceptRequest` for the request: this is only called for GET and for what the platform
+        // chooses to offer, and the request is what reaches the network. A frame under the static
+        // path is the extension host's and loads.
+        if (!request.isForMainFrame && localhost && !isStaticPath(url.encodedPath)) {
+            Logger.d(tag, "Refused to load a server path outside the static route in a frame")
+            return true
+        }
         if (localhost || (!request.isForMainFrame && isCdnRedirect(url))) {
             return false
         }
@@ -1485,6 +1481,15 @@ class VSCodroidWebViewClient(
                 return emptyResponse(503, "Service Unavailable")
             }
             val headers = request.requestHeaders
+            // A document in a frame, other than the extension host's under the static route, is never
+            // answered here. A script in a webview is same-origin with its host frame and can make it
+            // navigate to `/vscode-remote-resource?path=<workspace file>`; what stopped that was only the
+            // cookie's SameSite=Lax, which holds for a navigation another site started and for nothing else.
+            // Not logged with the path, which is the page's to choose.
+            if (!request.isForMainFrame && isDocumentRequest(headers) && !isStaticPath(request.url.encodedPath)) {
+                Logger.d(tag, "Refused a frame document on the editor origin outside the static path")
+                return emptyResponse(403, "Forbidden")
+            }
             val origin = headerValue(headers, "Origin")
             val fetchSite = headerValue(headers, "Sec-Fetch-Site")
             when (secretKeyRequest(request.url.path, request.method, origin, fetchSite, port)) {
@@ -1885,6 +1890,38 @@ class VSCodroidWebViewClient(
         /** The cookie that switches the workbench's persistent secret storage on. */
         internal fun secretStorageCookie(): String = "vscode-secret-key-path=$SECRET_KEY_PATH; path=/"
 
+        /** The cookie the editor server authenticates every route but three by, and sets from `tkn`. */
+        internal const val CONNECTION_TOKEN_COOKIE = "vscode-tkn"
+
+        /** What the server's own `Set-Cookie` gives it: seven days. */
+        internal const val CONNECTION_TOKEN_MAX_AGE_SECONDS = 3600 * 24 * 7
+
+        /** The tokens the server keeps from its token file, which is what it writes itself. */
+        private val CONNECTION_TOKEN_SHAPE = Regex("[0-9A-Za-z_-]+")
+
+        /**
+         * The cookie that authenticates the editor's own page, from the token the app holds, or null
+         * when there is nothing it may write.
+         *
+         * The server sets it on the one request that carries `tkn` and every route but `/version`,
+         * `/delay-shutdown` and `/callback` needs it, so a page whose cookie has lapsed (a week, and
+         * the foreground service keeps an activity in Recents that long) is answered "Forbidden." by
+         * its next reload and by every asset after it. Written with the server's own name and
+         * attributes, `Max-Age=604800; SameSite=Lax`, host-only and path `/`, so that it replaces the
+         * server's cookie instead of standing beside it. It has to stay readable by the page, which
+         * reads it from `document.cookie`, so no `HttpOnly`.
+         *
+         * A cookie is shared by every port of its host and any app can bind a loopback port, so the
+         * token is written only while [EditorGateway] holds [port] ([tokenWhileBound]), which is the
+         * rule every other carrier of it follows. A value the server would not have kept from its token
+         * file is not written either: in a cookie it would be another attribute, and the file is
+         * writable by anything running as the app.
+         */
+        internal fun connectionTokenCookie(port: Int, token: () -> String?): String? {
+            val value = tokenWhileBound(port, token)()?.takeIf { CONNECTION_TOKEN_SHAPE.matches(it) } ?: return null
+            return "$CONNECTION_TOKEN_COOKIE=$value; Max-Age=$CONNECTION_TOKEN_MAX_AGE_SECONDS; SameSite=Lax; path=/"
+        }
+
         /**
          * The locale in an interface-bundle request, or null if this is not one.
          *
@@ -2255,14 +2292,7 @@ class VSCodroidWebViewClient(
             if (!uri.encodedUserInfo.isNullOrEmpty() || !uri.userInfo.isNullOrEmpty()) return null
             if (uri.encodedAuthority?.contains('@') == true) return null
 
-            val headers: Map<String, String>? = request.requestHeaders
-            val secFetchMode = headerValue(headers, "Sec-Fetch-Mode")?.trim()
-            val isDocumentNavigation = if (secFetchMode != null) {
-                secFetchMode.equals("navigate", ignoreCase = true)
-            } else {
-                headerValue(headers, "Accept")?.contains("text/html", ignoreCase = true) == true
-            }
-            if (!isDocumentNavigation) return null
+            if (!isDocumentRequest(request.requestHeaders)) return null
 
             val port = uri.port
             if (port != -1 && port !in 1..65535) return null
@@ -2276,6 +2306,45 @@ class VSCodroidWebViewClient(
             val target = "http://localhost$portPart$rawPath$queryPart"
             if (!isSafeMetaRefreshUrl(target)) return null
             return target
+        }
+
+        /**
+         * Whether a request's headers are those of a navigation to a document, as opposed to a script,
+         * a style sheet, an image or a `fetch`. `WebResourceRequest.isForMainFrame` cannot say: it is true
+         * for the main frame's own document only, and every other request of every frame reads false.
+         *
+         * `Sec-Fetch-Mode` answers when it is delivered. `Sec-Fetch-Site` is not (measured on API 33,
+         * see the secret key route), and nothing here shows that `Sec-Fetch-Mode` is, so `Accept` is
+         * the working signal: the browser writes `text/html,application/xhtml+xml,...` on a navigation
+         * and a page cannot change it, while a subresource asks for what it is. It is the signal the
+         * cross-port redirect has been answering subframe documents by since PR #758.
+         */
+        internal fun isDocumentRequest(headers: Map<String, String>?): Boolean {
+            val secFetchMode = headerValue(headers, "Sec-Fetch-Mode")?.trim()
+            return if (secFetchMode != null) {
+                secFetchMode.equals("navigate", ignoreCase = true)
+            } else {
+                headerValue(headers, "Accept")?.contains("text/html", ignoreCase = true) == true
+            }
+        }
+
+        /**
+         * Whether [encodedPath] is under the server's static route, `/<quality>-<commit>/static/...`:
+         * the one place on the editor's origin that a frame other than the workbench may be a document
+         * from. The extension host runs in a same-origin iframe there
+         * (`webWorkerExtensionHostIframe.html`), and nothing else the product frames is on this origin:
+         * webview documents are on `*.vscode-cdn.net`, and a dev server is on another port.
+         *
+         * The path as written, not decoded, because that is what the server routes by: its static
+         * prefix is tested against the raw path, so a `%2F` cannot make a segment and a
+         * `static` spelled `%73tatic` is not the route. Dot segments are already gone, since the URL
+         * reaches here canonical. What is outside it, `/vscode-remote-resource` above all, serves any
+         * file of the workspace as its own type, and a document of that kind in a frame shares the
+         * workbench's storage and the key that opens the stored secrets.
+         */
+        internal fun isStaticPath(encodedPath: String?): Boolean {
+            val segments = encodedPath?.removePrefix("/")?.split('/') ?: return false
+            return segments.size >= 3 && segments[0].isNotEmpty() && segments[1] == "static"
         }
 
         private fun isSafeMetaRefreshUrl(url: String): Boolean =
@@ -2741,7 +2810,7 @@ class VSCodroidWebViewClient(
                 // makes an asset safe to keep forever belongs to the URL the *other*
                 // arm proxies, `/{quality}-{commit}/static/...`; what this one serves
                 // is a plain filesystem path resolved against roots that include the
-                // open workspace, the projects tree and the SAF mirrors, all of which
+                // open workspace, a folder of the projects tree or a SAF mirror, which
                 // the user rewrites in place. `immutable` forbids revalidation, so an
                 // image regenerated from the terminal or pulled with `git pull` went
                 // on rendering from the old bytes in the markdown preview for the life
@@ -3035,8 +3104,8 @@ class VSCodroidWebViewClient(
          * The resource authority is excluded, and that exclusion is the gate on a
          * real escalation rather than tidiness. `guessMimeType` answers `text/html`
          * for any `.html` under a published root, and a published root is the open
-         * workspace, the projects tree or a SAF mirror -- a checked-out repository,
-         * routinely. A navigation carries no `Origin` header, so a frame pointed at
+         * workspace, a folder of the projects tree or a SAF mirror -- a checked-out
+         * repository, routinely. A navigation carries no `Origin` header, so a frame pointed at
          * `https://file+.vscode-resource.vscode-cdn.net/<path to that file>` is
          * served it as a document and runs its script at that origin. While this
          * accepted it, that script could then read every other file under every

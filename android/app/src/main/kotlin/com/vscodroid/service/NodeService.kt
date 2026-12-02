@@ -1109,7 +1109,7 @@ class NodeService : Service() {
      * Spends one of a user-chosen heap ceiling's lives, when this death was one.
      *
      * Only a ceiling the user RAISED has lives to spend, which is the question
-     * [ProcessManager.heapOverrideInEffect] answers. The remedy at the end of the
+     * [ProcessManager.heapOverrideValueInEffect] answers. The remedy at the end of the
      * budget is to fall back to the derived ceiling, and for a value the user
      * lowered that is the larger number, on the device that was being killed at
      * the smaller one.

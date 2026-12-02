@@ -43,6 +43,11 @@
     <string name="setup_step_extensions">Preparando as extensões\u2026</string>
     <string name="setup_step_environment">Configurando o ambiente\u2026</string>
     <string name="setup_step_done">Concluído!</string>
+    <!-- Shown once on the splash screen when the launch repair replaced the person's .bashrc, which opened with
+         this app's first line and ended where a cut-short copy of ours would. What the file held is kept as
+         ~/.vscodroid/bashrc.before-repair and the sentence names it. A .bashrc a person edited is not replaced,
+         so this is not said for one. The paths are written out as they are typed in the terminal. -->
+    <string name="setup_bashrc_replaced">Seu arquivo ~/.bashrc estava incompleto, então o VSCodroid escreveu um novo. O texto antigo foi salvo como ~/.vscodroid/bashrc.before-repair.</string>
     <string name="error_server_start">Não foi possível iniciar o servidor de desenvolvimento</string>
     <string name="error_server_timeout">O servidor demorou demais para iniciar</string>
 
@@ -200,6 +205,7 @@
     <string name="toolchain_failed_storage">Armazenamento insuficiente. Libere espaço e tente novamente.</string>
     <string name="toolchain_failed_not_published">Este toolchain não está na versão atual. Tente de novo depois da próxima atualização do app.</string>
     <string name="toolchain_failed_digest">O download não corresponde ao que foi publicado na versão. Tente novamente.</string>
+    <string name="toolchain_failed_release">O download é de uma versão diferente da que o app espera. Tente novamente mais tarde ou atualize o app.</string>
     <string name="toolchain_failed_corrupt">O download ficou incompleto. Tente novamente.</string>
     <string name="toolchain_failed_play">O Play entrega este toolchain apenas para apps que ele mesmo instalou. Instale pela Play Store e tente novamente.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is
@@ -207,8 +213,13 @@
          that got there first, and the only thing the user needs is to stop tapping. -->
     <string name="toolchain_already_installing">Esse toolchain já está sendo instalado.</string>
     <string name="toolchain_failed_internal">A instalação falhou. Os detalhes estão no log do app.</string>
-    <!-- Shown when Remove did not take a toolchain away: its record could not be read, a file it names
-         could not be deleted, or the removal stopped on an error. Its own sentence rather than "Install failed",
+    <!-- Shown when an install or a Remove is refused because ~/.vscodroid/toolchains.json, the list of what is
+         installed, holds text that is not a list. It may be a person's edit or the cut half of the real list,
+         so the app does not write over it, and the sentence says what to do instead of sending the person to
+         the log. -->
+    <string name="toolchain_failed_record">A lista de toolchains em ~/.vscodroid/toolchains.json está danificada. Renomeie esse arquivo e tente de novo.</string>
+    <!-- Shown when Remove did not take a toolchain away: a file it names could not be deleted, or the
+         removal stopped on an error. Its own sentence rather than "Install failed",
          and the card stays on Remove, because the record still names the toolchain. -->
     <string name="toolchain_remove_failed">Não foi possível remover esse toolchain. Os detalhes estão no log do app.</string>
     <!-- Shown on the splash screen when Install or Retry was tapped on the Toolchains screen while this
@@ -246,6 +257,22 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">%1$s não chegou à pasta do dispositivo. A única cópia está dentro do VSCodroid.</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="one">%1$s e mais %2$d arquivo não chegaram à pasta do dispositivo. As únicas cópias estão dentro do VSCodroid.</item>
+        <item quantity="many">%1$s e mais %2$d arquivos não chegaram à pasta do dispositivo. As únicas cópias estão dentro do VSCodroid.</item>
+        <item quantity="other">%1$s e mais %2$d arquivos não chegaram à pasta do dispositivo. As únicas cópias estão dentro do VSCodroid.</item>
+    </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">%1$s tem mais pastas do que o VSCodroid consegue monitorar. Os salvamentos nas mais profundas só chegam à pasta do dispositivo quando você a abre de novo.</string>
+    <!-- Told once per folder open when the rescan that follows lost file events could not read what
+         the device folder holds, so some changes may be inside VSCodroid only until the folder is
+         opened again. -->
+    <string name="saf_rescan_incomplete">Algumas alterações em %1$s podem não ter chegado à pasta do dispositivo. Abra a pasta de novo para enviá-las.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
@@ -499,6 +526,30 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s A pasta que já estava aberta não foi afetada.</string>
     <string name="saf_sync_failed_no_write_back">%1$s As alterações não serão sincronizadas com essa pasta até você abri-la de novo.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: não foi possível ler uma pasta, que pode parecer vazia ou desatualizada aqui. Abra a pasta de novo para tentar mais uma vez.</item>
+        <item quantity="many">%2$s: não foi possível ler %1$d pastas, que podem parecer vazias ou desatualizadas aqui. Abra a pasta de novo para tentar mais uma vez.</item>
+        <item quantity="other">%2$s: não foi possível ler %1$d pastas, que podem parecer vazias ou desatualizadas aqui. Abra a pasta de novo para tentar mais uma vez.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: %1$d arquivo com mais de 50 MiB não foi copiado para o editor. Ele continua inalterado na pasta do dispositivo.</item>
+        <item quantity="many">%2$s: %1$d arquivos com mais de 50 MiB não foram copiados para o editor. Eles continuam inalterados na pasta do dispositivo.</item>
+        <item quantity="other">%2$s: %1$d arquivos com mais de 50 MiB não foram copiados para o editor. Eles continuam inalterados na pasta do dispositivo.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: %1$d item foi deixado de fora porque o nome dele não pode ser usado aqui. Ele continua inalterado na pasta do dispositivo; renomeie-o lá para que apareça aqui.</item>
+        <item quantity="many">%2$s: %1$d itens foram deixados de fora porque os nomes deles não podem ser usados aqui. Eles continuam inalterados na pasta do dispositivo; renomeie-os lá para que apareçam aqui.</item>
+        <item quantity="other">%2$s: %1$d itens foram deixados de fora porque os nomes deles não podem ser usados aqui. Eles continuam inalterados na pasta do dispositivo; renomeie-os lá para que apareçam aqui.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,
@@ -679,6 +730,7 @@
     <string name="download_saved">%1$s salvo</string>
     <string name="download_cancelled">Download cancelado</string>
     <string name="download_not_saved">Não foi possível salvar %1$s</string>
+    <string name="download_refused">Não foi possível salvar um download desta página</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

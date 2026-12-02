@@ -1698,7 +1698,7 @@ class ToolchainExecTableTest {
             tableLines().any { it.startsWith("jspawnhelper\t") },
             "the JVM's own helper became a PATH command:\n" + execTable.readText(),
         )
-        assertFalse(envFile.readText().contains("jspawnhelper()"), "or a shell function")
+        assertFalse(envFile.readText().contains("function jspawnhelper "), "or a shell function")
     }
 
     @Test

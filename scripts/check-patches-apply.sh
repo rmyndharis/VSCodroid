@@ -18,23 +18,41 @@
 # independent --check would judge the second against source the first was
 # supposed to have changed.
 #
-# Stops at the first failure and names it. A later patch failing after an earlier
-# one already did says nothing reliable, since the tree it would apply to never
-# came to exist.
+# Keeps going after a failure, because stopping there left every later patch
+# unjudged: against 1.148.0 it reported "4 of 50 applied" and said nothing about
+# the other 45, in a job that had been red nine Mondays running. `git apply` is all
+# or nothing for one patch, so a patch that fails changes nothing, and the next one
+# is tried against a tree that lacks it. What each outcome then means:
+#
+#   applied      the patch applied. Counted as applied also after a failure; it
+#                went onto a tree without the failed patch, which the summary says.
+#   failed       the FIRST patch that did not apply. It met the tree every earlier
+#                patch had left, so it is the one failure this run can vouch for.
+#   not judged   a patch that did not apply after an earlier one had failed. It may
+#                fail because that patch's changes are missing, so it is reported
+#                as such and never counted as a failure of its own. Rebase the
+#                first failure and run again to learn whether it was one.
+#
+# The summary at the end names the first failure and gives the four counts, and the
+# exit status is 1 when any patch did not apply.
 #
 # Usage:
 #   scripts/check-patches-apply.sh              # newest stable upstream tag
 #   scripts/check-patches-apply.sh 1.134.0      # a specific tag
 #
-# Exit codes: 0 all applied, 1 a patch failed or 0022's premise is gone
+# UPSTREAM and PATCHES name another repository and patch directory, which is how the
+# fixtures in test-maintenance-scripts.py run it without a network. PATCHES is the
+# name build-vscode-oss.sh reads for the same directory.
+#
+# Exit codes: 0 all applied, 1 a patch did not apply or 0022's premise is gone
 # (check-editcontext-sync.py), 2 the check could not run.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
-PATCHES="$ROOT_DIR/patches"
-UPSTREAM="https://github.com/microsoft/vscode.git"
+PATCHES="${PATCHES:-$ROOT_DIR/patches}"
+UPSTREAM="${UPSTREAM:-https://github.com/microsoft/vscode.git}"
 
 fail() { echo "$*" >&2; exit 2; }
 
@@ -104,31 +122,60 @@ python3 "$SCRIPT_DIR/check-editcontext-sync.py" "$SRC" || premise=$?
 echo
 echo "Applying"
 applied=0
+applied_after=0
+first_failure=""
+not_judged=0
 for patch in "$PATCHES"/*.patch; do
     name=$(basename "$patch")
     if git -C "$SRC" apply --verbose "$patch" >"$SRC/.apply.log" 2>&1; then
         applied=$((applied + 1))
+        [ -z "$first_failure" ] || applied_after=$((applied_after + 1))
         echo "  ok      $name"
-    else
+    elif [ -z "$first_failure" ]; then
+        first_failure="$name"
         echo "  FAILED  $name"
         echo
         sed 's/^/    /' "$SRC/.apply.log"
         echo
-        echo "$applied of $patch_count applied before this one."
-        echo
-        echo "This is not a broken build. The pinned tree at $PINNED is unaffected and"
-        echo "still builds. What it says is that bumping to $TAG needs $name rebased"
-        echo "first, and it is cheaper to learn that now than during the bump."
-        if [ "$premise" -ne 0 ]; then
-            echo "0022 does not hold on $TAG either; see the start of this report."
-        fi
-        exit 1
+    else
+        not_judged=$((not_judged + 1))
+        echo "  NOT APPLIED  $name (not applied after an earlier failure, may be a consequence)"
+        # One line of git's reason is enough here (the last error names the file); the first
+        # failure carries the whole of it.
+        awk '/^error:/ { last = $0 } END { if (last != "") print "    " last }' "$SRC/.apply.log"
     fi
 done
 
+failed_first=0
+[ -z "$first_failure" ] || failed_first=1
+
+# The marker line below is what patch-drift.yml cuts the job summary at, so that the
+# verdict comes first and the log after it. Keep the two in step.
 echo
+echo "=== Summary ==="
+echo "  upstream tag          $TAG (pinned $PINNED)"
+echo "  first failure         ${first_failure:-none}"
+echo "  applied               $applied of $patch_count ($applied_after after the first failure, onto a tree without it)"
+echo "  failed, first order   $failed_first"
+echo "  not judged            $not_judged (not applied after an earlier failure, may be a consequence)"
+if [ "$premise" -ne 0 ]; then
+    echo "  0022 premise          does not hold on $TAG; see the start of this output"
+fi
+
+echo
+if [ "$failed_first" -ne 0 ]; then
+    echo "This is not a broken build. The pinned tree at $PINNED is unaffected and"
+    echo "still builds. What it says is that bumping to $TAG needs $first_failure rebased"
+    echo "first, and it is cheaper to learn that now than during the bump."
+    if [ "$not_judged" -ne 0 ]; then
+        echo "The $not_judged patch(es) marked NOT APPLIED may only be a consequence of it:"
+        echo "rebase it and run this again to learn which of them fail for their own sake."
+    fi
+    exit 1
+fi
+
 echo "All $applied patches apply cleanly to $TAG."
 if [ "$premise" -ne 0 ]; then
-    echo "They apply, but 0022 does not hold on $TAG; see the start of this report."
+    echo "They apply, but 0022 does not hold on $TAG; see the start of this output."
 fi
 exit "$premise"

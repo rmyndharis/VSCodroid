@@ -90,7 +90,7 @@ class ProcessManagerTest {
         every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
         every { Environment.getExtensionsDir(any()) } returns "extensions"
         every { Environment.getUserDataDir(any()) } returns "data"
-        every { Environment.getLogsDir(any()) } returns "logs"
+        every { Environment.getLogsDir(any()) } returns File(tempDir, "logs").path
 
         contextMock = mockk<Context>(relaxed = true)
         every { contextMock.cacheDir } returns tempDir
@@ -103,6 +103,23 @@ class ProcessManagerTest {
     fun tearDown() {
         manager.stopServer()
         unmockkAll()
+    }
+
+    /**
+     * What the spawned process printed, read from `server.log`, where the drain mirrors every line before
+     * anything else sees it. Waits for the line `/bin/echo` prints, which carries the whole command line
+     * and so always names the socket: the output reader is a thread of its own, and the start summary
+     * lands in the same file first.
+     */
+    private fun printedOutput(): String {
+        val log = File(tempDir, "logs/server.log")
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline) {
+            val lines = log.takeIf { it.isFile }?.readLines().orEmpty()
+            if (lines.any { it.contains("--socket-path=") }) return lines.joinToString("\n")
+            Thread.sleep(10)
+        }
+        return ""
     }
 
     @Test
@@ -127,14 +144,11 @@ class ProcessManagerTest {
 
     @Test
     fun `the editor backend receives a private socket path`() {
-        val output = AtomicReference<String?>(null)
-        val read = CountDownLatch(1)
-        manager.onServerOutput = { output.set(it); read.countDown() }
-
         assertTrue(startAndAwaitWatchdog())
-        assertTrue(read.await(5, TimeUnit.SECONDS), "the spawned command was never read")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned command was never read")
 
-        val socketPath = Regex("--socket-path=([^ ]+)").find(output.get().orEmpty())?.groupValues?.get(1)
+        val socketPath = Regex("--socket-path=([^ ]+)").find(output)?.groupValues?.get(1)
         assertNotNull(socketPath, "the editor still binds the public TCP port")
         assertTrue(socketPath!!.startsWith(tempDir.canonicalPath + "/"), "the backend is outside app-private storage")
     }
@@ -644,9 +658,9 @@ class ProcessManagerTest {
         //
         // The command line is already observable. startServer spawns /bin/echo
         // in this fixture and redirects stderr into stdout, so the process
-        // prints its own arguments and onServerOutput receives them. Nothing had
-        // to be added to production code to see them -- the seam was already
-        // there, unused.
+        // prints its own arguments and the drain mirrors them into server.log, which
+        // is where `printedOutput` reads them back. Nothing had to be added to
+        // production code to see them.
         //
         // 3 GB is chosen so the expected ceiling is 384, which no literal in the
         // production path happens to equal. Asserting against 512 would have
@@ -665,16 +679,13 @@ class ProcessManagerTest {
             "the fixture must not pick the value a regression would also produce"
         )
 
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         // Through the helper, not startServer() directly: the output latch fires
         // when echo prints, which is before it exits, so waiting on that alone
         // would leave the watchdog thread running into the next test class and
         // logging through a Logger mock that unmockkAll() has already torn down.
         assertTrue(startAndAwaitWatchdog(), "the fixture server must start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertTrue(
             output.contains("--max-old-space-size=$expected"),
@@ -737,19 +748,16 @@ class ProcessManagerTest {
             "the fixture must not pick a number an unclamped wiring would also produce",
         )
 
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         assertTrue(startAndAwaitWatchdog(), "the fixture server must start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertTrue(
             output.contains("--max-old-space-size=$expected"),
             "the clamped override must reach the command line; got: $output",
         )
         assertTrue(
-            manager.heapOverrideInEffect(),
+            manager.heapOverrideValueInEffect(manager.serverEpoch) != null,
             "a spawn that honoured the user's number must say so, or the kill latch " +
                 "charges the wrong party",
         )
@@ -761,12 +769,9 @@ class ProcessManagerTest {
         // takes the LAST it sees when re-expressing it as a resource limit, so a
         // second flag would silently decide the Extension Host's budget while the
         // main isolate used the first. Cheap to assert, and invisible otherwise.
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         assertTrue(startAndAwaitWatchdog(), "the fixture server must start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertEquals(
             1,
@@ -806,12 +811,9 @@ class ProcessManagerTest {
         }
         every { contextMock.getSharedPreferences(HEAP_PREFS_NAME, any()) } returns prefs
 
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         assertTrue(startAndAwaitWatchdog(), "the fixture server must start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertTrue(
             output.contains("--max-old-space-size=${heapCeilingMb(totalMb, isLowRam = false)}"),
@@ -822,7 +824,7 @@ class ProcessManagerTest {
             "the suspended value must not reach the command line at all; got: $output",
         )
         assertFalse(
-            manager.heapOverrideInEffect(),
+            manager.heapOverrideValueInEffect(manager.serverEpoch) != null,
             "a value that was not honoured must not be charged for the next kill",
         )
         // And the user has to be able to find out. The suspension is raised once,
@@ -929,19 +931,16 @@ class ProcessManagerTest {
         }
         every { Environment.getMachineSettingsPath(any()) } returns settings.path
 
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         assertTrue(startAndAwaitWatchdog(), "the fixture server must start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertTrue(
             output.contains("--max-old-space-size=$HEAP_CEILING_MIN_MB"),
             "a low-RAM device must ignore the request; got: $output",
         )
         assertFalse(
-            manager.heapOverrideInEffect(),
+            manager.heapOverrideValueInEffect(manager.serverEpoch) != null,
             "the request was not taken, so its budget must not be spent on this server's kills",
         )
     }
@@ -968,19 +967,16 @@ class ProcessManagerTest {
         val notAFile = File(tempDir, "Machine/settings.json").apply { mkdirs() }
         every { Environment.getMachineSettingsPath(any()) } returns notAFile.path
 
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         assertTrue(startAndAwaitWatchdog(), "a settings path that is not a file must not stop a start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertTrue(
             output.contains("--max-old-space-size=${heapCeilingMb(3L * 1024, isLowRam = false)}"),
             "the derived ceiling must survive a settings path that is not a file; got: $output",
         )
         assertFalse(
-            manager.heapOverrideInEffect(),
+            manager.heapOverrideValueInEffect(manager.serverEpoch) != null,
             "nothing was honoured, so nothing may be charged for the next kill",
         )
     }
@@ -1016,12 +1012,9 @@ class ProcessManagerTest {
             "the fixture must not pick a size the outer catch would also produce",
         )
 
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         assertTrue(startAndAwaitWatchdog(), "a throw while reading the setting must not stop a start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertTrue(
             output.contains("--max-old-space-size=$derived"),
@@ -1029,7 +1022,7 @@ class ProcessManagerTest {
                 "collapse the device onto the flat default; got: $output",
         )
         assertFalse(
-            manager.heapOverrideInEffect(),
+            manager.heapOverrideValueInEffect(manager.serverEpoch) != null,
             "nothing was honoured, so nothing may be charged for the next kill",
         )
     }
@@ -1074,12 +1067,9 @@ class ProcessManagerTest {
         }
         every { contextMock.getSharedPreferences(HEAP_PREFS_NAME, any()) } returns prefs
 
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         assertTrue(startAndAwaitWatchdog(), "the fixture server must start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertTrue(
             output.contains("--max-old-space-size=384"),
@@ -1092,7 +1082,7 @@ class ProcessManagerTest {
                 "one; got: $output",
         )
         assertFalse(
-            manager.heapOverrideInEffect(),
+            manager.heapOverrideValueInEffect(manager.serverEpoch) != null,
             "a lowered ceiling cannot be what a low-memory kill is about, so the next " +
                 "one must not spend a life against it",
         )
@@ -1407,12 +1397,9 @@ class ProcessManagerTest {
         mockkObject(PortFinder)
         every { PortFinder.getOrAllocatePort(any()) } returns 41234
 
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         assertTrue(startAndAwaitWatchdog(), "the fixture server must start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertEquals(41234, manager.port, "the manager must report the allocated port")
         assertTrue(
@@ -1439,12 +1426,9 @@ class ProcessManagerTest {
         // The literal is repeated rather than read from production, deliberately.
         // Asserting against the same constant the code uses would pass whatever
         // that constant became, which is the mutation this exists to catch.
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         assertTrue(startAndAwaitWatchdog(), "the fixture server must start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertTrue(
             output.contains("--host=127.0.0.1"),
@@ -1507,12 +1491,9 @@ class ProcessManagerTest {
             "the fixture must not pick a size that reaches the floor without the flag"
         )
 
-        val output = StringBuilder()
-        val printed = CountDownLatch(1)
-        manager.onServerOutput = { line -> output.append(line).append('\n'); printed.countDown() }
-
         assertTrue(startAndAwaitWatchdog(), "the fixture server must start")
-        assertTrue(printed.await(5, TimeUnit.SECONDS), "the spawned process never printed its arguments")
+        val output = printedOutput()
+        assertTrue(output.isNotEmpty(), "the spawned process never printed its arguments")
 
         assertTrue(
             output.contains("--max-old-space-size=$HEAP_CEILING_MIN_MB"),
@@ -2331,16 +2312,15 @@ class HeldPortReadinessTest {
     private var stub: StubServer? = null
 
     /**
-     * Counted down when the spawned process's listening line has been read, or
-     * null when the fixture's child does not print one.
+     * Whether the fixture's child prints a listening line, so that [spawn] waits for the reader to have
+     * read it.
      *
      * The watchdog latch the spawn helpers already wait on is not enough here:
      * `waitFor()` returns when the process exits, and the reader thread may still
-     * be behind it on the pipe. The flag under test is lowered by that reader
-     * before it invokes `onServerOutput`, so waiting on the callback is waiting on
-     * the flag.
+     * be behind it on the pipe. The flag under test is lowered by that reader, so
+     * waiting for the flag is waiting for the line.
      */
-    private var listening: CountDownLatch? = null
+    private var childListens = false
 
     /** What the packaged tree records, and so what `/version` answers here. */
     private val commit = "a5b500951314efd502d07465bd138dfbd714a960"
@@ -2408,10 +2388,7 @@ class HeldPortReadinessTest {
             setExecutable(true)
         }
         every { Environment.getNodePath(any()) } returns node.path
-        listening = CountDownLatch(1)
-        manager.onServerOutput = { line ->
-            if (line.contains(SERVER_LISTENING_LINE)) listening?.countDown()
-        }
+        childListens = true
     }
 
     /**
@@ -2437,9 +2414,7 @@ class HeldPortReadinessTest {
         manager.onServerCrashed = { exited.countDown() }
         assertTrue(manager.startServer(), "the spawn must happen or nothing here is under test")
         assertTrue(exited.await(5, TimeUnit.SECONDS), "the watchdog never reported the exit")
-        listening?.let {
-            assertTrue(it.await(5, TimeUnit.SECONDS), "the listening line never reached the reader")
-        }
+        if (childListens) awaitListening()
         stub?.proofKey = field("serverRunId").get(manager) as String?
     }
 
@@ -2587,7 +2562,7 @@ class HeldPortReadinessTest {
         manager.stopServer()
 
         every { Environment.getNodePath(any()) } returns "/bin/echo"
-        listening = null
+        childListens = false
         serving(200, reports = commit)
         spawnOntoHeldPort()
 
@@ -2631,6 +2606,102 @@ class HeldPortReadinessTest {
             manager.probeReadiness(),
             "a process that reported its own listen needs no commit to be believed",
         )
+    }
+
+    /**
+     * A child that reports its listen and then stays alive, as an editor whose main thread is wedged
+     * does: the process lives, so [ProcessManager.startWatchdog] has nothing to report. It ignores
+     * SIGTERM, as a wedged event loop does, so that it ends by SIGKILL and exits with 137, the status
+     * a user's raised heap ceiling is charged for.
+     */
+    private fun childStaysAliveAfterListening() {
+        val node = File(tempDir, "node-alive.sh").apply {
+            writeText("""
+                #!/bin/sh
+                for arg do
+                    case "${'$'}arg" in
+                        --socket-path=*) echo "$SERVER_LISTENING_LINE ${'$'}{arg#*=}" ;;
+                    esac
+                done
+                trap '' TERM
+                while :; do sleep 0.2; done
+            """.trimIndent() + "\n")
+            setExecutable(true)
+        }
+        every { Environment.getNodePath(any()) } returns node.path
+        // The child ignores SIGTERM, so every stop of it, the watch's and the teardown's, ends in the kill
+        // hook, whose default is `android.os.Process`, a stub here that throws. The shell's own kill, as
+        // `EditorEndOnLinuxTest` sends its signals.
+        manager.killRecordedProcess = { pid ->
+            ProcessBuilder("/bin/sh", "-c", "kill -s KILL $pid").start().waitFor(5, TimeUnit.SECONDS)
+        }
+    }
+
+    /** Waits until the output reader has read the child's listening line, and answers the run id. */
+    private fun awaitListening(): String {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (field("listenUnreported").getBoolean(manager) && System.nanoTime() < deadline) Thread.sleep(10)
+        assertFalse(field("listenUnreported").getBoolean(manager), "the listening line never reached the reader")
+        return field("serverRunId").get(manager) as String
+    }
+
+    @Test
+    fun `a spawned server that stops answering while its process lives is ended and reported`() {
+        // The hole: the watchdog waits for the process to exit and the adoption watch is for adopted
+        // servers only, so an editor whose main thread is wedged stayed ready for ever, with the page
+        // hung on it and no crash reported to restart anything. Kills: not starting the health watch
+        // for a spawned run, or starting it and then withdrawing readiness first, which makes the
+        // watchdog drop the exit it is waiting for.
+        val holder = serving(200, reports = commit)
+        childStaysAliveAfterListening()
+        manager.watchIntervalMs = 50
+        val crashed = CountDownLatch(1)
+        val reported = AtomicReference<Int?>(null)
+        manager.onServerCrashed = { reported.set(it); crashed.countDown() }
+        assertTrue(manager.startServer())
+        val runId = awaitListening()
+        holder.proofKey = runId
+        val process = manager.serverProcessField!!
+        assertTrue(manager.probeReadiness(), "the fixture must start out serving")
+        assertTrue(process.isAlive, "the fixture must start out alive")
+
+        holder.status = null
+
+        assertTrue(
+            crashed.await(15, TimeUnit.SECONDS),
+            "a server that stopped answering was left running, and ready, for as long as its process lived",
+        )
+        assertFalse(process.isAlive, "the wedged process was reported without being ended")
+        assertFalse(manager.isReady(), "a server that stopped answering is not serving")
+        assertEquals(
+            ENDED_WHEN_SILENT, reported.get(),
+            "the kill was reported as the 137 the heap latch charges to a user's raised ceiling",
+        )
+        val gateway = EditorGateway.instance
+        verify(atLeast = 1) { gateway.withdrawBackend(runId) }
+    }
+
+    @Test
+    fun `a spawned server that keeps answering is left alone`() {
+        // The control: the same fixture, still answering. Without it the case above would pass for a
+        // watch that ends every server it is started for.
+        val holder = serving(200, reports = commit)
+        childStaysAliveAfterListening()
+        manager.watchIntervalMs = 20
+        val reported = AtomicReference<Int?>(null)
+        manager.onServerCrashed = { reported.set(it) }
+        assertTrue(manager.startServer())
+        holder.proofKey = awaitListening()
+        val process = manager.serverProcessField!!
+        assertTrue(manager.probeReadiness())
+        val polled = CountDownLatch(4)
+        holder.beforeAnswer = { polled.countDown() }
+
+        assertTrue(polled.await(10, TimeUnit.SECONDS), "the watch never asked the running server")
+
+        assertTrue(process.isAlive, "a server that answers was ended")
+        assertTrue(manager.isReady())
+        assertNull(reported.get())
     }
 }
 
@@ -3643,7 +3714,7 @@ class AdoptionTest {
         assertTrue(manager.startServer(), "adopting is a successful start")
         assertTrue(manager.isAdopted(), "the fixture must reach the adoption branch")
         assertFalse(
-            manager.heapOverrideInEffect(),
+            manager.heapOverrideValueInEffect(manager.serverEpoch) != null,
             "an adopted server's ceiling is unknowable, so it must be charged to nobody",
         )
     }
@@ -3679,7 +3750,7 @@ class AdoptionTest {
         // point, so that report must not spend one of its lives.
         manager.heapOverrideActiveField = true
         manager.stopServer()
-        assertFalse(manager.heapOverrideInEffect())
+        assertFalse(manager.heapOverrideValueInEffect(manager.serverEpoch) != null)
     }
 
     @Test
@@ -4084,6 +4155,86 @@ class AdoptionTest {
 
         assertEquals(listOf(4242), killed, "the stop must end the process the note names")
         assertFalse(manager.isAdopted(), "the stop must also end our relationship with it")
+    }
+
+    @Test
+    fun `a stop that lands after the watch lost an adopted editor still ends it`() {
+        // The watch clears `adopted` when it declares the editor lost and keeps the run id, and the
+        // restart then waits out its backoff. A Stop inside that wait saw no adopted server and no
+        // process, so nothing ended an editor that had stopped answering rather than died: it kept
+        // its heap, its private socket and a place among the 32 phantom processes. Kills: dropping the
+        // run-identity reap from `stopServer`.
+        val killed = mutableListOf<Int>()
+        manager.killRecordedProcess = { killed += it }
+        manager.watchIntervalMs = 50
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        assertTrue(manager.startServer())
+        assertTrue(manager.probeReadiness())
+        val lost = CountDownLatch(1)
+        manager.onServerCrashed = { lost.countDown() }
+        // Stops answering and holds the port, so the editor is wedged and not gone.
+        holder.status = null
+        assertTrue(lost.await(15, TimeUnit.SECONDS), "the watch never declared the wedged editor lost")
+        assertFalse(manager.isAdopted(), "the fixture must be in the state a Stop can land in")
+        assertTrue(killed.isEmpty(), "nothing may have ended the editor before the Stop")
+
+        stopAndAwaitWatchdog()
+
+        assertEquals(listOf(4242), killed, "a Stop during the restart backoff left the wedged editor running")
+    }
+
+    @Test
+    fun `a recorded editor that misses one probe is adopted rather than ended`() {
+        // Reached only for a live process whose command line names the editor, and one missed
+        // probe ended it, with the open editor it keeps. The watch of a running editor needs two.
+        val killed = mutableListOf<Int>()
+        manager.killRecordedProcess = { killed += it }
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        holder.status = null
+        // Answers again well inside the pause before the second ask.
+        thread(isDaemon = true) { Thread.sleep(ADOPTION_PROBE_PAUSE_MS / 4); holder.status = 200 }
+
+        assertTrue(manager.startServer())
+
+        assertTrue(manager.isAdopted(), "a survivor that answered the second ask was not adopted")
+        assertTrue(killed.isEmpty(), "a survivor that answered the second ask was ended")
+    }
+
+    @Test
+    fun `a recorded editor that misses every probe is still ended`() {
+        // The control for the case above: asking twice does not turn a wedged editor into a keeper.
+        val killed = mutableListOf<Int>()
+        manager.killRecordedProcess = { killed += it }
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        holder.status = null
+
+        assertTrue(manager.startServer())
+
+        assertFalse(manager.isAdopted())
+        assertEquals(listOf(4242), killed, "a survivor that never answered was left running")
+    }
+
+    @Test
+    fun `a holder reporting another build is not asked a second time`() {
+        // A different commit is a definite answer, so only a missing answer is worth another ask.
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val holder = serving(200, reports = "1111111111111111111111111111111111111111")
+        holder.beforeAnswer = { asked.incrementAndGet() }
+        recordEditorServer(pid = 4242, port = holder.port)
+        manager.killRecordedProcess = { }
+        val started = System.nanoTime()
+
+        assertTrue(manager.startServer())
+
+        assertFalse(manager.isAdopted())
+        assertEquals(1, asked.get(), "a definite answer was asked for again")
+        assertTrue(
+            System.nanoTime() - started < TimeUnit.MILLISECONDS.toNanos(ADOPTION_PROBE_PAUSE_MS),
+            "a definite answer waited out the pause between asks",
+        )
     }
 
     @Test
@@ -5569,10 +5720,11 @@ class HomePortTest {
             }
             released
         }
-        val leave = ProcessManager::class.java.getDeclaredMethod(
-            "leaveUnadoptedSurvivorsPort", EditorGateway::class.java, Int::class.javaPrimitiveType,
+        val rebind = ProcessManager::class.java.getDeclaredMethod(
+            "rebindAfterUnadoptedSurvivor", EditorGateway::class.java,
+            Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
         ).apply { isAccessible = true }
-        assertEquals(true, leave.invoke(manager, gateway, home))
+        assertTrue((rebind.invoke(manager, gateway, home, away) as Int) > 0)
         assertEquals(manager.port, gateway.boundPort)
         assertNotEquals(home, manager.port)
         if (takeAwayToo) assertNotEquals(away, manager.port) else assertEquals(away, manager.port)
@@ -5645,4 +5797,120 @@ class HomePortTest {
             "the first page after a service recreation must not silently lose its pending away notice")
     }
 
+}
+
+/**
+ * What the drain of the server's stdout does with a line it cannot afford and with a line it cannot
+ * handle.
+ *
+ * The output is not only the bootstrap's own: the extension host's stdout is echoed into it, so any
+ * extension can print a burst with no newline in it. `readLine` keeps such a line whole until the heap
+ * gives out, an `OutOfMemoryError` that `catch (e: Exception)` does not stop, and an exception from the
+ * handling of one line ended the loop, after which the pipe filled and the server blocked on its next
+ * write. The command `/bin/echo` is given as the server prints its own arguments, one of which the cases
+ * below make as long, or as many lines, as they need.
+ */
+class ServerOutputDrainTest {
+
+    @TempDir
+    lateinit var tempDir: File
+
+    private val logs get() = File(tempDir, "logs")
+
+    @BeforeEach
+    fun setUp() {
+        mockEditorGateway()
+        mockkObject(Logger)
+        every { Logger.w(any(), any(), any()) } just Runs
+        every { Logger.w(any(), any()) } just Runs
+        every { Logger.i(any(), any()) } just Runs
+        every { Logger.d(any(), any()) } just Runs
+        every { Logger.e(any(), any(), any()) } just Runs
+        every { Logger.e(any(), any()) } just Runs
+        mockkObject(Environment)
+        every { Environment.getNodePath(any()) } returns "/bin/echo"
+        every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
+        every { Environment.getExtensionsDir(any()) } returns "extensions"
+        every { Environment.getUserDataDir(any()) } returns "data"
+        every { Environment.getLogsDir(any()) } returns logs.path
+    }
+
+    @AfterEach
+    fun tearDown() = unmockkAll()
+
+    /** A manager whose spawned command prints [script] among its arguments, and the log lines it writes. */
+    private fun spawnPrinting(script: String): () -> List<String> {
+        every { Environment.getServerScript(any()) } returns script
+        val context = mockk<Context>(relaxed = true)
+        every { context.cacheDir } returns tempDir
+        every { context.filesDir } returns tempDir
+        val manager = ProcessManager(context)
+        val exited = CountDownLatch(1)
+        manager.onServerCrashed = { exited.countDown() }
+        assertTrue(manager.startServer())
+        assertTrue(exited.await(10, TimeUnit.SECONDS), "the stub server never exited")
+        return { File(logs, "server.log").takeIf { it.isFile }?.readLines().orEmpty() }
+    }
+
+    private fun awaitLine(lines: () -> List<String>, wanted: (String) -> Boolean): List<String> {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (System.nanoTime() < deadline) {
+            lines().takeIf { it.any(wanted) }?.let { return it }
+            Thread.sleep(20)
+        }
+        return lines()
+    }
+
+    @Test
+    fun `a line past the cap is cut and the lines after it are still read`() {
+        val lines = spawnPrinting("x".repeat(SERVER_LINE_MAX_CHARS * 6) + "\nlater-line")
+
+        val all = awaitLine(lines) { it.startsWith("later-line") }
+
+        assertTrue(all.any { it.startsWith("later-line") }, "the lines after the long one were lost: ${all.map { it.length }}")
+        val longest = all.maxOf { it.length }
+        assertTrue(longest <= SERVER_LINE_MAX_CHARS + 32, "a line of $longest characters was kept whole")
+        assertTrue(all.any { it.endsWith("[line cut]") }, "a cut line does not say so")
+    }
+
+    @Test
+    fun `a line that cannot be handled does not end the drain`() {
+        every { Logger.d(any(), any()) } answers {
+            if ("poison" in secondArg<String>()) throw IllegalStateException("one line is not worth the server")
+        }
+        val lines = spawnPrinting("poison\nlater-line")
+
+        val all = awaitLine(lines) { it.startsWith("later-line") }
+
+        assertTrue(all.any { it.startsWith("later-line") }, "an exception on one line stopped the drain: $all")
+    }
+
+    @Test
+    fun `lines end at LF, CR and CRLF, an empty one is a line and the end of input is not`() {
+        val reader = java.io.BufferedReader(java.io.StringReader("a\r\nb\rc\n\nd"))
+
+        val read = generateSequence { reader.readBoundedLine(SERVER_LINE_MAX_CHARS) }.toList()
+
+        assertEquals(listOf("a", "b", "c", "", "d"), read)
+    }
+
+    @Test
+    fun `a stream with no end of line is read in bounded memory`() {
+        // Never ends and never holds a newline: a reader that kept the line would not return.
+        var produced = 0L
+        val endless = object : java.io.Reader() {
+            override fun read(buffer: CharArray, offset: Int, length: Int): Int {
+                if (produced >= 40_000_000L) return -1
+                java.util.Arrays.fill(buffer, offset, offset + length, 'y')
+                produced += length
+                return length
+            }
+            override fun close() {}
+        }
+
+        val line = java.io.BufferedReader(endless).readBoundedLine(100)
+
+        assertEquals(100 + " [line cut]".length, line?.length)
+        assertTrue(produced >= 40_000_000L, "the rest of the line was not consumed: $produced")
+    }
 }

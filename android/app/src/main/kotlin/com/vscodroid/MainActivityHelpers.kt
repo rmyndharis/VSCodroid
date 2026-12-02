@@ -392,6 +392,27 @@ internal fun filesKeptInAppNotice(resources: Resources, folder: String, count: I
         resources.getQuantityString(R.plurals.saf_files_kept_in_app, count, count, folder, first)
     }
 
+/**
+ * The notice for what an open of [folder] left out of the editor that the device folder holds, one line for each
+ * thing that applies: [unreadFolders] folders that could not be read, [tooLarge] files over the size limit and
+ * [unusableNames] items whose names cannot be used here.
+ *
+ * Lines, not clauses of one sentence: each is a statement of its own with its own count, so no language has to
+ * order a cause and a consequence the way this one does, and the plural of each is the language's own.
+ */
+internal fun openLeftOutNotice(
+    resources: Resources,
+    folder: String,
+    unreadFolders: Int,
+    tooLarge: Int,
+    unusableNames: Int,
+): String = listOf(
+    R.plurals.saf_open_folders_unread to unreadFolders,
+    R.plurals.saf_open_files_too_large to tooLarge,
+    R.plurals.saf_open_names_unusable to unusableNames,
+).filter { (_, count) -> count > 0 }
+    .joinToString("\n") { (id, count) -> resources.getQuantityString(id, count, count, folder) }
+
 /** Keeps the device suffix visible in a short notice. */
 internal fun preservedDeviceNameForNotice(name: String): String =
     preservedCopyNameForNotice(name, SafSyncEngine.DEVICE_COPY_SUFFIX)
@@ -723,9 +744,10 @@ internal fun workbenchTarget(
  * Only the resource interceptor wants this. It publishes the open workspace as a
  * resource root, and [com.vscodroid.webview.resourceRootsInForce] matches a root
  * by path prefix, so a root that is a single `.code-workspace` file matches only
- * that file and every resource beside it is refused. The statically published
- * roots cover the mirrors and projects trees, so this is the difference only for
- * a workspace held outside both, which is exactly the case nothing else covers.
+ * that file and every resource beside it is refused. Nothing else covers the
+ * folder: the fixed roots are the server tree and the extensions, and the projects
+ * and mirror trees are not roots, so before the page has published its members
+ * this directory is the whole of what a webview of a workspace file can read.
  *
  * The other two readers of the field want the prefix and get it either way:
  * `folderForOpenedPath` and `mirrorNameFor` both reduce a path to the mirror
@@ -883,6 +905,23 @@ internal fun shouldRestorePreviousWatcher(
     mirrorUntouched: Boolean = false,
 ): Boolean =
     previousUri != null && (mirrorUntouched || previousUri != failedUri)
+
+/**
+ * Whether the watcher put back after a failed open is on the folder the page shows, which is what the notice
+ * that calls the folder already open unaffected has to be true of.
+ *
+ * Putting the previous watcher back says nothing of that. An adoption answers a page the workbench loaded by
+ * itself (Open Recent), so the page is already on the folder that then fails to open, and the watcher that goes
+ * back is on the folder the page left: the folder on screen has no watcher until another page load adopts it,
+ * and every save into it stays inside the app while the notice says nothing is the matter. A picked folder
+ * that fails leaves the page where it was, which is the watched one.
+ *
+ * Only a different device folder copy on screen says it is not covered: [pageMirror] is that copy's name, or null
+ * for a page that shows no copy at all (no folder, or an ordinary project folder), which no watcher has to cover.
+ * Telling someone their work is not saving when it is has a cost of its own, so doubt answers as before.
+ */
+internal fun writeBackCoversPage(watchedMirror: String, pageMirror: String?): Boolean =
+    pageMirror == null || pageMirror == watchedMirror
 
 /**
  * Whether an adoption that waited its turn behind another open should be skipped.
@@ -1295,4 +1334,37 @@ internal fun shouldAnnounceMultipleDeviceFolders(
 ): Boolean {
     if (mirrorCount < 2 || generation <= 0L) return false
     return announcedGenerations.add(generation)
+}
+
+/**
+ * The device-folder copies a workspace's published roots stand in, each with the root that names it, in the order
+ * the workspace lists them. Disk work (a root is resolved through its links), so not for the main thread.
+ */
+internal fun workspaceMemberCopies(roots: List<String>, mirrorsRoot: String): List<Pair<String, String>> =
+    roots.mapNotNull { root ->
+        SafStorageManager.mirrorNamesForPaths(listOf(root), mirrorsRoot).firstOrNull()?.let { it to root }
+    }
+
+/**
+ * The root of the device-folder copy to start watching because a workspace lists it, or null when none is wanted.
+ *
+ * A page adopts its folder through the URL, and only when its own path is inside a copy. A workspace file held
+ * somewhere else that lists a copy among its folders reached nothing: the copy was never watched, every save in
+ * it stayed inside the app, and with one copy listed nothing said so, since the notice for several copies needs
+ * two. The roots the page publishes ([com.vscodroid.bridge.AndroidBridge.publishWorkspaceRoots]) are the only
+ * place such a copy is named. The first one listed is adopted, which is the one the notice for several already
+ * tells the person is synced: only one device folder is synced at a time.
+ *
+ * Not when the page's own path is inside a copy ([pageMirror]): the URL adopts that one, and a listed copy
+ * must not take its watcher. Not when a listed copy is the one watched or being synced.
+ */
+internal fun workspaceCopyToAdopt(
+    pageMirror: String?,
+    members: List<Pair<String, String>>,
+    watchedMirror: String?,
+    syncingMirror: String?,
+): String? {
+    if (pageMirror != null || members.isEmpty()) return null
+    if (members.any { (name, _) -> name == watchedMirror || name == syncingMirror }) return null
+    return members.first().second
 }

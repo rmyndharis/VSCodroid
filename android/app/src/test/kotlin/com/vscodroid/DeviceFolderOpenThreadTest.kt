@@ -437,7 +437,7 @@ class DeviceFolderOpenThreadTest {
     fun `the resolved adoption carries the path through the open queue`() {
         val source = SourceScan.read("src/main/kotlin/com/vscodroid/MainActivitySafCoordinator.kt")
         val adoption = SourceScan.body(source, "internal fun MainActivity.adoptWorkbenchFolder(")
-        assertTrue(adoption.contains("openSafFolder(folder.uri, navigate = false, adoptedPath = folderPath)"))
+        assertTrue(adoption.contains("openSafFolder(folder.uri, navigate = false, adoptedPath = pagePath)"))
         val decision = opened.joinToString("\n").substringAfter("if (adoptionIsStale(").substringBefore("Not syncing")
         assertTrue(decision.contains("openWorkspaceFolder") && decision.contains("adoptedPath"))
         assertFalse(decision.contains("mirrorNameFor("))

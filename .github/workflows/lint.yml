@@ -17,9 +17,12 @@ on:
   push:
     branches: [main]
 
+# Only a pull request supersedes its own earlier run; every push to main keeps
+# its own group, and so its own verdict. See build.yml for why the group is the
+# commit and not the ref.
 concurrency:
-  group: lint-${{ github.ref }}
-  cancel-in-progress: true
+  group: lint-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Read by default. Nothing here publishes, and nothing here reaches the network
 # except the Gradle and Node toolchain downloads. Without this block the token's
@@ -179,6 +182,26 @@ jobs:
           fi
           grep '^distributionUrl=\|^distributionSha256Sum=' "$props"
 
+      # The same question one level down: every dependency, plugin and build tool Gradle
+      # resolves is held to a checksum in android/gradle/verification-metadata.xml, and
+      # Gradle says nothing when that file is absent or told not to verify, which is how
+      # the protection would end. Presence, switched on, no blanket trust. Whether the
+      # checksums are right and complete is Gradle's to refuse, in every job that builds.
+      # scripts/update-gradle-verification.sh rewrites the file on a dependency bump.
+      - name: Check Gradle dependencies are held to checksums
+        run: |
+          meta=android/gradle/verification-metadata.xml
+          if [ ! -f "$meta" ] || ! grep -q '<verify-metadata>true</verify-metadata>' "$meta"; then
+            echo "::error file=$meta::dependency verification is absent or switched off; Gradle would" \
+                 "resolve whatever the repositories serve. Run scripts/update-gradle-verification.sh."
+            exit 1
+          fi
+          if grep -qE '<trusted-(artifacts|keys)|<ignored-keys' "$meta"; then
+            echo "::error file=$meta::a blanket trust entry exempts artifacts from verification."
+            exit 1
+          fi
+          echo "ok: $(grep -c '<component ' "$meta") components, $(grep -c '<artifact ' "$meta") artifacts"
+
       # Same reasoning, one file further: reads two committed sources and no
       # assets. The contract an extension author writes against had never been
       # held to the bridge it describes, and one pass found fourteen
@@ -261,6 +284,13 @@ jobs:
 
       - name: Check packaging and device maintenance commands offline
         run: python3 scripts/test-maintenance-scripts.py
+
+      # The script release.yml signs the toolchain manifest with. Its self-test
+      # writes, signs and checks manifests in a throwaway tree with throwaway
+      # keys, and holds every way the secret and the embedded key can disagree
+      # to a refusal. ToolchainManifestSignatureTest runs it into the app's reader.
+      - name: Check the toolchain manifest is written and signed as the app reads it
+        run: bash scripts/sign-toolchain-manifest.sh --self-test
 
       - name: Check native shim behavior
         run: python3 scripts/test-native-shims.py
@@ -355,6 +385,13 @@ jobs:
       # the part that rots silently: the versions it derives from the tree.
       - name: Check the device suite can still read what it asserts
         run: bash scripts/device-test.sh --self-check
+
+      # release.yml refuses a tag whose DEVICE_RUN_RECORD no longer describes the tree, and
+      # runs that check on tags only: the record is made last, on the tree to be released, so
+      # on a pull request it would always be missing. What can run here is the check against
+      # throwaway repositories, one record that must pass and each way one must not.
+      - name: Check the device run record gate still refuses what it exists to refuse
+        run: python3 scripts/check-device-run-record.py --self-test
 
       # The JavaScript that ships inside the APK: the server bootstrap, the
       # phantom-process monitor and the extension that displays it, the platform

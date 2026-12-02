@@ -231,6 +231,32 @@ internal fun MainActivity.applySecretStorage() {
 }
 
 /**
+ * Writes the editor's connection token into the cookie the server would set from it, for the page
+ * loaded from [port].
+ *
+ * The server sets that cookie on the one request that carries `tkn` and for seven days, and every
+ * route but three needs it. The app sends `tkn` on its own navigations only, so an editor left open
+ * for a week, which a foreground service makes ordinary, reloaded into "Forbidden." with nothing
+ * announcing readiness again. Written at every load, where it also follows the new token a restart
+ * makes, and on every return to the foreground, before the reload that needs it.
+ *
+ * Nothing is written unless the app's own listener holds [port] and the token is one the server
+ * would have kept; see [VSCodroidWebViewClient.connectionTokenCookie]. The value is never logged, and
+ * a refusal names the exception's class alone, since its message may quote what was written.
+ */
+internal fun MainActivity.applyConnectionToken(port: Int) {
+    val cookie = VSCodroidWebViewClient.connectionTokenCookie(port) { nodeService?.getConnectionToken() } ?: return
+    try {
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setCookie("http://127.0.0.1/", cookie)
+        }
+    } catch (e: Exception) {
+        Logger.w(tag, "Could not refresh the editor's session cookie: ${e.javaClass.simpleName}")
+    }
+}
+
+/**
  * Keeps the soft keyboard down until the user actually aims at text.
  *
  * The editor's caret lives in a focusable element the workbench focuses

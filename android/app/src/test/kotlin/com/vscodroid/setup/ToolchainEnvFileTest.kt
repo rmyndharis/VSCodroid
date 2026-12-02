@@ -130,7 +130,7 @@ class ToolchainEnvFileTest {
 
         assertTrue(
             envLines().contains(
-                """ruby() { /system/bin/linker64 "${'$'}PREFIX/../usr/opt/ruby/bin/ruby" "${'$'}@"; }"""
+                """function ruby { /system/bin/linker64 "${'$'}PREFIX/../usr/opt/ruby/bin/ruby" "${'$'}@"; }"""
             ),
             "the wrapper no longer hands the binary to the system loader, so every " +
                 "downloaded toolchain command answers Permission denied:\n" +
@@ -212,7 +212,7 @@ class ToolchainEnvFileTest {
 
         assertEquals(
             emptyList<String>(),
-            envLines().filter { it.startsWith("gem()") },
+            envLines().filter { it.startsWith("function gem ") },
             "a Ruby script was wrapped as though the loader could execute it",
         )
     }
@@ -231,7 +231,7 @@ class ToolchainEnvFileTest {
 
         assertEquals(
             emptyList<String>(),
-            envLines().filter { it.startsWith("ruby()") },
+            envLines().filter { it.startsWith("function ruby ") },
             "a wrapper was written for a binary that is not on disk",
         )
     }
@@ -264,7 +264,7 @@ class ToolchainEnvFileTest {
 
         assertEquals(
             emptyList<String>(),
-            envLines().filter { it.startsWith("a=b()") },
+            envLines().filter { it.startsWith("function a=b ") },
             "a name that is a parse error was written into a file .bashrc sources, " +
                 "so every wrapper after it is lost in every new terminal:\n" +
                 envFile.readText(),
@@ -274,7 +274,7 @@ class ToolchainEnvFileTest {
         // simply stopped emitting script wrappers.
         assertTrue(
             envLines().contains(
-                """gem() { ruby "${'$'}PREFIX/../usr/opt/ruby/bin/gem" "${'$'}@"; }"""
+                """function gem { ruby "${'$'}PREFIX/../usr/opt/ruby/bin/gem" "${'$'}@"; }"""
             ),
             "the usable script name lost its wrapper too:\n" + envFile.readText(),
         )
@@ -651,6 +651,43 @@ class ToolchainEnvFileTest {
         )
     }
 
+    /**
+     * `.bashrc` sources this file, and a person's `alias java='java -Xshare:auto'` above that line is a line in a
+     * great many dotfiles. With `java() {` it is a syntax error in an interactive bash, bash stops reading the
+     * file there, and every wrapper after it is gone: the toolchain installed, the card on Installed, the command
+     * not found. `function java {` is not expanded. Measured by reading the file in a real interactive bash that
+     * has an alias of every command in it, to its last line.
+     */
+    @Test
+    fun `an alias of a toolchain command does not stop the environment file being read`() {
+        elf("usr/opt/ruby/bin/ruby")
+        script("usr/opt/ruby/bin/gem")
+        elf("$jdk/bin/java")
+        elf("$jdk/bin/jshell")
+        stateFile.writeText(
+            """[{"name":"ruby","installRoot":"usr/opt/ruby","binaries":["usr/opt/ruby/bin/ruby","usr/opt/ruby/bin/gem"],""" +
+                """"env":{},"scriptWrappers":{"interpreter":"ruby","scripts":{"gem":"usr/opt/ruby/bin/gem"}}},""" +
+                """{"name":"java","installRoot":"$jdk","binaries":["$jdk/bin/java","$jdk/bin/jshell"],"env":{}}]""",
+        )
+        regenerate()
+        val rc = File(filesDir, "aliased.sh")
+        rc.writeText(
+            "alias ruby='ruby -W0'\nalias gem='gem --no-document'\nalias java='java -Xshare:auto'\n" +
+                "alias jshell='jshell -q'\n. '${envFile.absolutePath}'\necho MARK:END-OF-FILE\n",
+        )
+
+        val (_, out) = interactiveBash(rc, "declare -F ruby gem java jshell\nexit\n", filesDir, File(filesDir, "home"))
+
+        assertFalse(out.contains("syntax error"), "an alias made a wrapper a syntax error:\n$out\n${envFile.readText()}")
+        assertTrue(out.contains("MARK:END-OF-FILE"), "bash stopped reading the environment file early:\n$out")
+        assertEquals(
+            setOf("ruby", "gem", "java", "jshell"),
+            out.lines().map { it.trim() }.filter { it in setOf("ruby", "gem", "java", "jshell") }.toSet(),
+            "a wrapper is not defined under an alias of its name:\n$out",
+        )
+        assertFalse(OLD_SPELLED_DEFINITION.containsMatchIn(envFile.readText()), "the file has a `name() {` definition:\n" + envFile.readText())
+    }
+
     // -- a toolchain that starts only through the preloaded exec --------------
 
     private fun installPreloadOnly(vararg binaries: String) {
@@ -678,7 +715,7 @@ class ToolchainEnvFileTest {
 
         assertEquals(
             emptyList<String>(),
-            envLines().filter { it.startsWith("clang-21()") },
+            envLines().filter { it.startsWith("function clang-21 ") },
             "a toolchain that must not start through the loader by hand was wrapped:\n" +
                 envFile.readText(),
         )
@@ -718,7 +755,7 @@ class ToolchainEnvFileTest {
 
         assertTrue(
             envLines().contains(
-                """clang-21() { /system/bin/linker64 "${'$'}PREFIX/../usr/bin/clang-21" "${'$'}@"; }"""
+                """function clang-21 { /system/bin/linker64 "${'$'}PREFIX/../usr/bin/clang-21" "${'$'}@"; }"""
             ),
             "the control: without the flag the binary gets its wrapper:\n" + envFile.readText(),
         )
@@ -738,7 +775,7 @@ class ToolchainEnvFileTest {
 
         assertEquals(
             emptyList<String>(),
-            envLines().filter { it.startsWith("tool()") || it.startsWith("interp()") },
+            envLines().filter { it.startsWith("function tool ") || it.startsWith("function interp ") },
             envFile.readText(),
         )
     }

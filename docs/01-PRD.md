@@ -228,7 +228,7 @@ flowchart TD
 | .so bundling requirement | All binaries must be packaged as .so in APK |
 | Open VSX only | Some Microsoft-exclusive extensions unavailable |
 | Phantom process limit (32) | Must keep processes under control |
-| AAB base module capped at 500 MB compressed, plus on-demand packs | The core download is the base module, last measured at 270.7 MiB and gated by `scripts/check-bundle-size.py`; toolchains are fetched per user selection and draw on Play's separate on-demand budget |
+| AAB base module capped at 500 MB compressed, plus on-demand packs | The core download is the base module, last measured at 199.6 MiB (the v1.11.0 AAB) and gated by `scripts/check-bundle-size.py`; toolchains are fetched per user selection and draw on Play's separate on-demand budget |
 
 ## 11. Open Questions
 

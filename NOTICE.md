@@ -189,6 +189,28 @@ Prebuilt Android wheels that VSCodroid re-hosts on its own releases, pinned in `
 | cryptography | Apache 2.0 or BSD 3-Clause, with statically linked Rust crates | Termux, repacked into a wheel |
 | cffi | MIT-0 | VSCodroid, compiled from PyPI's source distribution |
 
+## Server Packages Without a Notice File
+
+npm packages in the server tree that ship no licence file of their own. The licence is the one each package declares; the paths and the reasoning are in `docs/LEGAL_NOTICES.md`.
+
+| Package | License | Source |
+|---------|---------|--------|
+| @github/copilot-sdk | MIT | https://www.npmjs.com/package/@github/copilot-sdk |
+| @microsoft/fast-element | MIT | https://github.com/Microsoft/fast |
+| @microsoft/fast-foundation | MIT | https://github.com/Microsoft/fast |
+| @microsoft/fast-react-wrapper | MIT | https://github.com/Microsoft/fast |
+| @microsoft/fast-web-utilities | MIT | https://github.com/Microsoft/fast |
+| @vscode/copilot-typescript-server-plugin | MIT | A private package of the Copilot Chat extension |
+| @vscode/fs-copyfile | MIT | https://www.npmjs.com/package/@vscode/fs-copyfile |
+| @vscode/l10n | MIT | https://github.com/Microsoft/vscode-l10n |
+| @xterm/addon-serialize | MIT | https://github.com/xtermjs/xterm.js |
+| @xterm/headless | MIT | https://github.com/xtermjs/xterm.js |
+| data-uri-to-buffer | MIT | https://github.com/TooTallNate/node-data-uri-to-buffer |
+| emitter-listener | BSD-2-Clause | https://github.com/othiym23/emitter-listener |
+| https-proxy-agent | MIT | https://github.com/TooTallNate/proxy-agents |
+| typescript | Apache-2.0 | https://github.com/microsoft/TypeScript |
+| vscode-tas-client | MIT | https://www.npmjs.com/package/vscode-tas-client |
+
 ## Extension Marketplace
 
 | Service | License | URL |

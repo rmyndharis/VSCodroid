@@ -100,7 +100,7 @@ class DataDirectorySpellingTest {
         val context = contextAt(USER_DATA)
         val sensitive = sensitiveLocations(context)
         val roots = workspaceResourceRootsInForce(
-            publishedResourceRoots(context, sensitive), sensitive, null,
+            wholeFolderRootCandidates(context, sensitive), sensitive, null,
             listOf("$LEGACY_DATA/files/home", LEGACY_DATA, "$LEGACY_DATA/files/projects/app"),
         )
 
@@ -127,7 +127,7 @@ class DataDirectorySpellingTest {
         mockkStatic(Os::class)
         every { Os.readlink("$USER_DATA/files/home/projects") } returns "$LEGACY_DATA/files/home/.claude/projects"
 
-        val roots = publishedResourceRoots(context)
+        val roots = wholeFolderRootCandidates(context)
 
         assertFalse("$LEGACY_DATA/files/home/.claude/projects" in roots, "a folder inside ~/.claude was published: $roots")
         assertTrue("$USER_DATA/files/server" in roots, "the other roots went with it: $roots")

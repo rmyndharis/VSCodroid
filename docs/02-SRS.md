@@ -203,7 +203,7 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 | NFR-RES-01 | RAM usage (typical coding session) | < 700 MB | P1 |
 | NFR-RES-02 | RAM usage (4GB device minimum) | Functional without OOM | P0 |
 | NFR-RES-03 | Phantom process count | At or below `IDLE_BASELINE` of `assets/process-monitor.js` with nothing open; the monitor warns at `SOFT_BUDGET` and calls it a problem at 14, against Android's 32; nothing sheds a process | P0 |
-| NFR-RES-04 | AAB base module, compressed download | Under Play's 500 MB cap, which `scripts/check-bundle-size.py` refuses a bundle over. Last measured at 198.5 MiB (208 MB) on the v1.10.0 AAB, so re-measure from the AAB rather than quoting this. **200 MB is not a cap**: it is the size above which a mobile-data user sees a large-download dialog. The on-demand toolchain ZIPs are 11 MB for Ruby and 70 MB for Java 25, per `ToolchainRegistry.available`, and draw on Play's separate on-demand budget rather than this one | P1 |
+| NFR-RES-04 | AAB base module, compressed download | Under Play's 500 MB cap, which `scripts/check-bundle-size.py` refuses a bundle over. Last measured at 199.6 MiB (209 MB) on the v1.11.0 AAB, so re-measure from the AAB rather than quoting this. **200 MB is not a cap**: it is the size above which a mobile-data user sees a large-download dialog. The on-demand toolchain ZIPs are 11 MB for Ruby and 70 MB for Java 25, per `ToolchainRegistry.available`, and draw on Play's separate on-demand budget rather than this one | P1 |
 | NFR-RES-05 | Runtime storage (core extracted) | About 575 MiB (603 MB), the asset tree that `BuildConfig.EXTRACTED_ASSET_BYTES` is computed from at build time; about 801 MiB (840 MB) with Ruby and Java installed, and about 1,068 MiB (1,120 MB) with C/C++ as well, by the `ToolchainRegistry` estimates. The app shows neither total, and every size it does show, such as the shortfall a storage refusal names, is in decimal MB, the unit a phone's storage screen counts in | P1 |
 | NFR-RES-06 | Battery drain during active session | < 15% per hour | P2 |
 | NFR-RES-06a | Battery drain during idle session (foreground, no input) | < 5% per hour | P2 |
@@ -419,7 +419,6 @@ Detailed in [API Spec § Android Bridge API](./05-API_SPEC.md#2-a-android-bridge
 
 - [ ] `python3 --version` and `pip install requests` work in terminal
 - [ ] `git clone` and `git push` work in terminal
-- [ ] On-demand toolchain install works (test: Ruby)
 - [ ] Pre-bundled extensions available without internet
 
 ### M4 (Polish) Acceptance
@@ -433,7 +432,11 @@ Detailed in [API Spec § Android Bridge API](./05-API_SPEC.md#2-a-android-bridge
 - [ ] GitHub OAuth push/pull works
 - [ ] Tested on 4 device models (see Testing Strategy §3.5 Compatibility Tests and §4.3 Reference Devices)
 
-### M5 (Release) Acceptance
+### M5 (Toolchain) Acceptance
+
+- [ ] On-demand toolchain install works (test: Ruby)
+
+### M6 (Release) Acceptance
 
 - [ ] Published on Play Store
 - [ ] Passes Play Store policy review

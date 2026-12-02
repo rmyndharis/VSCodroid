@@ -18,6 +18,8 @@ import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Paths
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import androidx.core.content.edit
@@ -65,19 +67,25 @@ class SafStorageManager(context: Context) {
     private val syncEngine = SafSyncEngine(this.context)
 
     /**
-     * Told when a write-back has given up on a file, once per burst.
+     * Told when a write-back has given up on a file: one notice for a burst, naming that file when it
+     * is the only one, and [onWriteBackFailures] for a burst of several.
      *
      * Forwarded from the engine rather than set on it directly, so the caller does not
      * have to know the engine exists. [MainActivity] is the one caller, because saying
      * anything needs a screen.
      *
-     * Throttled here rather than at the call site: a provider that has started refusing
-     * refuses everything, and the editor saves on a timer, so the unthrottled version is
+     * Paced here rather than at the call site: a provider that has started refusing
+     * refuses everything, and the editor saves on a timer, so an unpaced version is
      * a wall of the same notice. Globally rather than per file, for the same reason. The
-     * user's problem is the folder.
+     * user's problem is the folder. But paced, not thinned: a failure that arrives inside the
+     * interval used to be dropped, so five files that failed together were told of as one, and the
+     * path token the engine spends before it calls here ([SafSyncEngine.announceLost]) kept the other
+     * four silent until the folder was opened again. Every failure now waits in [untoldFailures] until
+     * a notice carries it: the first of a burst after [FAILURE_COALESCE_MS], which lets the files of one
+     * Save All arrive together, and the rest together once the interval since the last notice has ended.
      *
      * The reading is the monotonic clock, never wall time, and that is the same reason
-     * `AuthTabWindow` gives one file over. The throttle is a subtraction against a stamp
+     * `AuthTabWindow` gives one file over. The pacing is a subtraction against a stamp
      * held for the life of this object, so a wall clock corrected backwards by more than
      * the interval (NTP after a drifted RTC, or the user setting the date) leaves every
      * later difference below it, and a folder that is still refusing every save
@@ -85,11 +93,73 @@ class SafStorageManager(context: Context) {
      * exists to prevent.
      */
     fun onWriteBackFailed(announce: (File) -> Unit) {
-        syncEngine.onWriteBackFailed = { file ->
-            if (claimAnnouncement(SystemClock.elapsedRealtime(), lastFailureAnnouncedAt.get())) {
-                announce(file)
-            }
+        announceFailure = announce
+        syncEngine.onWriteBackFailed = ::noteFailure
+    }
+
+    /**
+     * Told when several files did not reach the device folder within one notice: the first of them and
+     * how many others there are, at least one. Not wired, each is told on its own through
+     * [onWriteBackFailed], which is the whole of what a caller that only knows that one sees.
+     */
+    fun onWriteBackFailures(announce: (File, Int) -> Unit) {
+        announceFailures = announce
+    }
+
+    // What no notice has carried yet, by absolute path in the order the failures came. Guarded by [untoldLock].
+    private val untoldFailures = LinkedHashMap<String, File>()
+    private val untoldLock = Any()
+    private var failureFlushScheduled = false
+    @Volatile private var announceFailure: ((File) -> Unit)? = null
+    @Volatile private var announceFailures: ((File, Int) -> Unit)? = null
+
+    /** The clock the pacing reads; monotonic. A `var` so a JVM test can move it. */
+    internal var failureClock: () -> Long = { SystemClock.elapsedRealtime() }
+
+    /** Runs a task after a delay in milliseconds. A `var` so a JVM test can run it by hand. */
+    internal var failureScheduler: (delayMs: Long, task: () -> Unit) -> Unit = { delay, task ->
+        failureTimer.schedule(Runnable { task() }, delay, TimeUnit.MILLISECONDS)
+    }
+
+    // Made when a failure first has to wait, and gone again when idle: a daemon thread that times out.
+    private val failureTimer by lazy {
+        ScheduledThreadPoolExecutor(1) { runnable ->
+            Thread(runnable, "saf-failure-notice").apply { isDaemon = true }
+        }.apply {
+            setKeepAliveTime(FAILURE_TIMER_IDLE_S, TimeUnit.SECONDS)
+            allowCoreThreadTimeOut(true)
         }
+    }
+
+    internal fun noteFailure(file: File) {
+        val delay: Long
+        synchronized(untoldLock) {
+            untoldFailures.putIfAbsent(file.absolutePath, file)
+            if (failureFlushScheduled) return
+            failureFlushScheduled = true
+            val last = lastFailureAnnouncedAt.get()
+            // The first of a burst is not told at once, so the rest of it can be counted; after a notice, the
+            // next one waits out the interval. A reading that moved backwards waits a whole interval and no more.
+            delay = if (last == NEVER_ANNOUNCED) FAILURE_COALESCE_MS
+            else (last + FAILURE_NOTICE_INTERVAL_MS - failureClock()).coerceIn(FAILURE_COALESCE_MS, FAILURE_NOTICE_INTERVAL_MS)
+        }
+        failureScheduler(delay) { flushFailures() }
+    }
+
+    /** Tells what is waiting now: also from a teardown, which must not strand a failure with its screen. */
+    internal fun flushFailures() {
+        val batch: List<File>
+        synchronized(untoldLock) {
+            failureFlushScheduled = false
+            if (untoldFailures.isEmpty()) return
+            batch = untoldFailures.values.toList()
+            untoldFailures.clear()
+            lastFailureAnnouncedAt.set(failureClock())
+        }
+        val many = announceFailures
+        val one = announceFailure
+        if (batch.size > 1 && many != null) many(batch.first(), batch.size - 1)
+        else if (one != null) batch.forEach(one)
     }
 
     /** Reports each live preservation, or one batch for an initial sync. */
@@ -205,6 +275,17 @@ class SafStorageManager(context: Context) {
     }
 
     /**
+     * Told when an open left out of the editor what the device folder holds: folders it could not read, documents over
+     * the size limit and items whose names cannot be used; see [SafSyncEngine.onOpenLeftOut].
+     *
+     * Forwarded and unthrottled, like [onUploadIncomplete]: it fires at most once per folder open with the whole count,
+     * and the engine has already decided which of the counts is news.
+     */
+    fun onOpenLeftOut(announce: (File, Int, Int, Int) -> Unit) {
+        syncEngine.onOpenLeftOut = announce
+    }
+
+    /**
      * Told when a directory copied out to the device arrived incomplete.
      *
      * Forwarded rather than set on the engine directly, for the reason the two above
@@ -214,6 +295,23 @@ class SafStorageManager(context: Context) {
      */
     fun onUploadIncomplete(announce: (File, Int, Boolean) -> Unit) {
         syncEngine.onUploadIncomplete = announce
+    }
+
+    /**
+     * Told, once per watch session, that more directories exist than the watch cap lets the engine watch, so
+     * that a save in one of the deeper ones waits for the next open ([SafSyncEngine.onWatchLimitReached]).
+     * Forwarded and unthrottled, like [onUploadIncomplete]: it is one notice for the session.
+     */
+    fun onWatchLimitReached(announce: (File) -> Unit) {
+        syncEngine.onWatchLimitReached = announce
+    }
+
+    /**
+     * Told, once per watch session, that the rescan after lost watcher events could not be completed
+     * ([SafSyncEngine.onRescanIncomplete]). Forwarded and unthrottled, for the same reason.
+     */
+    fun onRescanIncomplete(announce: (File) -> Unit) {
+        syncEngine.onRescanIncomplete = announce
     }
 
     /**
@@ -946,6 +1044,9 @@ class SafStorageManager(context: Context) {
      */
     fun shutdownFileWatcher() {
         syncEngine.shutdown()
+        // After the engine has stopped, which is when its drain has told what it could. What still waits is told
+        // now, since the screen this belongs to is going and nothing else will tell it.
+        flushFailures()
     }
 
     // -- Mirror Directory --
@@ -1608,8 +1709,17 @@ class SafStorageManager(context: Context) {
         internal fun isMirrorDirectoryName(name: String): Boolean =
             MIRROR_ENTRY.matches(name) && !name.endsWith(SafSyncEngine.SYNCED_RECORD_SUFFIX)
 
-        /** How long one write-back failure notice suppresses the next. */
+        /** How long one write-back failure notice holds back the next. */
         internal const val FAILURE_NOTICE_INTERVAL_MS = 10_000L
+
+        /**
+         * How long the first failure of a burst waits for the others: the files of one Save All fail within
+         * moments of each other, and one notice that counts them says more than one that names the first.
+         */
+        internal const val FAILURE_COALESCE_MS = 1_000L
+
+        /** How long the thread that waits to tell failures lives with nothing to wait for. */
+        private const val FAILURE_TIMER_IDLE_S = 5L
 
         /**
          * The stamp of a session in which nothing has been announced yet.

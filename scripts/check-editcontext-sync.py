@@ -16,9 +16,8 @@ the file is there but cannot be read, which says nothing about upstream. It sees
 only whether the direct call leaves those two bodies: a deferral inside
 _updateEditContext itself would pass.
 
-0024 also relies on these synchronous calls (backed by its model-version and
-edit-epoch guard) to recognise the input method's own work while its origin flags
-are still set. Later work, such as a delayed format-on-type edit, is outside
+0024 also relies on these synchronous calls (backed by its model-version guard)
+to recognise the input method's own work while its origin flags are still set. Later work, such as a delayed format-on-type edit, is outside
 those flags and can end an unconverted word. 0024 initializes the same text and
 selection caches at construction, without queuing a restart; this gate checks the
 later listeners, not that initial call. 0049 compares an input update with that

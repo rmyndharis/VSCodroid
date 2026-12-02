@@ -50,6 +50,23 @@ internal data class DocumentInfo(
     val lastModified: Long = 0
 )
 
+/**
+ * What a walk of the device folder could not bring in, for the notice an open ends with
+ * ([SafSyncEngine.onOpenLeftOut]).
+ *
+ * [unreadFolders] holds the folders whose OWN listing could not be completed, by relative path (`""` is the folder
+ * itself): not their ancestors, which the walk also records as unread for the delete guard, and not the
+ * directories it skips on purpose ([SafSyncEngine.SKIP_DIRECTORIES]). [unusableNames] counts the documents it left
+ * out because their names cannot stand as one path segment or are listed twice in one folder. [waitedMs] is the
+ * time already paused for listings the provider said were still loading, against one budget for the whole walk
+ * ([SafSyncEngine.listingRetryBudgetMs]).
+ */
+internal class ListingGaps {
+    val unreadFolders = LinkedHashSet<String>()
+    var unusableNames = 0
+    var waitedMs = 0L
+}
+
 internal data class SyncJob(
     val type: SyncType,
     val localPath: String,
@@ -179,8 +196,11 @@ internal class DeviceState(
 /**
  * A save [SafSyncEngine] held back: the document it was going to, when it is next tried,
  * and how long it waited for that try.
+ *
+ * [docUri] is null for a file the device was never given a document for, a create the provider
+ * refused or could not be asked about: [tree] then names where the retry makes it.
  */
-internal class HeldBackSave(val docUri: Uri, val dueAt: Long, val wait: Long)
+internal class HeldBackSave(val docUri: Uri?, val dueAt: Long, val wait: Long, val tree: Uri? = null)
 
 internal sealed interface DocumentCopyResult
 
@@ -241,6 +261,12 @@ internal data class VanishedDirectory(
      * ([SafSyncEngine.ChangesDuringOpen.Recorded.at]); null for one the watcher saw itself.
      */
     val recordedAt: Long? = null,
+    /**
+     * Where it was in the tree and which watch session saw it leave, for the delete a departure no rename claims
+     * becomes ([SafSyncEngine.expireVanished]); null for one a test makes, which is then only dropped.
+     */
+    val treeUri: Uri? = null,
+    val owner: WatchSession? = null,
 )
 
 /**
@@ -530,6 +556,14 @@ internal class WatchSession(
     /** Whether an inotify queue overflow occurred during this watch session. */
     @Volatile var overflowed = false
 
+    /**
+     * Whether the person has been told this session that directories below the watch cap are unwatched, and
+     * that a rescan after lost events could not be completed: once each, however often the cap is met or
+     * the rescan runs.
+     */
+    val watchLimitAnnounced = AtomicBoolean(false)
+    val rescanIncompleteAnnounced = AtomicBoolean(false)
+
     /** Ensures at most one asynchronous overflow reconciliation is queued or running per burst. */
     val overflowPending = AtomicBoolean(false)
 
@@ -667,3 +701,35 @@ internal class CreatedDocument(val uri: Uri, val localFile: File, val delivered:
 
 /** A direct child of a device directory: its id, and whether it is a directory when known. */
 internal class ChildDocument(val docId: String, val isDirectory: Boolean?)
+
+/**
+ * What one pass learned of the device's directories, so that making many entries in one folder lists that folder
+ * once and not once per entry.
+ *
+ * [SafSyncEngine.createOneInSaf] asks the provider for the parent's children before it makes anything, to write into
+ * a document that already carries the name and never fork it. A folder copied out with N files asked N times, each
+ * answer a scan of a folder that had grown by one, and the whole of it ran behind a dialog nobody can cancel. A pass
+ * holds one of these: the first ask for a folder reads it, the entries the pass makes there are added as it makes
+ * them, and a later ask for the same folder is answered from that. What it cannot see is another app making the
+ * same name inside the pass, which the provider then answers by storing the pass's file under another name.
+ *
+ * A listing that failed or was incomplete is not kept, so the next ask reads it again. A name the provider lists
+ * twice is as ambiguous as it was.
+ */
+internal class ChildListings {
+    private val byParent = HashMap<String, MutableMap<String, MutableList<ChildDocument>>>()
+
+    /** The child [name] of [parentDocId], from [list] the first time that folder is asked about. */
+    fun find(parentDocId: String, name: String, list: () -> Map<String, List<ChildDocument>>): ChildDocument? {
+        val children = byParent[parentDocId] ?: list().mapValues { it.value.toMutableList() }.toMutableMap()
+            .also { byParent[parentDocId] = it }
+        val named = children[name] ?: return null
+        if (named.size > 1) throw IOException("The device directory has ambiguous names")
+        return named.single()
+    }
+
+    /** Records that the pass made [child] under [name] in a folder it has listed. */
+    fun added(parentDocId: String, name: String, child: ChildDocument) {
+        byParent[parentDocId]?.getOrPut(name) { ArrayList() }?.add(child)
+    }
+}

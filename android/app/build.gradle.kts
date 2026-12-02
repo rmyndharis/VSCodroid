@@ -735,6 +735,12 @@ tasks.withType<Test> {
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/fixtures/workbench-panel-position.ts"))
         .withPropertyName("panelPositionFixture")
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    // ToolchainManifestSignatureTest runs the release script that writes and signs the toolchain manifest
+    // into the code that reads it, and holds the key it extracts from ToolchainManifestVerifier.kt to the
+    // constant there.
+    inputs.file(rootProject.projectDir.parentFile.resolve("scripts/sign-toolchain-manifest.sh"))
+        .withPropertyName("toolchainManifestSigner")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     // ExecTrampolineRowLimitTest holds the arguments an exec-table row is written with
     // to the number the trampoline's C source reads them with.
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/exec-trampoline.c"))

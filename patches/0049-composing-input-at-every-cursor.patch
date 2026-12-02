@@ -151,7 +151,7 @@ patch that 0049 already replaced in full): on Android, a collapsed-selection upd
 whose text matches the cached buffer slice skips the model edit path.
 
 diff --git a/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts b/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts
-index a04232a6..01f9fb62 100644
+index 63804664..e26bb1ef 100644
 --- a/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts
 +++ b/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts
 @@ -83,6 +83,9 @@ export class NativeEditContext extends AbstractEditContext {
@@ -164,10 +164,10 @@ index a04232a6..01f9fb62 100644
  	// From a Backspace key press to its release, which keeps the buffer as it is: see _onKeyDown.
  	private _deletingByKey = false;
  	// An open EditContext composition, set at compositionstart and cleared at compositionend or blur.
-@@ -509,6 +512,15 @@ export class NativeEditContext extends AbstractEditContext {
- 		if (expectedEpoch !== undefined && expectedEpoch !== this._editContextEpoch) {
- 			return;
- 		}
+@@ -503,6 +506,15 @@ export class NativeEditContext extends AbstractEditContext {
+ 	}
+ 
+ 	private _updateEditContext(initializing = false): void {
 +		if (this._dismissingCursors) {
 +			// Nothing is written to the buffer while the cursors go, and the caret that stays is the one it was built for: the count is taken here, so that where no edit
 +			// follows (a read-only editor, an edit the editor discards) a later cursor event keeps the buffer: see _caretUnmoved.
@@ -180,7 +180,7 @@ index a04232a6..01f9fb62 100644
  		const editContextState = this._getNewEditContextState();
  		if (!editContextState) {
  			return;
-@@ -640,6 +652,35 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -632,6 +644,35 @@ export class NativeEditContext extends AbstractEditContext {
  		const selectionStartOffset = this._previousEditContextSelection.start;
  		this._previousEditContextSelection = new OffsetRange(e.selectionStart, e.selectionEnd);
  
@@ -216,7 +216,7 @@ index a04232a6..01f9fb62 100644
  		if (this._isSelectionOnly(e, selectionStartOffset, selectionEndOffset)) {
  			// No text changed: the input method set its selection, as Gboard does for a space bar swipe
  			// and before it commits a suggestion, or sent nothing at all. The selection goes where it
-@@ -700,9 +741,112 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -692,9 +733,112 @@ export class NativeEditContext extends AbstractEditContext {
  		this._expectedCaretOffset = undefined;
  	}
  

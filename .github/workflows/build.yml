@@ -6,9 +6,15 @@ on:
   push:
     branches: [main]
 
+# A pull request supersedes its own earlier run. A push to main never does: the
+# group is the commit for a push, so a newer push cannot cancel the run of the
+# commit before it, and a cancelled run (which shows as unsuccessful on that
+# commit for good) is never what a commit on main is left with. With one shared
+# group, even `cancel-in-progress: false` is not enough: GitHub keeps one pending
+# run per group and a third push replaces it.
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Read by default. No job here publishes anything: what they upload is the debug
 # APK and the server tree this run built for itself, to its own run's artifacts.

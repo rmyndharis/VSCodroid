@@ -825,6 +825,55 @@ class MaintenanceScriptsTest(unittest.TestCase):
         self.assertEqual(1, rc, out.getvalue())
         self.assertIn("2026-01-06", out.getvalue())
 
+    def test_server_packages_without_a_notice_file_have_to_be_named(self):
+        """A server package that ships no notice file is found at any depth, named from its
+        path, and has to be named in each attribution document."""
+        script = SOURCE / "scripts/check-library-attribution.py"
+        spec = importlib.util.spec_from_file_location("fixture_library_attribution", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.ASSETS = self.root / "assets"
+        tree = module.ASSETS / "vscode-reh"
+
+        def package(path, notice=None, licence="MIT"):
+            write(tree / path / "package.json", json.dumps({"name": "misstated", "license": licence}))
+            if notice:
+                write(tree / path / notice, "text\n")
+
+        package("node_modules/plain")
+        package("node_modules/with-licence", notice="LICENSE")
+        package("node_modules/with-copying", notice="COPYING.md")
+        package("node_modules/@scope/scoped", licence="BSD-2-Clause")
+        package("node_modules/@scope/with-notice", notice="NOTICE.txt")
+        package("extensions/copilot/node_modules/deep")
+        package("extensions/copilot/node_modules/deep/node_modules/@a/inner")
+        # A manifest outside any node_modules is the application's own, not a package.
+        write(tree / "extensions/copilot/package.json", "{}")
+        write(tree / "node_modules/plain/lib/package.json", "{}")
+
+        packages = module.unnoticed_packages()
+        self.assertEqual(
+            {"plain": "MIT", "@scope/scoped": "BSD-2-Clause", "deep": "MIT", "@a/inner": "MIT"},
+            packages,
+        )
+
+        docs = {
+            "LEGAL_NOTICES.md": module.attributed_in("| plain | MIT | x |\n### deep\n"),
+            "NOTICE.md": {"plain", "@scope/scoped", "deep", "@a/inner"},
+        }
+        self.assertEqual(
+            [
+                "@a/inner (MIT), absent from LEGAL_NOTICES.md",
+                "@scope/scoped (BSD-2-Clause), absent from LEGAL_NOTICES.md",
+            ],
+            module.unattributed_packages(packages, docs),
+        )
+        docs["LEGAL_NOTICES.md"] |= {"@a/inner", "@scope/scoped"}
+        self.assertEqual([], module.unattributed_packages(packages, docs))
+
+        module.ASSETS = self.root / "no-assets"
+        self.assertEqual({}, module.unnoticed_packages())
+
     def test_r8_keep_verifier_self_test_and_cli(self):
         """R8 keep verifier self-test passes and rejects unknown flags."""
         verifier = SOURCE / "scripts/verify-r8-keeps.py"
@@ -1948,6 +1997,280 @@ termux_download_packages fixture
                 self.assertIn("Run fetch-vscode-oss.sh first", packaged["stderr"], packaged)
                 self.assertFalse(shipped.exists(), packaged)
 
+    def test_the_release_path_holds_the_tarball_to_the_digest_committed_with_the_checkout(self):
+        """With no digest and no URL given, fetch-vscode-oss.sh checks the tarball against SERVER_SHA256, whatever
+        the release says; a digest or a URL named by the caller still decides on its own."""
+        rg = "node_modules/@vscode/ripgrep-universal/bin/linux-arm64/rg"
+        version, name = "1.139.1", "vscode-reh-web-linux-arm64-1.139.1.tar.gz"
+        tree = self.root / "pinned-tree"
+        write(tree / "product.json", json.dumps({"commit": "pinned-commit", "version": version,
+                                                 "nameShort": "VSCodroid"}))
+        write(tree / rg, "rg\n", executable=True)
+        tarball = self.root / name
+        subprocess.run(["tar", "-czf", str(tarball), "-C", str(tree), "."], check=True,
+                       env={**os.environ, "COPYFILE_DISABLE": "1"})
+        digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
+        other = "0" * 64
+
+        def fetch(label, pin, extra=None, cached=False):
+            case = self.root / label
+            write(case / "scripts/fetch-vscode-oss.sh", (SOURCE / "scripts/fetch-vscode-oss.sh").read_text(),
+                  executable=True)
+            for stub in ("verify-server-tree.py", "check-patch-fingerprints.py", "verify-android-elf.py"):
+                write(case / "scripts" / stub, "import sys\nsys.exit(0)\n")
+            write(case / "VSCODE_VERSION", version + "\n")
+            write(case / "VSCODE_COMMIT", "pinned-commit\n")
+            write(case / "branding/product.json", json.dumps({"set": {"nameShort": "VSCodroid"}, "remove": []}))
+            if pin is not None:
+                write(case / "SERVER_SHA256", pin)
+            if cached:
+                (case / "server").mkdir(parents=True)
+                shutil.copyfile(tarball, case / "server" / name)
+            # Answers the two calls the script makes of gh, from the fixture alone.
+            write(case / "bin/gh", '#!/bin/sh\ncase "$1 $2" in\n'
+                  '"release view") printf "sha256:%s\\n" "$RELEASE_DIGEST" ;;\n'
+                  '"release download") while [ $# -gt 0 ]; do case "$1" in --dir) dir=$2; shift 2 ;; *) shift ;; esac; done\n'
+                  '  cp "$FIXTURE_TARBALL" "$dir/$ASSET_NAME" ;;\n'
+                  '*) echo "unexpected gh call: $*" >&2; exit 97 ;;\nesac\n', executable=True)
+            (case / "bin/python3").symlink_to(sys.executable)
+            # Serves file:// URLs only, so the run cannot reach a network.
+            write(case / "bin/curl", '#!/bin/sh\nout=; url=\nwhile [ $# -gt 0 ]; do case "$1" in -o) out=$2; shift 2 ;; '
+                  '-*) shift ;; *) url=$1; shift ;; esac; done\ncase "$url" in file://*) cp "${url#file://}" "$out" ;; '
+                  '*) exit 22 ;; esac\n', executable=True)
+            (case / "android/app/src/main/assets").mkdir(parents=True)
+            env = {"PATH": f"{case / 'bin'}:/usr/bin:/bin", "RELEASE_DIGEST": digest,
+                   "FIXTURE_TARBALL": str(tarball), "ASSET_NAME": name, **(extra or {})}
+            return case, run(["bash", str(case / "scripts/fetch-vscode-oss.sh")], case, env)
+
+        line = f"{digest}  {name}\n"
+        case, result = fetch("pin-matches", line)
+        self.assertEqual(0, result["status"], result)
+        self.assertIn("digest  : matches SERVER_SHA256", result["stdout"], result)
+        self.assertTrue((case / "server/vscode-reh" / rg).is_file(), result)
+
+        case, result = fetch("pin-matches-the-cache", line, cached=True)
+        self.assertEqual(0, result["status"], result)
+        self.assertIn("matches SERVER_SHA256", result["stdout"], result)
+
+        # The release says the replaced bytes are right, and the committed line is what refuses them.
+        case, result = fetch("asset-replaced", f"{other}  {name}\n")
+        self.assertEqual(1, result["status"], result)
+        self.assertIn("is not the one SERVER_SHA256 pins", result["stderr"], result)
+        self.assertIn(f"pinned   {other}", result["stderr"], result)
+        self.assertIn(f"got      {digest}", result["stderr"], result)
+        self.assertFalse((case / "server/vscode-reh").exists(), result)
+
+        case, result = fetch("another-version", f"{digest}  vscode-reh-web-linux-arm64-1.0.0.tar.gz\n")
+        self.assertEqual(1, result["status"], result)
+        self.assertIn("SERVER_SHA256 pins vscode-reh-web-linux-arm64-1.0.0.tar.gz", result["stderr"], result)
+
+        for label, text in (("no-pin-file", None), ("empty-pin", ""), ("not-a-digest", f"abc  {name}\n"),
+                            ("two-lines", line + line), ("no-name", digest + "\n"),
+                            ("one-space", f"{digest} {name}\n"), ("binary-mode-star", f"{digest} *{name}\n"),
+                            ("upper-case-digest", f"{digest.upper()}  {name}\n"), ("a-second-field", f"{digest}  {name} x\n")):
+            case, result = fetch(label, text)
+            self.assertEqual(1, result["status"], (label, result))
+            self.assertIn("does not hold one line", result["stderr"], (label, result))
+
+        # What the caller names decides, and the committed line is not consulted.
+        case, result = fetch("named-digest", f"{other}  {name}\n", extra={"VSCODE_OSS_SHA256": f"sha256:{digest}"})
+        self.assertEqual(0, result["status"], result)
+        self.assertIn("matches VSCODE_OSS_SHA256", result["stdout"], result)
+        case, result = fetch("named-wrong-digest", line, extra={"VSCODE_OSS_SHA256": other})
+        self.assertEqual(1, result["status"], result)
+        self.assertIn("does not match VSCODE_OSS_SHA256", result["stderr"], result)
+        case, result = fetch("local-file", f"{other}  {name}\n", extra={"VSCODE_OSS_URL": tarball.as_uri()})
+        self.assertEqual(0, result["status"], result)
+        self.assertIn("UNCHECKED", result["stdout"], result)
+
+    # -- check-patches-apply.sh ------------------------------------------
+
+    @staticmethod
+    def drift_patch(path, old, new):
+        return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-{old}\n+{new}\n")
+
+    def drift_run(self, label, patches, premise_status=0):
+        """check-patches-apply.sh against a one-commit upstream on disk, tagged 2.0.0, and the given patches."""
+        case = self.root / label
+        write(case / "scripts/check-patches-apply.sh", (SOURCE / "scripts/check-patches-apply.sh").read_text(),
+              executable=True)
+        write(case / "scripts/check-editcontext-sync.py", f"import sys\nsys.exit({premise_status})\n")
+        write(case / "VSCODE_VERSION", "1.0.0\n")
+        for name, body in patches.items():
+            write(case / "patches" / name, body)
+        upstream = case / "upstream"
+        for name, text in (("a.txt", "alpha"), ("b.txt", "bravo"), ("c.txt", "charlie")):
+            write(upstream / name, text + "\n")
+        git_env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(case)}
+        identity = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"]
+        for args in (["init", "-q"], ["add", "."], [*identity, "commit", "-q", "-m", "upstream"], ["tag", "2.0.0"]):
+            subprocess.run(["git", *args], cwd=upstream, env={**os.environ, **git_env}, check=True,
+                           capture_output=True)
+        (case / "bin").mkdir()
+        (case / "bin/python3").symlink_to(sys.executable)
+        return run(["bash", str(case / "scripts/check-patches-apply.sh"), "2.0.0"], case,
+                   {"PATH": f"{case / 'bin'}:/usr/bin:/bin", "UPSTREAM": upstream.as_uri(), **git_env})
+
+    def test_patch_drift_judges_every_patch_after_the_first_failure(self):
+        """A patch that fails stops nothing: the rest are tried against the tree without it, the first failure is
+        the one failure counted, and a later one that fails is not judged, because it may be a consequence."""
+        new_file = "diff --git a/d.txt b/d.txt\nnew file mode 100644\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1 @@\n+delta\n"
+        patches = {
+            "0001-a.patch": self.drift_patch("a.txt", "alpha", "alpha, patched"),
+            "0002-b.patch": self.drift_patch("b.txt", "bravo, as it once was", "bravo, patched"),
+            "0003-c.patch": self.drift_patch("c.txt", "charlie", "charlie, patched"),
+            "0004-b-again.patch": self.drift_patch("b.txt", "bravo, patched", "bravo, patched twice"),
+            "0005-d.patch": new_file,
+        }
+        mixed = self.drift_run("drift-mixed", patches)
+        self.assertEqual(1, mixed["status"], mixed)
+        out = mixed["stdout"]
+        for line in ("  ok      0001-a.patch\n", "  FAILED  0002-b.patch\n", "  ok      0003-c.patch\n",
+                     "  NOT APPLIED  0004-b-again.patch (not applied after an earlier failure, may be a consequence)\n",
+                     "  ok      0005-d.patch\n",
+                     "  first failure         0002-b.patch\n",
+                     "  applied               3 of 5 (2 after the first failure, onto a tree without it)\n",
+                     "  failed, first order   1\n",
+                     "  not judged            1 (not applied after an earlier failure, may be a consequence)\n"):
+            self.assertIn(line, out, mixed)
+        self.assertEqual(1, out.count("  FAILED  "), mixed)
+        self.assertLess(out.index("=== Summary ==="), out.index("bumping to 2.0.0 needs 0002-b.patch rebased"))
+
+        clean = self.drift_run("drift-clean", {k: v for k, v in patches.items() if k in ("0001-a.patch", "0003-c.patch")})
+        self.assertEqual(0, clean["status"], clean)
+        for line in ("  first failure         none\n", "  applied               2 of 2 (0 after",
+                     "  failed, first order   0\n", "  not judged            0 (", "All 2 patches apply cleanly to 2.0.0."):
+            self.assertIn(line, clean["stdout"], clean)
+
+        last = self.drift_run("drift-last", {k: v for k, v in patches.items() if k != "0002-b.patch"})
+        self.assertEqual(1, last["status"], last)
+        self.assertIn("  first failure         0004-b-again.patch\n", last["stdout"], last)
+        self.assertIn("  applied               3 of 4 (1 after the first failure", last["stdout"], last)
+        self.assertIn("  not judged            0 (", last["stdout"], last)
+
+        # The case the job met: the first patch fails and every other one applies. They were never judged before.
+        first = self.drift_run("drift-first", {
+            "0001-a.patch": self.drift_patch("a.txt", "alpha, as it once was", "alpha, patched"),
+            "0002-c.patch": patches["0003-c.patch"], "0003-d.patch": new_file})
+        self.assertEqual(1, first["status"], first)
+        for line in ("  FAILED  0001-a.patch\n", "  ok      0002-c.patch\n", "  ok      0003-d.patch\n",
+                     "  first failure         0001-a.patch\n",
+                     "  applied               2 of 3 (2 after the first failure, onto a tree without it)\n",
+                     "  failed, first order   1\n", "  not judged            0 ("):
+            self.assertIn(line, first["stdout"], first)
+
+        # An applied series still fails when 0022's premise is gone, and says so in the summary.
+        premise = self.drift_run("drift-premise", {"0001-a.patch": patches["0001-a.patch"]}, premise_status=1)
+        self.assertEqual(1, premise["status"], premise)
+        self.assertIn("  0022 premise          does not hold on 2.0.0", premise["stdout"], premise)
+
+    # -- update-gradle-verification.sh -----------------------------------
+
+    def test_gradle_verification_names_the_aapt2_of_every_operating_system_ci_and_developers_use(self):
+        """Gradle writes the aapt2 jar of the machine it runs on; the script adds the jars of the others, each hashed
+        from what Google's Maven repository serves, and leaves everything else in the file as Gradle wrote it."""
+        from unittest import mock
+        script = (SOURCE / "scripts/update-gradle-verification.sh").read_text()
+        code = re.search(r"python3 - \"gradle/verification-metadata\.xml\" <<'PY'\n(.*?)\nPY\n", script, re.S).group(1)
+        other = "         <artifact name=\"activity-1.13.0.aar\">\n            <sha256 value=\"" + "a" * 64 + \
+                "\" origin=\"Generated by Gradle\"/>\n         </artifact>\n"
+
+        def document(*jars):
+            artifacts = "".join(
+                f'         <artifact name="aapt2-9.9.9-1{suffix}">\n            <sha256 value="{digest}" '
+                f'origin="Generated by Gradle"/>\n         </artifact>\n' for suffix, digest in jars)
+            return ('<?xml version="1.0" encoding="UTF-8"?>\n<verification-metadata>\n   <components>\n'
+                    '      <component group="androidx.activity" name="activity" version="1.13.0">\n' + other +
+                    '      </component>\n      <component group="com.android.tools.build" name="aapt2" '
+                    'version="9.9.9-1">\n' + artifacts + '      </component>\n   </components>\n'
+                    '</verification-metadata>\n')
+
+        def extend(text):
+            path = self.root / "verification-metadata.xml"
+            path.write_text(text, encoding="utf-8")
+            asked = []
+
+            def serve(url, timeout):
+                asked.append(url)
+                return io.BytesIO(b"jar of " + url.rsplit("-", 1)[1].encode())
+
+            exited = None
+            with mock.patch("urllib.request.urlopen", serve), mock.patch.object(sys, "argv", ["-", str(path)]), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    exec(compile(code, "update-gradle-verification.sh", "exec"), {"__name__": "__main__"})
+                except SystemExit as exc:
+                    exited = exc.code
+            return path.read_text(encoding="utf-8"), asked, exited
+
+        def sha(system):
+            return hashlib.sha256(b"jar of " + system.encode() + b".jar").hexdigest()
+
+        def aapt2_entries(text):
+            return re.findall(r'<artifact name="(aapt2-[^"]+)">\s*<sha256 value="([0-9a-f]{64})" origin="([^"]*)"/>',
+                              text)
+
+        downloaded = "Downloaded from dl.google.com by scripts/update-gradle-verification.sh"
+        macos = document(("-osx.jar", "c" * 64), (".pom", "d" * 64))
+        text, asked, exited = extend(macos)
+        self.assertIsNone(exited)
+        self.assertEqual(["https://dl.google.com/android/maven2/com/android/tools/build/aapt2/9.9.9-1/"
+                          "aapt2-9.9.9-1-linux.jar"], asked)
+        # Gradle's own osx entry is kept, the linux one is the hash of what the repository served, the order is
+        # the one Gradle writes (by file name), and the rest of the file is as it was.
+        self.assertEqual([("aapt2-9.9.9-1-linux.jar", sha("linux"), downloaded),
+                          ("aapt2-9.9.9-1-osx.jar", "c" * 64, "Generated by Gradle"),
+                          ("aapt2-9.9.9-1.pom", "d" * 64, "Generated by Gradle")], aapt2_entries(text))
+        self.assertIn(other, text)
+        self.assertEqual(macos.split("<component group=\"com.android.tools.build\"")[0],
+                         text.split("<component group=\"com.android.tools.build\"")[0])
+        # A second run asks for nothing and changes nothing.
+        again, asked, _ = extend(text)
+        self.assertEqual((text, []), (again, asked))
+        # From a Linux machine the osx jar is the missing one.
+        text, asked, _ = extend(document(("-linux.jar", "e" * 64), (".pom", "d" * 64)))
+        self.assertTrue(asked[0].endswith("aapt2-9.9.9-1-osx.jar"), asked)
+        self.assertIn(f'<sha256 value="{sha("osx")}"', text)
+        self.assertIn('<sha256 value="' + "e" * 64 + '"', text)
+        # No aapt2 at all, or a component that is not in Gradle's shape, is refused rather than guessed at.
+        for label, refused in (("no component", document().replace("aapt2", "other")),
+                               ("an artifact Gradle did not write that way", macos.replace(
+                                   '            <sha256 value="' + "c" * 64 + '" origin="Generated by Gradle"/>\n',
+                                   '            <sha256 value="' + "c" * 64 + '"/>\n'))):
+            with self.subTest(label=label):
+                text, asked, exited = extend(refused)
+                self.assertIsInstance(exited, str, (label, exited))
+                self.assertEqual((refused, []), (text, asked))
+
+    def test_the_committed_verification_metadata_still_matches_the_version_catalogue(self):
+        """A library or plugin moved in the catalogue without the file being regenerated, a file that stopped
+        verifying, and an aapt2 of one operating system missing all fail here and not on a runner."""
+        meta = (SOURCE / "android/gradle/verification-metadata.xml").read_text(encoding="utf-8")
+        catalogue = (SOURCE / "android/gradle/libs.versions.toml").read_text(encoding="utf-8")
+        self.assertIn("<verify-metadata>true</verify-metadata>", meta)
+        self.assertIn("<verify-signatures>false</verify-signatures>", meta)
+        self.assertIsNone(re.search(r"<trusted-(artifacts|keys)|<ignored-keys", meta), "a blanket trust entry")
+        versions = dict(re.findall(r'^(\w+) = "([^"]+)"', catalogue.split("[libraries]")[0], re.M))
+        # Only what the build asks for: the catalogue also declares libraries nothing uses, which Gradle never resolves.
+        used = set(re.findall(r"\blibs\.([A-Za-z0-9.]+[A-Za-z0-9])",
+                              (SOURCE / "android/app/build.gradle.kts").read_text(encoding="utf-8")))
+        libraries = [(group, name, ref) for alias, group, name, ref in re.findall(
+            r'^(\S+) = \{ group = "([^"]+)", name = "([^"]+)", version\.ref = "([^"]+)" \}',
+            catalogue.split("[libraries]")[1], re.M) if alias.replace("-", ".") in used]
+        self.assertGreater(len(libraries), 15, libraries)
+        named = {(group, name, version) for group, name, version in
+                 re.findall(r'<component group="([^"]+)" name="([^"]+)" version="([^"]+)">', meta)}
+        missing = [f"{group}:{name}:{versions[ref]}" for group, name, ref in libraries
+                   if (group, name, versions[ref]) not in named]
+        self.assertEqual([], missing, "moved in libs.versions.toml, not in verification-metadata.xml: run "
+                                      "scripts/update-gradle-verification.sh")
+        self.assertIn(("com.android.tools.build", "gradle", versions["agp"]), named)
+        aapt2 = re.search(r'<component group="com\.android\.tools\.build" name="aapt2" version="([^"]+)">(.*?)</component>',
+                          meta, re.S)
+        self.assertIsNotNone(aapt2)
+        for system in ("linux", "osx"):
+            self.assertIn(f'<artifact name="aapt2-{aapt2.group(1)}-{system}.jar">', aapt2.group(2))
+
     def test_download_cpp_rejects_case_insensitive_volume(self):
         text = (SOURCE / "scripts/download-cpp.sh").read_text()
         begin = text.index('echo "=== Downloading C/C++ (clang) Toolchain ==="')
@@ -2491,6 +2814,7 @@ case "$*" in
     devices) printf 'List of devices attached\nemulator-5554\tdevice\n' ;;
     'shell getprop sys.boot_completed') printf '1\n' ;;
     'shell getprop ro.product.cpu.abi') printf 'arm64-v8a\n' ;;
+    'shell getprop ro.build.version.sdk') printf '29\n' ;;
     'shell getprop ro.build.fingerprint') printf 'fixture/device\n' ;;
     *) printf 'Unexpected stub call: %s\n' "$*" >&2; exit 97 ;;
 esac
@@ -2502,6 +2826,122 @@ esac
         self.assertIn("gradle exit 3", record)
         self.assertNotIn("tests=140", record)
         self.assertIn("no result files", record)
+        self.assertIn("DEVICE_RUN_RECORD not written: Gradle exited 3", record)
+        self.assertFalse((root / "DEVICE_RUN_RECORD").exists())
+
+    GIT_ISOLATED = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    GIT_IDENTITY = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"]
+
+    def instrumented_checkout(self, label):
+        """A committed checkout with the two trees, a pin, a fetched and packaged server, an adb that answers as an
+        arm64 API 29 emulator, and a gradlew that leaves the XML named by FIXTURE_XML and exits as FIXTURE_STATUS."""
+        root = self.root / label
+        for name in ("device-test.sh", "check-device-run-record.py", "check-instrumented-inventory.py",
+                     "check-server-published.py"):
+            write(root / "scripts" / name, (SOURCE / "scripts" / name).read_text(), executable=name.endswith(".sh"))
+        tarball, name = b"server bytes\n", "vscode-reh-web-linux-arm64-1.2.3.tar.gz"
+        write(root / ".gitignore", "/server/\nandroid/app/src/main/assets/\nandroid/app/src/main/jniLibs/\n"
+                                   "android/app/build/\n")
+        write(root / "VSCODE_VERSION", "1.2.3\n")
+        write(root / "SERVER_SHA256", f"{hashlib.sha256(tarball).hexdigest()}  {name}\n")
+        write(root / "android/app/src/main/Main.kt", "class Main\n")
+        write(root / "android/app/src/androidTest/kotlin/ATest.kt",
+              "class ATest {\n    @Test fun one() {}\n    @Test fun two() {}\n}\n")
+        write(root / "android/gradlew",
+              '#!/bin/bash\nif [ -n "${FIXTURE_XML:-}" ]; then\n'
+              '  mkdir -p app/build/outputs/androidTest-results/connected/debug\n'
+              '  cp "$FIXTURE_XML" app/build/outputs/androidTest-results/connected/debug/TEST-fixture.xml\nfi\n'
+              'exit "${FIXTURE_STATUS:-0}"\n', True)
+        for args in (["init", "-q"], ["add", "--", ".gitignore", "VSCODE_VERSION", "SERVER_SHA256", "scripts", "android"],
+                     [*self.GIT_IDENTITY, "commit", "-q", "-m", "fixture"]):
+            subprocess.run(["git", *args], cwd=root, env={**os.environ, **self.GIT_ISOLATED}, check=True,
+                           capture_output=True)
+        main = root / "android/app/src/main"
+        (main / "jniLibs/arm64-v8a").mkdir(parents=True)
+        (main / "jniLibs/arm64-v8a/libnode.so").write_bytes(b"\0" * 2000)
+        (main / "assets/usr").mkdir(parents=True)
+        for member, text in (("out/server-main.js", ""), ("product.json", "{}\n"), ("vscodroid-patches.json", "{}\n")):
+            write(main / "assets/vscode-reh" / member, text)
+            if "/" not in member:
+                write(root / "server/vscode-reh" / member, text)
+        (root / "server" / name).write_bytes(tarball)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "python3").symlink_to(sys.executable)
+        write(bin_dir / "adb", '''#!/bin/bash
+case "$*" in
+    devices) printf 'List of devices attached\\nemulator-5554\\tdevice\\n' ;;
+    'shell getprop sys.boot_completed') printf '1\\n' ;;
+    'shell getprop ro.product.cpu.abi') printf 'arm64-v8a\\n' ;;
+    'shell getprop ro.build.version.sdk') printf '29\\n' ;;
+    'shell getprop ro.build.fingerprint') printf 'fixture/device:16/userdebug\\n' ;;
+    *) printf 'Unexpected stub call: %s\\n' "$*" >&2; exit 97 ;;
+esac
+''', True)
+        return root
+
+    def instrumented_run(self, root, xml=None, status=0):
+        suite = None
+        if xml is not None:
+            suite = root / "fixture.xml"
+            suite.write_text(xml, encoding="utf-8")
+        extra = {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "FIXTURE_STATUS": str(status), **self.GIT_ISOLATED}
+        if suite:
+            extra["FIXTURE_XML"] = str(suite)
+        return run(["/bin/bash", str(root / "scripts/device-test.sh"), "--instrumented"], root, extra)
+
+    def test_instrumented_run_records_what_a_release_is_held_to_and_nothing_less(self):
+        clean = ('<testsuites tests="2" failures="0" errors="0" skipped="0"><testsuite name="com.example.ATest" '
+                 'tests="2" failures="0" errors="0" skipped="0"><testcase name="one" classname="com.example.ATest"/>'
+                 '<testcase name="two" classname="com.example.ATest"/></testsuite></testsuites>')
+        checker = ["python3", "-I", "scripts/check-device-run-record.py"]
+
+        def check(root):
+            return run(checker, root, {"PATH": f"{root / 'bin'}:/usr/bin:/bin", **self.GIT_ISOLATED})
+
+        # A clean and whole run on a committed tree writes the record, and the checker then passes on it.
+        root = self.instrumented_checkout("recorded")
+        result = self.instrumented_run(root, clean)
+        self.assertEqual(0, result["status"], result)
+        self.assertIn("DEVICE_RUN_RECORD written: 2 tests, 0 skipped, API 29, arm64-v8a", result["stdout"], result)
+        record = (root / "DEVICE_RUN_RECORD").read_text()
+        server_digest = hashlib.sha256(b"server bytes\n").hexdigest()
+        for line in ("api 29\n", "abi arm64-v8a\n", "tests 2\n", "failures 0\n", "device fixture/device:16/userdebug\n",
+                     f"server-sha256 {server_digest}\n", "server-name vscode-reh-web-linux-arm64-1.2.3.tar.gz\n"):
+            self.assertIn(line, record)
+        self.assertIn("digest ", record.splitlines()[-1])
+        self.assertEqual(0, check(root)["status"], check(root))
+        # Later work on the app is noticed.
+        write(root / "android/app/src/main/Main.kt", "class Main2\n")
+        for args in (["add", "--", "android/app/src/main/Main.kt"], [*self.GIT_IDENTITY, "commit", "-q", "-m", "app"]):
+            subprocess.run(["git", *args], cwd=root, env={**os.environ, **self.GIT_ISOLATED}, check=True,
+                           capture_output=True)
+        stale = check(root)
+        self.assertEqual(1, stale["status"], stale)
+        self.assertIn("android/app/src/main is not the tree the run saw", stale["stdout"], stale)
+        self.assertIn("scripts/device-test.sh --instrumented --device <serial>", stale["stdout"], stale)
+
+        # A good run on a tree with something uncommitted stays a good run and records nothing.
+        root = self.instrumented_checkout("dirty")
+        write(root / "android/app/src/androidTest/kotlin/NewTest.kt", "class NewTest\n")
+        result = self.instrumented_run(root, clean)
+        self.assertEqual(0, result["status"], result)
+        self.assertFalse((root / "DEVICE_RUN_RECORD").exists(), result)
+        self.assertIn("uncommitted change", result["stdout"], result)
+
+        # Gradle said 0 but the results say the suite did not pass: that is a failed run, and nothing is written.
+        failing = clean.replace('<testcase name="one" classname="com.example.ATest"/>',
+                                '<testcase name="one" classname="com.example.ATest"><failure message="x"/></testcase>')
+        for label, xml in (("failing", failing), ("silent", None)):
+            root = self.instrumented_checkout(label)
+            result = self.instrumented_run(root, xml)
+            self.assertEqual(1, result["status"], (label, result))
+            self.assertFalse((root / "DEVICE_RUN_RECORD").exists(), (label, result))
+        # Gradle's own failure stays Gradle's status.
+        root = self.instrumented_checkout("gradle-failed")
+        result = self.instrumented_run(root, clean, status=3)
+        self.assertEqual(3, result["status"], result)
+        self.assertFalse((root / "DEVICE_RUN_RECORD").exists(), result)
 
     # -- check-instrumented-inventory.py ---------------------------------
 

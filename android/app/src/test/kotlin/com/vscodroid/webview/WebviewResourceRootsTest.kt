@@ -35,9 +35,10 @@ private const val FILES = "/data/data/com.vscodroid/files"
 private fun canonical(path: String) = File(path).canonicalPath
 
 /**
- * The four directories the app publishes, written out rather than taken from
- * [publishedResourceRoots], so that a change to the published set fails these
- * tests instead of moving with them.
+ * The four directories a whole-folder root can be, written out rather than taken from
+ * [wholeFolderRootCandidates], so that a change to the candidate set fails these
+ * tests instead of moving with them. The app serves the first two as roots; the other two are
+ * served as the open folder or as published members (see `FallbackResourceRootsTest`).
  */
 private val ROOTS = listOf(
     "$FILES/server",
@@ -219,13 +220,15 @@ class WebviewResourceSymlinkTest {
 }
 
 /**
- * That the set [publishedResourceRoots] builds is the set the resolver was
+ * That the set [wholeFolderRootCandidates] builds is the set the resolver was
  * reasoned about with.
  *
  * [WebviewResourceResolutionTest] spells its roots out by hand on purpose, so
- * on its own it says nothing about which directories the app actually
- * publishes. These compose the two: they take the real roots and ask the real
- * resolver what it does with them.
+ * on its own it says nothing about the directories the filter lets through. These
+ * compose the two: they take the real candidates and ask the real resolver what it
+ * does with them. Only the server tree and the extensions are roots of the app's own
+ * now; the projects folder and the device-folder copies are candidates here so that the
+ * rule which refuses a folder holding a link to a credential is tried on them too.
  */
 class PublishedResourceRootsTest {
 
@@ -260,7 +263,7 @@ class PublishedResourceRootsTest {
      */
     @Test
     fun `neither the ssh key nor the connection token falls inside a published root`() {
-        val roots = publishedResourceRoots(contextWith(externalDir))
+        val roots = wholeFolderRootCandidates(contextWith(externalDir))
 
         assertNull(resolveWebviewResource(File(filesDir, "home/.ssh/id_ed25519").path, roots))
         assertNull(resolveWebviewResource(File(filesDir, "home/.vscodroid/data/token").path, roots))
@@ -273,14 +276,14 @@ class PublishedResourceRootsTest {
      */
     @Test
     fun `the server run note is not a webview resource`() {
-        val roots = publishedResourceRoots(contextWith(externalDir))
+        val roots = wholeFolderRootCandidates(contextWith(externalDir))
 
         assertNull(resolveWebviewResource(File(filesDir, "server/$EDITOR_PID_FILE").path, roots))
     }
 
     @Test
     fun `a temporary server run note and its symlink are not webview resources`() {
-        val roots = publishedResourceRoots(contextWith(externalDir))
+        val roots = wholeFolderRootCandidates(contextWith(externalDir))
         val server = File(filesDir, "server").apply { mkdirs() }
         val note = File(server, "$EDITOR_PID_FILE.tmp").apply {
             writeText("""{"pid":4242,"runId":"dummy-run-key"}""")
@@ -308,7 +311,7 @@ class PublishedResourceRootsTest {
      */
     @Test
     fun `extension, server tree and workspace resources are served`() {
-        val roots = publishedResourceRoots(contextWith(externalDir))
+        val roots = wholeFolderRootCandidates(contextWith(externalDir))
 
         assertNotNull(
             resolveWebviewResource(
@@ -343,7 +346,7 @@ class PublishedResourceRootsTest {
     fun `a workspace an existing install left on shared storage is still served`() {
         File(externalDir, "projects").mkdirs()
 
-        val roots = publishedResourceRoots(contextWith(externalDir))
+        val roots = wholeFolderRootCandidates(contextWith(externalDir))
 
         assertNotNull(
             resolveWebviewResource(File(externalDir, "projects/app/docs/diagram.png").path, roots),
@@ -361,7 +364,7 @@ class PublishedResourceRootsTest {
      */
     @Test
     fun `the internal workspace does not publish the home directory`() {
-        val roots = publishedResourceRoots(contextWith(null))
+        val roots = wholeFolderRootCandidates(contextWith(null))
 
         assertNotNull(
             resolveWebviewResource(File(filesDir, "projects/app/docs/diagram.png").path, roots),
@@ -381,12 +384,12 @@ class PublishedResourceRootsTest {
         val sensitive = sensitiveLocations(context)
         val overlapping = { root: String -> sensitive.any { it == root || it.startsWith("$root/") || root.startsWith("$it/") } }
 
-        assertEquals(emptyList<String>(), publishedResourceRoots(context).filter(overlapping))
+        assertEquals(emptyList<String>(), wholeFolderRootCandidates(context).filter(overlapping))
 
         mockkObject(Logger)
         every { Logger.w(any(), any(), any()) } just Runs
         val projects = File(filesDir, "projects").canonicalPath
-        val roots = publishedResourceRoots(context, sensitive + File(filesDir, "projects/app/.env").canonicalPath)
+        val roots = wholeFolderRootCandidates(context, sensitive + File(filesDir, "projects/app/.env").canonicalPath)
         assertFalse(projects in roots, "a root that holds a sensitive location was published")
         assertTrue(File(filesDir, "server").canonicalPath in roots, "the roots that hold none were dropped with it")
     }
@@ -407,7 +410,7 @@ class PublishedResourceRootsTest {
         val warnings = mutableListOf<String>()
         every { Logger.w(any(), capture(warnings), any()) } just Runs
 
-        val roots = publishedResourceRoots(context)
+        val roots = wholeFolderRootCandidates(context)
 
         assertFalse(File(filesDir, "projects").canonicalPath in roots, "a root holding a credential was published")
         assertTrue(warnings.any { "~/.npmrc" in it }, "the log does not say which link kept the folder back: $warnings")
@@ -431,7 +434,7 @@ class PublishedResourceRootsTest {
         val warnings = mutableListOf<String>()
         every { Logger.w(any(), capture(warnings), any()) } just Runs
 
-        val roots = publishedResourceRoots(context)
+        val roots = wholeFolderRootCandidates(context)
 
         assertFalse(File(filesDir, "projects").canonicalPath in roots, "a root the credential will be written into was published")
         assertTrue(File(filesDir, "server").canonicalPath in roots, "the roots that hold none were dropped with it")
@@ -454,7 +457,7 @@ class PublishedResourceRootsTest {
 
         assertTrue(File(filesDir, "projects/later/netrc").canonicalPath in sensitive, "a missing folder: $sensitive")
         assertTrue(File(filesDir, "projects/rc/pypirc").canonicalPath in sensitive, "a relative target: $sensitive")
-        assertFalse(File(filesDir, "projects").canonicalPath in publishedResourceRoots(context, sensitive))
+        assertFalse(File(filesDir, "projects").canonicalPath in wholeFolderRootCandidates(context, sensitive))
     }
 
     /** A chain of links that ends at nothing counts at its end, and a link that leads back to itself does not hang the resolution. */
