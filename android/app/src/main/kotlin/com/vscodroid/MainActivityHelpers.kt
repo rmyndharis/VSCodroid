@@ -886,6 +886,23 @@ internal fun shouldRestorePreviousWatcher(
     previousUri != null && (mirrorUntouched || previousUri != failedUri)
 
 /**
+ * Whether the watcher put back after a failed open is on the folder the page shows, which is what the notice
+ * that calls the folder already open unaffected has to be true of.
+ *
+ * Putting the previous watcher back says nothing of that. An adoption answers a page the workbench loaded by
+ * itself (Open Recent), so the page is already on the folder that then fails to open, and the watcher that goes
+ * back is on the folder the page left: the folder on screen has no watcher until another page load adopts it,
+ * and every save into it stays inside the app while the notice says nothing is the matter. A picked folder
+ * that fails leaves the page where it was, which is the watched one.
+ *
+ * Only a different device folder copy on screen says it is not covered: [pageMirror] is that copy's name, or null
+ * for a page that shows no copy at all (no folder, or an ordinary project folder), which no watcher has to cover.
+ * Telling someone their work is not saving when it is has a cost of its own, so doubt answers as before.
+ */
+internal fun writeBackCoversPage(watchedMirror: String, pageMirror: String?): Boolean =
+    pageMirror == null || pageMirror == watchedMirror
+
+/**
  * Whether an adoption that waited its turn behind another open should be skipped.
  *
  * Opens are serialised, and an adoption is a reply to a page load rather than a

@@ -488,7 +488,9 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
  *
  * @param mirrorUntouched the sync was refused before it wrote anything, so the
  *   previous folder's watcher goes back whichever folder failed.
- * @return whether write-back is running for the folder the user is looking at.
+ * @return whether write-back is running for the folder the user is looking at:
+ *   not merely whether a watcher was put back, because the page can be on another
+ *   device folder than the one that watcher is for; see [writeBackCoversPage].
  */
 internal suspend fun MainActivity.restoreWatcherAfterFailure(
     previous: Pair<File, Uri>?,
@@ -505,6 +507,13 @@ internal suspend fun MainActivity.restoreWatcherAfterFailure(
     withContext(Dispatchers.IO) { safManager.startFileWatcher(mirrorDir, uri) }
     beginWatching(mirrorDir, uri)
     Logger.i(tag, "Restored the previous folder's watcher after a failed switch")
+    // An adoption fails for the folder the page is already on, and the watcher that goes back is on the one it
+    // left: the page's folder has none then, and the caller must not call it unaffected.
+    val pageMirror = SafStorageManager.mirrorNameFor(openWorkspaceFolder, Environment.getSafMirrorsDir(this))
+    if (!writeBackCoversPage(mirrorDir.name, pageMirror)) {
+        Logger.w(tag, "The page shows another device folder copy than the one watched again; nothing syncs it")
+        return false
+    }
     return true
 }
 
