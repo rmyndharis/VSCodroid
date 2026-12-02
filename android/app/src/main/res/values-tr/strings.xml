@@ -144,6 +144,9 @@
          the editor and linter configuration among them. `%1$s` is the folder's own name, which
          the folder chooses, so it stands alone in the title and nothing is built around it. The
          buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title_workspace">%1$s çalışma alanı açılsın mı?</string>
+    <string name="workspace_trust_members">Henüz güvenilmeyen şu klasörleri de açar: %1$s</string>
+    <string name="workspace_trust_unreadable">Bu çalışma alanı dosyası okunamıyor, bu yüzden açtığı klasörler denetlenemiyor. Dosyayı düzeltip yeniden açın.</string>
     <string name="workspace_trust_title">%1$s klasörü açılsın mı?</string>
     <string name="workspace_trust_message">Bir klasörü açmak, içindeki dosyalardan kod çalıştırabilir; örneğin düzenleyici ve linter yapılandırması. Yalnızca güvendiğiniz kaynaklardaki klasörleri açın.</string>
     <string name="workspace_trust_open">Güven ve aç</string>

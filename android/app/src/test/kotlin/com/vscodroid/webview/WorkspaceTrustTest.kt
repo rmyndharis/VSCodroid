@@ -313,6 +313,37 @@ class WorkspaceTrustTest {
     }
 
     @Test
+    fun `a workspace that was in use passes its folders on, from the projects directory or as the one open last`() {
+        val elsewhere = dir(base, "files/elsewhere")
+        val other = dir(base, "files/other")
+        File(projects, "all.code-workspace").writeText("""{"folders": [{"path": "../elsewhere"}]}""")
+        val last = File(dir(base, "files/home"), "last.code-workspace").apply {
+            writeText("""{"folders": [{"uri": "file://${other.path}"}]}""")
+        }
+        prefs.edit().putString(MainActivity.KEY_LAST_FOLDER, last.path).apply()
+
+        trust.seedOnce()
+
+        assertTrue(trust.isTrusted(elsewhere.path), "an update asks about a folder a workspace under projects opened")
+        assertTrue(trust.isTrusted(other.path), "an update asks about a folder the workspace open last opened")
+        assertTrue(trust.isTrusted(last.path))
+        assertFalse(trust.isTrusted(dir(base, "files/never-listed").path))
+    }
+
+    @Test
+    fun `a key is trusted and recorded as its path is`() {
+        val site = dir(projects, "site")
+        val key = trust.keyOf(site.path)
+        assertFalse(trust.isTrustedKey(key))
+        trust.trustKey(key)
+        assertTrue(trust.isTrusted(site.path))
+        assertTrue(trust.isTrustedKey(trust.keyOf(File(site, "sub").path)), "a trust by key does not cover what is under it")
+        assertTrue(trust.isTrustedKey(trust.keyOf(projects.path)), "the projects directory is trusted by its key too")
+        trust.trustKey(trust.keyOf(projects.path))
+        assertFalse(trust.isTrusted(dir(projects, "later").path), "the projects directory was stored through its key")
+    }
+
+    @Test
     fun `the projects directory as the folder open last does not trust the folders under it`() {
         prefs.edit().putString(MainActivity.KEY_LAST_FOLDER, projects.path).apply()
         trust.seedOnce()

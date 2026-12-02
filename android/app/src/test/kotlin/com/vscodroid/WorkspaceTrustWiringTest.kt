@@ -50,7 +50,10 @@ class WorkspaceTrustWiringTest {
 
     @Test
     fun `a device folder is asked about before anything of it is copied, granted, watched or claimed`() {
-        val selected = squash(code("internal fun MainActivity.handleSafFolderSelected("))
+        assertTrue("chooseSafFolder(uri)" in squash(code("internal fun MainActivity.handleSafFolderSelected("))) {
+            "the picked folder does not go through the question"
+        }
+        val selected = squash(code("internal suspend fun MainActivity.chooseSafFolder("))
         val ask = selected.indexOf("askAboutDeviceFolder(")
         val open = selected.indexOf("openSafFolder(uri, navigate = true)")
         assertTrue(selected.contains("workspaceTrust.isTrusted(copy)") && ask in 0 until selected.lastIndexOf("openSafFolder(")) {

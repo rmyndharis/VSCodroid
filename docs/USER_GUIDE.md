@@ -226,10 +226,16 @@ nothing about the folder, so it asks again the next time.
   folder elsewhere.
 - A device folder is asked about right after you pick it, before anything is copied, so Cancel
   leaves no copy of it and leaves the editor as it was.
+- A `.code-workspace` file asks about the folders it opens as well: the question names the ones you
+  have not trusted yet, and **Trust and open** trusts the file and each of them. A workspace file
+  that VSCodroid cannot read is not opened, because what it opens cannot be checked.
+- A folder you add to a workspace that is already open (Add Folder to Workspace, an extension, or
+  an edit of the workspace file) is asked about too: if you have not trusted it, the editor reloads
+  and asks before the folder opens.
 - A trusted folder still runs its own configuration: the question is whether to open the folder at
-  all. VSCodroid does not offer a way to take a trust back; clearing the app's data does.
-- It does not ask when you add a folder to the open workspace, about the folders a
-  `.code-workspace` file lists (the file is judged by where it is), or when you open a single file.
+  all. **VSCodroid: Manage Trusted Folders** in the Command Palette lists the folders you trusted and
+  forgets the ones you pick; they ask again the next time they open.
+- It does not ask when you open a single file.
 
 ### Tabs
 

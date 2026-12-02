@@ -144,6 +144,9 @@
          the editor and linter configuration among them. `%1$s` is the folder's own name, which
          the folder chooses, so it stands alone in the title and nothing is built around it. The
          buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title_workspace">%1$s ワークスペースを開きますか?</string>
+    <string name="workspace_trust_members">このワークスペースは、まだ信頼されていない次のフォルダーも開きます: %1$s</string>
+    <string name="workspace_trust_unreadable">このワークスペース ファイルを読み取れないため、開くフォルダーを確認できません。ファイルを修正してから、もう一度開いてください。</string>
     <string name="workspace_trust_title">%1$s フォルダーを開きますか?</string>
     <string name="workspace_trust_message">フォルダーを開くと、エディターやリンターの設定など、フォルダー内のファイルのコードが実行されることがあります。信頼できる提供元のフォルダーだけを開いてください。</string>
     <string name="workspace_trust_open">信頼して開く</string>

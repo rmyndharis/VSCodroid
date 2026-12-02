@@ -78,27 +78,50 @@ internal class WorkspaceTrust(
 
     /** Whether opening [path] needs no question. Never throws: a failure to tell asks. */
     fun isTrusted(path: String): Boolean = try {
-        val key = keyOf(path)
-        key == keyOf(projectsRoot()) || covered(key)
+        isTrustedKey(keyOf(path))
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * [isTrusted] for a path whose [keyOf] is already [key], without resolving it again: the gate works
+     * the keys out on the interceptor's thread, and the screen asks again on the main thread, where
+     * following links is a read of the disk. Never throws: a failure to tell asks.
+     */
+    fun isTrustedKey(key: String): Boolean = try {
+        key == projectsKey() || covered(key)
     } catch (_: Exception) {
         false
     }
 
     /** Remembers [path], and everything under it. */
-    fun trust(path: String) {
-        val key = keyOf(path)
+    fun trust(path: String) = trustKey(keyOf(path))
+
+    /** [trust] for a path whose [keyOf] is already [key]. */
+    fun trustKey(key: String) {
         // Not the projects root: see the class comment.
-        if (key == keyOf(projectsRoot())) return
+        if (key == projectsKey()) return
         synchronized(lock) {
             prefs.edit { putStringSet(KEY_TRUSTED, stored() + key) }
         }
     }
 
     /**
+     * The key of the projects directory, resolved once: the directory is the app's own and does not
+     * move while the process lives, and resolving it is a read of the disk that [isTrustedKey] must not
+     * make on the main thread. The first caller is the gate on the interceptor's thread.
+     */
+    @Volatile
+    private var projectsKeyCache: String? = null
+
+    private fun projectsKey(): String = projectsKeyCache ?: keyOf(projectsRoot()).also { projectsKeyCache = it }
+
+    /**
      * Puts in what an earlier release already had in use, once, so that an update asks about nothing
      * the person was working in: the folders directly under the projects directory (and workspace
      * files there, which have no folder that would pass the trust down to them), every copy of a
-     * device folder, and the folder that was open last.
+     * device folder, and the folder that was open last; and the folders that each workspace file among
+     * them opens ([workspaceMemberPaths]).
      *
      * Run from the launch repairs of the splash screen, which come before any editor and before
      * anything the person can make: lazily, at the first question, a repository cloned in the
@@ -116,17 +139,22 @@ internal class WorkspaceTrust(
         // A link among them is left out: it leads somewhere this directory does not own, a whole
         // storage volume or a folder of downloads for one, and trusting what it leads to would trust
         // everything under that. It asks, once, when it is opened.
+        // A workspace file opens its members, and the question about it now covers them, so a workspace that
+        // was in use passes its members on too: otherwise the first open after the update would ask about
+        // folders the person was working in.
+        fun withMembers(path: String) {
+            found += keyOf(path)
+            if (path.endsWith(WORKSPACE_FILE_SUFFIX)) workspaceMemberPaths(path)?.forEach { found += keyOf(it) }
+        }
         File(projectsRoot()).listFiles()?.filterNot(::isLink)?.forEach { child ->
             if (child.isDirectory || (child.name.endsWith(WORKSPACE_FILE_SUFFIX) && child.isFile)) {
-                found += keyOf(child.path)
+                withMembers(child.path)
             }
         }
         File(mirrorsRoot()).listFiles()?.filterNot(::isLink)?.forEach { copy ->
             if (SafStorageManager.isMirrorDirectoryName(copy.name) && copy.isDirectory) found += keyOf(copy.path)
         }
-        prefs.getString(MainActivity.KEY_LAST_FOLDER, null)?.takeIf { it.startsWith('/') }?.let {
-            found += keyOf(it)
-        }
+        prefs.getString(MainActivity.KEY_LAST_FOLDER, null)?.takeIf { it.startsWith('/') }?.let(::withMembers)
         // The folder open last is very often the projects directory itself.
         found -= keyOf(projectsRoot())
         prefs.edit(commit = true) {

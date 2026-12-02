@@ -144,6 +144,9 @@
          the editor and linter configuration among them. `%1$s` is the folder's own name, which
          the folder chooses, so it stands alone in the title and nothing is built around it. The
          buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title_workspace">Aprire l\'area di lavoro %1$s?</string>
+    <string name="workspace_trust_members">Apre anche queste cartelle, non ancora considerate attendibili: %1$s</string>
+    <string name="workspace_trust_unreadable">Impossibile leggere questo file dell\'area di lavoro, quindi le cartelle che apre non possono essere verificate. Correggi il file, poi aprilo di nuovo.</string>
     <string name="workspace_trust_title">Aprire la cartella %1$s?</string>
     <string name="workspace_trust_message">L\'apertura di una cartella può eseguire codice dai file al suo interno, come la configurazione dell\'editor e del linter. Apri solo cartelle provenienti da fonti attendibili.</string>
     <string name="workspace_trust_open">Considera attendibile e apri</string>

@@ -144,6 +144,9 @@
          the editor and linter configuration among them. `%1$s` is the folder's own name, which
          the folder chooses, so it stands alone in the title and nothing is built around it. The
          buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title_workspace">%1$s 작업 영역을 열까요?</string>
+    <string name="workspace_trust_members">아직 신뢰하지 않은 다음 폴더도 함께 열립니다: %1$s</string>
+    <string name="workspace_trust_unreadable">이 작업 영역 파일을 읽을 수 없어 열리는 폴더를 확인할 수 없습니다. 파일을 수정한 다음 다시 여세요.</string>
     <string name="workspace_trust_title">%1$s 폴더를 열까요?</string>
     <string name="workspace_trust_message">폴더를 열면 편집기와 린터 설정처럼 폴더 안 파일의 코드가 실행될 수 있습니다. 신뢰할 수 있는 출처의 폴더만 여세요.</string>
     <string name="workspace_trust_open">신뢰하고 열기</string>

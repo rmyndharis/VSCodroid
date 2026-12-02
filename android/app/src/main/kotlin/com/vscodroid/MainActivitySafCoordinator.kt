@@ -135,8 +135,15 @@ internal fun MainActivity.adoptWorkbenchFolder(folderPath: String, pagePath: Str
  * picker shows that the question carries: the provider's own is a round trip.
  */
 internal fun MainActivity.handleSafFolderSelected(uri: Uri) {
+    lifecycleScope.launch { chooseSafFolder(uri) }
+}
+
+/** [handleSafFolderSelected]'s work, on the caller's dispatcher but for the trust check. */
+internal suspend fun MainActivity.chooseSafFolder(uri: Uri) {
     val copy = safManager.getMirrorDir(uri).path
-    if (workspaceTrust.isTrusted(copy)) {
+    // Off the main thread: whether the copy is trusted follows its links, a read of the disk.
+    val trusted = withContext(Dispatchers.IO) { workspaceTrust.isTrusted(copy) }
+    if (trusted) {
         openSafFolder(uri, navigate = true)
         return
     }

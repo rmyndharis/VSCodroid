@@ -144,6 +144,9 @@
          the editor and linter configuration among them. `%1$s` is the folder's own name, which
          the folder chooses, so it stands alone in the title and nothing is built around it. The
          buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title_workspace">Otworzyć obszar roboczy %1$s?</string>
+    <string name="workspace_trust_members">Otwiera też te foldery, którym jeszcze nie zaufano: %1$s</string>
+    <string name="workspace_trust_unreadable">Nie można odczytać tego pliku obszaru roboczego, więc nie da się sprawdzić folderów, które otwiera. Popraw plik i otwórz go ponownie.</string>
     <string name="workspace_trust_title">Otworzyć folder %1$s?</string>
     <string name="workspace_trust_message">Otwarcie folderu może uruchomić kod z plików w nim zawartych, na przykład konfigurację edytora i lintera. Otwieraj tylko foldery z zaufanych źródeł.</string>
     <string name="workspace_trust_open">Zaufaj i otwórz</string>
