@@ -1108,7 +1108,7 @@ jobs:
           # install at releases/latest/download/<name>.zip, so a release missing
           # one ZIP looks entirely normal while that one toolchain fails to
           # install for every sideloaded user -- including ones already on it.
-          registry=android/app/src/main/kotlin/com/vscodroid/setup/ToolchainRegistry.kt
+          registry=android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainRegistry.kt
 
           # [a-z0-9_] rather than [a-z]: every name in the registry today is
           # all letters, so the narrower pattern matched every one of them
@@ -1170,7 +1170,7 @@ jobs:
         env:
           TOOLCHAIN_SIGNING_KEY_PEM: ${{ secrets.TOOLCHAIN_SIGNING_KEY_PEM }}
         run: |
-          verifier=android/app/src/main/kotlin/com/vscodroid/setup/ToolchainManifestVerifier.kt
+          verifier=android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainManifestVerifier.kt
           embedded_spki="$(python3 - "$verifier" <<'PY'
           import pathlib, re, sys
           src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -1260,7 +1260,7 @@ jobs:
               missing=1
             fi
           done
-          embedded_spki="$(python3 - android/app/src/main/kotlin/com/vscodroid/setup/ToolchainManifestVerifier.kt <<'PY'
+          embedded_spki="$(python3 - android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainManifestVerifier.kt <<'PY'
           import pathlib, re, sys
           src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
           code = re.sub(
@@ -1415,7 +1415,7 @@ jobs:
           ls -la
           test -f build-manifest.txt
           test -f toolchain-zips/toolchains.sha256
-          embedded_spki="$(python3 - ../android/app/src/main/kotlin/com/vscodroid/setup/ToolchainManifestVerifier.kt <<'PY'
+          embedded_spki="$(python3 - ../android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainManifestVerifier.kt <<'PY'
           import pathlib, re, sys
           src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
           code = re.sub(

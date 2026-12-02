@@ -209,15 +209,15 @@ jobs:
           }
 
           # Stop and uninstall any previous smoke-signed install to avoid signature mismatch.
-          "${ADB[@]}" shell am force-stop com.vscodroid >/dev/null 2>&1 || true
-          "${ADB[@]}" uninstall com.vscodroid >/dev/null 2>&1 || true
+          "${ADB[@]}" shell am force-stop com.jayvirbhai.pocode >/dev/null 2>&1 || true
+          "${ADB[@]}" uninstall com.jayvirbhai.pocode >/dev/null 2>&1 || true
           "${ADB[@]}" install -r "$APK"
-          "${ADB[@]}" shell am force-stop com.vscodroid >/dev/null 2>&1 || true
-          "${ADB[@]}" shell pm clear com.vscodroid
+          "${ADB[@]}" shell am force-stop com.jayvirbhai.pocode >/dev/null 2>&1 || true
+          "${ADB[@]}" shell pm clear com.jayvirbhai.pocode
           # Grant POST_NOTIFICATIONS on API 33+ so the permission prompt does not stall first launch.
-          "${ADB[@]}" shell pm grant com.vscodroid android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
+          "${ADB[@]}" shell pm grant com.jayvirbhai.pocode android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
           "${ADB[@]}" logcat -c || true
-          "${ADB[@]}" shell am start -n com.vscodroid/com.vscodroid.SplashActivity
+          "${ADB[@]}" shell am start -n com.jayvirbhai.pocode/com.jayvirbhai.pocode.SplashActivity
 
           # Budget 360s to cover first-run asset extraction (up to 300s) plus server startup.
           READY=0
