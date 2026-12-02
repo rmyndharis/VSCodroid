@@ -35,7 +35,7 @@ const DNS_PROXY_JS = path.join(ASSETS, 'dns-proxy.js');
 const PROCESS_MONITOR_JS = path.join(ASSETS, 'process-monitor.js');
 const PLATFORM_FIX_JS = path.join(ASSETS, 'platform-fix.js');
 const PROCESS_MANAGER = path.resolve(
-    __dirname, '../android/app/src/main/kotlin/com/vscodroid/service/ProcessManager.kt',
+    __dirname, '../android/app/src/main/kotlin/com/jayvirbhai/pocode/service/ProcessManager.kt',
 );
 
 /**
@@ -202,7 +202,7 @@ const SECONDARY_SIDE_BAR = 'workbench.secondarySideBar.defaultVisibility';
 // The object the app gives the page to post its colour to, read from the Kotlin
 // side, so that a page script posting under another name fails here.
 const PAGE_COLOR_OBJECT = (() => {
-    const kotlin = path.resolve(__dirname, '../android/app/src/main/kotlin/com/vscodroid/webview/VSCodroidWebView.kt');
+    const kotlin = path.resolve(__dirname, '../android/app/src/main/kotlin/com/jayvirbhai/pocode/webview/VSCodroidWebView.kt');
     const found = /internal const val PAGE_COLOR_OBJECT = "([^"]+)"/.exec(fs.readFileSync(kotlin, 'utf8'));
     assert.ok(found, 'PAGE_COLOR_OBJECT is gone from VSCodroidWebView.kt, so nothing says what the page posts to');
     return found[1];

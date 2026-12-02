@@ -16,7 +16,7 @@ const path = require('path');
 const vm = require('vm');
 
 const KEY_INJECTOR = path.join(
-    __dirname, '..', 'android/app/src/main/kotlin/com/vscodroid/keyboard/KeyInjector.kt',
+    __dirname, '..', 'android/app/src/main/kotlin/com/jayvirbhai/pocode/keyboard/KeyInjector.kt',
 );
 
 /** The body of the raw string in `setupModifierInterceptor()`, as `trimIndent()` leaves it. */

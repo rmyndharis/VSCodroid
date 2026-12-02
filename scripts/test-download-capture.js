@@ -49,7 +49,7 @@ const vm = require('vm');
 
 const ROOT = path.join(__dirname, '..');
 const MAIN_ACTIVITY = path.join(
-    ROOT, 'android/app/src/main/kotlin/com/vscodroid/MainActivityPageScripts.kt',
+    ROOT, 'android/app/src/main/kotlin/com/jayvirbhai/pocode/MainActivityPageScripts.kt',
 );
 
 /** How a literal dollar is written inside a Kotlin raw string. */

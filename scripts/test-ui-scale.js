@@ -44,8 +44,8 @@ const vm = require('vm');
 const { newestExtensionDir } = require('./lib/bundled-extension');
 
 const MAIN_ACTIVITY_SOURCES = [
-    path.join(__dirname, '..', 'android/app/src/main/kotlin/com/vscodroid/MainActivityHelpers.kt'),
-    path.join(__dirname, '..', 'android/app/src/main/kotlin/com/vscodroid/MainActivityPageScripts.kt'),
+    path.join(__dirname, '..', 'android/app/src/main/kotlin/com/jayvirbhai/pocode/MainActivityHelpers.kt'),
+    path.join(__dirname, '..', 'android/app/src/main/kotlin/com/jayvirbhai/pocode/MainActivityPageScripts.kt'),
 ];
 
 /** How a literal dollar is written inside a Kotlin raw string. */

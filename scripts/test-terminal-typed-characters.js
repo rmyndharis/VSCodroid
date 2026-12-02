@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../android/app/src/main/kotlin/com/vscodroid/MainActivityPageScripts.kt'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../android/app/src/main/kotlin/com/jayvirbhai/pocode/MainActivityPageScripts.kt'), 'utf8');
 const method = source.split('internal fun MainActivity.injectTerminalTypedCharacters()')[1];
 const script = method ? method.split('"""')[1] : '';
 

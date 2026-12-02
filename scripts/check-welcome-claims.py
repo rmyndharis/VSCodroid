@@ -41,7 +41,7 @@ from xml.etree import ElementTree
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXTENSIONS = ROOT / "android/app/src/main/assets/extensions"
 # What the app installs on demand, by the name a user reads.
-REGISTRY = ROOT / "android/app/src/main/kotlin/com/vscodroid/setup/ToolchainRegistry.kt"
+REGISTRY = ROOT / "android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainRegistry.kt"
 SVG = "{http://www.w3.org/2000/svg}"
 
 # "Coming soon" in every language the walkthrough ships in, each read from its own

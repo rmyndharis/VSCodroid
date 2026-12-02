@@ -40,7 +40,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-MANAGER = ROOT / "android/app/src/main/kotlin/com/vscodroid/setup/ToolchainManager.kt"
+MANAGER = ROOT / "android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainManager.kt"
 EXTENSIONS = ROOT / "android/app/src/main/assets/extensions"
 
 

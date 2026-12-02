@@ -318,7 +318,7 @@ class DownloadAndBuildScriptsTest(unittest.TestCase):
         script = self.root / "scripts/package-toolchains.sh"
         script.parent.mkdir(parents=True)
         shutil.copy(SOURCE / "scripts/package-toolchains.sh", script)
-        write(self.root / "android/app/src/main/kotlin/com/vscodroid/setup/ToolchainRegistry.kt",
+        write(self.root / "android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainRegistry.kt",
               'ToolchainInfo(\n    packName = "toolchain_ruby",\n    estimatedSize = 1_000_000,\n'
               '    downloadSize = 1_000_000,\n)\nToolchainInfo(\n    packName = "toolchain_java",\n'
               '    estimatedSize = 1_000_000,\n    downloadSize = 1_000_000,\n)\n')

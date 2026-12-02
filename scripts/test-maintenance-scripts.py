@@ -1628,7 +1628,7 @@ esac
                 script = root / "scripts" / "package-toolchains.sh"
                 script.parent.mkdir()
                 shutil.copy(SOURCE / "scripts" / "package-toolchains.sh", script)
-                write(root / "android/app/src/main/kotlin/com/vscodroid/setup/ToolchainRegistry.kt",
+                write(root / "android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainRegistry.kt",
                       registry % (estimated, download))
                 assets = root / "android" / "toolchain_ruby" / "src" / "main" / "assets"
                 write(assets / "toolchain_ruby.json", '{"version": "1"}')
@@ -1772,7 +1772,7 @@ esac
                 script = root / "scripts" / "check-size-claims.py"
                 script.parent.mkdir()
                 shutil.copy(SOURCE / "scripts" / "check-size-claims.py", script)
-                kotlin = root / "android/app/src/main/kotlin/com/vscodroid/setup"
+                kotlin = root / "android/app/src/main/kotlin/com/jayvirbhai/pocode/setup"
                 write(kotlin / "ToolchainRegistry.kt", registry_text if registry_text is not None else registry())
                 write(kotlin / "ToolchainManager.kt", manager)
                 write(kotlin / "FirstRunSetup.kt", setup)
@@ -2440,13 +2440,13 @@ RED="" GREEN="" YELLOW="" RESET=""
         """device-test.sh with the files its self-check reads, at their paths."""
         root = self.root / label
         for rel in ("scripts/device-test.sh", "scripts/build-native-addons.sh", "scripts/download-npm.sh",
-                    "android/app/src/main/kotlin/com/vscodroid/setup/ToolchainRegistry.kt",
-                    "android/app/src/main/kotlin/com/vscodroid/setup/ToolchainManager.kt",
-                    "android/app/src/main/kotlin/com/vscodroid/setup/FirstRunSetup.kt",
-                    "android/app/src/main/kotlin/com/vscodroid/util/Environment.kt",
-                    "android/app/src/main/kotlin/com/vscodroid/SplashActivity.kt",
-                    "android/app/src/main/kotlin/com/vscodroid/service/ProcessManager.kt",
-                    "android/app/src/main/kotlin/com/vscodroid/service/NodeService.kt"):
+                    "android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainRegistry.kt",
+                    "android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainManager.kt",
+                    "android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/FirstRunSetup.kt",
+                    "android/app/src/main/kotlin/com/jayvirbhai/pocode/util/Environment.kt",
+                    "android/app/src/main/kotlin/com/jayvirbhai/pocode/SplashActivity.kt",
+                    "android/app/src/main/kotlin/com/jayvirbhai/pocode/service/ProcessManager.kt",
+                    "android/app/src/main/kotlin/com/jayvirbhai/pocode/service/NodeService.kt"):
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             body = (SOURCE / rel).read_text(encoding="utf-8")
             if rewrite and rel.endswith(rewrite[0]):

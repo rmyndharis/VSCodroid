@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_MAPPING_DIR = REPO_ROOT / "android/app/build/outputs/mapping/release"
 DEFAULT_MANIFEST = REPO_ROOT / "android/app/src/main/AndroidManifest.xml"
-DEFAULT_KOTLIN_ROOT = REPO_ROOT / "android/app/src/main/kotlin/com/vscodroid"
+DEFAULT_KOTLIN_ROOT = REPO_ROOT / "android/app/src/main/kotlin/com/jayvirbhai/pocode"
 APP_NAMESPACE = "com.vscodroid"
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 
@@ -487,7 +487,7 @@ def self_test() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         root = pathlib.Path(tmp)
         manifest = root / "AndroidManifest.xml"
-        kotlin = root / "kotlin/com/vscodroid"
+        kotlin = root / "kotlin/com/jayvirbhai/pocode"
         mapping_dir = root / "mapping"
         (kotlin / "bridge").mkdir(parents=True)
         (kotlin / "setup").mkdir(parents=True)
