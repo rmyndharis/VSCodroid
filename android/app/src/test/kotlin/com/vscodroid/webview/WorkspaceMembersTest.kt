@@ -35,7 +35,7 @@ class WorkspaceMembersTest {
 
     @Test
     fun `comments, trailing commas and a byte order mark are what the workbench accepts, and so are they here`() {
-        val text = "﻿{\n  // the folders\n  \"folders\": [\n    /* one */ {\"path\": \"ws-a\",},\n    {\"path\": \"ws-b\"},\n  ],\n}\n"
+        val text = "\uFEFF{\n  // the folders\n  \"folders\": [\n    /* one */ {\"path\": \"ws-a\",},\n    {\"path\": \"ws-b\"},\n  ],\n}\n"
         assertEquals(listOf("$dir/ws-a", "$dir/ws-b"), members(text))
     }
 

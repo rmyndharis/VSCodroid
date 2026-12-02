@@ -117,7 +117,7 @@ private fun Char.isHex(): Boolean = this in '0'..'9' || this in 'a'..'f' || this
  * JSON. Strings are walked whole, so a comma or a slash inside one is left as it is.
  */
 internal fun jsonOfJsonc(text: String): String {
-    val blanked = commentsBlanked(text.removePrefix("﻿"))
+    val blanked = commentsBlanked(text.removePrefix("\uFEFF"))
     val out = StringBuilder(blanked.length)
     var i = 0
     while (i < blanked.length) {
