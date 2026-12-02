@@ -481,7 +481,7 @@ git --version     # Git 2.x
 bash --version    # Bash 5.3.x
 tmux -V           # tmux 3.x
 make --version    # GNU Make 4.4.x
-ssh -V            # OpenSSH 10.x (ssh, ssh-keygen; scp and sftp from the next release)
+ssh -V            # OpenSSH 10.x (ssh, ssh-keygen, scp, sftp)
 rg --version      # ripgrep (powers VS Code search)
 ```
 
@@ -867,7 +867,7 @@ Host myserver
     User deploy
 ```
 
-In the terminal, `ssh`, `scp`, and `sftp` (the last two from the next release) read this
+In the terminal, `ssh`, `scp`, and `sftp` read this
 file because each is a shell function that adds `-F ~/.ssh/config`. The bundled OpenSSH
 looks for `~` in a place that does not exist on Android, so without those functions it
 would miss the config, the default key and `known_hosts`, and print `Failed to add the
@@ -892,7 +892,7 @@ For key authentication, generate a key as described above and append the output 
 `cat ~/.ssh/id_ed25519.pub` to `~/.ssh/authorized_keys` on the server. The first connection
 saves the server's host key in `~/.ssh/known_hosts`, and later ones check it.
 
-From the next release, `scp` and `sftp` are bundled for copying files and transferring directories:
+`scp` and `sftp` are bundled for copying files and transferring directories:
 
 ```bash
 scp file myserver:/path/on/server/

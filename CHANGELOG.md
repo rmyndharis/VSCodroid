@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-03
+
 ### Added
 
 - Bundled OpenSSH `scp` and `sftp` alongside `ssh` and `ssh-keygen`, configured to use `~/.ssh/config` and resolve the bundled `ssh` binary through `PATH`.
@@ -1739,7 +1741,8 @@ This release represents the cumulative work across milestones M0 through M5, bri
 - Health check polling for server readiness
 - Android intent handling for "Open with VSCodroid"
 
-[Unreleased]: https://github.com/rmyndharis/VSCodroid/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/rmyndharis/VSCodroid/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/rmyndharis/VSCodroid/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.9.0...v1.10.0
