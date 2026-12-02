@@ -83,7 +83,7 @@ import androidx.core.net.toUri
  * that must stay unreadable inside that root, which is then left out, and the warning names the
  * link, never where it points.
  */
-private fun filterPublishedRoots(
+internal fun filterPublishedRoots(
     context: Context,
     candidates: List<String>,
     sensitive: List<String>,
@@ -118,25 +118,9 @@ internal fun staticResourceRoots(
     sensitive,
 )
 
-internal fun publishedResourceRoots(
-    context: Context,
-    sensitive: List<String> = sensitiveLocations(context),
-): List<String> = filterPublishedRoots(
-    context,
-    listOf(
-        Environment.getServerDir(context),
-        Environment.getExtensionsDir(context),
-        // The two places a workspace normally lives. Used only as a fallback before the
-        // workbench publishes its active workspace folder list on initial load.
-        Environment.getProjectsDir(context),
-        Environment.getSafMirrorsDir(context),
-    ),
-    sensitive,
-)
-
 /**
- * What [publishedResourceRoots] and [staticResourceRoots] publish and what
- * [sensitiveLocations] refuses, as of the last main-frame navigation. Both entry
+ * What [staticResourceRoots] publishes and what [sensitiveLocations] refuses,
+ * as of the last main-frame navigation. Both entry
  * points of the interceptor read this one holder, and
  * [VSCodroidWebViewClient.onPageStarted] marks it stale via [refresh].
  *
@@ -204,17 +188,11 @@ class ResourceRules private constructor(
         fun of(context: Context) = ResourceRules(
             {
                 val sensitive = sensitiveLocations(context)
+                // The fixed roots and no more. The projects folder and the device-folder copies are not
+                // roots of their own: the workspace is the folder the URL names, and the members the page
+                // publishes; see [workspaceResourceRootsInForce].
                 val staticRoots = staticResourceRoots(context, sensitive)
-                val workspaceDefaults = filterPublishedRoots(
-                    context,
-                    listOf(Environment.getProjectsDir(context), Environment.getSafMirrorsDir(context)),
-                    sensitive,
-                )
-                Snapshot(
-                    roots = staticRoots + workspaceDefaults,
-                    staticRoots = staticRoots,
-                    sensitive = sensitive,
-                )
+                Snapshot(roots = staticRoots, staticRoots = staticRoots, sensitive = sensitive)
             },
             Unit,
         )
@@ -524,8 +502,19 @@ internal fun resourceRootsInForce(
 }
 
 /**
- * An acknowledged member set replaces the URL fallback and broad project/mirror roots,
- * including an empty window, keeping only [staticPublished] plus safe active members.
+ * What a webview may read: the fixed roots, and the workspace.
+ *
+ * The workspace is, once the page has published it, its own members (an empty window included); an
+ * acknowledged set replaces whatever stood before it. Until it has, and again after every main-frame
+ * navigation until the new document has, it is the folder the URL names and nothing wider: the
+ * projects folder and the device-folder copies are not roots in their own right, since
+ * `publishWorkspaceRoots` is a call that can fail (the token it needs can be late, and a failure is only
+ * logged), and every folder of the install would then be readable by any webview in the meantime.
+ *
+ * What that costs a multi-root workspace is stated here and not left to be found: opened from a
+ * `.code-workspace` file, only the directory of that file is a root until the members are published,
+ * and a member folder elsewhere (another project, another device-folder copy) serves nothing to a
+ * webview until then.
  */
 internal fun workspaceResourceRootsInForce(
     published: List<String>,
@@ -534,7 +523,7 @@ internal fun workspaceResourceRootsInForce(
     members: List<String>?,
     staticPublished: List<String> = published,
 ): List<String> = if (members == null) {
-    resourceRootsInForce(published, sensitive, workspaceRoot)
+    resourceRootsInForce(staticPublished, sensitive, workspaceRoot)
 } else {
     (staticPublished + members.mapNotNull { workspaceRootOrNull(it, sensitive) }).distinct()
 }

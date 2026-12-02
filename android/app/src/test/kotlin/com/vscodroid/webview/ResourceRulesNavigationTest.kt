@@ -189,7 +189,7 @@ class ResourceRulesNavigationTest {
         rules = ResourceRules {
             resolveThreads += Thread.currentThread()
             val sensitive = sensitiveLocations(context)
-            publishedResourceRoots(context, sensitive) to sensitive
+            wholeFolderRootCandidates(context, sensitive) to sensitive
         }
         assertTrue(
             callerThread !in resolveThreads,

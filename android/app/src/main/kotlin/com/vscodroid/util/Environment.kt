@@ -421,7 +421,7 @@ object Environment {
         // called `projects` is a record: the folder is a root the webview serves as a whole, so a link
         // something re-pointed at `~` or at a folder of keys must not become the answer. The name is
         // read as written and one link deep, so a `projects` inside a folder of keys, or one that is
-        // itself a link to one, still passes; publishedResourceRoots leaves such a folder unserved.
+        // itself a link to one, still passes; `workspaceRootOrNull` leaves such a folder unserved when it is the open one.
         val link by lazy {
             runCatching {
                 File("$filesDir/home").toPath().resolve(Os.readlink("$filesDir/home/projects")).normalize().toString()

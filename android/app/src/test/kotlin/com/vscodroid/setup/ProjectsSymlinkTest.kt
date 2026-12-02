@@ -314,7 +314,7 @@ class ProjectsSymlinkTest {
         assertEquals(named.absolutePath, Environment.projectsDirFor(context, 34), "the fixture did not reach the hole")
 
         val sensitive = com.vscodroid.webview.sensitiveLocations(context)
-        val published = com.vscodroid.webview.publishedResourceRoots(context)
+        val published = com.vscodroid.webview.wholeFolderRootCandidates(context)
 
         val exposed = published.filter { root -> sensitive.any { it == root || it.startsWith("$root/") || root.startsWith("$it/") } }
         assertEquals(emptyList<String>(), exposed, "a root the webview serves as a whole holds a sensitive location")
