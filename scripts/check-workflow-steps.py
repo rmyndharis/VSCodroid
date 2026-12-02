@@ -262,6 +262,7 @@ REQUIRED_STEPS = {
         "Refuse a dependency Play Console would block",
         "Compile the instrumented tests",
         "Decode keystore",
+        "Verify R8 keep rules against release mapping",
         "Check the documented core sizes against the APK",
         "Check every shipped toolchain library is attributed",
         "Compare recorded licences against Termux",

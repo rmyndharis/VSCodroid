@@ -1,13 +1,11 @@
 package com.vscodroid
 
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
 import android.os.Build
 import com.vscodroid.util.Logger
-import io.mockk.ConstantMatcher
 import io.mockk.EqMatcher
 import io.mockk.every
 import io.mockk.mockk
@@ -20,6 +18,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -129,37 +128,23 @@ class ToolchainShortcutTest {
         verify(exactly = 0) { manager.pushDynamicShortcut(any()) }
     }
 
+    private data class ShortcutPublishFixture(
+        val activity: SplashActivity,
+        val contextMatcher: EqMatcher<SplashActivity>,
+        val expectedIntent: Intent,
+        val warnings: MutableList<String>,
+        val builderIntents: MutableList<Intent>,
+    )
+
     private fun setupActivityForShortcutPublish(
         manager: ShortcutManager?,
         shortcut: ShortcutInfo = mockk(relaxed = true),
         icon: Icon = mockk(relaxed = true),
-    ): Pair<SplashActivity, MutableList<String>> {
+        expectedIntent: Intent = mockk(relaxed = true),
+    ): ShortcutPublishFixture {
         val warnings = mutableListOf<String>()
         mockkObject(Logger)
         every { Logger.w(any(), any(), any()) } answers { warnings += secondArg<String>() }
-
-        val anyContext = ConstantMatcher<Context>(true)
-        mockkConstructor(Intent::class)
-        every {
-            constructedWith<Intent>(anyContext, EqMatcher(ToolchainActivity::class.java)).setAction(any())
-        } answers { self as Intent }
-
-        mockkConstructor(ShortcutInfo.Builder::class)
-        every {
-            constructedWith<ShortcutInfo.Builder>(anyContext, EqMatcher("toolchains")).setShortLabel(any())
-        } answers { self as ShortcutInfo.Builder }
-        every {
-            constructedWith<ShortcutInfo.Builder>(anyContext, EqMatcher("toolchains")).setLongLabel(any())
-        } answers { self as ShortcutInfo.Builder }
-        every {
-            constructedWith<ShortcutInfo.Builder>(anyContext, EqMatcher("toolchains")).setIcon(any())
-        } answers { self as ShortcutInfo.Builder }
-        every {
-            constructedWith<ShortcutInfo.Builder>(anyContext, EqMatcher("toolchains")).setIntent(any())
-        } answers { self as ShortcutInfo.Builder }
-        every {
-            constructedWith<ShortcutInfo.Builder>(anyContext, EqMatcher("toolchains")).build()
-        } returns shortcut
 
         val act = mockk<SplashActivity>(relaxed = true)
         SplashActivity::class.java.getDeclaredField("tag").apply {
@@ -171,10 +156,41 @@ class ToolchainShortcutTest {
         every { act.getSystemService(ShortcutManager::class.java) } returns manager
         every { act["publishToolchainShortcut"]() } answers { callOriginal() }
 
+        // Reuse one reference-equality matcher across stubbing and verification so
+        // MockK compares constructor args by identity without invoking act.equals()
+        // while verify {} is recording calls.
+        val contextMatcher = EqMatcher(act, ref = true)
+        mockkConstructor(Intent::class)
+        every {
+            constructedWith<Intent>(contextMatcher, EqMatcher(ToolchainActivity::class.java))
+                .setAction(Intent.ACTION_VIEW)
+        } returns expectedIntent
+
+        val builderIntents = mutableListOf<Intent>()
+        mockkConstructor(ShortcutInfo.Builder::class)
+        every {
+            constructedWith<ShortcutInfo.Builder>(contextMatcher, EqMatcher("toolchains")).setShortLabel(any())
+        } answers { self as ShortcutInfo.Builder }
+        every {
+            constructedWith<ShortcutInfo.Builder>(contextMatcher, EqMatcher("toolchains")).setLongLabel(any())
+        } answers { self as ShortcutInfo.Builder }
+        every {
+            constructedWith<ShortcutInfo.Builder>(contextMatcher, EqMatcher("toolchains")).setIcon(any())
+        } answers { self as ShortcutInfo.Builder }
+        every {
+            constructedWith<ShortcutInfo.Builder>(contextMatcher, EqMatcher("toolchains")).setIntent(any())
+        } answers {
+            builderIntents += firstArg<Intent>()
+            self as ShortcutInfo.Builder
+        }
+        every {
+            constructedWith<ShortcutInfo.Builder>(contextMatcher, EqMatcher("toolchains")).build()
+        } returns shortcut
+
         mockkStatic(Icon::class)
         every { Icon.createWithResource(act, R.drawable.ic_shortcut_toolchain) } returns icon
 
-        return act to warnings
+        return ShortcutPublishFixture(act, contextMatcher, expectedIntent, warnings, builderIntents)
     }
 
     private fun invokePublishToolchainShortcut(act: SplashActivity): Throwable? {
@@ -197,34 +213,36 @@ class ToolchainShortcutTest {
         every { manager.isRateLimitingActive } returns false
         every { manager.setDynamicShortcuts(listOf(shortcut)) } returns true
 
-        val (act, warnings) = setupActivityForShortcutPublish(manager, shortcut, icon)
+        val (act, contextMatcher, expectedIntent, warnings, builderIntents) =
+            setupActivityForShortcutPublish(manager, shortcut, icon)
 
-        val anyContext = ConstantMatcher<Context>(true)
         assertNull(invokePublishToolchainShortcut(act))
         assertEquals(emptyList<String>(), warnings)
         verify(exactly = 1) { Icon.createWithResource(act, R.drawable.ic_shortcut_toolchain) }
         verify(exactly = 1) {
-            constructedWith<ShortcutInfo.Builder>(anyContext, EqMatcher("toolchains"))
+            constructedWith<ShortcutInfo.Builder>(contextMatcher, EqMatcher("toolchains"))
                 .setShortLabel("Toolchains")
         }
         verify(exactly = 1) {
-            constructedWith<ShortcutInfo.Builder>(anyContext, EqMatcher("toolchains"))
+            constructedWith<ShortcutInfo.Builder>(contextMatcher, EqMatcher("toolchains"))
                 .setLongLabel("Manage Toolchains")
         }
         verify(exactly = 1) {
-            constructedWith<ShortcutInfo.Builder>(anyContext, EqMatcher("toolchains"))
+            constructedWith<ShortcutInfo.Builder>(contextMatcher, EqMatcher("toolchains"))
                 .setIcon(icon)
         }
         verify(exactly = 1) {
-            constructedWith<Intent>(anyContext, EqMatcher(ToolchainActivity::class.java))
+            constructedWith<Intent>(contextMatcher, EqMatcher(ToolchainActivity::class.java))
                 .setAction(Intent.ACTION_VIEW)
         }
+        assertEquals(1, builderIntents.size)
+        assertSame(expectedIntent, builderIntents.single())
         verify(exactly = 1) {
-            constructedWith<ShortcutInfo.Builder>(anyContext, EqMatcher("toolchains"))
-                .setIntent(any())
+            constructedWith<ShortcutInfo.Builder>(contextMatcher, EqMatcher("toolchains"))
+                .setIntent(expectedIntent)
         }
         verify(exactly = 1) {
-            constructedWith<ShortcutInfo.Builder>(anyContext, EqMatcher("toolchains"))
+            constructedWith<ShortcutInfo.Builder>(contextMatcher, EqMatcher("toolchains"))
                 .build()
         }
         verify(exactly = 1) { manager.setDynamicShortcuts(listOf(shortcut)) }
@@ -232,13 +250,68 @@ class ToolchainShortcutTest {
 
     @Test
     fun `publishToolchainShortcut logs refusal warning when publication returns false`() {
-        val (act, warnings) = setupActivityForShortcutPublish(manager = null)
+        val fixture = setupActivityForShortcutPublish(manager = null)
 
-        assertNull(invokePublishToolchainShortcut(act))
+        assertNull(invokePublishToolchainShortcut(fixture.activity))
         assertEquals(
             listOf("Toolchain shortcut was refused; the screen has no other entry point"),
-            warnings,
+            fixture.warnings,
         )
+    }
+
+    @Test
+    fun `publishToolchainShortcut logs refusal warning when ShortcutManager has zero shortcut slots`() {
+        val manager = mockk<ShortcutManager>(relaxed = true)
+        every { manager.maxShortcutCountPerActivity } returns 0
+
+        val fixture = setupActivityForShortcutPublish(manager)
+
+        assertNull(invokePublishToolchainShortcut(fixture.activity))
+        assertEquals(
+            listOf("Toolchain shortcut was refused; the screen has no other entry point"),
+            fixture.warnings,
+        )
+        verify(exactly = 1) { manager.maxShortcutCountPerActivity }
+        verify(exactly = 0) { manager.isRateLimitingActive }
+        verify(exactly = 0) { manager.setDynamicShortcuts(any()) }
+        verify(exactly = 0) { manager.pushDynamicShortcut(any()) }
+    }
+
+    @Test
+    fun `publishToolchainShortcut logs refusal warning when ShortcutManager is rate limited`() {
+        val manager = mockk<ShortcutManager>(relaxed = true)
+        every { manager.maxShortcutCountPerActivity } returns 4
+        every { manager.isRateLimitingActive } returns true
+
+        val fixture = setupActivityForShortcutPublish(manager)
+
+        assertNull(invokePublishToolchainShortcut(fixture.activity))
+        assertEquals(
+            listOf("Toolchain shortcut was refused; the screen has no other entry point"),
+            fixture.warnings,
+        )
+        verify(exactly = 1) { manager.isRateLimitingActive }
+        verify(exactly = 0) { manager.setDynamicShortcuts(any()) }
+        verify(exactly = 0) { manager.pushDynamicShortcut(any()) }
+    }
+
+    @Test
+    fun `publishToolchainShortcut logs refusal warning when setDynamicShortcuts returns false`() {
+        val shortcut = mockk<ShortcutInfo>(relaxed = true)
+        val manager = mockk<ShortcutManager>(relaxed = true)
+        every { manager.maxShortcutCountPerActivity } returns 4
+        every { manager.isRateLimitingActive } returns false
+        every { manager.setDynamicShortcuts(listOf(shortcut)) } returns false
+
+        val fixture = setupActivityForShortcutPublish(manager, shortcut)
+
+        assertNull(invokePublishToolchainShortcut(fixture.activity))
+        assertEquals(
+            listOf("Toolchain shortcut was refused; the screen has no other entry point"),
+            fixture.warnings,
+        )
+        verify(exactly = 1) { manager.setDynamicShortcuts(listOf(shortcut)) }
+        verify(exactly = 0) { manager.pushDynamicShortcut(any()) }
     }
 
     @Test
@@ -248,12 +321,12 @@ class ToolchainShortcutTest {
         every { manager.isRateLimitingActive } returns false
         every { manager.setDynamicShortcuts(any()) } throws SecurityException("user locked")
 
-        val (act, warnings) = setupActivityForShortcutPublish(manager)
+        val fixture = setupActivityForShortcutPublish(manager)
 
-        assertNull(invokePublishToolchainShortcut(act))
+        assertNull(invokePublishToolchainShortcut(fixture.activity))
         assertEquals(
             listOf("Could not publish the toolchain shortcut: user locked"),
-            warnings,
+            fixture.warnings,
         )
     }
 

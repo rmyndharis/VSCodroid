@@ -931,6 +931,14 @@ jobs:
           VSCODROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew assembleRelease
 
+      # Check the release mapping produced by assembleRelease (shared by
+      # bundleRelease on the same release variant) before packaging or
+      # publishing. r8.yml verifies a stubbed build on pull requests and pushes
+      # to main, while a tag build must still hold the actual shipped mapping
+      # to the keep rules and forbidden compat-API checks.
+      - name: Verify R8 keep rules against release mapping
+        run: python3 scripts/verify-r8-keeps.py
+
       # The core figures the documents quote, against the APK just built: the bytes the
       # app extracts (assets, without the translation bundles setup never unpacks) and the
       # size of the download. The totals with toolchains are built on the first of them, so
