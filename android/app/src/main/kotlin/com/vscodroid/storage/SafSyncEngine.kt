@@ -221,6 +221,14 @@ class SafSyncEngine(internal val context: Context) {
     internal val docIdCache = ConcurrentHashMap<String, String>()
 
     /**
+     * The path last cached for each document id, the other way round, so that "which path is this folder at" is a
+     * lookup and not a scan of every entry for every file a pass creates. Only an index: [cachedPathOf] checks
+     * its answer against [docIdCache] and falls back to the scan, so an entry it lost or left behind costs the
+     * scan and never a wrong answer. Guarded by [docIdCache]'s monitor, with every change to it.
+     */
+    internal val docIdPaths = HashMap<String, String>()
+
+    /**
      * Mirror paths the device holds a document for that this sync never read.
      *
      * A document skipped for size, or one whose copy failed, leaves no trace in
@@ -443,7 +451,18 @@ class SafSyncEngine(internal val context: Context) {
     /** Remembers [docId] for [relativePath], unless the cache speaks for another tree by now. */
     @JvmName("cacheDocId")
     internal fun cacheDocId(treeUri: Uri, relativePath: String, docId: String) {
-        synchronized(docIdCache) { if (cacheTree == treeUri) docIdCache[relativePath] = docId }
+        synchronized(docIdCache) {
+            if (cacheTree != treeUri) return
+            docIdCache[relativePath] = docId
+            docIdPaths[docId] = relativePath
+        }
+    }
+
+    /** The path the cache holds [docId] at, or null when it holds it nowhere or does not speak for [treeUri]. */
+    internal fun cachedPathOf(treeUri: Uri, docId: String): String? = synchronized(docIdCache) {
+        if (cacheTree != treeUri) return null
+        docIdPaths[docId]?.takeIf { docIdCache[it] == docId }
+            ?: docIdCache.entries.firstOrNull { it.value == docId }?.key
     }
 
     /**
@@ -459,6 +478,7 @@ class SafSyncEngine(internal val context: Context) {
     internal fun resetCache(treeUri: Uri) {
         synchronized(docIdCache) {
             docIdCache.clear()
+            docIdPaths.clear()
             cacheTree = treeUri
         }
     }

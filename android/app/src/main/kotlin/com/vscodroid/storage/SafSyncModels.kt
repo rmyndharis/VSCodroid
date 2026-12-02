@@ -701,3 +701,35 @@ internal class CreatedDocument(val uri: Uri, val localFile: File, val delivered:
 
 /** A direct child of a device directory: its id, and whether it is a directory when known. */
 internal class ChildDocument(val docId: String, val isDirectory: Boolean?)
+
+/**
+ * What one pass learned of the device's directories, so that making many entries in one folder lists that folder
+ * once and not once per entry.
+ *
+ * [SafSyncEngine.createOneInSaf] asks the provider for the parent's children before it makes anything, to write into
+ * a document that already carries the name and never fork it. A folder copied out with N files asked N times, each
+ * answer a scan of a folder that had grown by one, and the whole of it ran behind a dialog nobody can cancel. A pass
+ * holds one of these: the first ask for a folder reads it, the entries the pass makes there are added as it makes
+ * them, and a later ask for the same folder is answered from that. What it cannot see is another app making the
+ * same name inside the pass, which the provider then answers by storing the pass's file under another name.
+ *
+ * A listing that failed or was incomplete is not kept, so the next ask reads it again. A name the provider lists
+ * twice is as ambiguous as it was.
+ */
+internal class ChildListings {
+    private val byParent = HashMap<String, MutableMap<String, MutableList<ChildDocument>>>()
+
+    /** The child [name] of [parentDocId], from [list] the first time that folder is asked about. */
+    fun find(parentDocId: String, name: String, list: () -> Map<String, List<ChildDocument>>): ChildDocument? {
+        val children = byParent[parentDocId] ?: list().mapValues { it.value.toMutableList() }.toMutableMap()
+            .also { byParent[parentDocId] = it }
+        val named = children[name] ?: return null
+        if (named.size > 1) throw IOException("The device directory has ambiguous names")
+        return named.single()
+    }
+
+    /** Records that the pass made [child] under [name] in a folder it has listed. */
+    fun added(parentDocId: String, name: String, child: ChildDocument) {
+        byParent[parentDocId]?.getOrPut(name) { ArrayList() }?.add(child)
+    }
+}

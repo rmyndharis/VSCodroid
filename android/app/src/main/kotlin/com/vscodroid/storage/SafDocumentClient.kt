@@ -235,13 +235,15 @@ internal fun SafSyncEngine.uploadMirrorOnlyDocuments(
     // once rather than twenty times.
     val directories = mutableMapOf<String, Uri?>("" to resolveDocumentUriImpl(safUri, ""))
     val movedDirectories = mutableMapOf<String, String>()
+    // A folder holding twenty stranded files is read once, as it is looked up once above.
+    val listings = ChildListings()
     var made = 0
     candidates.forEachIndexed { index, (original, relativePath) ->
         val parent = deviceDirectoryFor(
-            safUri, mirrorDir, parentPathOf(relativePath), onDevice, directories, movedDirectories,
+            safUri, mirrorDir, parentPathOf(relativePath), onDevice, directories, movedDirectories, listings,
         )
         val file = movedMirrorFile(original, movedDirectories)
-        if (parent != null && createOneInSaf(file, parent, safUri, mirrorDir)?.delivered == true) made++
+        if (parent != null && createOneInSaf(file, parent, safUri, mirrorDir, listings = listings)?.delivered == true) made++
         // Every candidate, including one that did not land: this is the folder
         // dialog's only sign of life through a stretch that is one createDocument
         // plus one provider write per file, behind a dialog the user cannot cancel.
@@ -291,16 +293,19 @@ internal fun SafSyncEngine.deviceDirectoryFor(
     onDevice: Set<String>,
     resolved: MutableMap<String, Uri?>,
     movedDirectories: MutableMap<String, String>,
+    listings: ChildListings? = null,
 ): Uri? {
     if (relativePath in resolved) return resolved[relativePath]
     val uri = if (relativePath in onDevice) {
         resolveDocumentUriImpl(safUri, relativePath)
     } else {
         deviceDirectoryFor(
-            safUri, mirrorDir, parentPathOf(relativePath), onDevice, resolved, movedDirectories,
+            safUri, mirrorDir, parentPathOf(relativePath), onDevice, resolved, movedDirectories, listings,
         )?.let { parent ->
             val original = File(mirrorDir, relativePath)
-            createOneInSaf(movedMirrorFile(original, movedDirectories), parent, safUri, mirrorDir)?.let {
+            createOneInSaf(
+                movedMirrorFile(original, movedDirectories), parent, safUri, mirrorDir, listings = listings,
+            )?.let {
                 movedDirectories[original.absolutePath] = it.localFile.absolutePath
                 it.uri
             }
@@ -654,6 +659,7 @@ internal fun SafSyncEngine.createInSafImpl(
 internal fun SafSyncEngine.createOneInSaf(
     localFile: File, parentSafUri: Uri, treeUri: Uri, mirrorRoot: File,
     access: OutboundAccess? = null, mutation: ProviderMutation? = null,
+    listings: ChildListings? = null,
 ): CreatedDocument? {
     // The claim before the turn, given back inside it, as every other mutation takes
     // them; see [withCurrent]. A claim that was handed in is the caller's to give back.
@@ -662,23 +668,26 @@ internal fun SafSyncEngine.createOneInSaf(
         if (access != null && withCurrent(access) { true } == null) return null
         val owned = claimProviderMutationWithin(parentSafUri, providerClaimWaitMs) ?: return null
         try {
-            return if (access == null) createOneInSaf(localFile, parentSafUri, treeUri, mirrorRoot, mutation = owned)
-            else withCurrent(access, { releaseProviderMutation(owned) }) {
-                createOneInSaf(localFile, parentSafUri, treeUri, mirrorRoot, mutation = owned)
+            return if (access == null) {
+                createOneInSaf(localFile, parentSafUri, treeUri, mirrorRoot, mutation = owned, listings = listings)
+            } else withCurrent(access, { releaseProviderMutation(owned) }) {
+                createOneInSaf(localFile, parentSafUri, treeUri, mirrorRoot, mutation = owned, listings = listings)
             }
         } finally {
             releaseProviderMutation(owned)
         }
     }
     if (access != null) {
-        return withCurrent(access) { createOneInSaf(localFile, parentSafUri, treeUri, mirrorRoot, mutation = mutation) }
+        return withCurrent(access) {
+            createOneInSaf(localFile, parentSafUri, treeUri, mirrorRoot, mutation = mutation, listings = listings)
+        }
     }
     if (!ownsProviderMutation(parentSafUri, mutation)) return null
     var file = localFile
     return try {
         if (isLink(localFile) || (!localFile.isDirectory && !localFile.isFile)) return null
         val parentDocId = DocumentsContract.getDocumentId(parentSafUri)
-        val existing = findChildDocument(treeUri, parentDocId, localFile.name)
+        val existing = findChildDocument(treeUri, parentDocId, localFile.name, listings)
         val existingDocId = existing?.docId
         if (existing?.isDirectory != null && existing.isDirectory != localFile.isDirectory) {
             // The device holds the other kind under this name. Writing a file into a
@@ -774,12 +783,10 @@ internal fun SafSyncEngine.createOneInSaf(
         // land in the wrong folder entirely. Where two granted folders nest, a
         // document id can be the same in both trees, which is why the label is
         // tested rather than the reverse lookup trusted to miss.
-        val parentRelPath = synchronized(docIdCache) {
-            if (cacheTree == treeUri) {
-                docIdCache.entries.firstOrNull { it.value == parentDocId }?.key
-            } else {
-                null
-            }
+        val parentRelPath = cachedPathOf(treeUri, parentDocId)
+        // What the pass now knows of that folder: this document is in it, under the name the device gave it.
+        if (existingDocId == null) {
+            listings?.added(parentDocId, file.name, ChildDocument(DocumentsContract.getDocumentId(docUri), file.isDirectory))
         }
         if (parentRelPath != null) {
             // [file] and not [localFile]. Where the provider stored the document under
@@ -1020,6 +1027,8 @@ internal fun SafSyncEngine.createChildrenInSaf(
 
     val created = mutableMapOf(localDir.absolutePath to dirSafUri)
     val movedDirectories = mutableMapOf<String, String>()
+    // Each folder is read once for the whole copy: asked for per entry, a folder of N files was listed N times.
+    val listings = ChildListings()
     var made = 0
     for (original in entries) {
         val path = original.absolutePath
@@ -1036,7 +1045,7 @@ internal fun SafSyncEngine.createChildrenInSaf(
         // about it. An entry with no parent cannot be placed anywhere.
         val parentPath = original.parentFile?.absolutePath ?: continue
         val parentUri = created[parentPath] ?: continue
-        createOneInSaf(entry, parentUri, treeUri, mirrorRoot, access, mutation)?.let { result ->
+        createOneInSaf(entry, parentUri, treeUri, mirrorRoot, access, mutation, listings)?.let { result ->
             if (result.localFile.isDirectory) {
                 created[original.absolutePath] = result.uri
                 movedDirectories[original.absolutePath] = result.localFile.absolutePath
@@ -1094,8 +1103,41 @@ internal fun SafSyncEngine.findChildDocId(treeUri: Uri, parentDocId: String, nam
  * caller that writes into what it found by name has to know it found the kind it meant.
  * [ChildDocument.isDirectory] is null where the provider reported no usable type, and
  * a caller treats that as unknown rather than as a file.
+ *
+ * With [listings] the folder is read once for the whole pass that holds them ([ChildListings]).
  */
-internal fun SafSyncEngine.findChildDocument(treeUri: Uri, parentDocId: String, name: String): ChildDocument? {
+internal fun SafSyncEngine.findChildDocument(
+    treeUri: Uri, parentDocId: String, name: String, listings: ChildListings? = null,
+): ChildDocument? {
+    if (listings != null) return listings.find(parentDocId, name) { listChildDocuments(treeUri, parentDocId) }
+    var found: ChildDocument? = null
+    readChildren(treeUri, parentDocId) { childName, read ->
+        if (childName != name) return@readChildren
+        if (found != null) throw IOException("The device directory has ambiguous names")
+        found = read()
+    }
+    return found
+}
+
+
+/** Every child of [parentDocId] by name, the names a provider lists twice with every document that carries them. */
+internal fun SafSyncEngine.listChildDocuments(treeUri: Uri, parentDocId: String): Map<String, List<ChildDocument>> {
+    val children = HashMap<String, MutableList<ChildDocument>>()
+    readChildren(treeUri, parentDocId) { name, read ->
+        if (name != null) children.getOrPut(name) { ArrayList() } += read()
+    }
+    return children
+}
+
+
+/**
+ * Reads the children of [parentDocId] from the provider and hands each to [visit] with its display name and a way to read
+ * the rest of the row, which a caller that wants one name never pays for on the others. A listing the provider has
+ * not finished or has failed is an error, not a short list: a name missing from it would be made again.
+ */
+private fun SafSyncEngine.readChildren(
+    treeUri: Uri, parentDocId: String, visit: (String?, () -> ChildDocument) -> Unit,
+) {
     val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
     val listing = context.contentResolver.query(
         childrenUri,
@@ -1106,7 +1148,7 @@ internal fun SafSyncEngine.findChildDocument(treeUri: Uri, parentDocId: String, 
         ),
         null, null, null,
     ) ?: throw IOException("The device directory listing is unavailable")
-    return listing.use { cursor ->
+    listing.use { cursor ->
         if (cursor.extras?.let {
                 it.getBoolean(DocumentsContract.EXTRA_LOADING) ||
                     it.containsKey(DocumentsContract.EXTRA_ERROR)
@@ -1115,18 +1157,16 @@ internal fun SafSyncEngine.findChildDocument(treeUri: Uri, parentDocId: String, 
         val idIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
         val nameIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
         val mimeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-        var found: ChildDocument? = null
         while (cursor.moveToNext()) {
-            if (cursor.getString(nameIndex) != name) continue
-            if (found != null) throw IOException("The device directory has ambiguous names")
-            val mime = cursor.getString(mimeIndex)
-            found = ChildDocument(
-                cursor.getString(idIndex),
-                mime?.takeIf { '/' in it }
-                    ?.let { it == DocumentsContract.Document.MIME_TYPE_DIR },
-            )
+            visit(cursor.getString(nameIndex)) {
+                val mime = cursor.getString(mimeIndex)
+                ChildDocument(
+                    cursor.getString(idIndex),
+                    mime?.takeIf { '/' in it }
+                        ?.let { it == DocumentsContract.Document.MIME_TYPE_DIR },
+                )
+            }
         }
-        found
     }
 }
 
@@ -1283,7 +1323,10 @@ internal fun SafSyncEngine.providerHoldsDocumentImpl(treeUri: Uri, relativePath:
 internal fun SafSyncEngine.forgetCachedSubtree(treeUri: Uri, relativePath: String) {
     val prefix = "$relativePath/"
     synchronized(docIdCache) {
-        if (cacheTree == treeUri) docIdCache.keys.removeAll { it == relativePath || it.startsWith(prefix) }
+        if (cacheTree == treeUri) {
+            docIdCache.keys.removeAll { it == relativePath || it.startsWith(prefix) }
+            docIdPaths.values.removeAll { it == relativePath || it.startsWith(prefix) }
+        }
     }
 }
 

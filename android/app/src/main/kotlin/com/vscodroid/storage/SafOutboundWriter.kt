@@ -1460,6 +1460,7 @@ internal fun SafSyncEngine.replayRenamedWrites(
     val treeUri = job.safTreeUri ?: return
     val root = job.mirrorRoot ?: return
     val delivered = mutableSetOf<String>()
+    val listings = ChildListings()
     for (path in paths.distinct().sortedBy { it.count { character -> character == '/' } }) {
         val suffix = path.removePrefix(job.relativePath + "/")
         val file = File(directory, suffix)
@@ -1475,7 +1476,7 @@ internal fun SafSyncEngine.replayRenamedWrites(
             holdUnlessFolderIsGone(file, treeUri, parentPath)
             continue
         }
-        val created = createOneInSaf(file, parentUri, treeUri, root, mutation = mutation)
+        val created = createOneInSaf(file, parentUri, treeUri, root, mutation = mutation, listings = listings)
         if (created == null) announceLost(file)
         else if (created.localFile.isDirectory) {
             createChildrenInSaf(
