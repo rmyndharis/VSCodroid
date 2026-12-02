@@ -3042,8 +3042,13 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 // `MainThreadWatch` is what notices when it is not. The preferences
                 // file itself is already loaded by now: `setupExtraKeyRow` reads it
                 // in `onCreate`.
-                if (workspaceWasClosed()) null else rememberedWorkspaceFolder()
+                val found = if (workspaceWasClosed()) null else rememberedWorkspaceFolder()
                     ?: FirstRunSetup(this@MainActivity).ensureProjectsDir()
+                // Resolved here, after the directory exists: navigateToFolder below asks whether the folder
+                // is trusted on the main thread, before any request has reached the gate that otherwise
+                // resolves this key first.
+                workspaceTrust.projectsKey()
+                found
             }
             // Asked again rather than carried across the hop. The URL outranks
             // the remembered folder before the suspension and has to go on

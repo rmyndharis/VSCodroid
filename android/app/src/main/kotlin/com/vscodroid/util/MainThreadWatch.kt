@@ -81,6 +81,18 @@ import com.vscodroid.BuildConfig
  * a read of the file on the main thread and it is a violation on every launch,
  * not an unexercised site.
  *
+ * A folder load resolves the folder it records on the main thread, and that is a
+ * decision too, measured on an API 36 emulator opening a device folder from Open
+ * Recent. `MainActivity.rememberWorkspaceFolder` asks `WorkspaceTrust.isTrusted`
+ * (the backstop for a late callback of the bare page a trust question holds) and
+ * then `SafStorageManager.claimWorkspacePaths`, and `navigateToFolder` asks
+ * `isTrusted` before it seeds the folder. Each follows the folder's links, which the
+ * claim already did there before the trust record existed; taking them off this
+ * thread means making every folder load asynchronous. The question's dialog and
+ * the answer's record resolve nothing here: they work from the keys the gate
+ * resolved on the interceptor's thread, and the projects directory's key is
+ * resolved off this thread before its first use (`WorkspaceTrust.projectsKey`).
+ *
  * Anything not on that list is worth reading. What this cannot see is stated
  * rather than left to be discovered: a ThreadPolicy is per-thread, so nothing
  * arriving on the WebView's JavaBridge thread, on Dispatchers.IO, on the

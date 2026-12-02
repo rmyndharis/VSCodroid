@@ -109,12 +109,15 @@ internal class WorkspaceTrust(
     /**
      * The key of the projects directory, resolved once: the directory is the app's own and does not
      * move while the process lives, and resolving it is a read of the disk that [isTrustedKey] must not
-     * make on the main thread. The first caller is the gate on the interceptor's thread.
+     * make on the main thread. Its first caller is off that thread: the gate on the interceptor's
+     * thread, the device folder picker on an I/O thread, or, on a cold start, where `navigateToFolder`
+     * asks on the main thread before any request has reached the gate, the I/O step of
+     * `MainActivity.loadVSCode` that finds the folder to open.
      */
     @Volatile
     private var projectsKeyCache: String? = null
 
-    private fun projectsKey(): String = projectsKeyCache ?: keyOf(projectsRoot()).also { projectsKeyCache = it }
+    internal fun projectsKey(): String = projectsKeyCache ?: keyOf(projectsRoot()).also { projectsKeyCache = it }
 
     /**
      * Puts in what an earlier release already had in use, once, so that an update asks about nothing
