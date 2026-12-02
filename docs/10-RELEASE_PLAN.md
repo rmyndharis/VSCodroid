@@ -412,7 +412,7 @@ Notes:
 2. Branch from main, fix, and test on device
 3. Land it on main, so there is one line of history and nothing to cherry-pick afterwards
 4. Bump versionName and versionCode together, and add the CHANGELOG entry
-5. Run the minified build as 6.5 describes, then tag the patch version at that commit (e.g., v1.0.1); release.yml triggers on `v*` and signs the AAB
+5. Run the minified build as 6.5 describes (the server pin and the device run record included), then tag the patch version at that commit (e.g., v1.0.1); release.yml triggers on `v*` and signs the AAB
 6. Upload to Play Store with expedited review request
 7. 100% rollout immediately (critical fix)
 ```
@@ -449,8 +449,16 @@ with no section naming the version a user installed.
      with the commit the `server-<version>` tag points at, and fails with the
      files that differ when main has moved one since the last publish
      (`check-server-published.py`). Dispatch "Build Code - OSS server" on main,
-     wait for it, then dispatch the run again. A change to the Kotlin alone does
-     not need that
+     wait for it, and commit the line its job summary prints as `SERVER_SHA256`
+     (the summary sets the asset it replaced beside the new one, and the run also
+     compares that line with the published asset's digest), then dispatch the run
+     again. A change to the Kotlin alone does not need that
+   - Device run: the run below also starts by checking `DEVICE_RUN_RECORD`
+     (`check-device-run-record.py`). Fetch and package the pinned server, boot a
+     throwaway arm64 AVD, run `bash scripts/device-test.sh --instrumented --device
+     <serial>` and commit the record it writes, alone. It names the git trees of
+     `android/app/src/main` and `android/app/src/androidTest`, so a change to
+     either, a Kotlin-only one included, makes it stale and the run red
    - Build: `gh workflow run release.yml --ref main`. Once that run is green,
      `gh run download <run-id> -n release-artifacts -D /tmp/vscodroid-rc`
    - APK: /tmp/vscodroid-rc/android/app/build/outputs/apk/release/app-release.apk,
