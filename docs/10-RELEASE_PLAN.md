@@ -579,14 +579,17 @@ holds whatever was compiled last.
   generated release notes (`release.yml`)
 - **The toolchain ZIPs are a delivery channel, not a convenience artifact.**
   `ToolchainRegistry` points every non-Play install at `releases/latest/download/`, and
-  `ToolchainManager.pinLatest` then prefers `releases/download/v<versionName>/` when that
-  release publishes the asset, falling back to `latest` when it does not. A release that omits
-  the ZIPs, or that publishes them without the matching `toolchains.sha256`, therefore breaks
+  `ToolchainHttpDownloader.pinLatest` then prefers `releases/download/v<versionName>/` when that
+  release publishes the asset, falling back to `latest` when it answers 404 for it (any other
+  failure of the probe is a network failure, never a reason to change release). A release that
+  omits the ZIPs, or that publishes them without the matching `toolchains.sha256`, therefore breaks
   toolchain installation for every install that resolves through it. Both halves have to hold:
   an app version's own release is asked first, and `latest` still has to carry the ZIPs for
   every install that falls back to it. The packs in the AAB and the ZIPs on the release are
   built from the same download in the same job, so the two channels cannot ship different
-  toolchain versions for one app version.
+  toolchain versions for one app version. The manifest is written and signed by
+  `scripts/sign-toolchain-manifest.sh`, and its first line, `# release v<versionName>`, has to
+  name the release it is published in: the app refuses a signed manifest that names another.
 
 ### 8.3 The Python Wheelhouse
 

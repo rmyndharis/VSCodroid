@@ -157,12 +157,24 @@ is populated and the matching `TOOLCHAIN_SIGNING_KEY_PEM` secret is configured f
 (generated offline via `scripts/sign-toolchain-manifest.sh --generate-key`); builds compiled
 without an embedded signing public key fall back to HTTPS-pinned SHA-256 verification.
 
+A signature says which key signed the bytes, not which release they belong to, so a signed manifest
+and ZIP set from an older release copied into a newer release's assets would verify. The first line
+of `toolchains.sha256` therefore names the release (`# release v<tag>`). Once the signature
+verifies, the app refuses a manifest that names no release, or names another than the one it
+fetched it from: this build's own release, or the tag `releases/latest` named. Only an install that
+could pin no release at all (neither answer was a redirect to a tag) has nothing to compare, and
+there the line must still be present. Which release an install uses is decided only by an answer: a
+404 for this build's own asset moves it to `releases/latest`, while a probe that times out, is reset
+or answers with an error is a network failure and changes nothing. Apps up to 1.11.0 skip the line
+as a comment and make no comparison, so they remain open to the replay.
+
 | Control             | Implementation                                                                 |
 | ------------------- | ------------------------------------------------------------------------------ |
 | Play delivery       | Toolchains delivered as on-demand asset packs: Ruby, Java 25, C/C++ and Codex, those four |
 | Code signing        | Asset packs signed with same key as base APK (Play Store enforced)             |
 | HTTPS delivery      | For non-Play installs, each ZIP is checked against the sha256 the release publishes in `toolchains.sha256` beside it, before anything is extracted. Redirects stay on HTTPS and allowed GitHub release hosts, and a ZIP the manifest does not name is refused rather than installed unverified |
-| Manifest signing    | `ToolchainManifestVerifier` verifies a detached ECDSA P-256 (`SHA256withECDSA`) signature in `toolchains.sha256.sig` over the exact raw bytes of `toolchains.sha256`, failing closed with `ToolchainFailure.DIGEST` on missing, truncated, oversized, or invalid signatures once `TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64` is provisioned. `release.yml` signs, self-verifies, and checks key parity with the embedded SPKI when `TOOLCHAIN_SIGNING_KEY_PEM` is set; unprovisioned builds without an embedded key fall back to HTTPS-pinned SHA-256 verification |
+| Manifest signing    | `ToolchainManifestVerifier` verifies a detached ECDSA P-256 (`SHA256withECDSA`) signature in `toolchains.sha256.sig` over the exact raw bytes of `toolchains.sha256`, failing closed with `ToolchainFailure.DIGEST` on missing, truncated, oversized, or invalid signatures once `TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64` is provisioned. `release.yml` runs `scripts/sign-toolchain-manifest.sh`, which writes the manifest, signs it with `TOOLCHAIN_SIGNING_KEY_PEM`, holds the signature to the embedded key, and fails when the secret and the embedded key are not both set or both unset; the same script checks, with the tag being published, what the release job downloaded; unprovisioned builds without an embedded key fall back to HTTPS-pinned SHA-256 verification |
+| Release identity    | The signed manifest's first line names its release, and `ToolchainHttpDownloader` refuses (`ToolchainFailure.WRONG_RELEASE`) a manifest that names none or another than the release it was fetched from, so a validly signed set from an older release cannot be replayed into a newer one |
 | User-initiated only | Toolchains only downloaded when user selects them in Language Picker or on the Toolchains screen |
 | App-private storage | Toolchains extracted to /data/data/com.vscodroid/, inaccessible to other apps  |
 | Sideload integrity  | GitHub Releases APKs include SHA256 checksums for verification                 |
