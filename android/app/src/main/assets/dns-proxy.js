@@ -486,7 +486,18 @@ function start(log) {
                     // body that streams with quiet stretches would be cut in the
                     // middle by a timer meant for one that never started.
                     upstream.setTimeout(0);
-                    res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+                    // Node's client takes a status line such as `HTTP/1.1 099` and its server then
+                    // refuses to write it (ERR_HTTP_INVALID_STATUS_CODE for anything under 100). This
+                    // handler is an event listener, so the throw would be uncaught in this process,
+                    // which is the editor server. The refused call has stored nothing, so a 502 follows.
+                    try {
+                        res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+                    } catch (err) {
+                        log('warn', `dns-proxy: ${target.hostname} sent a status this proxy cannot relay: ${reason(err)}`);
+                        upstreamRes.destroy();
+                        res.writeHead(502).end();
+                        return;
+                    }
                     // An origin that dies part-way through its body raises the
                     // failure HERE, on the response, and not on the request that
                     // the handler below watches. Measured on node v22.23.2
