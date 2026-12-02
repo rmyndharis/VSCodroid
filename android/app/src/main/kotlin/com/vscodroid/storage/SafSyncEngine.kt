@@ -472,10 +472,19 @@ class SafSyncEngine(internal val context: Context) {
      * first half across to the second: [renameSourceFor] decides whether a MOVED_TO may
      * claim one, and a claim turns the create into a rename of the device's own document.
      *
-     * Entries expire on their own ([RENAME_PAIR_WINDOW_MS]); nothing acts when one does.
-     * An unclaimed entry therefore costs the behaviour that would have happened anyway.
+     * Entries expire on their own ([RENAME_PAIR_WINDOW_MS]), and one that expires unclaimed is sent as the delete
+     * of its directory ([expireVanished]), since nothing else will say the person removed it.
      */
     internal val vanishedDirectories = mutableListOf<VanishedDirectory>()
+
+    /**
+     * The departures whose window closed with nothing claiming them: what [dropVanished] took off
+     * [vanishedDirectories] as expired, until [expireVanished] sends each as the delete it is. A departure that
+     * no rename claims is a directory the editor removed (the workbench deletes a folder by moving it out of the
+     * mirror), and the device still holds it. Guarded by [vanishedLock], and emptied with the rest when the
+     * watcher stops.
+     */
+    internal val unclaimedDepartures = mutableListOf<VanishedDirectory>()
 
     /**
      * The saves, creates and held saves the write-back thread dropped for a file that was under a
@@ -796,6 +805,9 @@ class SafSyncEngine(internal val context: Context) {
             // rather than left standing, because after this nothing can; see
             // [consumeStaleUploadsUnder].
             dropVanished { true }
+            // What expired and was waiting to be sent goes the same way: this watcher can send nothing now, and the
+            // next open reads the folder's absence as a change made while it was closed.
+            synchronized(vanishedLock) { unclaimedDepartures.clear() }
             Logger.i(tag, "File watcher stopped")
         }
     }
@@ -1589,7 +1601,7 @@ class SafSyncEngine(internal val context: Context) {
      * check exists to keep off the observer thread.
      */
     internal fun hasVanishedCandidate(now: Long): Boolean {
-        dropVanished { now - it.atMillis > RENAME_PAIR_WINDOW_MS }
+        dropVanished(expired = true) { now - it.atMillis > RENAME_PAIR_WINDOW_MS }
         return synchronized(vanishedLock) { vanishedDirectories.isNotEmpty() }
     }
 

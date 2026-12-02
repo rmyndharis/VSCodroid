@@ -359,6 +359,10 @@ internal fun SafSyncEngine.retryHeldBackImpl(session: WatchSession): Boolean {
  * The same loop bound to one folder's [session], which is the form the watcher's own
  * thread runs: a drain that outlives [stopWatching] goes on polling the queue it was
  * started with, and the folder opened next has a different one.
+ *
+ * Whenever the queue runs empty it also sends the directories that left the mirror and that no rename
+ * claimed ([expireVanished]), then tries a held-back save ([retryHeldBack]): nothing else wakes for the
+ * moment a departure's window closes.
  */
 internal fun SafSyncEngine.runWriteBackLoopImpl(session: WatchSession, isRunning: () -> Boolean) {
     var interrupted = false
@@ -371,7 +375,7 @@ internal fun SafSyncEngine.runWriteBackLoopImpl(session: WatchSession, isRunning
             val job = session.take()
             if (job != null) {
                 try { processWriteBackImpl(session, job) } finally { session.finished() }
-            } else if (!retryHeldBack(session)) {
+            } else if (!expireVanished(session) && !retryHeldBack(session)) {
                 // Parked, not slept: a stop wakes it with unpark. An interrupt lands in whatever the
                 // thread is doing, and in the middle of a save the next read of the local file fails
                 // on it, leaving the device document cut short.

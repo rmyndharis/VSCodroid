@@ -139,14 +139,91 @@ internal fun SafSyncEngine.unwatchTreeImpl(dir: File, owner: WatchSession) {
  * The journal is touched outside [vanishedLock], because it has a lock of its own
  * and this is the only path that would otherwise hold both.
  */
-internal fun SafSyncEngine.dropVanished(predicate: (VanishedDirectory) -> Boolean) {
+internal fun SafSyncEngine.dropVanished(expired: Boolean = false, predicate: (VanishedDirectory) -> Boolean) {
     val gone = synchronized(vanishedLock) {
         val taken = vanishedDirectories.filter(predicate)
         vanishedDirectories.removeAll(predicate)
         taken.forEach { droppedSaves.remove(it.localPath) }
+        // A departure whose window closed was not a rename. It is the first half of nothing, a folder removed from
+        // the mirror, which the loop sends as the delete it is ([expireVanished]).
+        if (expired) unclaimedDepartures += taken
         taken
     }
     gone.forEach { consumeStaleUploadsUnder(File(it.localPath)) }
+}
+
+
+/**
+ * Sends as the delete it is each directory that left [session]'s mirror and that no rename claimed within
+ * [RENAME_PAIR_WINDOW_MS], and answers whether it sent any, for the loop that has nothing else to do to ask again at
+ * once.
+ *
+ * The workbench deletes a folder by renaming it into its temporary directory, so the Explorer's delete arrives as a
+ * MOVED_FROM and nothing else, and [handleMirrorEvent] holds such a directory for the MOVED_TO a rename sends. When
+ * none came the folder was deleted, or moved out of the folder, and either way it is gone from the mirror: left on the
+ * device, it was copied back at the next open under a notice that said nothing, which is what a deletion
+ * the person made looked like. It goes out through [handleMirrorEvent] as a DELETE of a directory, the path an
+ * `rm -r` takes, so every guard of that path stands: a document the open never read, or a file another app changed,
+ * keeps the folder and says so ([keepsDeviceDocument], [directoryDeleteIsSafe]), and a folder made again at the
+ * name by the time the job runs is not deleted.
+ *
+ * The expired ones are taken from [vanishedDirectories] first, which the lazy prunes would otherwise have done
+ * without sending anything. Only [session]'s own: one a closing folder left is not this folder's to delete.
+ */
+internal fun SafSyncEngine.expireVanished(session: WatchSession): Boolean {
+    val root = session.root ?: return false
+    val now = monotonicClock()
+    // Nothing waits in either list on almost every turn of the loop, and each of these is one short lock.
+    dropVanished(expired = true) { it.owner === session && now - it.atMillis > RENAME_PAIR_WINDOW_MS }
+    val mine = synchronized(vanishedLock) {
+        val own = unclaimedDepartures.filter { it.owner === session }
+        unclaimedDepartures.removeAll(own)
+        own
+    }
+    for (entry in mine) {
+        val tree = entry.treeUri ?: continue
+        val folder = File(entry.localPath)
+        val key = entry.directoryKey
+        when {
+            // The window is judged when each half is handled, so a rename whose second half waited behind a backlog of
+            // events looks unclaimed. Sent as a delete, the folder would go from the device and be made again from
+            // the mirror, which is capped and holds none of what the open skipped. An identity that cannot be read
+            // proves nothing either way, so it is told of and left, as a refused delete is.
+            key == null -> announceDeleteRefused(folder)
+            mirrorHoldsDirectory(root, key) ->
+                Logger.i(tag, "${folder.name} left its name but is still in the mirror, so it was moved: not deleted")
+            else -> handleMirrorEvent(
+                FileObserver.DELETE or IN_ISDIR, folder, root, tree, session, departedKey = key,
+            )
+        }
+    }
+    return mine.isNotEmpty()
+}
+
+/**
+ * Whether a directory with the identity [key] ([java.nio.file.attribute.BasicFileAttributes.fileKey]) is in the mirror
+ * under [root], at whatever name. A rename keeps the inode, so a directory that left its name and is still here was
+ * moved and not deleted. Directories only, one stat each, ended at the first match; the directories the sync skips are
+ * not walked, since a folder moved into one has left the synced tree. A key the kernel gave to another directory
+ * since answers true, which keeps the folder and costs nothing.
+ */
+internal fun SafSyncEngine.mirrorHoldsDirectory(root: File, key: Any): Boolean {
+    val pending = ArrayDeque<File>()
+    pending.addLast(root)
+    while (pending.isNotEmpty()) {
+        val children = pending.removeFirst().listFiles() ?: continue
+        for (child in children) {
+            val attributes = try {
+                Files.readAttributes(child.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            } catch (_: Exception) {
+                continue
+            }
+            if (!attributes.isDirectory || shouldSkip(child.name, isDir = true)) continue
+            if (attributes.fileKey() == key) return true
+            pending.addLast(child)
+        }
+    }
+    return false
 }
 
 
@@ -659,22 +736,24 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
     // the new name, which carries the subtree the mirror could not because the
     // provider moves it in place, and leaves nothing under the old name.
     //
-    // When nothing claims it the record expires and the device keeps a stale copy
-    // under the old name, and that copy is durable, not merely untidy: reopening the
-    // folder copies it back down, so the old name reappears in the editor beside the
-    // new one, and an unclaimed move leaves one more of them every time. Nothing
-    // removes it on the user's behalf, and the Explorer's own Delete does not
-    // either: measured on an API 37 emulator, the workbench deletes a folder by
-    // renaming it into its temporary directory first, so what arrives here is
-    // this MOVED_FROM, the pair never comes, and the device keeps the folder. An
-    // outright DELETE for a directory comes from a real unlink, `rm -r` in the
-    // terminal, `git clean`, a build script, and is acted on below unless the
-    // directory holds documents this sync never read.
+    // When nothing claims it within the window it was not half of a rename: it is the
+    // delete it looks like, and [expireVanished] sends it as one, as an outright DELETE
+    // of the directory, through the guards below and those of the drain. Left on the
+    // device, the copy was durable, not merely untidy: reopening the folder copied it
+    // back down, so the old name reappeared in the editor, and the Explorer's own
+    // Delete is exactly this case: measured on an API 37 emulator, the workbench
+    // deletes a folder by renaming it into its temporary directory first, so what
+    // arrives here is this MOVED_FROM and the pair never comes. An outright DELETE
+    // for a directory comes from a real unlink, `rm -r` in the terminal, `git clean`,
+    // a build script, and is acted on below unless the directory holds documents
+    // this sync never read.
     if (isDirectory && (event and FileObserver.ALL_EVENTS) == FileObserver.MOVED_FROM) {
-        dropVanished { now - it.atMillis > RENAME_PAIR_WINDOW_MS }
+        dropVanished(expired = true) { now - it.atMillis > RENAME_PAIR_WINDOW_MS }
         synchronized(vanishedLock) {
             vanishedDirectories.add(
-                VanishedDirectory(relativePath, now, localFile.absolutePath, departed, recordedAt)
+                VanishedDirectory(
+                    relativePath, now, localFile.absolutePath, departed, recordedAt, safTreeUri, target,
+                )
             )
             // The move landed on disk before this event, and the write-back thread may have dropped
             // a save of a file inside the directory in between, with nothing yet to note it with.

@@ -261,6 +261,12 @@ internal data class VanishedDirectory(
      * ([SafSyncEngine.ChangesDuringOpen.Recorded.at]); null for one the watcher saw itself.
      */
     val recordedAt: Long? = null,
+    /**
+     * Where it was in the tree and which watch session saw it leave, for the delete a departure no rename claims
+     * becomes ([SafSyncEngine.expireVanished]); null for one a test makes, which is then only dropped.
+     */
+    val treeUri: Uri? = null,
+    val owner: WatchSession? = null,
 )
 
 /**

@@ -120,8 +120,9 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   device folder takes it. When several files fail together, one notice names the
   first and counts the others.
   When a file and a folder share a name, one on the device and one in the editor,
-  for example after you delete a folder in the Explorer, which leaves it on the
-  device, and make a file of the same name, the device's keeps the name and
+  for example after you delete a folder in the Explorer that the device folder
+  kept because it holds files you never had here, and make a file of the same
+  name, the device's keeps the name and
   yours is kept beside it as `<name>.local-<time>` (the name is cut first when it
   is too long to take the suffix), in the editor and in the device folder, the
   next time you open the folder. Until then a notice says the
@@ -150,9 +151,12 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   the provider file. Such a file is kept in the device folder, and so is a folder holding
   it, or holding a file another app added since you opened the folder, that you
   delete from the terminal; a notice says so, and the file comes
-  back into the editor the next time you open the folder. A file you delete in the
-  copy while the folder is closed is not deleted in the device folder: it is
-  copied in again the next time you open the folder.
+  back into the editor the next time you open the folder. A folder you delete in
+  the Explorer is deleted in the device folder a moment later, under the same
+  conditions: VSCodroid waits that moment to see whether the folder is being
+  renamed. A file you delete in the copy while the folder is closed is not
+  deleted in the device folder: it is copied in again the next time you open the
+  folder.
 - If opening a folder cannot list it or one of its subdirectories, saves and
   deletes of existing device documents under that directory are held back.
   Your edits stay inside VSCodroid until you reopen the folder successfully
