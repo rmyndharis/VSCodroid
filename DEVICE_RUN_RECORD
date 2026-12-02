@@ -1,0 +1,15 @@
+# VSCodroid device run record. Written by scripts/device-test.sh --instrumented. Do not edit.
+main-tree 818fc74afeb47c36d2bf00d93dc416b0a9e682ec
+androidtest-tree dfc15f24dd7d667f257c657fb408941f97d8b712
+server-name vscode-reh-web-linux-arm64-1.141.2.tar.gz
+server-sha256 eeebee1a6668fcbebe6c2cf213382713342c691a23a5bcc446632d65649d1aa3
+tests 147
+failures 0
+errors 0
+skipped 2
+api 36
+abi arm64-v8a
+device google/sdk_gphone64_arm64/emu64a:16/BE4B.251210.005/14574095:user/release-keys
+date 2026-12-02T09:25:58Z
+commit ddfb39591a3f
+digest 8b4a145d2db4c738cba4e96880bcc11d6cb9ae0eb5e1c4409c694d9a7b6b2bb4

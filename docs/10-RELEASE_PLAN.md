@@ -203,7 +203,9 @@ repeat, `versionCode` is an identity Play enforces and may not.
 ### 4.3 CI Signing
 
 ```bash
-# Store signing config as GitHub Secrets:
+# Store signing config as GitHub secrets. Put them in the `release` environment
+# (Settings > Environments), which only main and v* tags may use, and not at
+# repository level, where a workflow on any branch can read them:
 # KEYSTORE_BASE64: Base64-encoded .jks file
 # KEYSTORE_PASSWORD
 # KEY_ALIAS

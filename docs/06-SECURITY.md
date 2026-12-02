@@ -153,9 +153,11 @@ against `toolchains.sha256`, and verifies a detached ECDSA P-256 (`SHA256withECD
 `toolchains.sha256.sig` over the exact wire bytes of `toolchains.sha256` via
 `ToolchainManifestVerifier` whenever a release signing public key is embedded. Fail-closed
 signature enforcement activates unconditionally once `TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64`
-is populated and the matching `TOOLCHAIN_SIGNING_KEY_PEM` secret is configured for `release.yml`
-(generated offline via `scripts/sign-toolchain-manifest.sh --generate-key`); builds compiled
-without an embedded signing public key fall back to HTTPS-pinned SHA-256 verification.
+is populated and the matching `TOOLCHAIN_SIGNING_KEY_PEM` secret is stored in the `release`
+environment that `release.yml` builds in (generated offline via
+`scripts/sign-toolchain-manifest.sh --generate-key`); builds compiled without an embedded signing
+public key fall back to HTTPS-pinned SHA-256 verification. That environment allows only `main` and
+`v*` tags, so a workflow on any other branch cannot read the key.
 
 A signature says which key signed the bytes, not which release they belong to, so a signed manifest
 and ZIP set from an older release copied into a newer release's assets would verify. The first line

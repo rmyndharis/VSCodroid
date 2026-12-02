@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every push to `main` keeps its own CI verdict; a pull request still cancels its superseded runs.
 - A release is refused without a committed run of the on-device suite (`DEVICE_RUN_RECORD`) and a `SERVER_SHA256` that matches the published server.
 - Gradle dependencies are checked against checksums in `android/gradle/verification-metadata.xml`.
+- The release workflow builds in a `release` environment that only `main` and `v*` tags may use, which now holds the toolchain manifest signing key.
 - The weekly patch drift check applies every patch and reports the first failure, how many applied and how many it could not judge.
 
 ### Fixed
