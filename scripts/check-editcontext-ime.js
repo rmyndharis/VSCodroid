@@ -685,9 +685,10 @@ class Page {
     }
 
     // Simulates a deferred prepareRender scheduler: intercepts _updateEditContext calls originating
-    // from model content or cursor listeners, queueing them (capturing or omitting the edit epoch)
-    // until flushDeferredUpdates() runs, while leaving direct calls (such as refusal recovery) live.
-    deferRenderUpdates({ captureEpoch = false } = {}) {
+    // from model content or cursor listeners, queueing them until flushDeferredUpdates() runs,
+    // while leaving direct calls (such as refusal recovery) live. Upstream's own scheduler is refused
+    // by check-editcontext-sync.py, so this is how the code that copes with a late update is reached.
+    deferRenderUpdates() {
         const original = this.editContext._updateEditContext.bind(this.editContext);
         this._deferredQueue = [];
         this._inModelOrCursorEvent = false;
@@ -709,13 +710,12 @@ class Page {
                 this._inModelOrCursorEvent = false;
             }
         };
-        this.editContext._updateEditContext = (initializing = false, expectedEpoch) => {
+        this.editContext._updateEditContext = (initializing = false) => {
             if (!initializing && this._inModelOrCursorEvent) {
-                const epoch = captureEpoch ? this.editContext._editContextEpoch : undefined;
-                this._deferredQueue.push(() => original(false, epoch));
+                this._deferredQueue.push(() => original(false));
                 return;
             }
-            return original(initializing, expectedEpoch);
+            return original(initializing);
         };
     }
 
@@ -2778,7 +2778,7 @@ check('0024 the twenty-first line moves the buffer to the caret\'s line', async 
     return [p.state(), { text: `x${'\n'.repeat(21)}`, carets: [22], buffer: '', bufferCaret: 0 }];
 });
 
-// --- 0024 deferred render and edit-epoch guard ---
+// --- 0024 deferred render and model-version guard ---
 
 check('0024 deferred: interleaved textupdates before prepareRender do not drop edits or trigger false beyond-buffer refusal', async () => {
     const p = page('hello', [5]);
@@ -2799,24 +2799,6 @@ check('0024 deferred: delayed prepareRender after an IME Enter does not clobber 
     await p.flushDeferredUpdates();
     return [{ ...p.state(), composing: p.buffer.composing },
         { text: 'hello\n', carets: [6], version: 2, restarts: 0, buffer: 'hello\n', bufferCaret: 6, composing: true }];
-});
-
-check('0024 deferred: stale captured-epoch _updateEditContext cannot clobber a newer IME edit', async () => {
-    const p = page('hello', [5]);
-    p.deferRenderUpdates({ captureEpoch: true });
-    await p.compose();
-    const staleEpoch = p.editContext._editContextEpoch;
-    await p.update('helloa', 0, 5);
-    // Simulate Blink applying the next keystroke before the stale render callback fires.
-    p.buffer.text = 'helloab';
-    p.editContext._updateEditContext(false, staleEpoch);
-    const bufferAfterStale = p.buffer.text;
-    // Restore buffer to post-first-edit text before sending the real second textupdate.
-    p.buffer.text = 'helloa';
-    await p.update('helloab', 0, 6);
-    await p.flushDeferredUpdates();
-    return [{ ...p.state(), bufferAfterStale },
-        { text: 'helloab', carets: [7], version: 3, restarts: 0, buffer: 'helloab', bufferCaret: 7, bufferAfterStale: 'helloab' }];
 });
 
 check('0024 deferred: external paste followed by deferred prepareRender still restarts input over open composition', async () => {
@@ -2873,9 +2855,9 @@ check('0024 deferred: rapid interleaved multi-cursor IME updates with deferred f
     return [p.state(), { text: 'alphaxyz\nbravoxyz', carets: [8, 17], restarts: 0, buffer: 'alphaxyz', bufferCaret: 8 }];
 });
 
-check('0024 deferred: captured-epoch flush after IME Enter syncs buffer and clears dirty flag', async () => {
+check('0024 deferred: flush after IME Enter syncs buffer and clears dirty flag', async () => {
     const p = page('hello', [5]);
-    p.deferRenderUpdates({ captureEpoch: true });
+    p.deferRenderUpdates();
     await p.compose();
     p.host.fire('beforeinput', { inputType: 'insertParagraph' });
     await p.settle();
@@ -2899,9 +2881,9 @@ check('0024 deferred: captured-epoch flush after IME Enter syncs buffer and clea
     }];
 });
 
-check('0024 deferred: captured-epoch flush after single textupdate clears dirty flag and updates caches', async () => {
+check('0024 deferred: flush after single textupdate clears dirty flag and updates caches', async () => {
     const p = page('hello', [5]);
-    p.deferRenderUpdates({ captureEpoch: true });
+    p.deferRenderUpdates();
     await p.compose();
     await p.update('helloa', 0, 5);
     await p.flushDeferredUpdates();
@@ -2945,7 +2927,7 @@ check('0024 deferred: external tap back to pre-edit caret in multi-line window m
     await sync.tap(10);
 
     const deferred = await setup();
-    deferred.deferRenderUpdates({ captureEpoch: true });
+    deferred.deferRenderUpdates();
     await deferred.update('betax', 6, 10);
     await deferred.tap(10);
     await deferred.flushDeferredUpdates();
@@ -2964,7 +2946,7 @@ check('0024 deferred: external tap back to pre-edit caret in multi-line window m
 
 check('0024 deferred: external tap back to pre-edit caret refuses subsequent stale IME textupdate', async () => {
     const p = page('hello', [5]);
-    p.deferRenderUpdates({ captureEpoch: true });
+    p.deferRenderUpdates();
     await p.compose();
     await p.update('helloa', 0, 5);
     await p.tap(5);
@@ -2975,7 +2957,7 @@ check('0024 deferred: external tap back to pre-edit caret refuses subsequent sta
 
 check('0024 deferred: unrelated out-of-window edit during deferred IME Enter preserves composition', async () => {
     const p = page('alpha\n\nomega', [5]);
-    p.deferRenderUpdates({ captureEpoch: true });
+    p.deferRenderUpdates();
     await p.compose();
     p.host.fire('beforeinput', { inputType: 'insertParagraph' });
     await p.settle();
