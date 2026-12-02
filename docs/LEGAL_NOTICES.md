@@ -568,7 +568,7 @@ Releases 1.1.0 to 1.4.0 (Code - OSS 1.133.0) also carried the chat agent host's 
 
 **The judgment call on "unmodified form".** The question is not whether the tree matches npm exactly (it does not) but what the differences actually are. Measured file by file against the upstream tarballs:
 
-*The SDK copy* (`@github/copilot@1.0.73`, the version the extension's lockfile also pins at 1.139.1). Measured on November 22, 2026, against the published `server-1.139.1` asset (built from commit d6158755, sha256 `0a450ae16494e8e8f87b845d3f946ccddf47f231426578c19a2e1965ec9d6591`) and the two npm tarballs the copy is assembled from, `@github/copilot@1.0.73` and its platform package `@github/copilot-linux-arm64@1.0.73`: 99 files. 96 of them are byte-identical to a file in one of those tarballs. 35 of the 96 sit under `sdk/` at a path the platform package does not use: 33 are the second copies the extension's own `postinstall` makes there of the package's agent definitions, built-in skill, tree-sitter queries and `tgrep`, and two are the native prebuilds in `sdk/prebuilds/linux-arm64/`, taken from the platform package's `prebuilds/linux-arm64`. The other three files:
+*The SDK copy* (`@github/copilot@1.0.73`, the version the extension's lockfile also pins at 1.141.2). Measured on December 2, 2026, against the published `server-1.141.2` asset (built from commit ee56747e, sha256 `9ff8842f88dda95c24af7e4c30d8365ea1153b94e434d1d59fc22c4af46bc22b`, the digest the `build-manifest.txt` of release v1.11.0 records for its server tarball) and the two npm tarballs the copy is assembled from, `@github/copilot@1.0.73` and its platform package `@github/copilot-linux-arm64@1.0.73`: 99 files. 96 of them are byte-identical to a file in one of those tarballs. 35 of the 96 sit under `sdk/` at a path the platform package does not use: 33 are the second copies the extension's own `postinstall` makes there of the package's agent definitions, built-in skill, tree-sitter queries and `tgrep`, and two are the native prebuilds in `sdk/prebuilds/linux-arm64/`, taken from the platform package's `prebuilds/linux-arm64`. The other three files:
 
 - `package.json` is the `@github/copilot` package's own manifest with one key added, an `exports` map for `./sdk`, which the extension's `postinstall` writes so the extension can import the SDK.
 - `sdk/ripgrep/bin/linux-arm64/rg` is not the `ripgrep` the platform package carries, which the pruning leaves out, but the editor's own, placed by the upstream packaging step `prepareBuiltInCopilotRipgrepShim`. It is byte-identical to `@vscode/ripgrep-universal`'s `rg`, sha256 `e152ea689d6e8420357e592f0d8253b96476c164118ca3e6e13074fa1705ddda`.
@@ -824,4 +824,4 @@ For questions about licenses, trademarks, or legal notices:
 
 ---
 
-_This document was last updated on December 1, 2026._
+_This document was last updated on December 2, 2026._
