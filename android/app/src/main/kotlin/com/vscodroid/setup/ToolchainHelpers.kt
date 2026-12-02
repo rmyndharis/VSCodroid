@@ -817,6 +817,49 @@ internal fun isOwnedPathName(relative: String): Boolean {
     return parts.none { it.isEmpty() || it == "." || it == ".." }
 }
 
+/** What a path in a toolchain manifest is, which decides the shape it may have ([isToolchainPath]). */
+internal enum class ManifestPath {
+    /** `installRoot`, a tree an uninstall removes whole. */
+    ROOT,
+
+    /** An `ownedPaths` entry, a file or tree of the toolchain's own in a directory it shares. */
+    OWNED,
+
+    /** A `binaries` entry, a path under `usr/`. */
+    BINARY,
+
+    /** A `libs` entry, a name in `usr/lib`. */
+    LIB,
+
+    /** A `symlinks` key, a name in `usr/bin`. */
+    LINK,
+
+    /** What a `symlinks` entry points at, a path under `usr/`. */
+    LINK_TARGET,
+
+    /** A `libSymlinks` key, a name in `usr/lib`. */
+    LIB_LINK,
+
+    /** What a `libSymlinks` entry points at, a name in `usr/lib`. */
+    LIB_LINK_TARGET,
+}
+
+/**
+ * Whether [value], which a manifest names as a [kind], has the shape a toolchain's own path has.
+ *
+ * The one rule behind both halves of a toolchain's life: an install refuses a manifest that names anything
+ * else, and a removal never deletes it. They are one function because they were two sets of checks, and the
+ * install's were the only ones that ran: a record or a marker that said `"installRoot": "usr"` or `"home"`
+ * was refused by an install and removed by a removal, at the next launch, with nothing to stop it. Shape
+ * only: a link in the way is [confinedUsrPath]'s question, and what another toolchain owns is the removal's.
+ */
+internal fun isToolchainPath(kind: ManifestPath, value: String): Boolean = when (kind) {
+    ManifestPath.ROOT, ManifestPath.OWNED -> isOwnedPathName(value)
+    ManifestPath.BINARY, ManifestPath.LINK_TARGET -> isLexicalUsrPath(value)
+    ManifestPath.LIB, ManifestPath.LINK, ManifestPath.LIB_LINK -> isSinglePathSegment(value)
+    ManifestPath.LIB_LINK_TARGET -> isLexicalUsrPath("usr/lib/$value")
+}
+
 /**
  * The name a toolchain is persisted under, from either form callers use.
  *
@@ -876,6 +919,24 @@ internal fun otherToolchainSymlinks(state: JSONArray, exceptName: String): Set<S
         links.keys().forEach { shared.add(it) }
     }
     return shared
+}
+
+/**
+ * Every tree the install record gives to a toolchain other than [exceptName]: its `installRoot` and its
+ * `ownedPaths`. A removal keeps what lies in, or around, one of them.
+ */
+internal fun otherToolchainTrees(state: JSONArray, exceptName: String): Set<String> {
+    val trees = mutableSetOf<String>()
+    for (i in 0 until state.length()) {
+        val entry = state.optJSONObject(i) ?: continue
+        if (entry.optString("name") == exceptName) continue
+        entry.optString("installRoot", "").takeIf { isToolchainPath(ManifestPath.ROOT, it) }?.let(trees::add)
+        val owned = entry.optJSONArray("ownedPaths") ?: continue
+        for (j in 0 until owned.length()) {
+            owned.optString(j, "").takeIf { isToolchainPath(ManifestPath.OWNED, it) }?.let(trees::add)
+        }
+    }
+    return trees
 }
 
 /** Every manifest binary path declared by another installed toolchain. */
@@ -948,7 +1009,7 @@ internal fun isConfinedUsrTarget(filesDir: File, relative: String): Boolean {
 }
 
 /**
- * The paths a manifest's `ownedPaths` names that [isOwnedPathName] accepts,
+ * The paths a manifest's `ownedPaths` names that [isToolchainPath] accepts,
  * as files under [filesDir].
  */
 internal fun ownedPaths(filesDir: File, manifest: JSONObject, tag: String): List<File> {
@@ -956,7 +1017,7 @@ internal fun ownedPaths(filesDir: File, manifest: JSONObject, tag: String): List
     val out = mutableListOf<File>()
     for (i in 0 until names.length()) {
         val relative = names.optString(i, "")
-        if (isOwnedPathName(relative)) {
+        if (isToolchainPath(ManifestPath.OWNED, relative)) {
             out.add(File(filesDir, relative))
         } else {
             Logger.w(tag, "Ignoring an owned path that is not one: ${redactToken(relative)}")

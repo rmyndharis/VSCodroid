@@ -235,6 +235,17 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         requireBaseLibListing: Boolean = false,
     ): RemovalOutcome {
         val filesDir = manager.context.filesDir
+        // Only paths of the shape a toolchain's own has ([isToolchainPath], the rule an install holds a
+        // manifest to): a record or a marker is a file a program of the app's own uid can write, and what it
+        // names is deleted with no one asked. The rest are left where they are and said so.
+        val refused = refusedRemovalPaths(manifest)
+        if (refused.isNotEmpty()) {
+            Logger.w(
+                manager.tag,
+                "Not removing ${refused.size} path(s) $name names that are not a toolchain's own: " +
+                    refused.joinToString { redactToken(it) },
+            )
+        }
         val paths = toolchainRemovalPaths(manifest).associateWith { confinedToolchainPath(filesDir, it) }
         if (paths.values.any { it == null }) {
             Logger.w(manager.tag, "Keeping $name: a managed path has a redirected ancestor")
@@ -245,9 +256,14 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         val otherLibSymlinks = otherToolchainLibSymlinks(state, name)
         val otherSymlinks = otherToolchainSymlinks(state, name)
         val otherBinaries = otherToolchainBinaries(state, name)
+        val notOurs = notThisToolchainsLookup(state, name)
 
         val libs = manifest.optJSONArray("libs")
-        val libNames = if (libs != null) (0 until libs.length()).map { libs.getString(it) } else emptyList()
+        val libNames = if (libs != null) {
+            (0 until libs.length()).map { libs.getString(it) }.filter { isToolchainPath(ManifestPath.LIB, it) }
+        } else {
+            emptyList()
+        }
         val unsharedLibs = libNames.filter { it !in otherLibs && it !in otherLibSymlinks }
         val baseAssets: Set<String>? = if (unsharedLibs.isNotEmpty()) {
             try {
@@ -277,7 +293,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                     Logger.i(manager.tag, "Keeping symlink $key: another installed toolchain declares it")
                     continue
                 }
-                val link = paths.getValue(rel)!!
+                val link = paths[rel] ?: continue
                 val linkExists = try { Os.lstat(link.absolutePath); true } catch (e: Exception) { false }
                 if (linkExists && link.delete()) {
                     deletedAny = true
@@ -290,6 +306,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         if (binaries != null) {
             for (i in 0 until binaries.length()) {
                 val binPath = binaries.getString(i)
+                val binFile = paths[binPath] ?: continue
                 val sharedAsSymlink = binPath.startsWith("usr/bin/") &&
                     binPath.removePrefix("usr/bin/") in otherSymlinks
                 if (binPath in otherBinaries || sharedAsSymlink) {
@@ -297,7 +314,11 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                     Logger.i(manager.tag, "Keeping binary $binPath: another installed toolchain declares it")
                     continue
                 }
-                val binFile = paths.getValue(binPath)!!
+                if (notOurs(binPath)) {
+                    expectedGone.remove(binPath)
+                    Logger.w(manager.tag, "Keeping binary ${redactToken(binPath)}: another toolchain or the base install owns it")
+                    continue
+                }
                 if (pathExistsNoFollow(binFile) && binFile.delete()) {
                     deletedAny = true
                     Logger.d(manager.tag, "Removed binary: $binPath")
@@ -306,8 +327,12 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         }
 
         val installRoot = manifest.optString("installRoot", "")
-        if (installRoot.isNotEmpty()) {
-            val dir = paths.getValue(installRoot)!!
+        val rootDir = paths[installRoot]
+        if (rootDir != null && notOurs(installRoot)) {
+            expectedGone.remove(installRoot)
+            Logger.w(manager.tag, "Keeping the install root of $name: another toolchain or the base install owns it")
+        } else if (rootDir != null) {
+            val dir = rootDir
             if (pathExistsNoFollow(dir)) {
                 val beforeCount = countEntriesNoFollow(dir)
                 val freed = StorageManager.deleteRecursive(dir, filesDir.parentFile)
@@ -320,7 +345,12 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
 
         for (path in ownedPaths(filesDir, manifest, manager.tag)) {
             val rel = path.relativeTo(filesDir).path
-            val target = paths.getValue(rel)!!
+            val target = paths[rel] ?: continue
+            if (notOurs(rel)) {
+                expectedGone.remove(rel)
+                Logger.w(manager.tag, "Keeping owned path ${redactToken(rel)}: another toolchain or the base install owns it")
+                continue
+            }
             if (pathExistsNoFollow(target)) {
                 val beforeCount = countEntriesNoFollow(target)
                 val freed = StorageManager.deleteRecursive(target, filesDir.parentFile)
@@ -340,7 +370,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                     Logger.i(manager.tag, "Keeping lib symlink $linkName: another installed toolchain declares it")
                     continue
                 }
-                val linkFile = paths.getValue(rel)!!
+                val linkFile = paths[rel] ?: continue
                 val linkExists = try { Os.lstat(linkFile.absolutePath); true } catch (e: Exception) { false }
                 if (linkExists && linkFile.delete()) {
                     deletedAny = true
@@ -374,19 +404,79 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         }
     }
 
-    /** Paths a manifest can remove, before shared-library preservation is applied. */
+    /**
+     * Paths a manifest can remove, before shared-library preservation is applied: the ones that have the
+     * shape of a toolchain's own ([isToolchainPath]). The rest are [refusedRemovalPaths].
+     */
     fun toolchainRemovalPaths(manifest: JSONObject): Set<String> = buildSet {
         val filesDir = manager.context.filesDir
-        manifest.optString("installRoot", "").takeIf { it.isNotEmpty() }?.let { add(it) }
+        manifest.optString("installRoot", "").takeIf { isToolchainPath(ManifestPath.ROOT, it) }?.let { add(it) }
         ownedPaths(filesDir, manifest, manager.tag).forEach { add(it.relativeTo(filesDir).path) }
         manifest.optJSONArray("binaries")?.let { values ->
-            for (i in 0 until values.length()) add(values.getString(i))
+            for (i in 0 until values.length()) values.getString(i).takeIf { isToolchainPath(ManifestPath.BINARY, it) }?.let(::add)
         }
         manifest.optJSONArray("libs")?.let { values ->
-            for (i in 0 until values.length()) add("usr/lib/${values.getString(i)}")
+            for (i in 0 until values.length()) {
+                values.getString(i).takeIf { isToolchainPath(ManifestPath.LIB, it) }?.let { add("usr/lib/$it") }
+            }
         }
-        manifest.optJSONObject("symlinks")?.keys()?.forEach { add("usr/bin/$it") }
-        manifest.optJSONObject("libSymlinks")?.keys()?.forEach { add("usr/lib/$it") }
+        manifest.optJSONObject("symlinks")?.keys()?.forEach {
+            if (isToolchainPath(ManifestPath.LINK, it)) add("usr/bin/$it")
+        }
+        manifest.optJSONObject("libSymlinks")?.keys()?.forEach {
+            if (isToolchainPath(ManifestPath.LIB_LINK, it)) add("usr/lib/$it")
+        }
+    }
+
+    /**
+     * What [manifest] names to remove that is not the shape of a toolchain's own, as written: the entries
+     * [toolchainRemovalPaths] leaves out, for the log. (An `ownedPaths` entry that is not one is logged by
+     * [ownedPaths] as it skips it.)
+     */
+    private fun refusedRemovalPaths(manifest: JSONObject): List<String> = buildList {
+        manifest.optString("installRoot", "").takeIf { it.isNotEmpty() && !isToolchainPath(ManifestPath.ROOT, it) }
+            ?.let { add(it) }
+        manifest.optJSONArray("binaries")?.let { values ->
+            for (i in 0 until values.length()) values.getString(i).takeIf { !isToolchainPath(ManifestPath.BINARY, it) }?.let(::add)
+        }
+        manifest.optJSONArray("libs")?.let { values ->
+            for (i in 0 until values.length()) values.getString(i).takeIf { !isToolchainPath(ManifestPath.LIB, it) }?.let(::add)
+        }
+        manifest.optJSONObject("symlinks")?.keys()?.forEach { if (!isToolchainPath(ManifestPath.LINK, it)) add(it) }
+        manifest.optJSONObject("libSymlinks")?.keys()?.forEach { if (!isToolchainPath(ManifestPath.LIB_LINK, it)) add(it) }
+    }
+
+    /**
+     * Answers, for a path under `usr/`, whether it is not the toolchain [name]'s to delete whatever its record
+     * says: it is, holds or lies in a tree another installed toolchain owns, or the base APK ships it.
+     * One answer for the removal and for the tree a reinstall supersedes, so they cannot disagree.
+     */
+    private fun notThisToolchainsLookup(state: JSONArray, name: String): (String) -> Boolean {
+        val siblingTrees = otherToolchainTrees(state, name)
+        val shippedByBase = shippedByBaseLookup()
+        return { rel ->
+            siblingTrees.any { rel == it || rel.startsWith("$it/") || it.startsWith("$rel/") } || shippedByBase(rel)
+        }
+    }
+
+    /**
+     * Answers whether the base APK ships a path under `usr/`, by listing its parent in the assets, once per parent.
+     * A listing that cannot be read answers no: what the base ships is protected where it can be read, and an
+     * owned path is not made to depend on a listing ([removeToolchainFiles] keeps libraries on its own).
+     */
+    private fun shippedByBaseLookup(): (String) -> Boolean {
+        val listings = HashMap<String, Set<String>>()
+        return { rel ->
+            val parent = rel.substringBeforeLast('/', "")
+            val names = listings.getOrPut(parent) {
+                try {
+                    manager.context.assets.list(parent)?.toSet().orEmpty()
+                } catch (e: Exception) {
+                    emptySet()
+                }
+            }
+            rel.substringAfterLast('/') in names
+        }
     }
 
     fun toolchainPathsAreOwned(pending: JSONObject, owner: JSONObject): Boolean {
@@ -407,6 +497,17 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         val filesDir = manager.context.filesDir
         val oldRoot = replaced?.optString("installRoot", "").orEmpty()
         if (oldRoot.isEmpty() || oldRoot == manifest.optString("installRoot", "")) return
+        // This deletes a tree a record named, and a record is a file that can say anything: only a root of the
+        // shape a toolchain's own has, that no other toolchain's tree touches ([removeToolchainFiles]).
+        if (!isToolchainPath(ManifestPath.ROOT, oldRoot)) {
+            Logger.w(manager.tag, "Keeping the superseded install root: ${redactToken(oldRoot)} is not a toolchain's own path")
+            return
+        }
+        val notOurs = notThisToolchainsLookup(manager.readableStateFile() ?: return, replaced?.optString("name").orEmpty())
+        if (notOurs(oldRoot)) {
+            Logger.w(manager.tag, "Keeping the superseded install root: another toolchain or the base install owns ${redactToken(oldRoot)}")
+            return
+        }
         val base = runCatching { filesDir.canonicalFile }.getOrNull() ?: return
         val old = File(base, oldRoot).absoluteFile
         val parent = old.parentFile ?: return
@@ -528,7 +629,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         val abortedLinks = aborted.optJSONObject("symlinks")
         if (installedLinks != null && abortedLinks != null) {
             for (key in installedLinks.keys()) {
-                if (!abortedLinks.has(key) || !isSinglePathSegment(key)) continue
+                if (!abortedLinks.has(key) || !isToolchainPath(ManifestPath.LINK, key)) continue
                 val targetRel = installedLinks.optString(key, "")
                 val linkFile = confinedUsrPath(filesDir, "usr/bin/$key") ?: continue
                 if (!isConfinedUsrTarget(filesDir, targetRel)) continue
@@ -555,7 +656,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         val abortedLibLinks = aborted.optJSONObject("libSymlinks")
         if (installedLibLinks != null && abortedLibLinks != null) {
             for (key in installedLibLinks.keys()) {
-                if (!abortedLibLinks.has(key) || !isSinglePathSegment(key)) continue
+                if (!abortedLibLinks.has(key) || !isToolchainPath(ManifestPath.LIB_LINK, key)) continue
                 val targetName = installedLibLinks.optString(key, "")
                 val targetRel = "usr/lib/$targetName"
                 val linkFile = confinedUsrPath(filesDir, "usr/lib/$key") ?: continue

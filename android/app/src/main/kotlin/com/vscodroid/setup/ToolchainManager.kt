@@ -724,7 +724,7 @@ class ToolchainManager(internal val context: Context) {
         }
         val installRoot = manifest.optString("installRoot", "")
         if (installRoot.isNotEmpty()) {
-            if (!isOwnedPathName(installRoot)) {
+            if (!isToolchainPath(ManifestPath.ROOT, installRoot)) {
                 Logger.e(tag, "Refusing installRoot outside managed usr/ subtree in $packName: ${redactToken(installRoot)}")
                 fail(packName, ToolchainFailure.CORRUPT, transferId)
                 return true
@@ -739,7 +739,7 @@ class ToolchainManager(internal val context: Context) {
         if (manifestLibs != null) {
             for (i in 0 until manifestLibs.length()) {
                 val libName = manifestLibs.getString(i)
-                if (!isSinglePathSegment(libName)) {
+                if (!isToolchainPath(ManifestPath.LIB, libName)) {
                     Logger.e(tag, "Refusing lib entry outside usr/lib/ in $packName: ${redactToken(libName)}")
                     fail(packName, ToolchainFailure.CORRUPT, transferId)
                     return true
@@ -755,7 +755,7 @@ class ToolchainManager(internal val context: Context) {
         if (binaries != null) {
             for (i in 0 until binaries.length()) {
                 val path = binaries.getString(i)
-                if (!isLexicalUsrPath(path)) {
+                if (!isToolchainPath(ManifestPath.BINARY, path)) {
                     Logger.e(tag, "Refusing binary path outside usr/ in $packName: ${redactToken(path)}")
                     fail(packName, ToolchainFailure.CORRUPT, transferId)
                     return true
@@ -776,7 +776,7 @@ class ToolchainManager(internal val context: Context) {
         if (manifestSymlinks != null) {
             for (linkName in manifestSymlinks.keys()) {
                 val target = manifestSymlinks.getString(linkName)
-                if (!isSinglePathSegment(linkName) || !isLexicalUsrPath(target)) {
+                if (!isToolchainPath(ManifestPath.LINK, linkName) || !isToolchainPath(ManifestPath.LINK_TARGET, target)) {
                     Logger.e(tag, "Refusing symlink outside usr/ in $packName: ${redactToken(linkName)} -> ${redactToken(target)}")
                     fail(packName, ToolchainFailure.CORRUPT, transferId)
                     return true
@@ -794,7 +794,7 @@ class ToolchainManager(internal val context: Context) {
         if (manifestLibSymlinks != null) {
             for (linkName in manifestLibSymlinks.keys()) {
                 val targetName = manifestLibSymlinks.getString(linkName)
-                if (!isSinglePathSegment(linkName) || !isLexicalUsrPath("usr/lib/$targetName")) {
+                if (!isToolchainPath(ManifestPath.LIB_LINK, linkName) || !isToolchainPath(ManifestPath.LIB_LINK_TARGET, targetName)) {
                     Logger.e(tag, "Refusing lib symlink outside usr/ in $packName: ${redactToken(linkName)} -> ${redactToken(targetName)}")
                     fail(packName, ToolchainFailure.CORRUPT, transferId)
                     return true
@@ -871,7 +871,7 @@ class ToolchainManager(internal val context: Context) {
             binDir.mkdirs()
             for (linkName in symlinks.keys()) {
                 val target = symlinks.getString(linkName)
-                if (!isSinglePathSegment(linkName) ||
+                if (!isToolchainPath(ManifestPath.LINK, linkName) ||
                     confinedUsrPath(context.filesDir, "usr/bin/$linkName") == null ||
                     !isConfinedUsrTarget(context.filesDir, target)
                 ) {
@@ -902,7 +902,7 @@ class ToolchainManager(internal val context: Context) {
             val libDir = File(context.filesDir, "usr/lib")
             for (linkName in libSymlinks.keys()) {
                 val targetName = libSymlinks.getString(linkName)
-                if (!isSinglePathSegment(linkName) ||
+                if (!isToolchainPath(ManifestPath.LIB_LINK, linkName) ||
                     confinedUsrPath(context.filesDir, "usr/lib/$linkName") == null ||
                     !isConfinedUsrTarget(context.filesDir, "usr/lib/$targetName")
                 ) {
@@ -1089,7 +1089,7 @@ class ToolchainManager(internal val context: Context) {
             val installRoot = entry.optString("installRoot", "")
             val root = if (installRoot.isEmpty()) {
                 null
-            } else if (!isOwnedPathName(installRoot)) {
+            } else if (!isToolchainPath(ManifestPath.ROOT, installRoot)) {
                 Logger.w(tag, "Skipping repair walk for $name: installRoot is outside managed usr/ subtree")
                 null
             } else {
