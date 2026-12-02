@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Color picker now opens on swatch click or tap by default (`editor.colorDecoratorsActivatedOn: "click"`) instead of on hover, and uses a compact layout on narrow or short viewports.
 - Toolchain launcher shortcut publication now uses the platform `ShortcutManager`, `ShortcutInfo`, and `Icon` APIs directly, removing AndroidX compat `BitmapFactory.decodeStream` calls flagged by Play Console.
 - `.venv` is left out of device folder sync like `venv`; one an earlier version copied there stays untouched.
+- An untitled workspace, which Add Folder to Workspace makes of a folder window, is kept in app storage, and one from an earlier version moves there when it opens.
 - Webviews read only the open folder, not the whole projects folder, until the editor reports its workspace.
 - A `.bashrc` you edited is no longer replaced; a half-written one still is, with a notice naming the saved copy.
 - Sideloaded toolchain installs stay on the app's own release when a check of it times out or fails, and refuse a signed manifest that names another release.

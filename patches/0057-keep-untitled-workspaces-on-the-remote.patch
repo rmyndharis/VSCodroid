@@ -1,0 +1,292 @@
+Keep untitled workspaces where the app can read them
+
+On Android the app reads which folders a workspace opens from its file
+before the page that opens them loads, and asks about any it has not
+trusted. The web workbench keeps an untitled workspace (what Add Folder
+to Workspace and removing a window's only folder create) in the page's
+IndexedDB, where the app cannot read it, so such a workspace could only
+be refused.
+
+When the construction options carry vscodroidUntitledWorkspacesHome, an
+absolute path the app names, keep untitled workspaces in that directory
+on the remote. An untitled workspace an earlier version kept in the
+page's storage is moved there when it is opened, with its profile
+association, its workspace storage, its extension and chat storage and
+the backups of its unsaved editors, and its old entry leaves the
+recently opened list. A move that fails opens the old file, as before.
+
+diff --git a/src/vs/workbench/browser/androidUntitledWorkspaces.ts b/src/vs/workbench/browser/androidUntitledWorkspaces.ts
+new file mode 100644
+index 00000000..89acdbe6
+--- /dev/null
++++ b/src/vs/workbench/browser/androidUntitledWorkspaces.ts
+@@ -0,0 +1,51 @@
++/*---------------------------------------------------------------------------------------------
++*  Copyright (c) Microsoft Corporation. All rights reserved.
++*  Licensed under the MIT License. See License.txt in the project root for license information.
++*--------------------------------------------------------------------------------------------*/
++
++import { VSBuffer } from '../../base/common/buffer.js';
++import { Schemas } from '../../base/common/network.js';
++import { posix } from '../../base/common/path.js';
++import { basename, dirname, extUri, isEqual, joinPath } from '../../base/common/resources.js';
++import { URI } from '../../base/common/uri.js';
++import { IFileService } from '../../platform/files/common/files.js';
++import { rewriteWorkspaceFileForNewLocation } from '../../platform/workspaces/common/workspaces.js';
++
++/**
++ * Where untitled workspaces are kept on Android: the directory the app names in the construction options,
++ * on the remote's disk, where the app can read which folders a workspace opens before the page that opens
++ * them loads. Undefined without such a directory or without a remote, which leaves upstream's place in the
++ * page's own storage.
++ */
++export function androidUntitledWorkspacesHome(options: object, remoteAuthority: string | undefined): URI | undefined {
++	const path = (options as { [key: string]: unknown })['vscodroidUntitledWorkspacesHome'];
++	if (typeof path !== 'string' || !posix.isAbsolute(path) || !remoteAuthority) {
++		return undefined;
++	}
++	return URI.from({ scheme: Schemas.vscodeRemote, authority: remoteAuthority, path });
++}
++
++/**
++ * Moves `workspace` into `home` when it is an untitled workspace kept in `legacyHome`, where an earlier
++ * version kept them: the app cannot read such a file, so it could only refuse to open it. The new file opens
++ * the same folders, `moveState` carries what the workbench keeps under the old workspace's identity, and the
++ * old file goes last, so a failure on the way leaves it to be moved again. Answers where to open the
++ * workspace: the new file, or `workspace` itself when it is no such workspace.
++ */
++export async function moveLegacyUntitledWorkspace(
++	workspace: URI,
++	legacyHome: URI,
++	home: URI,
++	fileService: IFileService,
++	moveState: (from: URI, to: URI) => Promise<void>
++): Promise<URI> {
++	if (isEqual(home, legacyHome) || !isEqual(dirname(workspace), legacyHome)) {
++		return workspace;
++	}
++	const target = joinPath(home, basename(workspace));
++	const contents = (await fileService.readFile(workspace)).value.toString();
++	await fileService.writeFile(target, VSBuffer.fromString(rewriteWorkspaceFileForNewLocation(contents, workspace, false, target, extUri)));
++	await moveState(workspace, target);
++	await fileService.del(workspace);
++	return target;
++}
+diff --git a/src/vs/workbench/services/environment/browser/environmentService.ts b/src/vs/workbench/services/environment/browser/environmentService.ts
+index a448fc10..2eaee6d0 100644
+--- a/src/vs/workbench/services/environment/browser/environmentService.ts
++++ b/src/vs/workbench/services/environment/browser/environmentService.ts
+@@ -19,6 +19,7 @@ import { isUndefined } from '../../../../base/common/types.js';
+ import { refineServiceDecorator } from '../../../../platform/instantiation/common/instantiation.js';
+ import { ITextEditorOptions } from '../../../../platform/editor/common/editor.js';
+ import { EXTENSION_IDENTIFIER_WITH_LOG_REGEX } from '../../../../platform/environment/common/environmentService.js';
++import { androidUntitledWorkspacesHome } from '../../../browser/androidUntitledWorkspaces.js';
+ 
+ export const IBrowserWorkbenchEnvironmentService = refineServiceDecorator<IEnvironmentService, IBrowserWorkbenchEnvironmentService>(IEnvironmentService);
+ 
+@@ -144,7 +145,7 @@ export class BrowserWorkbenchEnvironmentService implements IBrowserWorkbenchEnvi
+ 	get keyboardLayoutResource(): URI { return joinPath(this.userRoamingDataHome, 'keyboardLayout.json'); }
+ 
+ 	@memoize
+-	get untitledWorkspacesHome(): URI { return joinPath(this.userRoamingDataHome, 'Workspaces'); }
++	get untitledWorkspacesHome(): URI { return androidUntitledWorkspacesHome(this.options, this.remoteAuthority) ?? joinPath(this.userRoamingDataHome, 'Workspaces'); }
+ 
+ 	@memoize
+ 	get agentSessionsWorkspace(): URI { return joinPath(this.userRoamingDataHome, 'agent-sessions.code-workspace'); }
+diff --git a/src/vs/workbench/services/host/browser/browserHostService.ts b/src/vs/workbench/services/host/browser/browserHostService.ts
+index 38157134..834afafd 100644
+--- a/src/vs/workbench/services/host/browser/browserHostService.ts
++++ b/src/vs/workbench/services/host/browser/browserHostService.ts
+@@ -20,7 +20,7 @@ import { Disposable, DisposableSet, DisposableStore, toDisposable } from '../../
+ import { IBrowserWorkbenchEnvironmentService } from '../../environment/browser/environmentService.js';
+ import { memoize } from '../../../../base/common/decorators.js';
+ import { parseLineAndColumnAware } from '../../../../base/common/extpath.js';
+-import { IWorkspaceFolderCreationData } from '../../../../platform/workspaces/common/workspaces.js';
++import { IWorkspaceFolderCreationData, IWorkspacesService } from '../../../../platform/workspaces/common/workspaces.js';
+ import { IWorkspaceEditingService } from '../../workspaces/common/workspaceEditing.js';
+ import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+ import { ILifecycleService, BeforeShutdownEvent, ShutdownReason } from '../../lifecycle/common/lifecycle.js';
+@@ -45,6 +45,9 @@ import { VSBuffer } from '../../../../base/common/buffer.js';
+ import { MarkdownString } from '../../../../base/common/htmlContent.js';
+ import { CancellationToken } from '../../../../base/common/cancellation.js';
+ import { showBrowserToast } from './toasts.js';
++import { isEqual, joinPath } from '../../../../base/common/resources.js';
++import { IndexedDBStorageDatabase } from '../../storage/browser/storageService.js';
++import { moveLegacyUntitledWorkspace } from '../../../browser/androidUntitledWorkspaces.js';
+ 
+ enum HostShutdownReason {
+ 
+@@ -505,7 +508,10 @@ export class BrowserHostService extends Disposable implements IHostService {
+ 			await this.handleExpectedShutdown(ShutdownReason.LOAD);
+ 		}
+ 
+-		const opened = await this.workspaceProvider.open(workspace, options);
++		/* An untitled workspace an earlier version kept in the page's storage moves where the app can read it */
++		const toOpen: IWorkspace = workspace && isWorkspaceToOpen(workspace) ? { workspaceUri: await this.moveLegacyUntitledWorkspace(workspace.workspaceUri) } : workspace;
++
++		const opened = await this.workspaceProvider.open(toOpen, options);
+ 		if (!opened) {
+ 			await this.dialogService.prompt({
+ 				type: Severity.Warning,
+@@ -518,7 +524,7 @@ export class BrowserHostService extends Disposable implements IHostService {
+ 				buttons: [
+ 					{
+ 						label: localize({ key: 'retry', comment: ['&& denotes a mnemonic'] }, "&&Retry"),
+-						run: () => this.workspaceProvider.open(workspace, options)
++						run: () => this.workspaceProvider.open(toOpen, options)
+ 					}
+ 				],
+ 				cancelButton: true
+@@ -526,6 +532,52 @@ export class BrowserHostService extends Disposable implements IHostService {
+ 		}
+ 	}
+ 
++	/**
++	 * Where to open `workspaceUri`. On Android the app reads which folders a workspace opens from its file
++	 * before the page opens them, and it cannot read the page's storage, where an earlier version kept
++	 * untitled workspaces: such a workspace is moved first, with what the workbench keeps for it, into the
++	 * directory untitled workspaces are kept in now. A move that fails opens the old file.
++	 */
++	private async moveLegacyUntitledWorkspace(workspaceUri: URI): Promise<URI> {
++		try {
++			return await moveLegacyUntitledWorkspace(workspaceUri, joinPath(this.environmentService.userRoamingDataHome, 'Workspaces'), this.environmentService.untitledWorkspacesHome, this.fileService, async (from, to) => {
++				const source = getWorkspaceIdentifier(from);
++				const target = getWorkspaceIdentifier(to);
++
++				// The profile it opens in
++				const profile = this.userDataProfilesService.profiles.find(candidate => candidate.workspaces?.some(workspace => isEqual(workspace, from)));
++				if (profile) {
++					await this.userDataProfilesService.setProfileForWorkspace(target, profile);
++				}
++
++				// Its editors, views and layout
++				const [sourceStorage, targetStorage] = await Promise.all([
++					IndexedDBStorageDatabase.createWorkspaceStorage(source.id, this.logService),
++					IndexedDBStorageDatabase.createWorkspaceStorage(target.id, this.logService)
++				]);
++				try {
++					await targetStorage.updateItems({ insert: await sourceStorage.getItems() });
++				} finally {
++					await Promise.all([sourceStorage.close(), targetStorage.close()]);
++					sourceStorage.dispose();
++					targetStorage.dispose();
++				}
++
++				// What extensions and chat keep for it, and its unsaved editors
++				for (const home of [this.environmentService.workspaceStorageHome, joinPath(this.environmentService.userRoamingDataHome, 'Backups')]) {
++					if (await this.fileService.exists(joinPath(home, source.id))) {
++						await this.fileService.copy(joinPath(home, source.id), joinPath(home, target.id), true);
++					}
++				}
++
++				await this.instantiationService.invokeFunction(accessor => accessor.get(IWorkspacesService).removeRecentlyOpened([from]));
++			});
++		} catch (error) {
++			this.logService.error('Could not move an untitled workspace of an earlier version', error);
++			return workspaceUri;
++		}
++	}
++
+ 	async toggleFullScreen(targetWindow: Window): Promise<void> {
+ 		const target = this.layoutService.getContainer(targetWindow);
+ 
+diff --git a/src/vs/workbench/test/browser/androidUntitledWorkspaces.test.ts b/src/vs/workbench/test/browser/androidUntitledWorkspaces.test.ts
+new file mode 100644
+index 00000000..2cf57cba
+--- /dev/null
++++ b/src/vs/workbench/test/browser/androidUntitledWorkspaces.test.ts
+@@ -0,0 +1,94 @@
++/*---------------------------------------------------------------------------------------------
++*  Copyright (c) Microsoft Corporation. All rights reserved.
++*  Licensed under the MIT License. See License.txt in the project root for license information.
++*--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { VSBuffer } from '../../../base/common/buffer.js';
++import { DisposableStore } from '../../../base/common/lifecycle.js';
++import { Schemas } from '../../../base/common/network.js';
++import { joinPath } from '../../../base/common/resources.js';
++import { URI } from '../../../base/common/uri.js';
++import { FileService } from '../../../platform/files/common/fileService.js';
++import { InMemoryFileSystemProvider } from '../../../platform/files/common/inMemoryFilesystemProvider.js';
++import { NullLogService } from '../../../platform/log/common/log.js';
++import { androidUntitledWorkspacesHome, moveLegacyUntitledWorkspace } from '../../browser/androidUntitledWorkspaces.js';
++
++suite('Android untitled workspaces', () => {
++
++	const authority = '127.0.0.1:1234';
++	const remote = (path: string) => URI.from({ scheme: Schemas.vscodeRemote, authority, path });
++	const legacyHome = URI.from({ scheme: Schemas.vscodeUserData, path: '/User/Workspaces' });
++	const home = remote('/data/user/0/com.vscodroid/files/untitled-workspaces');
++	const projects = '/data/user/0/com.vscodroid/files/projects';
++
++	let disposables: DisposableStore;
++	let fileService: FileService;
++
++	setup(() => {
++		disposables = new DisposableStore();
++		fileService = disposables.add(new FileService(new NullLogService()));
++		disposables.add(fileService.registerProvider(Schemas.vscodeUserData, disposables.add(new InMemoryFileSystemProvider())));
++		disposables.add(fileService.registerProvider(Schemas.vscodeRemote, disposables.add(new InMemoryFileSystemProvider())));
++	});
++
++	teardown(() => disposables.dispose());
++
++	/** An untitled workspace the way an earlier version wrote it: in the page's storage, its folders as remote URIs. */
++	async function legacy(name: string, folders: string[]): Promise<URI> {
++		const file = joinPath(legacyHome, name);
++		const stored = { folders: folders.map(path => ({ uri: remote(path).toString(true) })), remoteAuthority: authority };
++		await fileService.writeFile(file, VSBuffer.fromString(JSON.stringify(stored, null, '\t')));
++		return file;
++	}
++
++	test('the home is the directory the app names, on the remote', () => {
++		assert.strictEqual(androidUntitledWorkspacesHome({ vscodroidUntitledWorkspacesHome: home.path }, authority)?.toString(), home.toString());
++	});
++
++	test('without an absolute directory or a remote the home is upstream\'s', () => {
++		assert.strictEqual(androidUntitledWorkspacesHome({}, authority), undefined);
++		assert.strictEqual(androidUntitledWorkspacesHome({ vscodroidUntitledWorkspacesHome: 'files/untitled-workspaces' }, authority), undefined);
++		assert.strictEqual(androidUntitledWorkspacesHome({ vscodroidUntitledWorkspacesHome: 42 }, authority), undefined);
++		assert.strictEqual(androidUntitledWorkspacesHome({ vscodroidUntitledWorkspacesHome: home.path }, undefined), undefined);
++	});
++
++	test('an untitled workspace of an earlier version moves home and opens the same folders', async () => {
++		const old = await legacy('Untitled-1796222009204.code-workspace', [`${projects}/ws-a`, `${projects}/ws-b`]);
++		const moved: string[][] = [];
++
++		const target = await moveLegacyUntitledWorkspace(old, legacyHome, home, fileService, async (from, to) => { moved.push([from.toString(), to.toString()]); });
++
++		assert.strictEqual(target.toString(), joinPath(home, 'Untitled-1796222009204.code-workspace').toString());
++		const written = JSON.parse((await fileService.readFile(target)).value.toString());
++		assert.deepStrictEqual(written.folders, [{ path: `${projects}/ws-a` }, { path: `${projects}/ws-b` }]);
++		assert.strictEqual(written.remoteAuthority, undefined);
++		assert.deepStrictEqual(moved, [[old.toString(), target.toString()]]);
++		assert.strictEqual(await fileService.exists(old), false);
++	});
++
++	test('any other workspace opens where it is', async () => {
++		const others = [remote(`${projects}/all.code-workspace`), joinPath(home, 'Untitled-1.code-workspace'), joinPath(legacyHome, 'nested', 'Untitled-2.code-workspace')];
++		for (const workspace of others) {
++			const opened = await moveLegacyUntitledWorkspace(workspace, legacyHome, home, fileService, async () => assert.fail('moved'));
++			assert.strictEqual(opened.toString(), workspace.toString());
++		}
++	});
++
++	test('without a home of its own an untitled workspace stays where upstream keeps it', async () => {
++		const old = await legacy('Untitled-1.code-workspace', [`${projects}/ws-a`]);
++		const opened = await moveLegacyUntitledWorkspace(old, legacyHome, legacyHome, fileService, async () => assert.fail('moved'));
++		assert.strictEqual(opened.toString(), old.toString());
++		assert.strictEqual(await fileService.exists(old), true);
++	});
++
++	test('a failure on the way keeps the old workspace', async () => {
++		const old = await legacy('Untitled-2.code-workspace', [`${projects}/ws-a`]);
++		await assert.rejects(moveLegacyUntitledWorkspace(old, legacyHome, home, fileService, async () => { throw new Error('storage'); }));
++		assert.strictEqual(await fileService.exists(old), true);
++
++		const missing = joinPath(legacyHome, 'Untitled-3.code-workspace');
++		await assert.rejects(moveLegacyUntitledWorkspace(missing, legacyHome, home, fileService, async () => assert.fail('moved')));
++		assert.strictEqual(await fileService.exists(joinPath(home, 'Untitled-3.code-workspace')), false);
++	});
++});

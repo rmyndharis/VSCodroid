@@ -104,8 +104,9 @@ class WorkspaceGate internal constructor(
     /**
      * The question opening [target] needs, or null when it needs none.
      *
-     * A folder needs one when it is not trusted. A workspace needs one when its file or any folder it
-     * opens is not trusted: the workbench starts every member with the page, so answering for the file
+     * A folder needs one when it is not trusted. A workspace needs one when its file (unless it is an
+     * untitled workspace's, [WorkspaceTrust.isUntitledWorkspaceFile]) or any folder it opens is not
+     * trusted: the workbench starts every member with the page, so answering for the file
      * alone would let a folder nobody was asked about run its configuration. A workspace file that cannot
      * be read needs one whatever the record says, and that question has no yes. Works out every key here,
      * on the interceptor's thread, so that neither the screen nor the answer follows a link on the main
@@ -113,9 +114,10 @@ class WorkspaceGate internal constructor(
      */
     private fun questionFor(url: String, target: WorkbenchSelection): WorkspaceQuestion? {
         val key = trust.keyOf(target.value)
-        val untrusted = mutableListOf<String>()
-        if (!trust.isTrustedKey(key)) untrusted += key
         val workspace = target.kind == "workspace"
+        val untrusted = mutableListOf<String>()
+        // An untitled workspace's file is the workbench's own; the folders it opens are still asked about.
+        if (!trust.isTrustedKey(key) && !trust.isUntitledWorkspaceFile(key)) untrusted += key
         var memberNames = emptyList<String>()
         var readable = true
         if (workspace) {

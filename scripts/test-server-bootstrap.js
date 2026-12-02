@@ -108,10 +108,11 @@ function proxyAnswers(port) {
     });
 }
 
-function boot(dir) {
+function boot(dir, env = {}) {
     const result = spawnSync(process.execPath, [path.join(dir, 'server.js'), '--host=127.0.0.1'], {
         encoding: 'utf8',
         timeout: 20_000,
+        env: { ...process.env, ...env },
     });
     return { ...result, output: `${result.stdout || ''}${result.stderr || ''}` };
 }
@@ -198,6 +199,20 @@ const INITIAL_THEME_MARKER = 'vscodroid-initial-theme';
 // CONFIGURATION_DEFAULTS_MARKER.
 const CONFIGURATION_DEFAULTS_MARKER = 'vscodroid-configuration-defaults';
 const SECONDARY_SIDE_BAR = 'workbench.secondarySideBar.defaultVisibility';
+
+// The script that tells the page where untitled workspaces go; see
+// UNTITLED_WORKSPACES_MARKER. The setting is the one patch 0057 reads, taken from
+// the patch so that the two cannot drift apart.
+const UNTITLED_WORKSPACES_MARKER = 'vscodroid-untitled-workspaces';
+const UNTITLED_WORKSPACES_ENV = { VSCODROID_UNTITLED_WORKSPACES: '/data/user/0/com.vscodroid/files/untitled-workspaces' };
+const UNTITLED_WORKSPACES_SETTING = (() => {
+    const patches = path.resolve(__dirname, '../patches');
+    const patch = fs.readdirSync(patches).filter((n) => n.startsWith('0057-'));
+    assert.strictEqual(patch.length, 1, `expected one patch 0057, found ${patch.length}`);
+    const found = /\['(vscodroid\w+)'\]/.exec(fs.readFileSync(path.join(patches, patch[0]), 'utf8'));
+    assert.ok(found, 'patch 0057 names no vscodroid setting, so nothing says what the page is given');
+    return found[1];
+})();
 
 // The object the app gives the page to post its colour to, read from the Kotlin
 // side, so that a page script posting under another name fails here.
@@ -1012,7 +1027,7 @@ async function exitingBootstrapPreservesReplacementNote() {
     fs.mkdirSync(path.dirname(pagePath), { recursive: true });
     fs.writeFileSync(pagePath, page(anchor));
 
-    const run = boot(dir);
+    const run = boot(dir, UNTITLED_WORKSPACES_ENV);
     assert.strictEqual(run.status, 0, `a tree carrying a workbench page should boot cleanly:\n${run.output}`);
 
     const once = fs.readFileSync(pagePath, 'utf8');
@@ -1026,7 +1041,7 @@ async function exitingBootstrapPreservesReplacementNote() {
     // server.js, where nothing else would notice a missing bracket until a device
     // silently stopped applying the list.
     const bodies = [...once.matchAll(/<script>\n([\s\S]*?)\n\t\t<\/script>/g)].map((m) => m[1]);
-    assert.strictEqual(bodies.length, 4, `expected the four injected scripts, got ${bodies.length}`);
+    assert.strictEqual(bodies.length, 5, `expected the five injected scripts, got ${bodies.length}`);
     bodies.forEach((b) => new Function(b)); // eslint-disable-line no-new-func -- a parse check
 
     // The page is also given the extension recommendations, and they have to land
@@ -1117,9 +1132,17 @@ async function exitingBootstrapPreservesReplacementNote() {
             .contributes.configurationDefaults[SECONDARY_SIDE_BAR];
         assert.strictEqual(settings.configurationDefaults[SECONDARY_SIDE_BAR], contributed,
             `the page starts on a different ${SECONDARY_SIDE_BAR} than the welcome extension contributes`);
+
+        // Where the workbench writes an untitled workspace: the directory the app
+        // reads, under the setting patch 0057 reads. Anywhere else, or under another
+        // name, the workbench keeps the file in IndexedDB and the app refuses it.
+        assert.strictEqual(
+            settings[UNTITLED_WORKSPACES_SETTING], UNTITLED_WORKSPACES_ENV.VSCODROID_UNTITLED_WORKSPACES,
+            `the page was not given the untitled workspaces directory under ${UNTITLED_WORKSPACES_SETTING}`,
+        );
     }
 
-    const twice = boot(dir);
+    const twice = boot(dir, UNTITLED_WORKSPACES_ENV);
     assert.strictEqual(twice.status, 0, `a second start should boot cleanly:\n${twice.output}`);
     assert.strictEqual(
         fs.readFileSync(pagePath, 'utf8'),
@@ -2161,12 +2184,12 @@ async function exitingBootstrapPreservesReplacementNote() {
         `\t\t${anchor}`, '\t</head>', '</html>', '',
     ].join('\n'));
 
-    const run = boot(dir);
+    const run = boot(dir, UNTITLED_WORKSPACES_ENV);
     assert.strictEqual(run.status, 0, `a 1.138-shaped page should boot cleanly:\n${run.output}`);
     const page = fs.readFileSync(pagePath, 'utf8');
     const injected = [...page.matchAll(/<script nonce="\{\{WORKBENCH_SCRIPT_NONCE\}\}">\n(\t\t\t\/\* vscodroid-[\s\S]*?)\n\t\t<\/script>/g)];
     assert.strictEqual(
-        injected.length, 4,
+        injected.length, 5,
         `the injected scripts do not carry the page's nonce, so its policy refuses them:\n${page}`,
     );
     assert.ok(!/\n\t\t<script>\n/.test(page), 'a bare <script> was injected into a page trusted by nonce');
@@ -2182,7 +2205,7 @@ async function exitingBootstrapPreservesReplacementNote() {
     fs.mkdirSync(path.dirname(pagePath), { recursive: true });
     fs.writeFileSync(pagePath, '<!DOCTYPE html>\n<html></html>\n');
 
-    const run = boot(dir);
+    const run = boot(dir, UNTITLED_WORKSPACES_ENV);
     assert.strictEqual(run.status, 0, `a page without the element should still boot:\n${run.output}`);
     assert.ok(
         /Could not widen the trusted link domains/.test(run.output),
@@ -2191,6 +2214,32 @@ async function exitingBootstrapPreservesReplacementNote() {
     assert.ok(
         /Could not add the first-layout defaults/.test(run.output),
         `the first-layout defaults should name a page they cannot extend:\n${run.output}`,
+    );
+    assert.ok(
+        /Could not give the page the untitled workspace directory/.test(run.output),
+        `the untitled workspaces directory should name a page it cannot extend:\n${run.output}`,
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// Without a directory from the app, or with one that is not absolute, the page is
+// given nothing and the start goes on: the workbench then keeps untitled
+// workspaces where upstream does, and the log says why.
+for (const value of ['', 'files/untitled-workspaces']) {
+    const anchor =
+        '<meta id="vscode-workbench-web-configuration" data-settings="{{WORKBENCH_WEB_CONFIGURATION}}">';
+    const dir = fixture(UPSTREAM);
+    const pagePath = path.join(dir, 'vscode-reh', 'out', 'vs', 'code', 'browser', 'workbench', 'workbench.html');
+    fs.mkdirSync(path.dirname(pagePath), { recursive: true });
+    fs.writeFileSync(pagePath, `<!DOCTYPE html>\n<html>\n\t<head>\n\t\t${anchor}\n\t</head>\n</html>\n`);
+
+    const run = boot(dir, { VSCODROID_UNTITLED_WORKSPACES: value });
+    assert.strictEqual(run.status, 0, `a start without the directory should still boot:\n${run.output}`);
+    assert.ok(!fs.readFileSync(pagePath, 'utf8').includes(UNTITLED_WORKSPACES_MARKER),
+        `the page was given an untitled workspaces directory of ${JSON.stringify(value)}`);
+    assert.ok(
+        /Could not give the page the untitled workspace directory: VSCODROID_UNTITLED_WORKSPACES is missing/.test(run.output),
+        `a missing directory should be named:\n${run.output}`,
     );
     fs.rmSync(dir, { recursive: true, force: true });
 }

@@ -518,7 +518,7 @@ step "Tests the patches add"
 #
 # A file that loads and registers nothing is no pass: every test the patches add must have run and passed, by
 # title, as well as the rest of each file. The cases that run are upstream's whole cursor suite (all of it
-# exercises the CompositionOperation that 0024 rewrote), the suite 0037 adds and the suite 0056 adds.
+# exercises the CompositionOperation that 0024 rewrote) and the suites 0037, 0056 and 0057 add.
 t0=$SECONDS
 mkdir -p "$WORK/patch-tests"
 node - "$SRC" "$WORK/patch-tests" <<'JS'
@@ -535,7 +535,7 @@ const scratch = path.resolve(process.argv[3]);
 
 // What each file has to show: every title listed ran and passed, so a file that loads and registers nothing is
 // no pass. 0024 adds the five of cursor.test.ts; 0037 adds the suite of configurationStartup.test.ts; 0056 adds
-// the suite of androidFolderTrust.test.ts.
+// the suite of androidFolderTrust.test.ts; 0057 adds the suite of androidUntitledWorkspaces.test.ts.
 const FILES = [
     {
         file: 'src/vs/editor/test/browser/controller/cursor.test.ts',
@@ -567,6 +567,17 @@ const FILES = [
             'a page whose bridge has no token yet asks',
             'a bridge that throws asks',
             'the page reloads once for a set of folders, and again for another set',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/test/browser/androidUntitledWorkspaces.test.ts',
+        titles: [
+            'the home is the directory the app names, on the remote',
+            'without an absolute directory or a remote the home is upstream\'s',
+            'an untitled workspace of an earlier version moves home and opens the same folders',
+            'any other workspace opens where it is',
+            'without a home of its own an untitled workspace stays where upstream keeps it',
+            'a failure on the way keeps the old workspace',
         ],
     },
 ];

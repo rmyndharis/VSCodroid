@@ -157,6 +157,7 @@
 | ED-22 | An update asks about nothing that was in use | On the previous release open a folder under `~/projects/`, grant and open a device folder, and then open a third folder from the path dialog and leave it open. Install this build over it with `adb install -r`, without clearing data, and relaunch through the splash screen. Check that the third folder opens at once, then open the first two from **File > Open Recent** and a subfolder of the first | No dialog appears for any of them. A folder made under `~/projects/` after the update asks, once, and so does one that was only ever opened from somewhere else | | |
 | ED-23 | A device folder asks before it is copied | Run **VSCodroid: Open Folder from Device**, pick a folder never opened here and tap **Cancel** in the dialog. Look at **VSCodroid: Manage Device Folder Storage** and **VSCodroid: Open Recent Folder**. Pick the same folder again and tap **Trust and open** | After **Cancel** the editor is as it was, no sync dialog appeared, the storage screen lists no copy of the folder and the recent list does not hold it. After **Trust and open** the folder syncs and opens, and opening it again from **Open Recent Folder** asks nothing | | |
 | ED-24 | A trust can be taken back | With `~/projects/ask-me` from ED-20 open and the device folder of ED-23 trusted, run **VSCodroid: Manage Trusted Folders**. Check `ask-me`, tap **Forget** and run **Developer: Reload Window**. Run the command again, check every folder, tap **Forget**, and run it once more | The list shows `ask-me` and the device folder under its own name, each with its path on a second line, and no `~/projects`; **Forget** stays unavailable until a box is checked. After **Forget** the editor stays as it was, and the reload asks **Open folder ask-me?** again. The last run says no folder is trusted and that `~/projects` opens without asking | | |
+| ED-25 | A folder added to a folder window asks about that folder only | With `~/projects/ask-me` from ED-20 trusted and open, run `mkdir ~/projects/ask-me-three` in the terminal, then **File > Add Folder to Workspace** and add `~/projects/ask-me-three`. Tap **Trust and open**. Run **Developer: Reload Window**, then force-stop the app and relaunch it from the launcher | The question names `ask-me-three` and no other folder. After **Trust and open** the window shows both folders in an **Untitled (Workspace)**, and the reload and the relaunch come back to it without asking | | |
 
 ## 6. Extensions
 
@@ -360,7 +361,7 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | Android Versions | 7 | | | |
 | Keyboard Input | 64 | | | |
 | Screen & Orientation | 18 | | | |
-| Editor Operations | 24 | | | |
+| Editor Operations | 25 | | | |
 | Extensions | 9 | | | |
 | Background/Foreground | 10 | | | |
 | Low Memory & Stress | 5 | | | |
@@ -369,7 +370,7 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | Terminal & Tools | 18 | | | |
 | SAF & Files | 28 | | | |
 | Display Language | 6 | | | |
-| **Total** | **217** | | | |
+| **Total** | **218** | | | |
 
 **Overall Result**: [ ] PASS / [ ] FAIL
 

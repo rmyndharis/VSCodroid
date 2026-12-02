@@ -106,6 +106,16 @@ class ExecPreloadEnvTest {
     }
 
     @Test
+    fun `the server is told the untitled workspaces directory the trust record reads`() {
+        assertEquals(
+            "${filesDir.path}/untitled-workspaces",
+            env()["VSCODROID_UNTITLED_WORKSPACES"],
+            "the page would keep its untitled workspaces where the app cannot read them",
+        )
+        assertEquals(Environment.getUntitledWorkspacesDir(context), env()["VSCODROID_UNTITLED_WORKSPACES"])
+    }
+
+    @Test
     fun `the preload is not in the server environment`() {
         val env = env()
 

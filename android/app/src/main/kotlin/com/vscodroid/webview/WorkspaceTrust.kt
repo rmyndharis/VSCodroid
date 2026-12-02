@@ -27,7 +27,8 @@ import java.nio.file.Files
  *    under it would inherit the trust, and the folders that arrive there later (a repository cloned
  *    in the terminal) are exactly the ones to ask about;
  *  - what an earlier release already had in use, put in once by [seedOnce];
- *  - a folder under one that is trusted (inheritance).
+ *  - a folder under one that is trusted (inheritance);
+ *  - the file of an untitled workspace ([isUntitledWorkspaceFile]), never the folders it opens.
  *
  * A trust is kept per canonical path ([keyOf]), in the preferences file the rest of the workspace
  * state shares, which a backup leaves out, so a restore onto another phone starts asking again. It is
@@ -37,6 +38,7 @@ internal class WorkspaceTrust(
     private val prefs: SharedPreferences,
     private val projectsRoot: () -> String,
     private val mirrorsRoot: () -> String,
+    private val untitledRoot: () -> String? = { null },
 ) {
     private val lock = Any()
 
@@ -76,9 +78,14 @@ internal class WorkspaceTrust(
         }
     }
 
-    /** Whether opening [path] needs no question. Never throws: a failure to tell asks. */
+    /**
+     * Whether [path] itself needs no question: it is trusted, or it is an untitled workspace's file
+     * ([isUntitledWorkspaceFile]). The folders a workspace file opens are the gate's to check. Never
+     * throws: a failure to tell asks.
+     */
     fun isTrusted(path: String): Boolean = try {
-        isTrustedKey(keyOf(path))
+        val key = keyOf(path)
+        isTrustedKey(key) || isUntitledWorkspaceFile(key)
     } catch (_: Exception) {
         false
     }
@@ -90,6 +97,22 @@ internal class WorkspaceTrust(
      */
     fun isTrustedKey(key: String): Boolean = try {
         key == projectsKey() || covered(key)
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Whether [key] is an untitled workspace: a workspace file directly in the directory the workbench
+     * keeps them in ([Environment.getUntitledWorkspacesDir]). The workbench wrote that file in the app's
+     * own storage, so the gate asks about the folders it opens and not about the file. Only a regular
+     * file counts, and only in that directory as it is written: a link put in its place, or one inside
+     * it, leads elsewhere, and what it leads to is asked about. Never stored, so nothing inherits it.
+     * Reads the disk: not on the main thread.
+     */
+    fun isUntitledWorkspaceFile(key: String): Boolean = try {
+        val root = untitledRoot()?.let(::File)
+        root != null && key.endsWith(WORKSPACE_FILE_SUFFIX) && !Files.isSymbolicLink(root.toPath()) &&
+            parentOf(key) == ownSpelling(root.canonicalPath) && File(key).isFile
     } catch (_: Exception) {
         false
     }
@@ -228,6 +251,7 @@ internal class WorkspaceTrust(
                 app.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
                 { Environment.getProjectsDir(app) },
                 { Environment.getSafMirrorsDir(app) },
+                { Environment.getUntitledWorkspacesDir(app) },
             )
         }
     }

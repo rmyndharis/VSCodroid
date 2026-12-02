@@ -202,6 +202,44 @@ class WorkspaceTrustTest {
         assertFalse(trust.isTrusted(""))
     }
 
+    // ---- untitled workspaces ------------------------------------------------------------------------
+
+    private fun untitledRecord(untitled: File) = WorkspaceTrust(prefs, { projects.path }, { copies.path }, { untitled.path })
+
+    @Test
+    fun `an untitled workspace's file is trusted by its place, and nothing under or beside it`() {
+        val untitled = dir(base, "files/untitled-workspaces")
+        val record = untitledRecord(untitled)
+        val file = File(untitled, "Untitled-1.code-workspace").also { it.writeText("{\"folders\": []}") }
+        assertTrue(record.isTrusted(file.path), "the workbench's own file")
+        assertFalse(record.isTrusted(untitled.path), "the directory itself")
+        assertFalse(record.isTrusted(dir(untitled, "folder").path), "a folder in it")
+        val nested = File(dir(untitled, "deeper"), "Untitled-2.code-workspace").also { it.writeText("{}") }
+        assertFalse(record.isTrusted(nested.path), "a workspace file below it")
+        assertFalse(record.isTrusted(dir(untitled, "Untitled-3.code-workspace").path), "a directory with the suffix")
+        assertFalse(record.isTrusted(File(untitled, "Untitled-4.code-workspace").path), "a file that is not there")
+        assertEquals(emptyList<String>(), prefs.writes, "a place is never stored, so nothing inherits it")
+        assertFalse(trust.isTrusted(file.path), "a record that names no such directory trusts nothing there")
+    }
+
+    @Test
+    fun `a link in the untitled workspaces directory is judged by where it leads`() {
+        val untitled = dir(base, "files/untitled-workspaces")
+        val elsewhere = File(dir(base, "downloads"), "other.code-workspace").also { it.writeText("{}") }
+        val planted = File(untitled, "Untitled-1.code-workspace")
+        link(planted, elsewhere)
+        assertFalse(untitledRecord(untitled).isTrusted(planted.path))
+    }
+
+    @Test
+    fun `an untitled workspaces directory that is a link trusts nothing`() {
+        val elsewhere = dir(base, "downloads")
+        File(elsewhere, "Untitled-1.code-workspace").writeText("{}")
+        val untitled = File(base, "files/untitled-workspaces")
+        link(untitled, elsewhere)
+        assertFalse(untitledRecord(untitled).isTrusted(File(untitled, "Untitled-1.code-workspace").path))
+    }
+
     // ---- what a trust covers --------------------------------------------------------------------
 
     @Test
