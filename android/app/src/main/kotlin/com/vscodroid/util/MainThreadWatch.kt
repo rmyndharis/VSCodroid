@@ -88,7 +88,10 @@ import com.vscodroid.BuildConfig
  * then `SafStorageManager.claimWorkspacePaths`, and `navigateToFolder` asks
  * `isTrusted` before it seeds the folder. Each follows the folder's links, which the
  * claim already did there before the trust record existed; taking them off this
- * thread means making every folder load asynchronous. The question's dialog and
+ * thread means making every folder load asynchronous. For a path that is not
+ * trusted, an untitled workspace's file among them, `isTrusted` also asks
+ * `WorkspaceTrust.isUntitledWorkspaceFile`, which resolves the directory those
+ * files are kept in and stats the file. The question's dialog and
  * the answer's record resolve nothing here: they work from the keys the gate
  * resolved on the interceptor's thread, and the projects directory's key is
  * resolved off this thread before its first use (`WorkspaceTrust.projectsKey`).

@@ -107,7 +107,7 @@ internal class WorkspaceTrust(
      * own storage, so the gate asks about the folders it opens and not about the file. Only a regular
      * file counts, and only in that directory as it is written: a link put in its place, or one inside
      * it, leads elsewhere, and what it leads to is asked about. Never stored, so nothing inherits it.
-     * Reads the disk: not on the main thread.
+     * Reads the disk, on the main thread too when [isTrusted] asks at a folder load (see `MainThreadWatch`).
      */
     fun isUntitledWorkspaceFile(key: String): Boolean = try {
         val root = untitledRoot()?.let(::File)
