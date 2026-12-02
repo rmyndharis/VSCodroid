@@ -1303,6 +1303,14 @@ class VSCodroidWebViewClient(
             Logger.d(tag, "Refused to load a server path other than the workbench as the page")
             return true
         }
+        // The same rule for a frame as the line above for the page, here for the navigation and in
+        // `shouldInterceptRequest` for the request: this is only called for GET and for what the platform
+        // chooses to offer, and the request is what reaches the network. A frame under the static
+        // path is the extension host's and loads.
+        if (!request.isForMainFrame && localhost && !isStaticPath(url.encodedPath)) {
+            Logger.d(tag, "Refused to load a server path outside the static route in a frame")
+            return true
+        }
         if (localhost || (!request.isForMainFrame && isCdnRedirect(url))) {
             return false
         }
@@ -1472,6 +1480,15 @@ class VSCodroidWebViewClient(
                 return emptyResponse(503, "Service Unavailable")
             }
             val headers = request.requestHeaders
+            // A document in a frame, other than the extension host's under the static route, is never
+            // answered here. A script in a webview is same-origin with its host frame and can make it
+            // navigate to `/vscode-remote-resource?path=<workspace file>`; what stopped that was only the
+            // cookie's SameSite=Lax, which holds for a navigation another site started and for nothing else.
+            // Not logged with the path, which is the page's to choose.
+            if (!request.isForMainFrame && isDocumentRequest(headers) && !isStaticPath(request.url.encodedPath)) {
+                Logger.d(tag, "Refused a frame document on the editor origin outside the static path")
+                return emptyResponse(403, "Forbidden")
+            }
             val origin = headerValue(headers, "Origin")
             val fetchSite = headerValue(headers, "Sec-Fetch-Site")
             when (secretKeyRequest(request.url.path, request.method, origin, fetchSite, port)) {
@@ -2243,14 +2260,7 @@ class VSCodroidWebViewClient(
             if (!uri.encodedUserInfo.isNullOrEmpty() || !uri.userInfo.isNullOrEmpty()) return null
             if (uri.encodedAuthority?.contains('@') == true) return null
 
-            val headers: Map<String, String>? = request.requestHeaders
-            val secFetchMode = headerValue(headers, "Sec-Fetch-Mode")?.trim()
-            val isDocumentNavigation = if (secFetchMode != null) {
-                secFetchMode.equals("navigate", ignoreCase = true)
-            } else {
-                headerValue(headers, "Accept")?.contains("text/html", ignoreCase = true) == true
-            }
-            if (!isDocumentNavigation) return null
+            if (!isDocumentRequest(request.requestHeaders)) return null
 
             val port = uri.port
             if (port != -1 && port !in 1..65535) return null
@@ -2264,6 +2274,45 @@ class VSCodroidWebViewClient(
             val target = "http://localhost$portPart$rawPath$queryPart"
             if (!isSafeMetaRefreshUrl(target)) return null
             return target
+        }
+
+        /**
+         * Whether a request's headers are those of a navigation to a document, as opposed to a script,
+         * a style sheet, an image or a `fetch`. `WebResourceRequest.isForMainFrame` cannot say: it is true
+         * for the main frame's own document only, and every other request of every frame reads false.
+         *
+         * `Sec-Fetch-Mode` answers when it is delivered. `Sec-Fetch-Site` is not (measured on API 33,
+         * see the secret key route), and nothing here shows that `Sec-Fetch-Mode` is, so `Accept` is
+         * the working signal: the browser writes `text/html,application/xhtml+xml,...` on a navigation
+         * and a page cannot change it, while a subresource asks for what it is. It is the signal the
+         * cross-port redirect has been answering subframe documents by since PR #758.
+         */
+        internal fun isDocumentRequest(headers: Map<String, String>?): Boolean {
+            val secFetchMode = headerValue(headers, "Sec-Fetch-Mode")?.trim()
+            return if (secFetchMode != null) {
+                secFetchMode.equals("navigate", ignoreCase = true)
+            } else {
+                headerValue(headers, "Accept")?.contains("text/html", ignoreCase = true) == true
+            }
+        }
+
+        /**
+         * Whether [encodedPath] is under the server's static route, `/<quality>-<commit>/static/...`:
+         * the one place on the editor's origin that a frame other than the workbench may be a document
+         * from. The extension host runs in a same-origin iframe there
+         * (`webWorkerExtensionHostIframe.html`), and nothing else the product frames is on this origin:
+         * webview documents are on `*.vscode-cdn.net`, and a dev server is on another port.
+         *
+         * The path as written, not decoded, because that is what the server routes by: its static
+         * prefix is tested against the raw path, so a `%2F` cannot make a segment and a
+         * `static` spelled `%73tatic` is not the route. Dot segments are already gone, since the URL
+         * reaches here canonical. What is outside it, `/vscode-remote-resource` above all, serves any
+         * file of the workspace as its own type, and a document of that kind in a frame shares the
+         * workbench's storage and the key that opens the stored secrets.
+         */
+        internal fun isStaticPath(encodedPath: String?): Boolean {
+            val segments = encodedPath?.removePrefix("/")?.split('/') ?: return false
+            return segments.size >= 3 && segments[0].isNotEmpty() && segments[1] == "static"
         }
 
         private fun isSafeMetaRefreshUrl(url: String): Boolean =

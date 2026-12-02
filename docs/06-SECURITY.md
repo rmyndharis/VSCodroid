@@ -239,10 +239,17 @@ Native responses on the workbench origin require `EditorGateway` to own the clie
   path on the origin. It has to be refused there: `shouldOverrideUrlLoading` also refuses a
   main-frame load of any path but `/` on the workbench port, but by then the workbench has run
   `beforeunload` and stopped its extension host, which left the editor half dead. `isWorkbenchUrl`,
-  which decides who is given the token, requires the same path. Subframes are not gated, because
-  the web extension host runs in a same-origin iframe under the static path (see the web extension
-  host entry below). Extension webview documents are on `*.vscode-cdn.net` and keep that origin
-  although the interception serves their bytes locally, so this rule never reaches them.
+  which decides who is given the token, requires the same path. A frame is gated the same way, with
+  one exception: the web extension host runs in a same-origin iframe under the static path (see the
+  web extension host entry below), and that path, `/<quality>-<commit>/static/...`, is the only one a
+  frame may load a document from on this origin. `WebResourceRequest.isForMainFrame` is false for
+  every subresource of every frame, so a document is told by its `Accept` header (`Sec-Fetch-Mode`
+  where it is delivered): `shouldInterceptRequest` answers 403 to a frame's document outside the
+  static path, and `shouldOverrideUrlLoading` declines the navigation. Without it a script in a webview
+  could navigate its frame to `/vscode-remote-resource?path=<workspace file>` and run that file at
+  the workbench origin, and only the cookie's `SameSite=Lax` stood in the way. Extension webview
+  documents are on `*.vscode-cdn.net` and keep that origin although the interception serves their
+  bytes locally, so this rule never reaches them.
 - **Resources are answered to the origin that asked, never with `*`.** The response carries
   `Access-Control-Allow-Origin: <the requesting origin>` and `Vary: Origin`. A request with no
   `Origin` gets no such header: those are the no-cors subresource loads (`<img>`, `<link>`,
