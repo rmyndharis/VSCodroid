@@ -123,6 +123,13 @@ private class LoopbackServer {
     private val failuresServed: MutableMap<String, Int> =
         Collections.synchronizedMap(mutableMapOf())
 
+    /**
+     * Paths whose connection is closed after the request is read, with no answer at all: what a
+     * reset, or the end of a stall, looks like to the client. Not a 503, which is an answer.
+     */
+    @Volatile
+    var dropped: Set<String> = emptySet()
+
     private val thread = Thread {
         while (!socket.isClosed) {
             try {
@@ -159,6 +166,8 @@ private class LoopbackServer {
         val path = requestLine.split(" ").getOrNull(1) ?: "/"
         requested.add(path)
         requestedRanges.add(headers["range"])
+
+        if (path in dropped) return
 
         val budget = transientFailures[path] ?: 0
         val alreadyFailed = failuresServed[path] ?: 0
@@ -1078,6 +1087,111 @@ class ToolchainDigestInstallTest {
         )
         assertEquals(1, timesRequested("/o/r/releases/latest"), "the alias was not resolved")
         assertEquals(1, timesRequested("$tagged/toolchain_test.zip"), "the payload was not fetched")
+    }
+
+    // -- a probe that is not answered does not choose the release --
+
+    /**
+     * The newest release, installable in every respect, so that an install which ends up there is the
+     * defect and not a lucky outcome. Reached through the alias.
+     */
+    private fun serveNewestRelease(tag: String = "v9.9.9") {
+        server.redirects = mapOf(
+            "/o/r/releases/latest" to "http://127.0.0.1:${server.port}/o/r/releases/tag/$tag"
+        )
+        server.routes = server.routes + mapOf(
+            "/o/r/releases/download/$tag/toolchain_test.zip" to zipBytes,
+            "/o/r/releases/download/$tag/toolchains.sha256" to "$zipDigest  toolchain_test.zip\n".toByteArray(),
+        )
+    }
+
+    private val ownTag get() = appReleaseTag(BuildConfig.VERSION_NAME)!!
+    private val ownRelease get() = "/o/r/releases/download/$ownTag"
+
+    private fun assertStayedOffTheNewestRelease() {
+        assertEquals(0, timesRequested("/o/r/releases/latest"), "the alias was asked after the own release failed")
+        assertEquals(0, timesRequested("/o/r/releases/download/v9.9.9/toolchains.sha256"), "the newest release's manifest was fetched")
+        assertEquals(0, timesRequested("/o/r/releases/download/v9.9.9/toolchain_test.zip"), "the newest release's payload was fetched")
+    }
+
+    /**
+     * A HEAD that gets no answer used to read as "this release lacks the asset", so a stalled connection
+     * took a 1.11.0 install to the NEWEST release's toolchains. Only a 404 says the release lacks it.
+     *
+     * Reverting `assetIsPublished` to answer false for an IOException turns this red: the install
+     * completes from v9.9.9.
+     */
+    @Test
+    fun `a probe of this build's release that gets no answer is a network failure, not another release`() {
+        publishFrom("/o/r/releases/latest/download")
+        serveNewestRelease()
+        server.dropped = setOf("$ownRelease/toolchain_test.zip")
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.FAILED, statuses().last(), "the install went on without an answer: $events")
+        assertEquals(listOf(ToolchainFailure.NETWORK), synchronized(reasons) { reasons.toList() })
+        assertStayedOffTheNewestRelease()
+        assertFalse(recorded().contains("\"test\""), "something was installed")
+    }
+
+    @Test
+    fun `a probe of this build's release that answers 5xx is a network failure after three attempts`() {
+        publishFrom("/o/r/releases/latest/download")
+        serveNewestRelease()
+        server.transientFailures = mapOf("$ownRelease/toolchain_test.zip" to 99)
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.FAILED, statuses().last(), "the install went on past a 503: $events")
+        assertEquals(listOf(ToolchainFailure.NETWORK), synchronized(reasons) { reasons.toList() })
+        assertEquals(3, timesRequested("$ownRelease/toolchain_test.zip"), "the probe was not asked three times")
+        assertStayedOffTheNewestRelease()
+    }
+
+    /**
+     * The other half, so that failing the probe is not just failing: one 503 is a hiccup on mobile data,
+     * the manifest and the payload already ride one out, and the install stays on its own release.
+     */
+    @Test
+    fun `a probe that fails once is asked again and the install stays on this build's release`() {
+        publishFrom("/o/r/releases/latest/download")
+        server.routes = mapOf(
+            "$ownRelease/toolchain_test.zip" to zipBytes,
+            "$ownRelease/toolchains.sha256" to "$zipDigest  toolchain_test.zip\n".toByteArray(),
+        )
+        server.transientFailures = mapOf("$ownRelease/toolchain_test.zip" to 1)
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.COMPLETED, statuses().last(), "one 503 ended the install: $events")
+        // The 503, the HEAD that answers, and the GET.
+        assertEquals(3, timesRequested("$ownRelease/toolchain_test.zip"))
+        assertEquals(0, timesRequested("/o/r/releases/latest"))
+    }
+
+    /**
+     * The same defect one step further on. `latest` that cannot be asked used to drop the pin and fetch
+     * from the unpinned URL, which is the newest release again, with nothing to compare a manifest against.
+     * A 404 from it still means "names nothing" (`an install still works when the alias cannot be resolved`).
+     */
+    @Test
+    fun `an alias that cannot be asked is a network failure, not an unpinned install`() {
+        publishFrom("/o/r/releases/latest/download")
+        serveNewestRelease()
+        server.routes = server.routes + mapOf(
+            "/o/r/releases/latest/download/toolchain_test.zip" to zipBytes,
+            "/o/r/releases/latest/download/toolchains.sha256" to "$zipDigest  toolchain_test.zip\n".toByteArray(),
+        )
+        server.transientFailures = mapOf("/o/r/releases/latest" to 99)
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.FAILED, statuses().last(), "the install went on without the alias: $events")
+        assertEquals(listOf(ToolchainFailure.NETWORK), synchronized(reasons) { reasons.toList() })
+        assertEquals(3, timesRequested("/o/r/releases/latest"))
+        assertEquals(0, timesRequested("/o/r/releases/latest/download/toolchains.sha256"), "the unpinned manifest was fetched")
+        assertEquals(0, timesRequested("/o/r/releases/latest/download/toolchain_test.zip"), "the unpinned payload was fetched")
     }
 
     // -- redirects on the payload itself --
