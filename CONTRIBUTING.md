@@ -938,8 +938,11 @@ fails the build instead of being skipped.
 
 ## Things that break quietly
 
-Four rules that are not obvious from reading any single file, and that no test
-enforces. Breaking one costs nothing at build time and shows up on a device.
+Four rules that are not obvious from reading any single file. Tests pin part of
+three of them (`SetupStalenessTest` for the staleness comparison,
+`LaunchRepairWiringTest` for where the launch repairs sit, and the gallery
+assertions in `scripts/test-server-bootstrap.js`) and none pins the first, so a
+break can pass the build and show up on a device.
 
 **`initBridge()` runs once per WebView, not once per folder.** It returns early
 on `bridgeInitialized` (`MainActivity.kt`). Re-registering the JavaScript
