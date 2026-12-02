@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">儲存空間不足。請釋出一些空間後再試一次。</string>
     <string name="toolchain_failed_not_published">目前的發行版本不含這個工具鏈。請在下次應用程式更新後再試一次。</string>
     <string name="toolchain_failed_digest">下載內容與發行版本公布的內容不符。請再試一次。</string>
+    <string name="toolchain_failed_release">下載的內容屬於與本應用程式不符的發行版本。請稍後再試，或更新應用程式。</string>
     <string name="toolchain_failed_corrupt">下載並不完整。請再試一次。</string>
     <string name="toolchain_failed_play">Play 只會將這個工具鏈提供給由它安裝的應用程式。請從 Play Store 安裝後再試一次。</string>
     <!-- Shown when a second install of the same toolchain is declined because one is

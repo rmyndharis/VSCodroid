@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">Недостаточно места. Освободите его и повторите попытку.</string>
     <string name="toolchain_failed_not_published">Этого набора инструментов нет в текущем выпуске. Повторите попытку после следующего обновления приложения.</string>
     <string name="toolchain_failed_digest">Загруженный файл не совпадает с опубликованным в выпуске. Повторите попытку.</string>
+    <string name="toolchain_failed_release">Загруженные файлы относятся к другому выпуску, чем ожидает приложение. Повторите попытку позже или обновите приложение.</string>
     <string name="toolchain_failed_corrupt">Загрузка осталась незавершённой. Повторите попытку.</string>
     <string name="toolchain_failed_play">Play доставляет этот набор инструментов только приложениям, которые установил сам. Установите приложение из Play Store и повторите попытку.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is

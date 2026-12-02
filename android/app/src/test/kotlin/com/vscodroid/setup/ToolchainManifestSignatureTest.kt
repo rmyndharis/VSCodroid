@@ -330,7 +330,7 @@ class ToolchainManifestSignatureTest {
         val pubDer = File(work, "pub.der")
         val manifestFile = File(work, "toolchains.sha256")
         val sigFile = File(work, "toolchains.sha256.sig")
-        manifestFile.writeBytes("$zipDigest  toolchain_test.zip\n".toByteArray(Charsets.UTF_8))
+        manifestFile.writeBytes("# release v1.2.3\n$zipDigest  toolchain_test.zip\n".toByteArray(Charsets.UTF_8))
 
         fun exec(vararg cmd: String) {
             val proc = ProcessBuilder(*cmd).redirectErrorStream(true).start()
@@ -362,7 +362,8 @@ class ToolchainManifestSignatureTest {
     @Test
     fun `valid signed manifest installs cleanly over loopback HTTP`() {
         val keyPair = generateP256KeyPair()
-        val manifestBytes = "$zipDigest  toolchain_test.zip\n".toByteArray(Charsets.UTF_8)
+        // The first line names a release, which every signed manifest the app accepts has to carry.
+        val manifestBytes = "# release v1.2.3\n$zipDigest  toolchain_test.zip\n".toByteArray(Charsets.UTF_8)
         val sigBytes = signBytes(keyPair, manifestBytes)
 
         ToolchainManifestVerifier.manifestPublicKeySpki = keyPair.public.encoded

@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">Yeterli depolama alanı yok. Biraz yer açıp yeniden deneyin.</string>
     <string name="toolchain_failed_not_published">Bu araç zinciri geçerli sürümde yok. Bir sonraki uygulama güncellemesinden sonra yeniden deneyin.</string>
     <string name="toolchain_failed_digest">İndirilen dosya, sürümde yayımlananla eşleşmedi. Yeniden deneyin.</string>
+    <string name="toolchain_failed_release">İndirilen dosya, uygulamanın beklediğinden farklı bir sürüme ait. Daha sonra yeniden deneyin veya uygulamayı güncelleyin.</string>
     <string name="toolchain_failed_corrupt">İndirme tamamlanmadı. Yeniden deneyin.</string>
     <string name="toolchain_failed_play">Play, bu araç zincirini yalnızca kendi yüklediği uygulamalara sunar. Play Store\'dan yükleyip yeniden deneyin.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is

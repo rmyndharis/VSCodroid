@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">Nedostatek místa v úložišti. Uvolněte místo a zkuste to znovu.</string>
     <string name="toolchain_failed_not_published">Tato sada nástrojů není v aktuálním vydání. Zkuste to znovu po příští aktualizaci aplikace.</string>
     <string name="toolchain_failed_digest">Stažený soubor neodpovídá tomu, co bylo ve vydání zveřejněno. Zkuste to znovu.</string>
+    <string name="toolchain_failed_release">Stažený soubor pochází z jiného vydání, než jaké aplikace očekává. Zkuste to znovu později nebo aplikaci aktualizujte.</string>
     <string name="toolchain_failed_corrupt">Stahování nebylo úplné. Zkuste to znovu.</string>
     <string name="toolchain_failed_play">Play doručuje tuto sadu nástrojů jen aplikacím, které sám nainstaloval. Nainstalujte aplikaci z Obchodu Play a zkuste to znovu.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is

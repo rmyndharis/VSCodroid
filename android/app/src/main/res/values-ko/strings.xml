@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">저장 공간이 부족합니다. 공간을 확보하고 다시 시도하세요.</string>
     <string name="toolchain_failed_not_published">이 툴체인은 현재 릴리스에 포함되어 있지 않습니다. 다음 앱 업데이트 후에 다시 시도하세요.</string>
     <string name="toolchain_failed_digest">다운로드한 파일이 릴리스에 게시된 내용과 일치하지 않습니다. 다시 시도하세요.</string>
+    <string name="toolchain_failed_release">다운로드한 파일이 이 앱이 예상하는 것과 다른 릴리스의 파일입니다. 나중에 다시 시도하거나 앱을 업데이트하세요.</string>
     <string name="toolchain_failed_corrupt">다운로드가 완료되지 않았습니다. 다시 시도하세요.</string>
     <string name="toolchain_failed_play">이 툴체인은 Play Store로 설치한 앱에만 제공됩니다. Play Store에서 설치한 뒤 다시 시도하세요.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is

@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">Stockage insuffisant. Libérez de l\'espace et réessayez.</string>
     <string name="toolchain_failed_not_published">Cette chaîne d\'outils ne fait pas partie de la version actuelle. Réessayez après la prochaine mise à jour de l\'application.</string>
     <string name="toolchain_failed_digest">Le téléchargement ne correspond pas à ce que la version a publié. Réessayez.</string>
+    <string name="toolchain_failed_release">Le téléchargement provient d\'une autre version que celle attendue par l\'application. Réessayez plus tard ou mettez l\'application à jour.</string>
     <string name="toolchain_failed_corrupt">Le téléchargement est incomplet. Réessayez.</string>
     <string name="toolchain_failed_play">Play ne fournit cette chaîne d\'outils qu\'aux applications qu\'il a installées. Installez l\'application depuis le Play Store, puis réessayez.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is

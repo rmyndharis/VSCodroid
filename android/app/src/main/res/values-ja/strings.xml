@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">空き容量が不足しています。空き容量を確保して、もう一度お試しください。</string>
     <string name="toolchain_failed_not_published">このツールチェーンは現在のリリースに含まれていません。次回のアプリ更新後にもう一度お試しください。</string>
     <string name="toolchain_failed_digest">ダウンロードした内容が、リリースで公開されている内容と一致しませんでした。もう一度お試しください。</string>
+    <string name="toolchain_failed_release">ダウンロードした内容は、このアプリが想定しているものとは別のリリースのものです。しばらくしてからもう一度お試しいただくか、アプリを更新してください。</string>
     <string name="toolchain_failed_corrupt">ダウンロードが完了しませんでした。もう一度お試しください。</string>
     <string name="toolchain_failed_play">Play はこのツールチェーンを、Play がインストールしたアプリにのみ配信します。Play Store からインストールして、もう一度お試しください。</string>
     <!-- Shown when a second install of the same toolchain is declined because one is

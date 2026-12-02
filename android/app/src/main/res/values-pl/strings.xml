@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">Za mało miejsca. Zwolnij trochę miejsca i spróbuj ponownie.</string>
     <string name="toolchain_failed_not_published">Tego zestawu narzędzi nie ma w bieżącym wydaniu. Spróbuj ponownie po następnej aktualizacji aplikacji.</string>
     <string name="toolchain_failed_digest">Pobrany plik nie zgadza się z tym, co opublikowano w wydaniu. Spróbuj ponownie.</string>
+    <string name="toolchain_failed_release">Pobrane pliki pochodzą z innego wydania, niż oczekuje aplikacja. Spróbuj ponownie później lub zaktualizuj aplikację.</string>
     <string name="toolchain_failed_corrupt">Pobieranie było niekompletne. Spróbuj ponownie.</string>
     <string name="toolchain_failed_play">Play dostarcza ten zestaw narzędzi tylko aplikacjom, które sam zainstalował. Zainstaluj aplikację ze Sklepu Play i spróbuj ponownie.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is

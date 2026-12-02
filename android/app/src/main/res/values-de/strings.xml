@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">Nicht genügend Speicherplatz. Geben Sie Speicher frei und versuchen Sie es erneut.</string>
     <string name="toolchain_failed_not_published">Diese Toolchain ist im aktuellen Release nicht enthalten. Versuchen Sie es nach dem nächsten App-Update erneut.</string>
     <string name="toolchain_failed_digest">Der Download stimmt nicht mit dem überein, was im Release veröffentlicht wurde. Versuchen Sie es erneut.</string>
+    <string name="toolchain_failed_release">Der Download stammt aus einem anderen Release, als die App erwartet. Versuchen Sie es später erneut oder aktualisieren Sie die App.</string>
     <string name="toolchain_failed_corrupt">Der Download war unvollständig. Versuchen Sie es erneut.</string>
     <string name="toolchain_failed_play">Play liefert diese Toolchain nur an Apps aus, die es selbst installiert hat. Installieren Sie die App aus dem Play Store und versuchen Sie es erneut.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is

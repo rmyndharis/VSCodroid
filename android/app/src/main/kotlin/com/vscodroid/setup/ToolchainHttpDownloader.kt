@@ -17,7 +17,8 @@ import java.nio.file.Files
 /**
  * HTTP fallback downloader for sideloaded and debug installs without Play Asset Delivery.
  *
- * Coordinates release pinning, digest manifest and ECDSA P-256 signature verification,
+ * Coordinates release pinning, digest manifest and ECDSA P-256 signature verification
+ * (and that the signed manifest names the release the install was pinned to),
  * resumable ZIP download, extraction, and abandoned staging directory cleanup on
  * [ToolchainManager.ioExecutor].
  */
@@ -32,6 +33,11 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
      * A manifest signature that is missing, oversized, malformed, or fails ECDSA P-256 verification.
      */
     private class ManifestSignatureInvalid(message: String) : IOException(message)
+
+    /**
+     * A validly signed manifest that names no release, or another one than the release it was fetched from.
+     */
+    private class ReleaseMismatch(message: String) : IOException(message)
 
     /**
      * A `Range` the origin will not serve: HTTP 416.
@@ -247,6 +253,9 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
             } catch (e: ManifestSignatureInvalid) {
                 Logger.e(manager.tag, "Digest manifest signature check failed for $packName", e)
                 manager.failState(packName, ToolchainFailure.DIGEST, download.transferId)
+            } catch (e: ReleaseMismatch) {
+                Logger.e(manager.tag, "Digest manifest is not from the release $packName was pinned to", e)
+                manager.failState(packName, ToolchainFailure.WRONG_RELEASE, download.transferId)
             } catch (e: MissingFromRelease) {
                 Logger.e(manager.tag, "Not published in the release: $packName", e)
                 manager.failState(packName, ToolchainFailure.NOT_PUBLISHED, download.transferId)
@@ -563,7 +572,13 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
      * Fetches the raw wire bytes of `toolchains.sha256` and, whenever a verification key is
      * configured or [ToolchainManifestVerifier.requireSignedManifest] is enabled, fetches
      * `toolchains.sha256.sig` and verifies the ECDSA P-256 signature over those exact bytes
-     * before decoding or parsing the manifest.
+     * before parsing the manifest.
+     *
+     * A signature says the key holder signed these bytes, not that they belong to the release being installed:
+     * a signed set from an older release copied into a newer release's assets verifies too. So a verified
+     * manifest must also name a release on its first line ([releaseFromManifest]), and when [zipUrl] is pinned
+     * to one ([releaseTagOfAssetUrl]: this build's own, or the tag `latest` named) it must be that release.
+     * An unpinned URL has no tag to compare, so there the line has to be present and nothing more.
      */
     @Throws(IOException::class)
     private fun publishedDigestFor(zipUrl: String, download: ToolchainManager.HttpDownload): String {
@@ -573,6 +588,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
         val manifestBytes = retrying("$zipName digest manifest", download) {
             fetchManifestBytes(manifestUrlFor(zipUrl), download, enforceExactLimit = mustVerify)
         }
+        val manifest = manifestBytes.toString(Charsets.UTF_8)
         if (mustVerify) {
             if (publicKeySpki == null) {
                 throw ManifestSignatureInvalid(
@@ -594,13 +610,25 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                 )
             }
             Logger.i(manager.tag, "Verified ECDSA P-256 signature for $zipName digest manifest")
+            val named = releaseFromManifest(manifest)
+            val pinnedTo = releaseTagOfAssetUrl(zipUrl)
+            if (named == null) {
+                throw ReleaseMismatch(
+                    "Signed digest manifest for $zipName names no release, so it cannot be told " +
+                        "from one an older release published"
+                )
+            }
+            if (pinnedTo != null && named != pinnedTo) {
+                throw ReleaseMismatch(
+                    "Signed digest manifest for $zipName names release $named, but it was fetched from $pinnedTo"
+                )
+            }
         } else {
             Logger.w(
                 manager.tag,
                 "No manifest signing public key configured; relying on HTTPS-pinned SHA-256 verification",
             )
         }
-        val manifest = manifestBytes.toString(Charsets.UTF_8)
         return digestFromManifest(manifest, zipName)
             ?: throw MissingFromRelease(
                 "The release's digest manifest does not name $zipName; refusing to install a " +

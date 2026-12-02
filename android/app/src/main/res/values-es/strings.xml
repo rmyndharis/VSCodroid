@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">No hay suficiente almacenamiento. Libera espacio y vuelve a intentarlo.</string>
     <string name="toolchain_failed_not_published">Esta cadena de herramientas no está en la versión actual. Vuelve a intentarlo tras la próxima actualización.</string>
     <string name="toolchain_failed_digest">La descarga no coincide con lo publicado en esta versión. Vuelve a intentarlo.</string>
+    <string name="toolchain_failed_release">La descarga es de una versión distinta a la que espera la aplicación. Vuelve a intentarlo más tarde o actualiza la aplicación.</string>
     <string name="toolchain_failed_corrupt">La descarga quedó incompleta. Vuelve a intentarlo.</string>
     <string name="toolchain_failed_play">Play entrega esta cadena de herramientas solo a las aplicaciones que instaló. Instala VSCodroid desde Play Store y vuelve a intentarlo.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is

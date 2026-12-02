@@ -192,6 +192,7 @@
     <string name="toolchain_failed_storage">Armazenamento insuficiente. Libere espaço e tente novamente.</string>
     <string name="toolchain_failed_not_published">Este toolchain não está na versão atual. Tente de novo depois da próxima atualização do app.</string>
     <string name="toolchain_failed_digest">O download não corresponde ao que foi publicado na versão. Tente novamente.</string>
+    <string name="toolchain_failed_release">O download é de uma versão diferente da que o app espera. Tente novamente mais tarde ou atualize o app.</string>
     <string name="toolchain_failed_corrupt">O download ficou incompleto. Tente novamente.</string>
     <string name="toolchain_failed_play">O Play entrega este toolchain apenas para apps que ele mesmo instalou. Instale pela Play Store e tente novamente.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is
