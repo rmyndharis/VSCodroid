@@ -696,7 +696,7 @@
     <string name="download_saved">%1$s gespeichert</string>
     <string name="download_cancelled">Download abgebrochen</string>
     <string name="download_not_saved">%1$s konnte nicht gespeichert werden</string>
-    <string name="download_refused">Ein Download von dieser Seite konnte nicht gespeichert werden</string>
+    <string name="download_refused">Download von dieser Seite konnte nicht gespeichert werden</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so
