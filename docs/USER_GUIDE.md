@@ -193,6 +193,27 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
 - Create new files with **Ctrl+N** or by right-clicking in the Explorer.
 - The default workspace is `~/projects/`. Create subdirectories there for each project.
 
+### Trusting a Folder
+
+The first time you open a folder that VSCodroid has not opened before, it asks. Opening a folder
+runs code from the files inside it, such as the editor and linter configuration of a project, and
+the editor does it without a prompt of its own, so the question comes first and names the folder.
+**Trust and open** opens it and remembers your answer for that folder and everything inside it.
+**Cancel**, Back or a tap outside the question opens the empty window instead and remembers
+nothing about the folder, so it asks again the next time.
+
+- `~/projects/` itself opens without asking, and so does everything you had open before the
+  update that added the question: the folders directly under `~/projects/`, the device folders you
+  opened and the folder that was open last. A folder made there afterwards, a repository you clone
+  in the terminal for one, asks the first time you open it, and so does a link in `~/projects/` to a
+  folder elsewhere.
+- A device folder is asked about right after you pick it, before anything is copied, so Cancel
+  leaves no copy of it and leaves the editor as it was.
+- A trusted folder still runs its own configuration: the question is whether to open the folder at
+  all. VSCodroid does not offer a way to take a trust back; clearing the app's data does.
+- It does not ask when you add a folder to the open workspace, about the folders a
+  `.code-workspace` file lists (the file is judged by where it is), or when you open a single file.
+
 ### Tabs
 
 - Open files appear as tabs at the top of the editor.
