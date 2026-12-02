@@ -75,7 +75,7 @@ class NavigationLifetimeTest {
         every { activity["initBridge"](any<Int>()) } returns Unit
         every { activity.applyEditorLanguage() } returns Unit
         every { activity.applySecretStorage() } returns Unit
-        every { activity.adoptWorkbenchFolder(any()) } returns Unit
+        every { activity.adoptWorkbenchFolder(any(), any()) } returns Unit
         every { activity["paintWindowNow"](any<Int>()) } returns Unit
         every { activity getProperty "workspacePrefs" } returns prefs
         every { activity["markAppNavigation"]() } answers { callOriginal() }

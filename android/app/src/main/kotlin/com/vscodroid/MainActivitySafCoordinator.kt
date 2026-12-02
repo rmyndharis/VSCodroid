@@ -76,8 +76,13 @@ fun MainActivity.openFolderPicker() {
  * of doing this twice: a path that is not under any mirror is an ordinary
  * project folder; a mirror already watched needs nothing; and a folder this
  * activity is itself mid-sync on will start its own watcher when it finishes.
+ *
+ * [pagePath] is the path the page is on, which an adoption answers: the folder
+ * itself for a page on a device folder, and the workspace file for a copy that
+ * file lists from outside it ([workspaceCopyToAdopt]). An adoption is stale when
+ * the page has moved off it by the time the open's turn comes.
  */
-internal fun MainActivity.adoptWorkbenchFolder(folderPath: String) {
+internal fun MainActivity.adoptWorkbenchFolder(folderPath: String, pagePath: String = folderPath) {
     lifecycleScope.launch {
         // Off the main thread, because this arrives from onPageFinished: the
         // lookup asks the system server for every persisted grant and prunes
@@ -112,7 +117,7 @@ internal fun MainActivity.adoptWorkbenchFolder(folderPath: String) {
         if (watchedSafFolder?.first?.path == folder.mirrorPath) return@launch
         if (syncingFolder == folder.uri) return@launch
         Logger.i(tag, "Adopting a device folder the workbench opened on its own")
-        openSafFolder(folder.uri, navigate = false, adoptedPath = folderPath)
+        openSafFolder(folder.uri, navigate = false, adoptedPath = pagePath)
     }
 }
 

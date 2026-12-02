@@ -1315,3 +1315,36 @@ internal fun shouldAnnounceMultipleDeviceFolders(
     if (mirrorCount < 2 || generation <= 0L) return false
     return announcedGenerations.add(generation)
 }
+
+/**
+ * The device-folder copies a workspace's published roots stand in, each with the root that names it, in the order
+ * the workspace lists them. Disk work (a root is resolved through its links), so not for the main thread.
+ */
+internal fun workspaceMemberCopies(roots: List<String>, mirrorsRoot: String): List<Pair<String, String>> =
+    roots.mapNotNull { root ->
+        SafStorageManager.mirrorNamesForPaths(listOf(root), mirrorsRoot).firstOrNull()?.let { it to root }
+    }
+
+/**
+ * The root of the device-folder copy to start watching because a workspace lists it, or null when none is wanted.
+ *
+ * A page adopts its folder through the URL, and only when its own path is inside a copy. A workspace file held
+ * somewhere else that lists a copy among its folders reached nothing: the copy was never watched, every save in
+ * it stayed inside the app, and with one copy listed nothing said so, since the notice for several copies needs
+ * two. The roots the page publishes ([com.vscodroid.bridge.AndroidBridge.publishWorkspaceRoots]) are the only
+ * place such a copy is named. The first one listed is adopted, which is the one the notice for several already
+ * tells the person is synced: only one device folder is synced at a time.
+ *
+ * Not when the page's own path is inside a copy ([pageMirror]): the URL adopts that one, and a listed copy
+ * must not take its watcher. Not when a listed copy is the one watched or being synced.
+ */
+internal fun workspaceCopyToAdopt(
+    pageMirror: String?,
+    members: List<Pair<String, String>>,
+    watchedMirror: String?,
+    syncingMirror: String?,
+): String? {
+    if (pageMirror != null || members.isEmpty()) return null
+    if (members.any { (name, _) -> name == watchedMirror || name == syncingMirror }) return null
+    return members.first().second
+}

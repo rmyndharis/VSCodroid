@@ -3219,8 +3219,21 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                     val mirrorCount = safManager.mirrorNamesForWorkspacePaths(
                         paths + resolved.map { it.toString() },
                     ).size
+                    // The copies the workspace lists, resolved here with the rest of the disk work: a workspace file
+                    // held outside every copy never adopts one through the page's URL, so this is where a copy it
+                    // lists is started on being watched.
+                    val mirrorsRoot = Environment.getSafMirrorsDir(applicationContext)
+                    val members = workspaceMemberCopies(paths + resolved.map { it.toString() }, mirrorsRoot)
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
+                        val page = openWorkspaceFolder
+                        val copy = workspaceCopyToAdopt(
+                            pageMirror = SafStorageManager.mirrorNameFor(page, mirrorsRoot),
+                            members = members,
+                            watchedMirror = watchedSafFolder?.first?.name,
+                            syncingMirror = syncingFolder?.let { safManager.getMirrorDir(it).name },
+                        )
+                        if (copy != null && page != null) adoptWorkbenchFolder(copy, pagePath = page)
                         if (shouldAnnounceMultipleDeviceFolders(mirrorCount, generation, announcedMultiMirrorGenerations)) {
                             AppNotices.showNotice(
                                 applicationContext,
