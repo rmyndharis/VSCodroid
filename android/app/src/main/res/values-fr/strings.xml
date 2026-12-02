@@ -200,8 +200,13 @@
          that got there first, and the only thing the user needs is to stop tapping. -->
     <string name="toolchain_already_installing">Cette chaîne d\'outils est déjà en cours d\'installation.</string>
     <string name="toolchain_failed_internal">Échec de l\'installation. Les détails figurent dans le journal de l\'application.</string>
-    <!-- Shown when Remove did not take a toolchain away: its record could not be read, a file it names
-         could not be deleted, or the removal stopped on an error. Its own sentence rather than "Install failed",
+    <!-- Shown when an install or a Remove is refused because ~/.vscodroid/toolchains.json, the list of what is
+         installed, holds text that is not a list. It may be a person's edit or the cut half of the real list,
+         so the app does not write over it, and the sentence says what to do instead of sending the person to
+         the log. -->
+    <string name="toolchain_failed_record">La liste des chaînes d\'outils dans ~/.vscodroid/toolchains.json est endommagée. Renommez ce fichier, puis réessayez.</string>
+    <!-- Shown when Remove did not take a toolchain away: a file it names could not be deleted, or the
+         removal stopped on an error. Its own sentence rather than "Install failed",
          and the card stays on Remove, because the record still names the toolchain. -->
     <string name="toolchain_remove_failed">Impossible de supprimer cette chaîne d\'outils. Les détails figurent dans le journal de l\'application.</string>
     <!-- Shown on the splash screen when Install or Retry was tapped on the Toolchains screen while this

@@ -123,8 +123,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
      */
     fun uninstallLocked(name: String) {
         val state = manager.readableStateFile() ?: run {
-            Logger.e(manager.tag, "${manager.stateFile.path} exists but cannot be read; leaving it as it is")
-            manager.failRemovalState("toolchain_$name")
+            manager.failRemovalOfUnreadableRecord("toolchain_$name")
             return
         }
         var manifestObj: JSONObject? = null
@@ -176,7 +175,8 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                 }
             }
             manager.installMarkerDir.mkdirs()
-            if (!writeAtomically(pendingMarker) { it.write(manifestObj.toString().toByteArray()) }) {
+            // Durable, as the marker an install writes is: the record is about to forget these files.
+            if (!writeAtomically(pendingMarker, durable = true) { it.write(manifestObj.toString().toByteArray()) }) {
                 Logger.e(manager.tag, "Could not record cleanup marker for partially removed $packName; keeping state record")
                 manager.failState(packName, ToolchainFailure.STORAGE)
                 return

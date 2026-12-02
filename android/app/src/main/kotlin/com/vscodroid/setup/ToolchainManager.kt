@@ -105,18 +105,28 @@ class ToolchainManager(internal val context: Context) {
     internal fun failState(packName: String, why: ToolchainFailure, transferId: Long? = null) =
         fail(packName, why, transferId)
 
-    /** A Remove that did not happen, reported as UNKNOWN with [ToolchainFailure.REMOVAL]. */
-    private fun failRemoval(packName: String) {
+    /** A Remove that did not happen, sent as UNKNOWN with [why] ([ToolchainFailure.REMOVAL] unless the cause has its own). */
+    private fun failRemoval(packName: String, why: ToolchainFailure = ToolchainFailure.REMOVAL) {
         Logger.e(tag, "Removing ${redactToken(packName)} failed")
-        onStateChange?.invoke(packName, AssetPackStatus.UNKNOWN, 0, ToolchainFailure.REMOVAL, null)
+        onStateChange?.invoke(packName, AssetPackStatus.UNKNOWN, 0, why, null)
     }
 
-    internal fun failRemovalState(packName: String) = failRemoval(packName)
+    internal fun failRemovalState(packName: String, why: ToolchainFailure = ToolchainFailure.REMOVAL) =
+        failRemoval(packName, why)
 
-    /** The record exists and cannot be parsed; leave it in place and report INTERNAL. */
+    /**
+     * The record exists and is not a list of toolchains and not blank either: leave it in place and fail
+     * with [ToolchainFailure.RECORD], which says what to do about it, where INTERNAL sent the person to a log.
+     */
     private fun failUnreadableRecord(packName: String, transferId: Long? = null) {
         Logger.e(tag, "${stateFile.path} exists but cannot be read; leaving it as it is")
-        fail(packName, ToolchainFailure.INTERNAL, transferId)
+        fail(packName, ToolchainFailure.RECORD, transferId)
+    }
+
+    /** What [uninstallLocked] says when the record is damaged: the same cause, sent as a removal. */
+    internal fun failRemovalOfUnreadableRecord(packName: String) {
+        Logger.e(tag, "${stateFile.path} exists but cannot be read; leaving it as it is")
+        failRemoval(packName, ToolchainFailure.RECORD)
     }
 
     /**
@@ -823,7 +833,9 @@ class ToolchainManager(internal val context: Context) {
         }
         installMarkerDir.mkdirs()
         manifest.put(KEY_INSTALL_ID, UUID.randomUUID().toString())
-        if (!writeAtomically(installMarkerFile(packName)) { it.write(manifest.toString().toByteArray()) }) {
+        // Durable, and before the first byte of the copy: this is what the launch repair finds to give back a
+        // tree an install did not finish, and a marker that a power loss undid leaves that tree with no owner.
+        if (!writeAtomically(installMarkerFile(packName), durable = true) { it.write(manifest.toString().toByteArray()) }) {
             Logger.e(tag, "Could not record the pending install of $packName; leaving its files unchanged")
             fail(packName, ToolchainFailure.STORAGE, transferId)
             return false
@@ -1022,6 +1034,12 @@ class ToolchainManager(internal val context: Context) {
 
     fun repairInstalledToolchains() {
         ioExecutor.execute {
+            // First: every pass below reads the record, and a blank one is read as empty only once it is one.
+            try {
+                settleBlankRecordSync()
+            } catch (e: Exception) {
+                Logger.w(tag, "Could not settle a blank toolchain record: ${e.message}")
+            }
             try {
                 removeRetiredToolchainsSync()
             } catch (e: Exception) {
@@ -1130,22 +1148,31 @@ class ToolchainManager(internal val context: Context) {
 
     // -- State persistence --
 
-    private fun readState(): JSONArray {
-        if (!stateFile.exists()) return JSONArray()
-        return try {
-            JSONArray(stateFile.readText())
-        } catch (e: Exception) {
-            Logger.w(tag, "Failed to read toolchains.json: ${e.message}")
-            JSONArray()
-        }
-    }
+    /**
+     * What the record says, or an empty list when it cannot be read. For callers that only look: one that
+     * writes goes through [readableState], so a damaged file is never written over from an empty reading.
+     */
+    private fun readState(): JSONArray =
+        readableState() ?: JSONArray().also { Logger.w(tag, "toolchains.json cannot be parsed; reading it as empty") }
 
     internal fun readStateFile(): JSONArray = readState()
 
+    /**
+     * The record, or null when the file exists and says nothing a reader can use.
+     *
+     * A file with nothing in it, empty or only NUL bytes and white space, is an empty record and not a
+     * damaged one. This app never writes a blank record (an empty one is `[]`), so what is read is what
+     * a power loss leaves: a rename that reached the disk with none of the file's text, the NUL bytes of
+     * f2fs. Reading it as damaged locked every install and every removal behind a message that sent the
+     * person to the log, for good. A file that holds text which is not a list is another thing: it may be
+     * a person's edit or the cut half of a real record, so it is not read, not replaced, and the install
+     * is refused ([ToolchainFailure.RECORD]).
+     */
     private fun readableState(): JSONArray? {
         if (!stateFile.exists() && !Files.isSymbolicLink(stateFile.toPath())) return JSONArray()
         return try {
-            JSONArray(stateFile.readText())
+            val text = stateFile.readText()
+            if (isLeftBlank(text)) JSONArray() else JSONArray(text)
         } catch (e: Exception) {
             null
         }
@@ -1153,9 +1180,40 @@ class ToolchainManager(internal val context: Context) {
 
     internal fun readableStateFile(): JSONArray? = readableState()
 
+    /**
+     * Makes a blank record a record again, at the launch, before any pass that reads it.
+     *
+     * Reading a blank file as empty ([readableState]) lets an install or a removal through, but it leaves
+     * the file blank until one of them writes, and the passes that follow (the reclaim of an interrupted
+     * install, the derived files) should meet a record. The bytes a non-empty blank file held are kept as
+     * `toolchains.json.damaged-<time>`, next to it, for whoever wants to know what happened. A link at the
+     * path is left alone: the write would replace it.
+     */
+    private fun settleBlankRecordSync() = synchronized(stateLock) {
+        if (!stateFile.isFile || Files.isSymbolicLink(stateFile.toPath())) return@synchronized
+        val bytes = runCatching { stateFile.readBytes() }.getOrNull() ?: return@synchronized
+        if (!isLeftBlank(String(bytes, Charsets.ISO_8859_1))) return@synchronized
+        if (bytes.isNotEmpty()) {
+            val copy = File(stateFile.parentFile, "${stateFile.name}.damaged-${System.currentTimeMillis()}")
+            if (!writeAtomically(copy) { it.write(bytes) }) {
+                Logger.w(tag, "Could not keep a copy of the blank toolchains.json; it is left as it is")
+                return@synchronized
+            }
+        }
+        if (writeState(JSONArray())) {
+            Logger.w(tag, "toolchains.json held no record (${bytes.size} bytes); it is an empty record now")
+        }
+    }
+
+    /**
+     * Durable: this record is what an uninstall reads to find every file a toolchain put there, and what
+     * the launch repair reads to tell an install that finished from one that did not. A rename that is not
+     * forced out ([writeAtomically]'s `durable`) can be undone by a power loss, and it was the one place
+     * where being undone cost the person the whole install: the file came back blank.
+     */
     private fun writeState(state: JSONArray): Boolean = synchronized(stateLock) {
         stateFile.parentFile?.mkdirs()
-        val written = writeAtomically(stateFile) { it.write(state.toString(2).toByteArray()) }
+        val written = writeAtomically(stateFile, durable = true) { it.write(state.toString(2).toByteArray()) }
         if (!written) {
             Logger.e(tag, "Could not write toolchains.json; it still holds the previous record")
         }

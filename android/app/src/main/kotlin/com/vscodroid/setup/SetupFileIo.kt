@@ -5,6 +5,7 @@ import com.vscodroid.util.Logger
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
@@ -134,11 +135,21 @@ internal fun isLeftBlank(text: String): Boolean = text.all { it == '\u0000' || i
  * [throughLink] writes into the file a link at [dest] names instead of replacing the link, for the
  * files a person owns and may link elsewhere, and never replaces a link, even one to nothing (see
  * [linkTarget]). The default replaces it, which the extraction of the app's own files relies on.
+ *
+ * [durable] makes the result survive a power loss, which none of the above does. A rename is only
+ * ordered after the bytes of the file it moves when someone forces them out first, and on f2fs a
+ * file renamed in without that comes back after a power cut with its length and NUL bytes where its
+ * text was. So the temporary file is forced to the medium before the rename, a failure of that fails
+ * the write and leaves [dest] as it was, and the directory is forced after it, so that the rename is
+ * not lost either (best effort, since the data is in place by then). It costs a flush per call, which
+ * is why it is not the default: an extraction makes some 23,000 writes ([flushWritesToMedia] says why
+ * one barrier at the end is used there). For the few small records that crash recovery reads.
  */
 internal fun writeAtomically(
     dest: File,
     onError: ((String) -> Unit)? = null,
     throughLink: Boolean = false,
+    durable: Boolean = false,
     write: (OutputStream) -> Unit,
 ): Boolean {
     val target = if (throughLink) linkTarget(dest) else dest
@@ -146,7 +157,7 @@ internal fun writeAtomically(
         onError?.invoke("${dest.name} is a link that cannot be followed to a file")
         return false
     }
-    return writeAtomicallyTo(target, onError, write)
+    return writeAtomicallyTo(target, onError, durable, write)
 }
 
 
@@ -180,6 +191,7 @@ private const val MAX_LINK_HOPS = 40
 private fun writeAtomicallyTo(
     dest: File,
     onError: ((String) -> Unit)?,
+    durable: Boolean,
     write: (OutputStream) -> Unit,
 ): Boolean {
     val path = lockKey(dest)
@@ -202,6 +214,9 @@ private fun writeAtomicallyTo(
                         owned = true
                         write(output)
                     }
+                    // After the stream is closed, by its path: fsync flushes the file's pages whichever
+                    // descriptor wrote them.
+                    if (durable) forceToMedia(tmp)
                 } catch (e: IOException) {
                     onError?.invoke(e.message?.trim().orEmpty().ifEmpty { e.javaClass.simpleName })
                     return false
@@ -211,6 +226,7 @@ private fun writeAtomicallyTo(
                     return false
                 }
                 owned = false
+                if (durable) forceDirectoryToMedia(dest.parentFile)
                 return true
             } finally {
                 if (owned) tmp.delete()
@@ -219,6 +235,36 @@ private fun writeAtomicallyTo(
         }
     } finally {
         releaseWriteLock(path, lock)
+    }
+}
+
+
+/**
+ * Forces the bytes of [file] out to the storage medium. Throws [IOException] when that fails, and only that:
+ * a file that could not be flushed must not be renamed over a good one, and a platform that refuses the open
+ * for its own reason (an option it does not know) is a failed flush like any other, not an error that leaves
+ * [writeAtomically] by another way.
+ */
+internal fun forceToMedia(file: File) {
+    try {
+        FileChannel.open(file.toPath(), StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
+    } catch (e: RuntimeException) {
+        throw IOException("could not force ${file.name} to the medium: ${e.message}", e)
+    }
+}
+
+
+/**
+ * Forces the entries of [dir], a rename into it, out to the medium. Best effort, and never thrown: the file is
+ * in place already, and what is lost when this cannot be done is only that a power cut right now may undo the
+ * rename (a directory cannot be flushed through every filesystem an app's data lives on).
+ */
+internal fun forceDirectoryToMedia(dir: File?) {
+    if (dir == null) return
+    try {
+        FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
+    } catch (e: Exception) {
+        Logger.w(SYNC_TAG, "Could not flush the directory ${dir.name} to media: ${e.message}")
     }
 }
 

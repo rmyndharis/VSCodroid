@@ -600,6 +600,9 @@ enum class ToolchainFailure(@param:StringRes val message: Int) {
     // A Remove that did not happen. Reported with UNKNOWN rather than FAILED, which a card draws as a failed install
     // with a Retry that installs ([ToolchainManager.failRemoval]).
     REMOVAL(R.string.toolchain_remove_failed),
+    // The record of what is installed holds text that is not a list. Refused for an install and a removal alike,
+    // and said with what to do, since the log is not where a person looks ([ToolchainManager.readableState]).
+    RECORD(R.string.toolchain_failed_record),
 }
 
 /**
