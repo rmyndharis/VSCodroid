@@ -79,7 +79,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 APK_PATH="$ROOT_DIR/android/app/build/outputs/apk/debug/app-debug.apk"
-PKG="com.vscodroid.debug"
+PKG="com.jayvirbhai.pocode.debug"
 
 # ── Derived expectations ───────────────────────────────────────────
 # Every version this suite asserts is read from the tree rather than written
@@ -120,7 +120,7 @@ derive_toolchain_release_urls() {
     # other expectation above: these URLs are the only copy that matters, and a
     # second one in this file would be free to drift from it.
     sed -n 's/.*downloadUrl = "\(https:[^"]*\)".*/\1/p' \
-        "$ROOT_DIR/android/app/src/main/kotlin/com/vscodroid/setup/ToolchainRegistry.kt"
+        "$ROOT_DIR/android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainRegistry.kt"
 }
 
 derive_app_path() {
@@ -132,7 +132,7 @@ derive_app_path() {
     # returns the real HEAD. The app puts them in usr/lib/git-core and that is
     # the only copy of the answer worth reading.
     sed -n "s|^ *\"$1\" to \"\\\$filesDir/\([^\"]*\)\",\$|\1|p" \
-        "$ROOT_DIR/android/app/src/main/kotlin/com/vscodroid/util/Environment.kt" | head -1
+        "$ROOT_DIR/android/app/src/main/kotlin/com/jayvirbhai/pocode/util/Environment.kt" | head -1
 }
 
 # The log lines first_run_setup waits for, each beside the file that writes it.
@@ -141,28 +141,28 @@ derive_app_path() {
 # suite kept waiting for the old words, so every run against an installed app
 # (--skip-install) spent its whole timeout and then failed a healthy device.
 SETUP_DONE_FIRST_RUN="First-run setup completed"
-SETUP_DONE_FIRST_RUN_SRC="android/app/src/main/kotlin/com/vscodroid/setup/FirstRunSetup.kt"
+SETUP_DONE_FIRST_RUN_SRC="android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/FirstRunSetup.kt"
 SETUP_DONE_LATER_RUN="Not first run, setup is already behind this launch"
-SETUP_DONE_LATER_RUN_SRC="android/app/src/main/kotlin/com/vscodroid/SplashActivity.kt"
+SETUP_DONE_LATER_RUN_SRC="android/app/src/main/kotlin/com/jayvirbhai/pocode/SplashActivity.kt"
 
 # The log lines server_ready reads, for the same reason and with the same check.
 # The first two end the wait with a port, the third is where the port comes from
 # when only the second was seen, and the last ends it with the app's own verdict.
 SERVER_READY_ON_PORT="Server is ready on port"
-SERVER_READY_ON_PORT_SRC="android/app/src/main/kotlin/com/vscodroid/service/NodeService.kt"
+SERVER_READY_ON_PORT_SRC="android/app/src/main/kotlin/com/jayvirbhai/pocode/service/NodeService.kt"
 SERVER_READY_AFTER="Server ready after"
-SERVER_READY_AFTER_SRC="android/app/src/main/kotlin/com/vscodroid/service/ProcessManager.kt"
+SERVER_READY_AFTER_SRC="android/app/src/main/kotlin/com/jayvirbhai/pocode/service/ProcessManager.kt"
 SERVER_STARTING_ON_PORT="Starting server on port"
-SERVER_STARTING_ON_PORT_SRC="android/app/src/main/kotlin/com/vscodroid/service/ProcessManager.kt"
+SERVER_STARTING_ON_PORT_SRC="android/app/src/main/kotlin/com/jayvirbhai/pocode/service/ProcessManager.kt"
 SERVER_GAVE_UP="Max restarts exceeded"
-SERVER_GAVE_UP_SRC="android/app/src/main/kotlin/com/vscodroid/service/NodeService.kt"
+SERVER_GAVE_UP_SRC="android/app/src/main/kotlin/com/jayvirbhai/pocode/service/NodeService.kt"
 
 derive_shortcut_target() {
     # The activity the launcher shortcut opens, read from the call that publishes
     # it. Bounded to that function because SplashActivity starts MainActivity the
     # same way a few lines up, and the first match in the file is that one.
     awk '/private fun publishToolchainShortcut/, /^    }$/' \
-        "$ROOT_DIR/android/app/src/main/kotlin/com/vscodroid/SplashActivity.kt" \
+        "$ROOT_DIR/android/app/src/main/kotlin/com/jayvirbhai/pocode/SplashActivity.kt" \
         | sed -n 's/.*Intent(this, \([A-Za-z0-9_]*\)::class\.java).*/\1/p' | head -1
 }
 
@@ -176,8 +176,8 @@ derive_ready_budget_seconds() {
     #
     # The backoff is summed the way NodeService computes it, doubling with the
     # shift held at MAX_BACKOFF_SHIFT, rather than assumed flat.
-    local pm="$ROOT_DIR/android/app/src/main/kotlin/com/vscodroid/service/ProcessManager.kt"
-    local ns="$ROOT_DIR/android/app/src/main/kotlin/com/vscodroid/service/NodeService.kt"
+    local pm="$ROOT_DIR/android/app/src/main/kotlin/com/jayvirbhai/pocode/service/ProcessManager.kt"
+    local ns="$ROOT_DIR/android/app/src/main/kotlin/com/jayvirbhai/pocode/service/NodeService.kt"
     local poll restarts delay cap total n shift_by
     poll=$(sed -n 's/^internal const val READY_POLL_TIMEOUT_MS = \([0-9_]*\)L.*/\1/p' "$pm" | head -1 | tr -d _)
     restarts=$(sed -n 's/^internal const val MAX_RESTARTS = \([0-9_]*\).*/\1/p' "$ns" | head -1 | tr -d _)
@@ -300,7 +300,7 @@ derive_wrapper_line_samples() {
     gsub(/@@DOLLAR@@/, "$", line)
     print line
 }
-' "$ROOT_DIR/android/app/src/main/kotlin/com/vscodroid/setup/ToolchainManager.kt"
+' "$ROOT_DIR/android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainManager.kt"
 }
 
 # Auto-detect adb if not in PATH
@@ -843,7 +843,7 @@ sleep 2
 # Clear logcat before launch so we only see fresh output
 $ADB logcat -c 2>/dev/null
 
-LAUNCH_OUT=$($ADB shell am start -n "$PKG/com.vscodroid.SplashActivity" 2>&1)
+LAUNCH_OUT=$($ADB shell am start -n "$PKG/com.jayvirbhai.pocode.SplashActivity" 2>&1)
 if echo "$LAUNCH_OUT" | grep -q "Error\|Exception"; then
     fail "launch_app" "am start failed"
     vlog "$LAUNCH_OUT"

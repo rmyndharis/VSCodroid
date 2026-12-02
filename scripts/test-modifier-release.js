@@ -93,7 +93,7 @@ const path = require('path');
 const vm = require('vm');
 
 const SOURCE = fs.readFileSync(path.join(
-    __dirname, '..', 'android/app/src/main/kotlin/com/vscodroid/keyboard/KeyInjector.kt',
+    __dirname, '..', 'android/app/src/main/kotlin/com/jayvirbhai/pocode/keyboard/KeyInjector.kt',
 ), 'utf8').split('\n');
 
 /** The lines of the raw string that opens at `open`, dedented as `trimIndent()` would. */
@@ -279,7 +279,7 @@ function newPage({ emitter = true } = {}) {
     // what a composed chord there meets: each case below runs with both installed, as in the page.
     {
         const activity = fs.readFileSync(path.join(
-            __dirname, '..', 'android/app/src/main/kotlin/com/vscodroid/MainActivityPageScripts.kt',
+            __dirname, '..', 'android/app/src/main/kotlin/com/jayvirbhai/pocode/MainActivityPageScripts.kt',
         ), 'utf8');
         const terminalScript = activity.split('internal fun MainActivity.injectTerminalTypedCharacters()')[1].split('"""')[1];
         assert.ok(terminalScript.includes('__vscodroidTerminalTypedCharacters'), 'the terminal script was not found in MainActivity.kt');

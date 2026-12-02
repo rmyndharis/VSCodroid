@@ -423,9 +423,9 @@ function classify(argv) {
 
     // Main Android app process: not a phantom, managed by Activity Manager.
     // Its cmdline is just the package name. Other processes also have the package
-    // name in their binary PATH (e.g. /data/app/.../com.vscodroid.debug-.../lib/...)
+    // name in their binary PATH (e.g. /data/app/.../com.jayvirbhai.pocode.debug-.../lib/...)
     // so we must check for exact match, not substring.
-    if (/^com\.vscodroid(\.\w+)?$/.test(cmd)) return 'app';
+    if (/^com\.jayvirbhai\.pocode(\.\w+)?$/.test(cmd)) return 'app';
 
     // Only the executable and the interpreter's selected entrypoint identify
     // a process. Later arguments can name user inputs or output paths.

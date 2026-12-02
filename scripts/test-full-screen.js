@@ -46,7 +46,7 @@ const path = require('path');
 const vm = require('vm');
 
 const MAIN_ACTIVITY = path.join(
-    __dirname, '..', 'android/app/src/main/kotlin/com/vscodroid/MainActivityPageScripts.kt',
+    __dirname, '..', 'android/app/src/main/kotlin/com/jayvirbhai/pocode/MainActivityPageScripts.kt',
 );
 const INTERPOLATION = '${if (on) "true" else "false"}';
 

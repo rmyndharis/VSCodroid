@@ -34,7 +34,7 @@ const path = require('path');
 const vm = require('vm');
 
 const SOURCE = path.join(
-    __dirname, '..', 'android/app/src/main/kotlin/com/vscodroid/webview/VSCodroidWebView.kt',
+    __dirname, '..', 'android/app/src/main/kotlin/com/jayvirbhai/pocode/webview/VSCodroidWebView.kt',
 );
 
 /** The raw string after the declaration, as `trimIndent()` hands it to the WebView. */

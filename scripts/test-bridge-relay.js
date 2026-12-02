@@ -33,22 +33,22 @@ require('./test-auth-callback-provider');
 
 const ROOT = path.join(__dirname, '..');
 const MAIN_ACTIVITY = path.join(
-    ROOT, 'android/app/src/main/kotlin/com/vscodroid/MainActivityPageScripts.kt',
+    ROOT, 'android/app/src/main/kotlin/com/jayvirbhai/pocode/MainActivityPageScripts.kt',
 );
 const ANDROID_BRIDGE = path.join(
-    ROOT, 'android/app/src/main/kotlin/com/vscodroid/bridge/AndroidBridge.kt',
+    ROOT, 'android/app/src/main/kotlin/com/jayvirbhai/pocode/bridge/AndroidBridge.kt',
 );
 const STRINGS_XML = path.join(
     ROOT, 'android/app/src/main/res/values/strings.xml',
 );
 const ENVIRONMENT_KT = path.join(
-    ROOT, 'android/app/src/main/kotlin/com/vscodroid/util/Environment.kt',
+    ROOT, 'android/app/src/main/kotlin/com/jayvirbhai/pocode/util/Environment.kt',
 );
 const PROCESS_MANAGER = path.join(
-    ROOT, 'android/app/src/main/kotlin/com/vscodroid/service/ProcessManager.kt',
+    ROOT, 'android/app/src/main/kotlin/com/jayvirbhai/pocode/service/ProcessManager.kt',
 );
 const SAF_STORAGE_MANAGER = path.join(
-    ROOT, 'android/app/src/main/kotlin/com/vscodroid/storage/SafStorageManager.kt',
+    ROOT, 'android/app/src/main/kotlin/com/jayvirbhai/pocode/storage/SafStorageManager.kt',
 );
 
 /**

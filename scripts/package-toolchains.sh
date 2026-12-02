@@ -35,7 +35,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 OUTPUT_DIR="$ROOT_DIR/toolchain-zips"
 
-REGISTRY="$ROOT_DIR/android/app/src/main/kotlin/com/vscodroid/setup/ToolchainRegistry.kt"
+REGISTRY="$ROOT_DIR/android/app/src/main/kotlin/com/jayvirbhai/pocode/setup/ToolchainRegistry.kt"
 
 # Read from ToolchainRegistry rather than written out here, because two lists of
 # toolchains drift and one cannot. A toolchain added to the registry and forgotten

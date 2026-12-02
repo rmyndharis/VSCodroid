@@ -224,7 +224,7 @@ assert.strictEqual(
 // Rule 2 (independent of call-site formatting): every `inject*` in MainActivityPageScripts.kt
 // must contribute a raw string that is parsed here. Splitting `evaluateJavascript("""...""")`
 // into a local variable inside an injector must not drop the script from coverage.
-const pageScriptsPath = path.join(KOTLIN_MAIN, 'com/vscodroid/MainActivityPageScripts.kt');
+const pageScriptsPath = path.join(KOTLIN_MAIN, 'com/jayvirbhai/pocode/MainActivityPageScripts.kt');
 const pageScriptsSrc = fs.readFileSync(pageScriptsPath, 'utf8');
 const injectDecls = [...pageScriptsSrc.matchAll(/^\s*(?:private|internal)\s+fun\s+(?:MainActivity\.)?(inject\w+)\s*\(/gm)].map(
     (m) => m[1],

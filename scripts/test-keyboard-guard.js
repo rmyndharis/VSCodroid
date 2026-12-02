@@ -94,10 +94,10 @@ const util = require('util');
 const vm = require('vm');
 
 const MAIN_ACTIVITY = path.join(
-    __dirname, '..', 'android/app/src/main/kotlin/com/vscodroid/MainActivity.kt',
+    __dirname, '..', 'android/app/src/main/kotlin/com/jayvirbhai/pocode/MainActivity.kt',
 );
 const MAIN_ACTIVITY_PAGE_SCRIPTS = path.join(
-    __dirname, '..', 'android/app/src/main/kotlin/com/vscodroid/MainActivityPageScripts.kt',
+    __dirname, '..', 'android/app/src/main/kotlin/com/jayvirbhai/pocode/MainActivityPageScripts.kt',
 );
 
 /**
