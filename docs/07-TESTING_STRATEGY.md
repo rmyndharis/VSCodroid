@@ -167,12 +167,14 @@ test source.
 
 ### 3.2 Instrumented Tests
 
-144 tests across 26 classes, in `android/app/src/androidTest/`. They
-need an `arm64-v8a` device or emulator, because the app ships that ABI alone.
-Counted from the sources (`grep -cE '^\s*@Test'` over the directory), because no
-run covers the whole set and none of it is scheduled. Nothing holds this figure
-to the suite; `android/app/src/androidTest/README.md` states the total that
-`scripts/check-instrumented-inventory.py` does check.
+The suite is in `android/app/src/androidTest/`. It needs an `arm64-v8a` device
+or emulator, because the app ships that ABI alone. No total is written here: no
+run covers the whole set and none of it is scheduled, and a count kept in this
+file fell behind the sources with nothing to say so.
+`android/app/src/androidTest/README.md` states the total and carries the
+complete table of classes, and `scripts/check-instrumented-inventory.py` holds
+both to the sources (`grep -cE '^\s*@Test'` over the directory). The table below
+is a summary that gate does not read.
 
 | Test | Description | Setup |
 |------|-------------|-------|
@@ -202,6 +204,7 @@ to the suite; `android/app/src/androidTest/README.md` states the total that
 | **ExclusiveMoveOnDeviceTest** | The packaged helper that moves an entry to a name only while it is free, run as the app runs it: a taken name is refused and nothing is replaced, a free name takes the entry, a directory behaves the same way, a path that leads to another directory moves nothing, a missing entry is not reported as a taken name, and a move is not waited for longer than it takes | arm64 device or emulator |
 | **SafDirectoryWatchTeardownTest** | A directory walk that finishes after shutdown cannot register observers or adopt the replacement watch session, and a stale directory removal cannot release the replacement's observers | arm64 device or emulator |
 | **StorageAnchoredCleanupTest** | Cleanup of app storage against real filesystem semantics: it accepts the canonical target of the context root and both spellings under a trusted alias, rejects a redirected ancestor inside the app root, keeps an opened directory anchored after its path becomes a link, and keeps the removed byte count when one subtree is unreadable | arm64 device or emulator |
+| **CrossPortLoopbackWebViewTest** | `VSCodroidWebViewClient.interceptCrossPortLoopback` under the production WebView settings, in a three-level frame tree (the editor's `127.0.0.1` origin, then `https://test-webview.vscode-cdn.net`, then a frame aimed at another loopback port) served by disposable local servers: the redirect to `localhost` keeps `#fragment` values, special characters included, `127.0.0.1:<otherPort>` is never contacted and `vscode-tkn` is neither sent nor readable, same-origin `POST /auth` and `localStorage` work with third-party cookies left off, and a frame with scripts disabled falls back through the `<noscript>` meta refresh | arm64 device or emulator |
 
 **Framework**: AndroidJUnit4 + Espresso + UI Automator (JUnit 4, on device)
 
