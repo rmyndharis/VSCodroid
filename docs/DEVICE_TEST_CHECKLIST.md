@@ -152,6 +152,10 @@
 | ED-17 | A finger drags the caret | On a phone, open a file with long, wrapped lines and tap in the text so the keyboard is up. Put a finger on the caret and drag sideways, then without lifting up and down across lines; then put a finger just under the caret and do the same. Drag along the last visible line and watch that the text does not move, then push the finger on toward the bottom edge and hold, then do the same at the top. In a JavaScript file drag the caret across words and rest the finger on one. Repeat with the keyboard put away, and with it put away nudge the caret a character at a time with short quick drags. Then: start a drag upward from the caret; select a word and drag from the caret; press and hold on the caret for a second; tap beside the caret | The caret follows the finger to within a character, at the distance the finger started from it, with no keyboard rising or falling, including for the quick nudges; the text scrolls at an edge and the caret stays under the finger; lifting leaves the caret where the finger was. No hover box opens under the finger, in a JavaScript file either. In landscape with the keyboard up, a drag along the bottom line moves the caret and the text stays still. A drag begun upward scrolls and moves nothing; with a word selected nothing changes; the long press opens the menu; the tap places the caret. Note whether the grab reach and the edge speed feel right | | |
 | ED-18 | The editor's context menu scrolls with a finger | On a phone in landscape, open a file, long-press in the text so the editor's context menu opens, and drag a finger up and down inside the menu | The menu scrolls under the finger instead of staying put | | |
 | ED-19 | A color swatch opens its picker by touch, and a caret drag does not | In a CSS file with `color: #f00;`, tap in the text so the keyboard is up, then tap the small square beside the color, then tap on other text. Then put a finger on the caret and drag it across the square and rest the finger on it | The tap on the square opens the color picker and it stays open; the tap on other text closes it; the drag moves the caret across the square and no picker opens over the text. With the keyboard put away, a square in the lower half of the screen is covered when the keyboard rises and its picker goes with it: a known limit, not a failure of this row | | |
+| ED-20 | A folder asks before it opens | In the terminal run `mkdir ~/projects/ask-me && echo '{}' > ~/projects/ask-me/package.json`. Run **File > Open Folder**, choose **In the app's storage** and open `~/projects/ask-me`; then open it again from **File > Open Recent**, and open a subfolder of it. Then open `~/projects` itself | A dialog titled **Open folder ask-me?** shows over the plain starting page, with **Trust and open** and **Cancel**, before any Explorer, editor or terminal of the folder appears. After **Trust and open** the folder opens, and neither the second open nor the subfolder asks. `~/projects` itself opens without a dialog | | |
+| ED-21 | Cancel opens the empty window and forgets the folder | Open `~/projects/ask-me-two` as above and tap **Cancel**. Force-stop the app and relaunch from the launcher. Open the same folder again, and this time press Back on the dialog | **Cancel** shows the empty window with no folder open, and the relaunch comes back to the empty window, not to the folder and not to the one that was open before. Opening the folder again asks again, and Back is Cancel | | |
+| ED-22 | An update asks about nothing that was in use | On the previous release open a folder under `~/projects/`, grant and open a device folder, and then open a third folder from the path dialog and leave it open. Install this build over it with `adb install -r`, without clearing data, and relaunch through the splash screen. Check that the third folder opens at once, then open the first two from **File > Open Recent** and a subfolder of the first | No dialog appears for any of them. A folder made under `~/projects/` after the update asks, once, and so does one that was only ever opened from somewhere else | | |
+| ED-23 | A device folder asks before it is copied | Run **VSCodroid: Open Folder from Device**, pick a folder never opened here and tap **Cancel** in the dialog. Look at **VSCodroid: Manage Device Folder Storage** and **VSCodroid: Open Recent Folder**. Pick the same folder again and tap **Trust and open** | After **Cancel** the editor is as it was, no sync dialog appeared, the storage screen lists no copy of the folder and the recent list does not hold it. After **Trust and open** the folder syncs and opens, and opening it again from **Open Recent Folder** asks nothing | | |
 
 ## 6. Extensions
 
@@ -293,6 +297,11 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 > subdirectory and a `.vscode/` directory in it; several rows below depend on
 > subdirectory contents, and a flat folder passes them without exercising anything.
 >
+> The first time a folder is opened here, the app asks whether to trust it. Answer
+> **Trust and open** in every row below: the question does not come back for that
+> folder, and another spelling of its path, such as `/sdcard/documents` for
+> `Documents`, may ask once more. ED-20 to ED-23 are the rows for the question itself.
+>
 > A failure here is usually silent by construction: the editor reports success and
 > the device copy is what did not change. Verify from the **device** side (a file
 > manager, or reopening the folder in another app), never from the editor's own view
@@ -350,7 +359,7 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | Android Versions | 7 | | | |
 | Keyboard Input | 64 | | | |
 | Screen & Orientation | 18 | | | |
-| Editor Operations | 19 | | | |
+| Editor Operations | 23 | | | |
 | Extensions | 9 | | | |
 | Background/Foreground | 10 | | | |
 | Low Memory & Stress | 5 | | | |
@@ -359,7 +368,7 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | Terminal & Tools | 18 | | | |
 | SAF & Files | 28 | | | |
 | Display Language | 6 | | | |
-| **Total** | **212** | | | |
+| **Total** | **216** | | | |
 
 **Overall Result**: [ ] PASS / [ ] FAIL
 

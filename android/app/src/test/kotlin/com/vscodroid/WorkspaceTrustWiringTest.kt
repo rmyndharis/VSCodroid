@@ -1,0 +1,162 @@
+package com.vscodroid
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+
+/**
+ * Where the question about a folder is wired into the screen, read out of the source because no JVM test
+ * here can build the Activity or its dialog. What each piece does when it runs is `WorkspaceGateTest`
+ * (the gate, the client and the answers), `WorkspaceTrustFlowTest` (the records) and
+ * `WorkspaceTrustTest` (the record of trusted folders); this says that the pieces are connected, in the
+ * order that matters, and would be red if one were disconnected.
+ */
+class WorkspaceTrustWiringTest {
+
+    private val screen = SourceScan.readAll(SourceScan.MAIN_ACTIVITY_FILES)
+
+    private fun code(declaration: String) = SourceScan.withoutComments(SourceScan.body(screen, declaration))
+
+    private fun squash(text: String) = text.replace(Regex("""\s+"""), " ")
+
+    @Test
+    fun `the editor's client is built with the gate`() {
+        val client = squash(code("private fun initBridge("))
+        assertTrue("workspaceGate = workspaceGate," in client) {
+            "initBridge builds the client with no gate, so every folder opens unasked: a request that names " +
+                "one with no gate throws, which is the fail-loud half; this is the other"
+        }
+    }
+
+    @Test
+    fun `a folder that is not trusted is neither claimed nor recorded before its load`() {
+        val navigate = squash(code("internal fun navigateToFolder("))
+        val trusted = navigate.indexOf("if (folderPath == null || workspaceTrust.isTrusted(folderPath)) {")
+        val seed = navigate.indexOf("if (!rememberWorkspaceFolder(folderPath, persist = false)) return")
+        val load = navigate.indexOf("wv.loadUrl(url)")
+        assertTrue(trusted in 0 until seed && seed < load) {
+            "navigateToFolder records the folder before asking whether it is trusted, or not at all: $navigate"
+        }
+
+        val remember = squash(code("internal fun rememberWorkspaceFolder("))
+        val refuse = remember.indexOf("!workspaceTrust.isTrusted(folderPath)")
+        val claim = remember.indexOf("safManager.claimWorkspacePaths(")
+        assertTrue(refuse in 0 until claim) {
+            "the one writer of the records claims a folder before it asks whether it is trusted, and the " +
+                "claim on a device folder's copy is for the life of the process"
+        }
+    }
+
+    @Test
+    fun `a device folder is asked about before anything of it is copied, granted, watched or claimed`() {
+        val selected = squash(code("internal fun MainActivity.handleSafFolderSelected("))
+        val ask = selected.indexOf("askAboutDeviceFolder(")
+        val open = selected.indexOf("openSafFolder(uri, navigate = true)")
+        assertTrue(selected.contains("workspaceTrust.isTrusted(copy)") && ask in 0 until selected.lastIndexOf("openSafFolder(")) {
+            "a device folder that is not trusted reaches openSafFolder, which claims, grants, copies and " +
+                "watches it as its first act: $selected"
+        }
+        assertTrue(open >= 0)
+
+        val bridge = SourceScan.read("src/main/kotlin/com/vscodroid/bridge/AndroidBridge.kt")
+        val recent = squash(SourceScan.withoutComments(SourceScan.body(bridge, "fun openRecentFolder(")))
+        assertTrue(
+            Regex("""hasPersistedPermission\(uri\) && mirrorIsTrusted\(it\.getMirrorDir\(uri\)\)\) \{ it\.claimMirrorOpen""")
+                .containsMatchIn(recent),
+        ) {
+            "the bridge claims the copy of a recent folder before the question is asked, and a refusal " +
+                "cannot take a claim back: $recent"
+        }
+        val wiring = squash(code("private fun initBridge("))
+        assertTrue("mirrorIsTrusted = { workspaceTrust.isTrusted(it.path) }" in wiring) {
+            "the bridge is not told which copies are trusted, so it claims every one"
+        }
+    }
+
+    @Test
+    fun `the question is shown from the screen's start and dropped with the page it belongs to`() {
+        val start = squash(code("override fun onStart("))
+        assertTrue("showOwedWorkspaceQuestion(starting = true)" in start) {
+            "onStart does not show a question that was raised while the screen was stopped: $start"
+        }
+
+        val destroy = squash(code("override fun onDestroy("))
+        assertTrue(destroy.indexOf("workspaceGate.drop()") in 0 until destroy.indexOf("dismissActiveDialogs()")) {
+            "onDestroy leaves the question for a page that goes with the WebView, or drops it after the dialogs " +
+                "came down and could answer it: $destroy"
+        }
+
+        assertTrue("dropWorkspaceQuestion()" in code("private fun showErrorPage(")) {
+            "an error page replaces the page the question belonged to and the question stays up over it"
+        }
+        assertTrue("dropWorkspaceQuestion()" in code("internal fun retryServerStart(")) {
+            "the loading page replaces the page the question belonged to and the question stays up over it"
+        }
+    }
+
+    @Test
+    fun `the question is a dialog of this screen, tracked, and Back is a no`() {
+        val show = squash(code("internal fun MainActivity.showOwedWorkspaceQuestion("))
+        assertTrue("questionAction(" in show && "showWithReachableButtons(" in show) {
+            "the question is not decided by questionAction or not shown through the screen's tracked dialogs: $show"
+        }
+        assertTrue(".setOnCancelListener { workspaceGate.answer(key, false) }" in show) {
+            "Back or a tap outside is not a no, and the bare page would stay with no question on it: $show"
+        }
+        assertTrue(".setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(key, true) }" in show)
+        assertTrue(".setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(key, false) }" in show)
+
+        // The same wiring says that the refusal of a device folder opens nothing and loads nothing.
+        val device = squash(code("internal fun MainActivity.askAboutDeviceFolder("))
+        assertTrue(device.contains(".setNegativeButton(android.R.string.cancel, null)")) {
+            "a refused device folder does something: $device"
+        }
+        assertTrue(device.indexOf("workspaceTrust.trust(copy)") in 0 until device.indexOf("open()")) {
+            "the copy is opened before it is trusted: $device"
+        }
+        // One dialog at a time: the gate's question waits behind this one, so it has to be asked again
+        // when this one closes, or the bare page it belongs to stays with no question on it.
+        assertTrue("trackDialog(dialog) {" in device && "showOwedWorkspaceQuestion()" in device.substringAfter("trackDialog(dialog) {")) {
+            "the question that waited behind the device folder's is never shown when that one closes: $device"
+        }
+        assertTrue("otherDialogUp = deviceFolderDialog?.isShowing == true" in show) {
+            "the gate's question is shown over the device folder's: $show"
+        }
+    }
+
+    @Test
+    fun `the gate's effects are the screen's own loads`() {
+        val field = squash(SourceScan.withoutComments(screen))
+        assertTrue("override fun load(url: String) = loadTrustedWorkspace(url)" in field)
+        assertTrue("override fun openEmptyWindow() = openEmptyWorkspaceWindow()" in field)
+
+        val empty = squash(code("private fun openEmptyWorkspaceWindow("))
+        assertTrue("navigateToFolder(serverPort, null)" in empty) {
+            "a no does not open the empty window through the one builder that spells it with the live token: $empty"
+        }
+        val trusted = squash(code("private fun loadTrustedWorkspace("))
+        assertTrue(trusted.indexOf("withLiveToken(url, nodeService?.getConnectionToken())") > trusted.indexOf("isServerReady()")) {
+            "a yes sends the held address, with whatever token it carried, before asking whether the server is up: $trusted"
+        }
+    }
+
+    @Test
+    fun `the seed is a launch repair that runs after the projects directory exists`() {
+        val splash = SourceScan.read("src/main/kotlin/com/vscodroid/SplashActivity.kt")
+        val repairs = SourceScan.withoutComments(splash)
+        val directory = repairs.indexOf("setup.ensureProjectsDir()")
+        val seed = repairs.indexOf("repair(\"the workspace trust seed\") { setup.seedWorkspaceTrust() }")
+        assertTrue(directory in 0 until seed) {
+            "the trust seed does not run after the projects directory is made, so a fresh install seeds against a directory that is not there"
+        }
+    }
+
+    @Test
+    fun `the editor server still starts without VS Code's own workspace trust`() {
+        val server = File("src/main/assets/server.js").readText()
+        assertEquals(1, Regex("""'--disable-workspace-trust',""").findAll(server).count()) {
+            "the flag is what lets ESLint and Python activate in any folder; the app asks on its own side"
+        }
+    }
+}

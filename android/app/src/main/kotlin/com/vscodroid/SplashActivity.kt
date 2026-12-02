@@ -229,6 +229,10 @@ class SplashActivity : AppCompatActivity() {
             // reading as present to every check, until the next app update. The
             // terminal starts there.
             repair("the projects symlink") { setup.createStorageSymlinks() }
+            // After both, so a fresh install finds the projects directory made and empty. The first
+            // launch of the build that asks before it opens a folder trusts what the earlier release
+            // had in use, once, so that an update asks about nothing the person was working in.
+            repair("the workspace trust seed") { setup.seedWorkspaceTrust() }
         }
 
         // The rest, as another block; its returns end the launch, as they did.

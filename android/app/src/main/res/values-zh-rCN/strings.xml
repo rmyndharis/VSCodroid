@@ -139,6 +139,14 @@
          when it does help git, is a paragraph rather than a toast: it is in the
          user guide, and the full reason is in logcat on every refusal. -->
     <string name="tls_blocked_untrusted">已阻止 %1$s：证书不受信任。请改用 http。</string>
+    <!-- The question asked once about a folder before it is opened as the workspace, when this
+         app has not been told to trust it: opening a folder runs code from the files inside it,
+         the editor and linter configuration among them. `%1$s` is the folder's own name, which
+         the folder chooses, so it stands alone in the title and nothing is built around it. The
+         buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title">要打开文件夹 %1$s 吗？</string>
+    <string name="workspace_trust_message">打开文件夹可能会运行其中文件的代码，例如编辑器和 linter 的配置。请只打开来自可信来源的文件夹。</string>
+    <string name="workspace_trust_open">信任并打开</string>
     <string name="tls_blocked_hostname">已阻止 %1$s：其证书签发给了另一个主机名。</string>
     <string name="tls_blocked_date">已阻止 %1$s：其证书已过期或尚未生效。</string>
     <string name="tls_blocked_invalid">已阻止 %1$s：无法验证其证书。</string>

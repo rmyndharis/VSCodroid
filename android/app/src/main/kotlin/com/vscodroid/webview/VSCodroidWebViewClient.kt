@@ -27,6 +27,7 @@ import com.vscodroid.bridge.authRequestIdsIn
 import com.vscodroid.bridge.encodeCallbackState
 import com.vscodroid.isExtensionCallback
 import com.vscodroid.isWorkbenchUrl
+import com.vscodroid.loadingPageHtml
 import com.vscodroid.service.EDITOR_PID_FILE
 import com.vscodroid.service.EditorGateway
 import com.vscodroid.service.RESTART_DELAY_MS
@@ -1158,6 +1159,15 @@ class VSCodroidWebViewClient(
     private val onNavigationDeclined: () -> Unit = { },
     private val workspaceMembers: () -> List<String>? = { null },
     private val onNavigationStarted: (String?) -> Unit = { },
+    /**
+     * Asked before the workbench is served for a folder or a workspace, see [WorkspaceGate].
+     *
+     * Null only where a test builds this class with no folder in play. A request that does name one,
+     * with no gate to ask, throws rather than serving it, as [secretStorageKey] does for the same
+     * kind of reason: the one construction that matters is `MainActivity.initBridge`, and a client
+     * that quietly opened every folder is the failure this parameter exists to prevent.
+     */
+    private val workspaceGate: WorkspaceGate? = null,
 ) : WebViewClient() {
     // MissingOnRenderProcessGone: overridden below, and what it does there is the
     // reason the class exists in one piece. The check misses the override on a
@@ -1173,7 +1183,10 @@ class VSCodroidWebViewClient(
 
     fun authPage(view: WebView): AuthPage? = authPage?.takeIf {
         it.view === view && it.generation == AuthTabWindow.pageGeneration() &&
-            trustedAuthOrigin(view.url) == it.origin
+            trustedAuthOrigin(view.url) == it.origin &&
+            // The bare page of a folder waiting for its answer carries the workbench's address and is
+            // not the workbench: the bridge token, a sign-in callback and the page scripts all stop here.
+            workspaceGate?.isHeldDocument(view.url) != true
     }
 
     private fun trustedAuthOrigin(address: String?): String? {
@@ -1489,6 +1502,17 @@ class VSCodroidWebViewClient(
                 }
                 SecretKeyRequest.NOT_ONE -> Unit
             }
+            // A folder the person has not trusted is answered with a bare page and a question, not
+            // with the workbench. Main frame and GET only: a subframe or a fetch is not a load of the
+            // editor, and what the page is made of does not name a folder.
+            if (request.isForMainFrame && request.method.equals("GET", ignoreCase = true) &&
+                isWorkbenchPath(request.url.path)
+            ) {
+                val target = WorkspaceGate.targetOf(request.url.encodedQuery)
+                val gate = workspaceGate
+                if (target != null && gate == null) throw IllegalStateException("no workspace gate")
+                if (gate != null && gate.hold(request.url.toString(), target)) return workspacePlaceholder(view)
+            }
             val requested = nlsBundleRequested(request.url) ?: return null
             return interfaceBundleResponse(requested)
         }
@@ -1525,6 +1549,23 @@ class VSCodroidWebViewClient(
     private fun emptyResponse(status: Int, reason: String) = WebResourceResponse(
         "text/plain", "utf-8", status, reason,
         mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0))
+    )
+
+    /**
+     * What a held folder is answered with: the page this app shows while it starts, in the editor's
+     * last colour, with no script and with no word about the folder (its name is the dialog's, and a
+     * page of the workbench's origin is no place for text a folder chose). `default-src 'none'` keeps
+     * it that way; only the inline style the page is drawn with is allowed.
+     */
+    private fun workspacePlaceholder(view: WebView) = WebResourceResponse(
+        "text/html", "utf-8", 200, "OK",
+        mapOf(
+            "Cache-Control" to "no-store",
+            "Content-Security-Policy" to "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'",
+            "Referrer-Policy" to "no-referrer",
+            "X-Content-Type-Options" to "nosniff",
+        ),
+        ByteArrayInputStream(loadingPageHtml(lastPageColor(view.context), "").toByteArray(Charsets.UTF_8)),
     )
 
     /**
@@ -1624,7 +1665,10 @@ class VSCodroidWebViewClient(
         // are at `Logger.d`. The label keeps what this line is for, saying a load
         // finished, and `onPageLoaded` below still receives the URL whole.
         Logger.i(tag, "Page loaded: ${urlLogLabel(url)}")
-        onPageLoaded(url)
+        // The bare page of a folder still waiting for its answer is told as no page at all: nothing is
+        // recorded from it and nothing of the bridge goes into it. A null address still says that a
+        // document has ended, which is all `onPageLoaded` does for a page that names no workspace.
+        onPageLoaded(if (workspaceGate?.isHeldDocument(url) == true) null else url)
     }
 
     /**

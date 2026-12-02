@@ -139,6 +139,14 @@
          when it does help git, is a paragraph rather than a toast: it is in the
          user guide, and the full reason is in logcat on every refusal. -->
     <string name="tls_blocked_untrusted">%1$s をブロックしました: 証明書が信頼されていません。http を使用してください。</string>
+    <!-- The question asked once about a folder before it is opened as the workspace, when this
+         app has not been told to trust it: opening a folder runs code from the files inside it,
+         the editor and linter configuration among them. `%1$s` is the folder's own name, which
+         the folder chooses, so it stands alone in the title and nothing is built around it. The
+         buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title">%1$s フォルダーを開きますか?</string>
+    <string name="workspace_trust_message">フォルダーを開くと、エディターやリンターの設定など、フォルダー内のファイルのコードが実行されることがあります。信頼できる提供元のフォルダーだけを開いてください。</string>
+    <string name="workspace_trust_open">信頼して開く</string>
     <string name="tls_blocked_hostname">%1$s をブロックしました: 証明書が別のホスト名に発行されています。</string>
     <string name="tls_blocked_date">%1$s をブロックしました: 証明書の期限が切れているか、まだ有効ではありません。</string>
     <string name="tls_blocked_invalid">%1$s をブロックしました: 証明書を検証できませんでした。</string>

@@ -6,6 +6,7 @@ import com.vscodroid.R
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.util.StorageManager
+import com.vscodroid.webview.WorkspaceTrust
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -1769,6 +1770,16 @@ class FirstRunSetup(
     private fun createWelcomeProject() = createWelcomeProjectImpl()
 
     fun createStorageSymlinks() = createStorageSymlinksImpl()
+
+    /**
+     * Puts in what the earlier release already had in use, once, so that an update asks about no folder
+     * the person was working in; see [WorkspaceTrust.seedOnce]. A launch repair and not part of setup:
+     * it has to run before the first folder is opened by the build that asks, whether or not that
+     * launch runs setup, and a repair that has seeded costs one preference read.
+     */
+    fun seedWorkspaceTrust() {
+        WorkspaceTrust.forApp(context).seedOnce()
+    }
 
     private fun createBashrc() = createBashrcImpl()
 

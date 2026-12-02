@@ -21,6 +21,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
 import java.util.concurrent.Executor
@@ -91,6 +92,10 @@ class BridgeTokenUniformityTest {
         val onAsyncAnswer: (String, Boolean, String) -> Unit = mockk(relaxed = true)
         val diskWork: Executor = mockk(relaxed = true)
         val onWorkspaceRoots: (Long, List<String>) -> Boolean = mockk(relaxed = true)
+        // Whether a device folder's copy is one the person has trusted, which openRecentFolder asks
+        // before it claims the copy. Watched for the reason the others are: asked past a rejected
+        // token, it would be the method having acted.
+        val mirrorIsTrusted: (File) -> Boolean = mockk(relaxed = true)
 
         val bridge = AndroidBridge(
             context = context,
@@ -112,6 +117,7 @@ class BridgeTokenUniformityTest {
             onAsyncAnswer = onAsyncAnswer,
             diskWork = diskWork,
             onWorkspaceRoots = onWorkspaceRoots,
+            mirrorIsTrusted = mirrorIsTrusted,
         )
 
         /** Everything the bridge can reach except the validator it is allowed to consult. */
@@ -120,7 +126,7 @@ class BridgeTokenUniformityTest {
             onOpenFolderPicker, onOpenRecentFolder, onShowAbout, onToggleExtraKeyRow, onSetFullScreen,
             safManager,
             onDownloadNamed, onDownloadChunk, onDownloadComplete,
-            onListMirrors, onReclaimMirror, onAsyncAnswer, diskWork, onWorkspaceRoots,
+            onListMirrors, onReclaimMirror, onAsyncAnswer, diskWork, onWorkspaceRoots, mirrorIsTrusted,
         )
 
         init {

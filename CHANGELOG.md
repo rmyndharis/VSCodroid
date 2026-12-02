@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bundled OpenSSH `scp` and `sftp` alongside `ssh` and `ssh-keygen`, configured to use `~/.ssh/config` and resolve the bundled `ssh` binary through `PATH`.
 - A notice says what opening a device folder left out of the editor: folders it could not read, files over 50 MiB and items with names the editor cannot use.
 - A notice says when a device folder has more subfolders than VSCodroid can watch, and when it could not make up changes it missed.
+- Ask before opening a folder the app has not trusted: Trust and open remembers it, and Cancel opens the empty window.
+- A device folder is asked about right after it is picked, before anything is copied.
+- Folders already in use are trusted on the first launch after the update, so nothing you had open asks.
 
 ### Changed
 

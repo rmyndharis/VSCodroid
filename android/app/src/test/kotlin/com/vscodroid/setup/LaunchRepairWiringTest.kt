@@ -114,6 +114,9 @@ class LaunchRepairWiringTest {
         // there, so ahead of it a launch that had lost both would repair the
         // directory and leave the link for the launch after.
         "createStorageSymlinks",
+        // After the projects directory exists: a fresh install finds it made and empty, so it trusts
+        // nothing but what the app itself makes, and an update finds the folders the person had.
+        "seedWorkspaceTrust",
         "repairInstalledToolchains",
         "reclaimRevokedMirrors",
     )
@@ -134,8 +137,9 @@ class LaunchRepairWiringTest {
         return body
     }
 
-    // 5,000-odd characters when this was written, most of it comment.
-    private fun onCreateBody(): String = bodyOf("override fun onCreate(", 1_000..12_000)
+    // 12,000-odd characters at the last count, most of it comment; the file is several times that, which is
+    // what the upper bound is there to refuse.
+    private fun onCreateBody(): String = bodyOf("override fun onCreate(", 1_000..14_000)
 
     /**
      * Names are searched for in code, not in prose. Commenting a call out leaves
