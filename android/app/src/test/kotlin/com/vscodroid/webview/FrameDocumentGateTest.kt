@@ -120,8 +120,10 @@ class FrameDocumentGateTest {
         client().shouldInterceptRequest(webView, request)
 
     private val remoteResource = "/vscode-remote-resource"
-    private val extensionHostFrame =
-        "/stable-abc123/static/out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html"
+    // As the packaged workbench loads its extension host: /<quality>-<commit>/static/out/..., with the
+    // 40 hex digits of a real commit. `ExtensionHostFrameWireTest` ties this shape to the shipped tree.
+    private val extensionHostFrame = "/stable-16507d91be0d4b9e0a0b6cc2b5f6d3a4c1e2f3a4/static/out/vs/workbench/" +
+        "services/extensions/worker/webWorkerExtensionHostIframe.html"
 
     @Test
     fun `a document in a frame outside the static route is refused`() {
