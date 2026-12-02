@@ -1,0 +1,209 @@
+package com.vscodroid.webview
+
+import com.vscodroid.WorkbenchSelection
+import com.vscodroid.workbenchSelection
+
+/**
+ * A folder waiting for the person's answer. [url] is the address the workbench asked for, token
+ * and all: kept in memory for the load that follows a yes, never logged.
+ */
+internal class WorkspaceQuestion(
+    val key: String,
+    val path: String,
+    val name: String,
+    val url: String,
+)
+
+/**
+ * Holds the load of a folder the person has not trusted, asks, and acts on the answer.
+ *
+ * The place for this is the request, not the page. `VSCodroidWebViewClient.shouldInterceptRequest`
+ * sees the main-frame request of every route that opens a folder (a navigation of the app, the
+ * workbench's own Open Folder and Open Recent, a clone opened afterwards, the command line tool, a
+ * workspace file, a reload) before one byte of the workbench is served: answered with a bare page, the
+ * workbench never starts and never receives the connection token. A hook on the page's start would race
+ * the first scripts of the page it is meant to stop.
+ *
+ * The decision is a function of the address and the record ([WorkspaceTrust]), so a request that is
+ * seen twice, as a redirect or a reload is, gets the same answer both times, and the one question is
+ * kept: a second request for the same folder changes nothing on screen, except that the question then
+ * carries the newest address (a restart of the server has replaced the token meanwhile).
+ *
+ * A question belongs to the bare page that was answered for it. It ends with that page: when the
+ * person answers, when a request that goes through replaces the page, and when the screen drops it
+ * (an error page, the loading page, the screen going away). A process that ends takes it with the
+ * page, and the folder is asked about again when the person opens it again.
+ *
+ * Which thread: [hold] runs on the interceptor's thread; everything else, including the effects of an
+ * answer, on the main thread.
+ *
+ * Public, with all but [isHeldDocument] internal, and not by preference: it is the type of a parameter
+ * of the public constructor of the client, and Kotlin refuses an internal type in a public signature.
+ */
+class WorkspaceGate internal constructor(
+    private val trust: WorkspaceTrust,
+    private val nameOf: (String) -> String,
+    private val host: Host,
+) {
+    /** What the screen does for the gate. */
+    internal interface Host {
+        /** A question is waiting, changed or gone: show, keep or take down its dialog. Any thread. */
+        fun raise()
+
+        /** Loads [url], whose folder is trusted now. Main thread. */
+        fun load(url: String)
+
+        /** The person said no: the empty window, with no folder recorded as open. Main thread. */
+        fun openEmptyWindow()
+    }
+
+    private val lock = Any()
+    private var pending: WorkspaceQuestion? = null
+
+    /** The address, without its fragment, of the bare page this gate last served, while it is the page. */
+    @Volatile
+    private var held: String? = null
+
+    /**
+     * Whether the request for [url], which opens [target] (null: not a folder or a workspace), must
+     * wait for an answer. True means the caller answers it with the bare page; the question is raised.
+     * Never throws: this runs on the interceptor's thread, where a throw takes the app down.
+     */
+    internal fun hold(url: String, target: WorkbenchSelection?): Boolean {
+        if (target == null || trust.isTrusted(target.value)) {
+            // A request that goes through is a document that is not the bare page, which is also the
+            // load that follows a yes. A question still waiting belonged to the page it replaced.
+            val stale = synchronized(lock) {
+                held = null
+                (pending != null).also { pending = null }
+            }
+            if (stale) host.raise()
+            return false
+        }
+        val name = try {
+            nameOf(target.value)
+        } catch (_: Exception) {
+            target.value
+        }
+        val question = WorkspaceQuestion(trust.keyOf(target.value), target.value, name, url)
+        synchronized(lock) {
+            held = url.substringBefore('#')
+            pending = question
+        }
+        host.raise()
+        return true
+    }
+
+    /**
+     * Whether [url] is the page this gate answered a request with. Its load must not be taken for the
+     * workbench: no folder is recorded from it, and nothing of the bridge is handed to it. Compared
+     * without the fragment, which the interceptor's address may not carry and the page's does.
+     */
+    fun isHeldDocument(url: String?): Boolean = url != null && url.substringBefore('#') == held
+
+    /** The question waiting, if any. */
+    internal fun question(): WorkspaceQuestion? = synchronized(lock) { pending }
+
+    /**
+     * The answer to the question about [key]: ignored when that is not the question waiting (an answer
+     * from a dialog that another question has replaced, or a second tap). A yes is recorded before the
+     * load it permits.
+     */
+    internal fun answer(key: String, trusted: Boolean) {
+        val question = synchronized(lock) {
+            pending?.takeIf { it.key == key }?.also {
+                pending = null
+                held = null
+            }
+        } ?: return
+        if (trusted) {
+            if (!trust.isTrusted(question.path)) trust.trust(question.path)
+            host.load(question.url)
+        } else {
+            host.openEmptyWindow()
+        }
+    }
+
+    /** The question and the bare page are no longer the screen's: an error page replaced them, or the screen is leaving. */
+    internal fun drop() {
+        synchronized(lock) {
+            pending = null
+            held = null
+        }
+    }
+
+    companion object {
+        /**
+         * The folder or workspace a main-frame address opens, from its still-encoded query, or null when
+         * it opens neither: the empty window and a bare address are not workspaces. The workbench reads
+         * the last of `folder`, `workspace` and `ew`, and so does [workbenchSelection].
+         */
+        internal fun targetOf(encodedQuery: String?): WorkbenchSelection? =
+            workbenchSelection(encodedQuery)?.takeIf { it.kind == "folder" || it.kind == "workspace" }
+    }
+}
+
+/** What a screen does about the question the gate is holding. */
+internal enum class QuestionAction {
+    /** Leave the screen as it is. */
+    NOTHING,
+
+    /** Put the dialog up, taking down one about another folder. */
+    SHOW,
+
+    /** The folder was trusted meanwhile: answer yes, which loads the held address. */
+    PROCEED,
+
+    /** There is no question any more: take the dialog down. */
+    DROP,
+}
+
+/**
+ * Decides what the screen does with [question], as a value, so that the rules the dialog follows are
+ * ones a test can name.
+ *
+ * With no question, a dialog still up ([shownKey]) goes, and otherwise nothing is done. A question for
+ * a folder that is [trusted] meanwhile (a second route to it was answered first) is answered yes: the
+ * bare page waiting for it has to go on. Nothing is shown while the screen cannot show a dialog
+ * ([canShow] false: it is stopped or leaving, and the question waits for `onStart`), nor while
+ * [otherDialogUp] (one dialog at a time: the question waits and is raised again when that one
+ * closes), nor while the dialog on screen is already about this folder, which is what keeps a request
+ * seen twice from putting up two. Otherwise it is shown.
+ */
+internal fun questionAction(
+    question: WorkspaceQuestion?,
+    trusted: Boolean,
+    canShow: Boolean,
+    shownKey: String?,
+    otherDialogUp: Boolean = false,
+): QuestionAction = when {
+    question == null -> if (shownKey != null) QuestionAction.DROP else QuestionAction.NOTHING
+    trusted -> QuestionAction.PROCEED
+    !canShow || otherDialogUp -> QuestionAction.NOTHING
+    shownKey == question.key -> QuestionAction.NOTHING
+    else -> QuestionAction.SHOW
+}
+
+/** The longest folder name a question carries, in characters. */
+internal const val MAX_QUESTION_NAME = 80
+
+/**
+ * [raw] as the question calls a folder: the folder chooses its own name, and a dialog's title is no
+ * place for a page. A control character becomes a space; the characters that turn the text around
+ * (the bidirectional embeddings, overrides, isolates and marks) are taken out, so that a name cannot
+ * read as another; a name too long is cut and ends in an ellipsis. [fallback] stands for a name that
+ * is nothing once cleaned.
+ */
+internal fun questionName(raw: String, fallback: String): String {
+    val cleaned = raw
+        .filterNot { it.code in 0x202A..0x202E || it.code in 0x2066..0x2069 || it.code in 0x200E..0x200F || it.code == 0x061C }
+        .map { if (it.isISOControl()) ' ' else it }
+        .joinToString("")
+        .trim()
+    val name = cleaned.ifEmpty { fallback }
+    return if (name.codePointCount(0, name.length) > MAX_QUESTION_NAME) {
+        name.substring(0, name.offsetByCodePoints(0, MAX_QUESTION_NAME)) + "…"
+    } else {
+        name
+    }
+}

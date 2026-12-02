@@ -52,6 +52,7 @@ internal object SourceScan {
         "src/main/kotlin/com/vscodroid/MainActivityPageScripts.kt",
         "src/main/kotlin/com/vscodroid/MainActivityDialogs.kt",
         "src/main/kotlin/com/vscodroid/MainActivitySafCoordinator.kt",
+        "src/main/kotlin/com/vscodroid/MainActivityWorkspaceTrust.kt",
     )
 
     /** The file under `android/app`, as the test working directory sees it. */

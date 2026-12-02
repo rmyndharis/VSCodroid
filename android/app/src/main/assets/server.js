@@ -880,9 +880,10 @@ if (!fs.existsSync(rehEntryPoint)) {
         // Deliberate trade-off, not an oversight: the default workspace is the
         // user's own projects directory inside the app sandbox, where a trust
         // prompt asks about files they created themselves on their own device.
-        // The exposure this accepts is a folder opened through the SAF picker
-        // from somewhere else, whose eslint.config.js the bundled ESLint
-        // extension then loads and executes without asking.
+        // What this accepts is that an open folder runs its own configuration:
+        // the bundled ESLint extension loads and executes its eslint.config.js.
+        // The editor server does not ask; the app does, before the folder is
+        // opened (see the last paragraph).
         //
         // It cannot be decided per folder from here, and that is a fact about
         // where the flag is read rather than a shortcut taken in this file. The
@@ -893,7 +894,11 @@ if (!fs.existsSync(rehEntryPoint)) {
         // the same WebView on the same port. Following the folder would mean
         // restarting the server on every switch, which throws away the session
         // that reused port exists to keep. The place with both the folder and a
-        // user to ask is the SAF picker, on the Android side.
+        // user to ask is the Android side, and the app asks there: the request
+        // that would open a folder it has not been told to trust is held, and
+        // the person is asked once before the workbench is served for it (see
+        // WorkspaceGate in the app). A yes is remembered per folder; this flag
+        // only decides whether the extensions run in a folder that is open.
         //
         // And the flag buys more than convenience: dbaeumer.vscode-eslint and
         // ms-python.python both declare `untrustedWorkspaces.supported: false`

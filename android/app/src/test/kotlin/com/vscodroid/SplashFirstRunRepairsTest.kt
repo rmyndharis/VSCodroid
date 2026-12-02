@@ -21,7 +21,7 @@ class SplashFirstRunRepairsTest {
         "setupToolSymlinks", "setupGitCore", "setupGitCaBundle", "setupOpensslConfig", "setupRipgrepVscodeSymlink",
         "setupCopilotAndroidAliases", "repairTruncatedSetupFiles", "createNpmWrappers", "ensureToolchainEnvSourcing",
         "ensurePromptFix", "ensureStartupDirGuard", "createBashEnvFile", "ensurePipConfig", "ensureExecPreload",
-        "updateSettingsNativeLibPaths", "ensureProjectsDir", "createStorageSymlinks",
+        "updateSettingsNativeLibPaths", "ensureProjectsDir", "createStorageSymlinks", "seedWorkspaceTrust",
     )
 
     /** The two that hand their work to threads of their own, and stay on the main thread, last. */
@@ -102,7 +102,7 @@ class SplashFirstRunRepairsTest {
     }
 
     @Test
-    fun `nineteen repairs in one order, run by both paths`() {
+    fun `twenty repairs in one order, run by both paths`() {
         val launch = launch()
         assertEquals(fileRepairs, repairNames(launch.files)) { "the file repairs are not these, in this order" }
         val restRepairs = repairNames(launch.rest)

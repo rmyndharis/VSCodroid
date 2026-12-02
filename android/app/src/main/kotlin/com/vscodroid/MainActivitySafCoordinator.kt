@@ -118,11 +118,25 @@ internal fun MainActivity.adoptWorkbenchFolder(folderPath: String) {
 
 /**
  * Handles a SAF folder selection result:
+ * 0. Asks whether the folder may be opened, when its copy is not trusted yet
  * 1. Persists the URI permission
  * 2. Syncs folder contents to a local mirror (with progress dialog)
  * 3. Reloads VS Code with the mirror path
+ *
+ * The question comes first, ahead of the grant, the copy, the watcher and the claim on the copy
+ * ([openSafFolder] takes all four at its start), so that a no leaves none of them behind and nobody
+ * copies a folder to be asked afterwards. What the workbench asks for later, a path inside the copy
+ * by name or a workspace file in it, is under the copy and needs no second answer. It is the name the
+ * picker shows that the question carries: the provider's own is a round trip.
  */
-internal fun MainActivity.handleSafFolderSelected(uri: Uri) = openSafFolder(uri, navigate = true)
+internal fun MainActivity.handleSafFolderSelected(uri: Uri) {
+    val copy = safManager.getMirrorDir(uri).path
+    if (workspaceTrust.isTrusted(copy)) {
+        openSafFolder(uri, navigate = true)
+        return
+    }
+    askAboutDeviceFolder(copy, treeUriLabel(uri.lastPathSegment)) { openSafFolder(uri, navigate = true) }
+}
 
 /**
  * Syncs a device folder down, starts watching it, and points the editor at it.

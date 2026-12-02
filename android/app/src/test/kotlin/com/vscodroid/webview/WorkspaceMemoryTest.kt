@@ -288,6 +288,13 @@ class WorkspaceMemoryTest {
                 "if (rememberWorkspaceFolder(opened)) adoptWorkbenchFolder(opened)",
                 "rememberWorkspaceFolder(null)",
                 "if (!rememberWorkspaceFolder(folderPath, persist = false)) return",
+                // The load that follows a yes to the question about a folder: seeded in memory first, as
+                // navigateToFolder does for its own loads, and persisted only from the finished page; or,
+                // with the server not serving, remembered for the server to load once it is.
+                "if (opened != null && !rememberWorkspaceFolder(opened, persist = false)) return",
+                "if (opened != null && !rememberWorkspaceFolder(opened)) return",
+                // The empty window that follows a no, recorded as the closed state while the server is down.
+                "rememberWorkspaceFolder(null)",
             ).sorted(),
             callSites.sorted(),
         )
@@ -309,9 +316,14 @@ class WorkspaceMemoryTest {
             val saf = io.mockk.mockk<com.vscodroid.storage.SafStorageManager>(relaxed = true)
             io.mockk.every { saf.claimWorkspacePaths(any()) } returns true
 
+            // The folder is one the person trusts: the writer records nothing of one that is not.
+            val trust = WorkspaceTrust(InMemoryPreferences(), { "/no/such/projects" }, { "/no/such/copies" })
+            trust.trust(folder.absolutePath)
+
             val activity = io.mockk.mockk<com.vscodroid.MainActivity>(relaxed = true)
             io.mockk.every { activity getProperty "workspacePrefs" } returns prefs
             io.mockk.every { activity.safManager } returns saf
+            io.mockk.every { activity.workspaceTrust } returns trust
             io.mockk.every {
                 activity["rememberWorkspaceFolder"](matchNullable<String> { true }, any<Boolean>())
             } answers { callOriginal() }

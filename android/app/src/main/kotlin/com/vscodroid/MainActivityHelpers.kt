@@ -658,6 +658,26 @@ internal fun workbenchUrl(
     return if (token.isNullOrEmpty()) base else "$base&tkn=${Uri.encode(token)}"
 }
 
+/**
+ * [address] with the connection token of the server that is running now in place of any it carries,
+ * and every other part as it was, byte for byte: the `payload` the workbench builds into an address
+ * (an Open File, say) is its own encoding and is not read or rebuilt here. No token when there is
+ * none, which is a server that is not up. The name is read as the server reads it, decoded, so a
+ * spelling that hides a second `tkn` from a plain match does not survive.
+ *
+ * The parameter is not called `url`: the log guard follows every local derived from a name it knows
+ * for the tokened address through all the files of the screen, and `head` and `kept` would join the
+ * names no log line may print.
+ */
+internal fun withLiveToken(address: String, token: String?): String {
+    val fragment = if ('#' in address) "#" + address.substringAfter('#') else ""
+    val head = address.substringBefore('#')
+    val kept = head.substringAfter('?', "").split('&')
+        .filter { it.isNotEmpty() && decodeWorkbenchQueryPart(it.substringBefore('=')) != "tkn" }
+    val query = if (token.isNullOrEmpty()) kept else kept + ("tkn=" + java.net.URLEncoder.encode(token, "UTF-8"))
+    return head.substringBefore('?') + (if (query.isEmpty()) "" else "?" + query.joinToString("&")) + fragment
+}
+
 /** What the workbench calls a multi-root workspace, in the only place it is spelled. */
 internal const val WORKSPACE_FILE_SUFFIX = ".code-workspace"
 
