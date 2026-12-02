@@ -3226,6 +3226,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             onOpenFolderPicker = { runOnUiThread { openFolderPicker() } },
             onOpenRecentFolder = { uri -> runOnUiThread { openRecentSafFolder(uri) } },
             onShowAbout = { runOnUiThread { showAboutDialog() } },
+            onManageTrustedFolders = { runOnUiThread { showTrustedFoldersDialog() } },
             // The preference is the record and is flipped here, on the bridge
             // thread, which runs one call at a time, so two quick toggles each read
             // the other's write; apply() updates the in-memory copy before it

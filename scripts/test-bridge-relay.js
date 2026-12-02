@@ -245,6 +245,7 @@ const AndroidBridge = {
     openRecentFolder(token, uriString) { inlineCalls.push(['openRecentFolder', token, uriString]); },
     openToolchainSettings(token) { inlineCalls.push(['openToolchainSettings', token]); },
     showAboutDialog(token) { inlineCalls.push(['showAboutDialog', token]); },
+    manageTrustedFolders(token) { inlineCalls.push(['manageTrustedFolders', token]); },
     generateSshKey(token, comment) { inlineCalls.push(['generateSshKey', token, comment]); return sshKeyAnswer; },
     getSshPublicKey(token) { inlineCalls.push(['getSshPublicKey', token]); return publicKeyAnswer; },
 };
@@ -486,7 +487,7 @@ async function main() {
     // Held rather than written inline, because the relay installs the reply hook
     // ON this object. That hook is the road a late answer takes back into the
     // page, so a test that cannot reach it cannot drive any command that answers
-    // by id, which is four of the seventeen.
+    // by id, which is four of the eighteen.
     const relayWindow = { __vscodroid: { authToken: 'test-token' } };
     vm.runInNewContext(relay, {
         AndroidBridge,
@@ -1391,6 +1392,7 @@ async function main() {
         ['vscodroid.openFolderFromDevice', 'openFolderPicker'],
         ['vscodroid.manageToolchains', 'openToolchainSettings'],
         ['vscodroid.about', 'showAboutDialog'],
+        ['vscodroid.manageTrustedFolders', 'manageTrustedFolders'],
     ]) {
         assert.deepStrictEqual(
             await runInline(id), { calls: [[method, 'test-token']], info: [], error: [], warnings: [] },

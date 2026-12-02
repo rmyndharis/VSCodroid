@@ -1,0 +1,80 @@
+package com.vscodroid
+
+import android.content.DialogInterface
+import android.view.View
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.LinearLayoutCompat
+import androidx.lifecycle.lifecycleScope
+import com.vscodroid.storage.SafFolderInfo
+import com.vscodroid.storage.SafStorageManager
+import com.vscodroid.webview.questionName
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Lists the folders the person trusted ([com.vscodroid.webview.WorkspaceTrust]) and forgets the ones
+ * they check. Called from the bridge, which posts it, so it can run after this screen is gone.
+ *
+ * The rows are made off the main thread: naming a device folder's copy asks the system for the grants
+ * and resolves paths. A folder that is open stays open, because the record is read when a folder is
+ * opened; forgotten, it is asked about at its next open, a reload included.
+ */
+internal fun MainActivity.showTrustedFoldersDialog() {
+    if (isFinishing || isDestroyed) return
+    lifecycleScope.launch {
+        val rows = withContext(Dispatchers.IO) {
+            val deviceFolders = safManager.getPersistedFolders()
+            workspaceTrust.trustedKeys().map { it to trustedFolderLabel(it, deviceFolders) }
+        }
+        if (isFinishing || isDestroyed) return@launch
+        val builder = AlertDialog.Builder(this@showTrustedFoldersDialog).setTitle(R.string.trusted_folders_title)
+        if (rows.isEmpty()) {
+            showWithReachableButtons(builder.setMessage(R.string.trusted_folders_none).setPositiveButton(R.string.dialog_ok, null))
+            return@launch
+        }
+        // A list and a message cannot share a dialog (the message wins), so the sentence is a view under the list.
+        val note = TextView(builder.context).apply {
+            setText(R.string.trusted_folders_note)
+            val pad = (24 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad / 3, pad, 0)
+        }
+        val checked = BooleanArray(rows.size)
+        val dialog = showWithReachableButtons(
+            builder
+                .setMultiChoiceItems(rows.map { it.second }.toTypedArray(), checked) { shown, which, on ->
+                    checked[which] = on
+                    (shown as AlertDialog).getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = checked.any { it }
+                }
+                .setView(note)
+                .setPositiveButton(R.string.trusted_folders_forget) { _, _ ->
+                    workspaceTrust.forget(rows.filterIndexed { i, _ -> checked[i] }.map { it.first })
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+        )
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).isEnabled = false
+        // The list scrolls and the note keeps its height: AlertController gives the note's panel no weight
+        // beside a list, and showWithReachableButtons gives every body panel one.
+        (dialog.findViewById<View>(androidx.appcompat.R.id.customPanel)?.layoutParams as? LinearLayoutCompat.LayoutParams)
+            ?.weight = 0f
+    }
+}
+
+/**
+ * A row of the list: the name the folder question gave the folder, and under it the path its trust is
+ * kept under. A device folder's copy is named after a digest, so its row carries the device folder's own
+ * name, from [deviceFolders], while the app still holds the folder's grant. Resolves paths: not for the
+ * main thread.
+ */
+internal fun trustedFolderLabel(key: String, deviceFolders: List<SafFolderInfo>): String {
+    val directory = File(key).name
+    val device = if (SafStorageManager.isMirrorDirectoryName(directory)) {
+        SafStorageManager.folderForOpenedPath(deviceFolders, key)
+    } else {
+        null
+    }
+    val folderName = device?.let { if (it.named) it.displayName else treeUriLabel(it.uri.lastPathSegment) } ?: directory
+    return questionName(folderName, key) + "\n" + questionName(key, key)
+}

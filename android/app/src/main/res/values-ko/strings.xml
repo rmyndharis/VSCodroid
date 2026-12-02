@@ -179,6 +179,14 @@
          because the copyleft binaries in this app require the licence itself to
          be handed over, not only named. -->
     <string name="licenses_full_texts">라이선스 전문</string>
+    <!-- Manage Trusted Folders: the folders the person told the app to trust, each with a box to
+         check, and Forget takes the checked ones back. The note is shown under the list, because a
+         dialog cannot hold a message and a list at once. `~/projects` is a path, written as the
+         terminal writes it. -->
+    <string name="trusted_folders_title">신뢰하는 폴더</string>
+    <string name="trusted_folders_note">신뢰를 해제해도 폴더는 닫히지 않으며, 다음에 열 때 VSCodroid가 다시 묻습니다.</string>
+    <string name="trusted_folders_none">아직 신뢰한 폴더가 없습니다. ~/projects 자체는 항상 묻지 않고 열립니다.</string>
+    <string name="trusted_folders_forget">신뢰 해제</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">어떤 언어로 개발하시나요?</string>

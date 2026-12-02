@@ -233,8 +233,13 @@ nothing about the folder, so it asks again the next time.
   an edit of the workspace file) is asked about too: if you have not trusted it, the editor reloads
   and asks before the folder opens.
 - A trusted folder still runs its own configuration: the question is whether to open the folder at
-  all. **VSCodroid: Manage Trusted Folders** in the Command Palette lists the folders you trusted and
-  forgets the ones you pick; they ask again the next time they open.
+  all.
+- To take a trust back, run **VSCodroid: Manage Trusted Folders** from the Command Palette, check
+  the folders to forget and tap **Forget**. A device folder is listed by its own name while
+  VSCodroid still has access to it, and otherwise by the name of its copy. A folder that
+  is open stays open, and it asks again the next time it is opened; so do the folders inside it,
+  unless they were trusted on their own. `~/projects/` itself is not listed, because it always opens
+  without asking.
 - It does not ask when you open a single file.
 
 ### Tabs

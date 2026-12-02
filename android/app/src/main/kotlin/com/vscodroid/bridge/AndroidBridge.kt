@@ -603,6 +603,8 @@ class AndroidBridge(
     private val onOpenFolderPicker: () -> Unit = {},
     private val onOpenRecentFolder: (Uri) -> Unit = {},
     private val onShowAbout: () -> Unit = {},
+    /** Shows the list of trusted folders, where the person can forget any of them. */
+    private val onManageTrustedFolders: () -> Unit = {},
     /** Flips and persists whether the Extra Key Row is hidden, answering the new state. */
     private val onToggleExtraKeyRow: () -> Boolean = { false },
     /** Records and applies whether the status and navigation bars are hidden. */
@@ -1492,6 +1494,18 @@ class AndroidBridge(
     fun showAboutDialog(authToken: String) {
         if (!security.validateToken(authToken)) return
         onShowAbout()
+    }
+
+    // -- Trusted folders --
+
+    /**
+     * Shows the folders the person trusted, natively, to forget any of them. Changes nothing on its
+     * own: only the person's pick in that dialog does, and forgetting only ever asks more often.
+     */
+    @JavascriptInterface
+    fun manageTrustedFolders(authToken: String) {
+        if (!security.validateToken(authToken)) return
+        onManageTrustedFolders()
     }
 
     // -- Full screen --

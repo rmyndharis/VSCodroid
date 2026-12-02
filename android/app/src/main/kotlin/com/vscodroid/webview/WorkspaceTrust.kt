@@ -31,7 +31,7 @@ import java.nio.file.Files
  *
  * A trust is kept per canonical path ([keyOf]), in the preferences file the rest of the workspace
  * state shares, which a backup leaves out, so a restore onto another phone starts asking again. It is
- * never taken back inside the app: clearing the app's data does.
+ * taken back by [forget], which Manage Trusted Folders calls, or by clearing the app's data.
  */
 internal class WorkspaceTrust(
     private val prefs: SharedPreferences,
@@ -195,6 +195,23 @@ internal class WorkspaceTrust(
     @SuppressLint("SdCardPath")
     private fun ownSpelling(path: String): String =
         dataDirectorySpellings(path).firstOrNull { it.startsWith("/data/user/") } ?: path
+
+    /**
+     * The keys of the folders trusted on their own, sorted: what [trust] and [seedOnce] stored. The
+     * projects directory is never among them, since it is trusted without being stored.
+     */
+    fun trustedKeys(): List<String> = stored().sorted()
+
+    /**
+     * Takes back the trust of [keys], spelled as [trustedKeys] answers them and never resolved again: a
+     * key names what was trusted, wherever its path leads now. A folder under one of them asks again
+     * unless another trusted folder still holds it, and the projects directory stays trusted.
+     */
+    fun forget(keys: Collection<String>) {
+        synchronized(lock) {
+            prefs.edit { putStringSet(KEY_TRUSTED, stored() - keys.toSet()) }
+        }
+    }
 
     companion object {
         private const val TAG = "WorkspaceTrust"

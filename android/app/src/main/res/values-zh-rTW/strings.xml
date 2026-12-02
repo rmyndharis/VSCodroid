@@ -179,6 +179,14 @@
          because the copyleft binaries in this app require the licence itself to
          be handed over, not only named. -->
     <string name="licenses_full_texts">授權全文</string>
+    <!-- Manage Trusted Folders: the folders the person told the app to trust, each with a box to
+         check, and Forget takes the checked ones back. The note is shown under the list, because a
+         dialog cannot hold a message and a list at once. `~/projects` is a path, written as the
+         terminal writes it. -->
+    <string name="trusted_folders_title">受信任的資料夾</string>
+    <string name="trusted_folders_note">取消信任不會關閉資料夾；下次開啟時，VSCodroid 會再次詢問。</string>
+    <string name="trusted_folders_none">你還沒有信任任何資料夾。~/projects 本身一律不需詢問即可開啟。</string>
+    <string name="trusted_folders_forget">取消信任</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">你用什麼語言開發？</string>

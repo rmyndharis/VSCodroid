@@ -156,6 +156,7 @@
 | ED-21 | Cancel opens the empty window and forgets the folder | Open `~/projects/ask-me-two` as above and tap **Cancel**. Force-stop the app and relaunch from the launcher. Open the same folder again, and this time press Back on the dialog | **Cancel** shows the empty window with no folder open, and the relaunch comes back to the empty window, not to the folder and not to the one that was open before. Opening the folder again asks again, and Back is Cancel | | |
 | ED-22 | An update asks about nothing that was in use | On the previous release open a folder under `~/projects/`, grant and open a device folder, and then open a third folder from the path dialog and leave it open. Install this build over it with `adb install -r`, without clearing data, and relaunch through the splash screen. Check that the third folder opens at once, then open the first two from **File > Open Recent** and a subfolder of the first | No dialog appears for any of them. A folder made under `~/projects/` after the update asks, once, and so does one that was only ever opened from somewhere else | | |
 | ED-23 | A device folder asks before it is copied | Run **VSCodroid: Open Folder from Device**, pick a folder never opened here and tap **Cancel** in the dialog. Look at **VSCodroid: Manage Device Folder Storage** and **VSCodroid: Open Recent Folder**. Pick the same folder again and tap **Trust and open** | After **Cancel** the editor is as it was, no sync dialog appeared, the storage screen lists no copy of the folder and the recent list does not hold it. After **Trust and open** the folder syncs and opens, and opening it again from **Open Recent Folder** asks nothing | | |
+| ED-24 | A trust can be taken back | With `~/projects/ask-me` from ED-20 open and the device folder of ED-23 trusted, run **VSCodroid: Manage Trusted Folders**. Check `ask-me`, tap **Forget** and run **Developer: Reload Window**. Run the command again, check every folder, tap **Forget**, and run it once more | The list shows `ask-me` and the device folder under its own name, each with its path on a second line, and no `~/projects`; **Forget** stays unavailable until a box is checked. After **Forget** the editor stays as it was, and the reload asks **Open folder ask-me?** again. The last run says no folder is trusted and that `~/projects` opens without asking | | |
 
 ## 6. Extensions
 
@@ -300,7 +301,7 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 > The first time a folder is opened here, the app asks whether to trust it. Answer
 > **Trust and open** in every row below: the question does not come back for that
 > folder, and another spelling of its path, such as `/sdcard/documents` for
-> `Documents`, may ask once more. ED-20 to ED-23 are the rows for the question itself.
+> `Documents`, may ask once more. ED-20 to ED-24 are the rows for the question itself.
 >
 > A failure here is usually silent by construction: the editor reports success and
 > the device copy is what did not change. Verify from the **device** side (a file
@@ -359,7 +360,7 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | Android Versions | 7 | | | |
 | Keyboard Input | 64 | | | |
 | Screen & Orientation | 18 | | | |
-| Editor Operations | 23 | | | |
+| Editor Operations | 24 | | | |
 | Extensions | 9 | | | |
 | Background/Foreground | 10 | | | |
 | Low Memory & Stress | 5 | | | |
@@ -368,7 +369,7 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | Terminal & Tools | 18 | | | |
 | SAF & Files | 28 | | | |
 | Display Language | 6 | | | |
-| **Total** | **216** | | | |
+| **Total** | **217** | | | |
 
 **Overall Result**: [ ] PASS / [ ] FAIL
 
