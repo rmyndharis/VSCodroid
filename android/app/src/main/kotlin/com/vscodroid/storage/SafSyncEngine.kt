@@ -46,6 +46,9 @@ import kotlin.concurrent.thread
  * when it is absent, when the source is newer, or when the two match in time and differ
  * in size. A source carrying no timestamp is decided by the synced record instead,
  * because there is no clock to compare; see [shouldOverwriteMirror] for what that costs.
+ * A mirror copy dated after its document is kept only while it differs from the copy the
+ * record names: one that is still that copy holds no edit, and the document replaces it
+ * whatever its time, as after a restore from a backup ([deviceReplacedUneditedCopy]).
  * That rule alone would let a device edit overwrite a save the write-back never
  * delivered, so before such a replacement the mirror copy is set aside under a
  * `.local-<time>` name; [setAsideDivergedMirror] says exactly when. The other
@@ -2539,6 +2542,11 @@ class SafSyncEngine(internal val context: Context) {
          *   still exactly what the last sync wrote there, it is this app's own copy and
          *   the device is entitled to replace it, so the folder still heals. If it is
          *   not, it holds something written since, and that is the only copy.
+         *
+         * Nor is a mirror dated after its document by itself an edit: a document replaced by
+         * an older-dated file (a restore, an unzip, `rsync -t`) leaves a copy nobody touched
+         * dated after it. This answers by time and stays false there; the caller asks the
+         * record before it keeps such a copy ([deviceReplacedUneditedCopy]).
          *
          * The comparison is only sound because [copyDocumentToLocal] stamps the mirror
          * with the source's own timestamp, so both sides come from the same clock.
