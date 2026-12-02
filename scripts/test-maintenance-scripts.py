@@ -1997,6 +1997,87 @@ termux_download_packages fixture
                 self.assertIn("Run fetch-vscode-oss.sh first", packaged["stderr"], packaged)
                 self.assertFalse(shipped.exists(), packaged)
 
+    # -- check-patches-apply.sh ------------------------------------------
+
+    @staticmethod
+    def drift_patch(path, old, new):
+        return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-{old}\n+{new}\n")
+
+    def drift_run(self, label, patches, premise_status=0):
+        """check-patches-apply.sh against a one-commit upstream on disk, tagged 2.0.0, and the given patches."""
+        case = self.root / label
+        write(case / "scripts/check-patches-apply.sh", (SOURCE / "scripts/check-patches-apply.sh").read_text(),
+              executable=True)
+        write(case / "scripts/check-editcontext-sync.py", f"import sys\nsys.exit({premise_status})\n")
+        write(case / "VSCODE_VERSION", "1.0.0\n")
+        for name, body in patches.items():
+            write(case / "patches" / name, body)
+        upstream = case / "upstream"
+        for name, text in (("a.txt", "alpha"), ("b.txt", "bravo"), ("c.txt", "charlie")):
+            write(upstream / name, text + "\n")
+        git_env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(case)}
+        identity = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"]
+        for args in (["init", "-q"], ["add", "."], [*identity, "commit", "-q", "-m", "upstream"], ["tag", "2.0.0"]):
+            subprocess.run(["git", *args], cwd=upstream, env={**os.environ, **git_env}, check=True,
+                           capture_output=True)
+        (case / "bin").mkdir()
+        (case / "bin/python3").symlink_to(sys.executable)
+        return run(["bash", str(case / "scripts/check-patches-apply.sh"), "2.0.0"], case,
+                   {"PATH": f"{case / 'bin'}:/usr/bin:/bin", "UPSTREAM": upstream.as_uri(), **git_env})
+
+    def test_patch_drift_judges_every_patch_after_the_first_failure(self):
+        """A patch that fails stops nothing: the rest are tried against the tree without it, the first failure is
+        the one failure counted, and a later one that fails is not judged, because it may be a consequence."""
+        new_file = "diff --git a/d.txt b/d.txt\nnew file mode 100644\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1 @@\n+delta\n"
+        patches = {
+            "0001-a.patch": self.drift_patch("a.txt", "alpha", "alpha, patched"),
+            "0002-b.patch": self.drift_patch("b.txt", "bravo, as it once was", "bravo, patched"),
+            "0003-c.patch": self.drift_patch("c.txt", "charlie", "charlie, patched"),
+            "0004-b-again.patch": self.drift_patch("b.txt", "bravo, patched", "bravo, patched twice"),
+            "0005-d.patch": new_file,
+        }
+        mixed = self.drift_run("drift-mixed", patches)
+        self.assertEqual(1, mixed["status"], mixed)
+        out = mixed["stdout"]
+        for line in ("  ok      0001-a.patch\n", "  FAILED  0002-b.patch\n", "  ok      0003-c.patch\n",
+                     "  NOT APPLIED  0004-b-again.patch (not applied after an earlier failure, may be a consequence)\n",
+                     "  ok      0005-d.patch\n",
+                     "  first failure         0002-b.patch\n",
+                     "  applied               3 of 5 (2 after the first failure, onto a tree without it)\n",
+                     "  failed, first order   1\n",
+                     "  not judged            1 (not applied after an earlier failure, may be a consequence)\n"):
+            self.assertIn(line, out, mixed)
+        self.assertEqual(1, out.count("  FAILED  "), mixed)
+        self.assertLess(out.index("=== Summary ==="), out.index("bumping to 2.0.0 needs 0002-b.patch rebased"))
+
+        clean = self.drift_run("drift-clean", {k: v for k, v in patches.items() if k in ("0001-a.patch", "0003-c.patch")})
+        self.assertEqual(0, clean["status"], clean)
+        for line in ("  first failure         none\n", "  applied               2 of 2 (0 after",
+                     "  failed, first order   0\n", "  not judged            0 (", "All 2 patches apply cleanly to 2.0.0."):
+            self.assertIn(line, clean["stdout"], clean)
+
+        last = self.drift_run("drift-last", {k: v for k, v in patches.items() if k != "0002-b.patch"})
+        self.assertEqual(1, last["status"], last)
+        self.assertIn("  first failure         0004-b-again.patch\n", last["stdout"], last)
+        self.assertIn("  applied               3 of 4 (1 after the first failure", last["stdout"], last)
+        self.assertIn("  not judged            0 (", last["stdout"], last)
+
+        # The case the job met: the first patch fails and every other one applies. They were never judged before.
+        first = self.drift_run("drift-first", {
+            "0001-a.patch": self.drift_patch("a.txt", "alpha, as it once was", "alpha, patched"),
+            "0002-c.patch": patches["0003-c.patch"], "0003-d.patch": new_file})
+        self.assertEqual(1, first["status"], first)
+        for line in ("  FAILED  0001-a.patch\n", "  ok      0002-c.patch\n", "  ok      0003-d.patch\n",
+                     "  first failure         0001-a.patch\n",
+                     "  applied               2 of 3 (2 after the first failure, onto a tree without it)\n",
+                     "  failed, first order   1\n", "  not judged            0 ("):
+            self.assertIn(line, first["stdout"], first)
+
+        # An applied series still fails when 0022's premise is gone, and says so in the summary.
+        premise = self.drift_run("drift-premise", {"0001-a.patch": patches["0001-a.patch"]}, premise_status=1)
+        self.assertEqual(1, premise["status"], premise)
+        self.assertIn("  0022 premise          does not hold on 2.0.0", premise["stdout"], premise)
+
     def test_download_cpp_rejects_case_insensitive_volume(self):
         text = (SOURCE / "scripts/download-cpp.sh").read_text()
         begin = text.index('echo "=== Downloading C/C++ (clang) Toolchain ==="')
