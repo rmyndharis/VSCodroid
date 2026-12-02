@@ -3397,6 +3397,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         )
         wv.webChromeClient = VSCodroidWebChromeClient(
             navigationIsOurs = ::navigationIsOurs,
+            editorPort = { serverPort },
         ) { allowMultiple ->
             // "*/*" rather than the input's accept types: the Upload command's
             // input declares none, and a filter derived from one could only ever
