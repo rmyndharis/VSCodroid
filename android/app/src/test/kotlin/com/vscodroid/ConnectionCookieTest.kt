@@ -13,6 +13,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import io.mockk.verify
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -165,6 +166,10 @@ class ConnectionCookieTest {
         assertTrue(logged.isNotEmpty(), "nothing was logged, so a refusal is not what was measured")
         assertTrue(logged.none { token in it }, "the connection token reached the log: $logged")
         assertTrue(logged.any { "session cookie" in it }, "a refused write must be said, by class only: $logged")
+        // And on no screen: a refused write is a line in the log naming the exception's class, and nothing
+        // is announced, so no dialog or toast can quote what the platform's message says it was given.
+        verify(exactly = 0) { AppNotices.showNotice(any(), any<CharSequence>(), any(), any(), any(), any()) }
+        verify(exactly = 0) { AppNotices.showNotice(any(), any<Int>(), any(), any(), any()) }
     }
 
     @Test
