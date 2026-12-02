@@ -156,7 +156,7 @@ abstract class SafInitialSyncTestBase {
         }
     }
 
-    private fun cursorOver(children: List<Child>, loading: Boolean, error: Boolean): Cursor {
+    protected fun cursorOver(children: List<Child>, loading: Boolean, error: Boolean): Cursor {
         var row = -1
         return mockk<Cursor>(relaxed = true) {
             every { extras } returns if (loading || error) {

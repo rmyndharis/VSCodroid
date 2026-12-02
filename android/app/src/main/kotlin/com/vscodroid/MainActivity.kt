@@ -940,6 +940,17 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             }
         }
 
+        // What an open left out of the editor that the device folder holds: folders it could not read, files over
+        // the size limit and items whose names cannot be used here. One notice with a line for each that applies,
+        // and the folder named as the person knows it, as the upload notice does.
+        safManager.onOpenLeftOut { dir, unreadFolders, tooLarge, unusableNames ->
+            val folder = mirrorDisplayName(storage.getPersistedFolders(), dir)
+            val message = openLeftOutNotice(appContext.resources, folder, unreadFolders, tooLarge, unusableNames)
+            toMainThread.post {
+                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
+            }
+        }
+
         // Something deleted in the editor that stayed on the device, because deleting
         // it would have taken content the sync never copied in. Its own wording again:
         // the mirror copy is gone, so "the only copy is inside VSCodroid" would be

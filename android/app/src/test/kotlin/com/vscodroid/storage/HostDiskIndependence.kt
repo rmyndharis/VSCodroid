@@ -5,7 +5,11 @@ import org.junit.jupiter.api.extension.ExtensionContext
 import java.io.File
 
 /**
- * Keeps every test in this suite from reading the free space of the disk it runs on.
+ * Keeps every test in this suite from reading the free space of the disk it runs on, and from sleeping.
+ *
+ * The second half is the pause between two asks for a listing the provider says is still loading
+ * ([SafSyncEngine.listingPause]): the cases that have a provider answer loading for ever would otherwise
+ * sleep out the whole budget, and a case that measures the schedule gives its own engine a recording pause.
  *
  * The sync engine refuses to fetch a document when less than
  * [SafSyncEngine.OPEN_SPACE_FLOOR_BYTES] is free where the mirror lives, and a test's mirror is
@@ -25,10 +29,14 @@ class HostDiskIndependence : BeforeAllCallback {
 
     override fun beforeAll(context: ExtensionContext) {
         SafSyncEngine.defaultUsableSpaceOf = { Long.MAX_VALUE }
+        SafSyncEngine.defaultListingPause = { }
     }
 
     internal companion object {
         /** The default the app ships, read before the first class replaces it. */
         val shipped: (File) -> Long = SafSyncEngine.defaultUsableSpaceOf
+
+        /** The pause the app ships, read before the first class replaces it. */
+        val shippedListingPause: (Long) -> Unit = SafSyncEngine.defaultListingPause
     }
 }

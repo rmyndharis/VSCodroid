@@ -502,6 +502,30 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s Le dossier déjà ouvert n\'est pas affecté.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Les modifications ne seront pas synchronisées vers ce dossier tant que vous ne l\'aurez pas rouvert.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s : %1$d dossier n\'a pas pu être lu, il peut donc sembler vide ou obsolète ici. Rouvrez le dossier pour réessayer.</item>
+        <item quantity="many">%2$s : %1$d dossiers n\'ont pas pu être lus, ils peuvent donc sembler vides ou obsolètes ici. Rouvrez le dossier pour réessayer.</item>
+        <item quantity="other">%2$s : %1$d dossiers n\'ont pas pu être lus, ils peuvent donc sembler vides ou obsolètes ici. Rouvrez le dossier pour réessayer.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s : %1$d fichier de plus de 50 Mio n\'a pas été copié dans l\'éditeur. Il reste inchangé dans le dossier de l\'appareil.</item>
+        <item quantity="many">%2$s : %1$d fichiers de plus de 50 Mio n\'ont pas été copiés dans l\'éditeur. Ils restent inchangés dans le dossier de l\'appareil.</item>
+        <item quantity="other">%2$s : %1$d fichiers de plus de 50 Mio n\'ont pas été copiés dans l\'éditeur. Ils restent inchangés dans le dossier de l\'appareil.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s : %1$d élément a été ignoré, car son nom ne peut pas être utilisé ici. Il reste inchangé dans le dossier de l\'appareil ; renommez-le là-bas pour qu\'il apparaisse ici.</item>
+        <item quantity="many">%2$s : %1$d éléments ont été ignorés, car leurs noms ne peuvent pas être utilisés ici. Ils restent inchangés dans le dossier de l\'appareil ; renommez-les là-bas pour qu\'ils apparaissent ici.</item>
+        <item quantity="other">%2$s : %1$d éléments ont été ignorés, car leurs noms ne peuvent pas être utilisés ici. Ils restent inchangés dans le dossier de l\'appareil ; renommez-les là-bas pour qu\'ils apparaissent ici.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,

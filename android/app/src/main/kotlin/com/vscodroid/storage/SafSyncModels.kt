@@ -50,6 +50,23 @@ internal data class DocumentInfo(
     val lastModified: Long = 0
 )
 
+/**
+ * What a walk of the device folder could not bring in, for the notice an open ends with
+ * ([SafSyncEngine.onOpenLeftOut]).
+ *
+ * [unreadFolders] holds the folders whose OWN listing could not be completed, by relative path (`""` is the folder
+ * itself): not their ancestors, which the walk also records as unread for the delete guard, and not the
+ * directories it skips on purpose ([SafSyncEngine.SKIP_DIRECTORIES]). [unusableNames] counts the documents it left
+ * out because their names cannot stand as one path segment or are listed twice in one folder. [waitedMs] is the
+ * time already paused for listings the provider said were still loading, against one budget for the whole walk
+ * ([SafSyncEngine.listingRetryBudgetMs]).
+ */
+internal class ListingGaps {
+    val unreadFolders = LinkedHashSet<String>()
+    var unusableNames = 0
+    var waitedMs = 0L
+}
+
 internal data class SyncJob(
     val type: SyncType,
     val localPath: String,

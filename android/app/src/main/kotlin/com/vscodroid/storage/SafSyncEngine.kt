@@ -942,6 +942,37 @@ class SafSyncEngine(internal val context: Context) {
     internal var onDocumentsNotCopied: (Int, Boolean) -> Unit = { _, _ -> }
 
     /**
+     * Told once per [initialSync], with the mirror ROOT, what the open left out of the editor that the device folder
+     * holds: how many folders it could not read, how many documents are over [MAX_FILE_SIZE], and how many items it
+     * left out because their names cannot be used here (see [ListingGaps]).
+     *
+     * Its own seam, because none of the others is true of all three, and [onDocumentsNotCopied] counts copies that
+     * were attempted and failed: a document over the limit is not one, and the decision not to announce it there
+     * stands (see [announceOpenLeftOut] for what keeps it from being told at every open). Told at every open for what
+     * could not be read, since that is what an open can retry; the other two only while they are news.
+     */
+    internal var onOpenLeftOut: (File, Int, Int, Int) -> Unit = { _, _, _, _ -> }
+
+    /**
+     * What [announceOpenLeftOut] last told of the documents an open leaves out for good, by mirror root: how many were
+     * over [MAX_FILE_SIZE] and how many had a name no path can carry. Kept for the life of the engine and not
+     * scoped per open, which is the point of it.
+     */
+    internal val leftOutTold = ConcurrentHashMap<String, Pair<Int, Int>>()
+
+    /**
+     * All the time [walkTreeImpl] may pause in one open for listings the provider says are still loading; a
+     * `var` so a case can spend it in a few steps.
+     */
+    internal var listingRetryBudgetMs: Long = LISTING_RETRY_BUDGET_MS
+
+    /**
+     * How the walk waits between two asks for one listing. A `var` so the suite, which must not sleep, can stand
+     * in for the clock; every engine starts from [defaultListingPause].
+     */
+    internal var listingPause: (Long) -> Unit = defaultListingPause
+
+    /**
      * Told when a directory being copied out to the device arrived incomplete: which
      * directory, how many entries did not make it, and whether the enumeration cap was
      * the reason rather than a provider refusal.
@@ -1692,6 +1723,30 @@ class SafSyncEngine(internal val context: Context) {
 
     companion object {
         internal const val MAX_ENUMERATION_DEPTH = 128
+
+        /**
+         * The pause before a listing the provider says is not whole is asked again, doubling at each ask up to
+         * [LISTING_PAUSE_MAX_MS]: 250, 500, 1000, 2000 and 4000 ms for a listing that is still loading, which is as
+         * far as [LISTING_LOADING_ASKS] goes. A listing that says its load failed is asked [LISTING_ERROR_ASKS]
+         * times, 250 and 500 ms after: the provider promises nothing of a load that failed, so a hiccup is covered
+         * and a folder that fails for good costs under a second, not the budget, at every open. One budget,
+         * [LISTING_RETRY_BUDGET_MS], bounds all the pausing of one open, because an open runs behind a dialog nobody
+         * can cancel and a tree of many loading directories must not multiply the wait.
+         */
+        internal const val LISTING_PAUSE_FIRST_MS = 250L
+        internal const val LISTING_PAUSE_MAX_MS = 4_000L
+        internal const val LISTING_LOADING_ASKS = 5
+        internal const val LISTING_ERROR_ASKS = 2
+        internal const val LISTING_RETRY_BUDGET_MS = 15_000L
+
+        /**
+         * What [listingPause] starts as in every engine: a sleep.
+         *
+         * A variable so the unit suite can stand it down for the whole JVM, as it does [defaultUsableSpaceOf]: a
+         * case that has a provider answer loading for ever would otherwise sleep out the budget, and there are many.
+         */
+        internal var defaultListingPause: (Long) -> Unit = { Thread.sleep(it) }
+
         /**
          * What [usableSpaceOf] starts as in every engine: the room the filesystem reports.
          *

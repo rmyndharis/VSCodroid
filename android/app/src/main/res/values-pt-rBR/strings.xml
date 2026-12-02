@@ -502,6 +502,30 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s A pasta que já estava aberta não foi afetada.</string>
     <string name="saf_sync_failed_no_write_back">%1$s As alterações não serão sincronizadas com essa pasta até você abri-la de novo.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: não foi possível ler uma pasta, que pode parecer vazia ou desatualizada aqui. Abra a pasta de novo para tentar mais uma vez.</item>
+        <item quantity="many">%2$s: não foi possível ler %1$d pastas, que podem parecer vazias ou desatualizadas aqui. Abra a pasta de novo para tentar mais uma vez.</item>
+        <item quantity="other">%2$s: não foi possível ler %1$d pastas, que podem parecer vazias ou desatualizadas aqui. Abra a pasta de novo para tentar mais uma vez.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: %1$d arquivo com mais de 50 MiB não foi copiado para o editor. Ele continua inalterado na pasta do dispositivo.</item>
+        <item quantity="many">%2$s: %1$d arquivos com mais de 50 MiB não foram copiados para o editor. Eles continuam inalterados na pasta do dispositivo.</item>
+        <item quantity="other">%2$s: %1$d arquivos com mais de 50 MiB não foram copiados para o editor. Eles continuam inalterados na pasta do dispositivo.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: %1$d item foi deixado de fora porque o nome dele não pode ser usado aqui. Ele continua inalterado na pasta do dispositivo; renomeie-o lá para que apareça aqui.</item>
+        <item quantity="many">%2$s: %1$d itens foram deixados de fora porque os nomes deles não podem ser usados aqui. Eles continuam inalterados na pasta do dispositivo; renomeie-os lá para que apareçam aqui.</item>
+        <item quantity="other">%2$s: %1$d itens foram deixados de fora porque os nomes deles não podem ser usados aqui. Eles continuam inalterados na pasta do dispositivo; renomeie-os lá para que apareçam aqui.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,

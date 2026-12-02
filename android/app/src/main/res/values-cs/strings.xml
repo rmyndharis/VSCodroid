@@ -509,6 +509,33 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s Již otevřená složka tím není dotčena.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Změny se do této složky nebudou synchronizovat, dokud ji znovu neotevřete.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: jednu složku se nepodařilo přečíst, takže může vypadat prázdná nebo zastaralá. Otevřete složku znovu a zkuste to ještě jednou.</item>
+        <item quantity="few">%2$s: %1$d složky se nepodařilo přečíst, takže mohou vypadat prázdné nebo zastaralé. Otevřete složku znovu a zkuste to ještě jednou.</item>
+        <item quantity="many">%2$s: %1$d složky se nepodařilo přečíst, takže může vypadat prázdná nebo zastaralá. Otevřete složku znovu a zkuste to ještě jednou.</item>
+        <item quantity="other">%2$s: %1$d složek se nepodařilo přečíst, takže mohou vypadat prázdné nebo zastaralé. Otevřete složku znovu a zkuste to ještě jednou.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: jeden soubor nad 50 MiB nebyl zkopírován do editoru. Ve složce v zařízení zůstává beze změny.</item>
+        <item quantity="few">%2$s: %1$d soubory nad 50 MiB nebyly zkopírovány do editoru. Ve složce v zařízení zůstávají beze změny.</item>
+        <item quantity="many">%2$s: %1$d souboru nad 50 MiB nebylo zkopírováno do editoru. Ve složce v zařízení zůstává beze změny.</item>
+        <item quantity="other">%2$s: %1$d souborů nad 50 MiB nebylo zkopírováno do editoru. Ve složce v zařízení zůstávají beze změny.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: jedna položka byla vynechána, protože její název zde nelze použít. Ve složce v zařízení zůstává beze změny. Přejmenujte ji tam, aby se zobrazila.</item>
+        <item quantity="few">%2$s: %1$d položky byly vynechány, protože jejich názvy zde nelze použít. Ve složce v zařízení zůstávají beze změny. Přejmenujte je tam, aby se zobrazily.</item>
+        <item quantity="many">%2$s: %1$d položky bylo vynecháno, protože jejich názvy zde nelze použít. Ve složce v zařízení zůstává beze změny. Přejmenujte je tam, aby se zobrazily.</item>
+        <item quantity="other">%2$s: %1$d položek bylo vynecháno, protože jejich názvy zde nelze použít. Ve složce v zařízení zůstávají beze změny. Přejmenujte je tam, aby se zobrazily.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,

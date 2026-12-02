@@ -495,6 +495,27 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s Der bereits geöffnete Ordner ist nicht betroffen.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Änderungen werden erst wieder mit diesem Ordner synchronisiert, wenn Sie ihn erneut öffnen.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: Ein Ordner konnte nicht gelesen werden und wirkt hier womöglich leer oder veraltet. Öffnen Sie den Ordner erneut, um es noch einmal zu versuchen.</item>
+        <item quantity="other">%2$s: %1$d Ordner konnten nicht gelesen werden und wirken hier womöglich leer oder veraltet. Öffnen Sie den Ordner erneut, um es noch einmal zu versuchen.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: Eine Datei über 50 MiB wurde nicht in den Editor kopiert. Sie ist im Geräteordner unverändert.</item>
+        <item quantity="other">%2$s: %1$d Dateien über 50 MiB wurden nicht in den Editor kopiert. Sie sind im Geräteordner unverändert.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: Ein Element wurde ausgelassen, weil sich sein Name hier nicht verwenden lässt. Es ist im Geräteordner unverändert; wenn Sie es dort umbenennen, erscheint es hier.</item>
+        <item quantity="other">%2$s: %1$d Elemente wurden ausgelassen, weil sich ihre Namen hier nicht verwenden lassen. Sie sind im Geräteordner unverändert; wenn Sie sie dort umbenennen, erscheinen sie hier.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,

@@ -502,6 +502,30 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s La cartella già aperta non è interessata.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Le modifiche non verranno sincronizzate con questa cartella finché non la riaprirai.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: non è stato possibile leggere una cartella, che potrebbe sembrare vuota o non aggiornata qui. Riapri la cartella per riprovare.</item>
+        <item quantity="many">%2$s: non è stato possibile leggere %1$d cartelle, che potrebbero sembrare vuote o non aggiornate qui. Riapri la cartella per riprovare.</item>
+        <item quantity="other">%2$s: non è stato possibile leggere %1$d cartelle, che potrebbero sembrare vuote o non aggiornate qui. Riapri la cartella per riprovare.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: un file di oltre 50 MiB non è stato copiato nell\'editor. Resta invariato nella cartella del dispositivo.</item>
+        <item quantity="many">%2$s: %1$d file di oltre 50 MiB non sono stati copiati nell\'editor. Restano invariati nella cartella del dispositivo.</item>
+        <item quantity="other">%2$s: %1$d file di oltre 50 MiB non sono stati copiati nell\'editor. Restano invariati nella cartella del dispositivo.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: un elemento è stato escluso perché il suo nome non può essere usato qui. Resta invariato nella cartella del dispositivo; rinominandolo lì, comparirà qui.</item>
+        <item quantity="many">%2$s: %1$d elementi sono stati esclusi perché i loro nomi non possono essere usati qui. Restano invariati nella cartella del dispositivo; rinominandoli lì, compariranno qui.</item>
+        <item quantity="other">%2$s: %1$d elementi sono stati esclusi perché i loro nomi non possono essere usati qui. Restano invariati nella cartella del dispositivo; rinominandoli lì, compariranno qui.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,

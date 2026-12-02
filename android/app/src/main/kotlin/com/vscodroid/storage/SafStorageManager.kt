@@ -205,6 +205,17 @@ class SafStorageManager(context: Context) {
     }
 
     /**
+     * Told when an open left out of the editor what the device folder holds: folders it could not read, documents over
+     * the size limit and items whose names cannot be used; see [SafSyncEngine.onOpenLeftOut].
+     *
+     * Forwarded and unthrottled, like [onUploadIncomplete]: it fires at most once per folder open with the whole count,
+     * and the engine has already decided which of the counts is news.
+     */
+    fun onOpenLeftOut(announce: (File, Int, Int, Int) -> Unit) {
+        syncEngine.onOpenLeftOut = announce
+    }
+
+    /**
      * Told when a directory copied out to the device arrived incomplete.
      *
      * Forwarded rather than set on the engine directly, for the reason the two above

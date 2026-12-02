@@ -509,6 +509,33 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s Уже открытая папка не затронута.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Изменения не будут синхронизироваться с этой папкой, пока вы не откроете её снова.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: не удалось прочитать %1$d папку, поэтому она может выглядеть пустой или устаревшей. Откройте папку снова, чтобы повторить попытку.</item>
+        <item quantity="few">%2$s: не удалось прочитать %1$d папки, поэтому они могут выглядеть пустыми или устаревшими. Откройте папку снова, чтобы повторить попытку.</item>
+        <item quantity="many">%2$s: не удалось прочитать %1$d папок, поэтому они могут выглядеть пустыми или устаревшими. Откройте папку снова, чтобы повторить попытку.</item>
+        <item quantity="other">%2$s: не удалось прочитать %1$d папки, поэтому она может выглядеть пустой или устаревшей. Откройте папку снова, чтобы повторить попытку.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: %1$d файл размером более 50 МиБ не скопирован в редактор. В папке на устройстве он не изменился.</item>
+        <item quantity="few">%2$s: %1$d файла размером более 50 МиБ не скопированы в редактор. В папке на устройстве они не изменились.</item>
+        <item quantity="many">%2$s: %1$d файлов размером более 50 МиБ не скопированы в редактор. В папке на устройстве они не изменились.</item>
+        <item quantity="other">%2$s: %1$d файла размером более 50 МиБ не скопированы в редактор. В папке на устройстве они не изменились.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: %1$d объект пропущен, потому что его имя здесь нельзя использовать. В папке на устройстве он не изменился; переименуйте его там, и он появится здесь.</item>
+        <item quantity="few">%2$s: %1$d объекта пропущены, потому что их имена здесь нельзя использовать. В папке на устройстве они не изменились; переименуйте их там, и они появятся здесь.</item>
+        <item quantity="many">%2$s: %1$d объектов пропущены, потому что их имена здесь нельзя использовать. В папке на устройстве они не изменились; переименуйте их там, и они появятся здесь.</item>
+        <item quantity="other">%2$s: %1$d объекта пропущены, потому что их имена здесь нельзя использовать. В папке на устройстве они не изменились; переименуйте их там, и они появятся здесь.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,

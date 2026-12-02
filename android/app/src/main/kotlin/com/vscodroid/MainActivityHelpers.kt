@@ -392,6 +392,27 @@ internal fun filesKeptInAppNotice(resources: Resources, folder: String, count: I
         resources.getQuantityString(R.plurals.saf_files_kept_in_app, count, count, folder, first)
     }
 
+/**
+ * The notice for what an open of [folder] left out of the editor that the device folder holds, one line for each
+ * thing that applies: [unreadFolders] folders that could not be read, [tooLarge] files over the size limit and
+ * [unusableNames] items whose names cannot be used here.
+ *
+ * Lines, not clauses of one sentence: each is a statement of its own with its own count, so no language has to
+ * order a cause and a consequence the way this one does, and the plural of each is the language's own.
+ */
+internal fun openLeftOutNotice(
+    resources: Resources,
+    folder: String,
+    unreadFolders: Int,
+    tooLarge: Int,
+    unusableNames: Int,
+): String = listOf(
+    R.plurals.saf_open_folders_unread to unreadFolders,
+    R.plurals.saf_open_files_too_large to tooLarge,
+    R.plurals.saf_open_names_unusable to unusableNames,
+).filter { (_, count) -> count > 0 }
+    .joinToString("\n") { (id, count) -> resources.getQuantityString(id, count, count, folder) }
+
 /** Keeps the device suffix visible in a short notice. */
 internal fun preservedDeviceNameForNotice(name: String): String =
     preservedCopyNameForNotice(name, SafSyncEngine.DEVICE_COPY_SUFFIX)

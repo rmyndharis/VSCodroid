@@ -110,7 +110,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     val rootDocId = DocumentsContract.getTreeDocumentId(safUri)
     cacheDocId(safUri, "", rootDocId)  // root entry
     val skippedDirs = mutableListOf<String>()
-    val enumerationComplete = walkTreeImpl(safUri, rootDocId, "", documents, skippedDirs)
+    // What the walk could not read or leave in, which the open says at its end ([announceOpenLeftOut]).
+    val listingGaps = ListingGaps()
+    val enumerationComplete = walkTreeImpl(safUri, rootDocId, "", documents, skippedDirs, gaps = listingGaps)
     // Device content this sync deliberately did not read, which is what
     // `unfetched` means. An unread directory guards its descendants as well
     // as deletion of itself or an ancestor. Scrubbed with the rest of the mirror's
@@ -1026,7 +1028,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // Only the copies that were attempted and failed. A document skipped for size is
     // an expected, permanent condition that would toast on every open of the folder
     // holding it, and the write-back guard already keeps a local file of that name
-    // from replacing it.
+    // from replacing it. It is told once through [announceOpenLeftOut] instead, below.
     if (failedCopies > 0) {
         if (belowFloor) {
             Logger.w(
@@ -1040,8 +1042,42 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     }
     if (notReached > 0 || capped) onUploadIncomplete(mirrorDir, notReached, capped)
     keptFiles.distinct().sorted().takeIf { it.isNotEmpty() }?.let { onFilesKeptInApp(mirrorDir, it.size, it.first()) }
+    announceOpenLeftOut(mirrorDir, listingGaps.unreadFolders.size, skippedLarge, listingGaps.unusableNames)
     if ("" !in skippedDirs) unfetched.remove(mirrorDir.absolutePath)
 }
+
+
+/**
+ * Says once, for the whole open, what it left out of the editor that the device folder holds, through
+ * [SafSyncEngine.onOpenLeftOut]: the folders it could not read ([unreadFolders]), the documents over
+ * [MAX_FILE_SIZE] ([tooLarge]) and the items whose names cannot be used here ([unusableNames]). Until this said it,
+ * the open succeeded: the editor showed a folder that a provider still loading had answered empty, or a document
+ * that is not there for its size or its name, and the only trace was a line in the log.
+ *
+ * What an open can retry is told at every open it happens in: unread folders are the provider not having finished,
+ * and opening again is the way back. The other two are permanent conditions of the folder, and the choice not to
+ * announce a document over the limit at every open stands for that reason, since it would speak again at every open
+ * of the folder for as long as the document lives. So they are told when they are news: when the counts are not
+ * what this engine told of that folder last, and not again while they stay as they were. A folder that holds none
+ * forgets what was told, so a file that comes back is told again.
+ */
+internal fun SafSyncEngine.announceOpenLeftOut(mirrorDir: File, unreadFolders: Int, tooLarge: Int, unusableNames: Int) {
+    val forGood = tooLarge to unusableNames
+    if (unreadFolders > 0 || forGood != NOTHING_LEFT_OUT) {
+        // Whole, whatever the notice tells of: a bug report has to say what the open left out.
+        Logger.i(
+            tag,
+            "${mirrorDir.name} left out of the editor: $unreadFolders folder(s) unread, $tooLarge file(s) over " +
+                "the size limit, $unusableNames item(s) with unusable names",
+        )
+    }
+    val key = mirrorDir.absolutePath
+    val told = if (forGood == NOTHING_LEFT_OUT) leftOutTold.remove(key) else leftOutTold.put(key, forGood)
+    val news = if (told == forGood) NOTHING_LEFT_OUT else forGood
+    if (unreadFolders > 0 || news != NOTHING_LEFT_OUT) onOpenLeftOut(mirrorDir, unreadFolders, news.first, news.second)
+}
+
+private val NOTHING_LEFT_OUT = 0 to 0
 
 
 /**

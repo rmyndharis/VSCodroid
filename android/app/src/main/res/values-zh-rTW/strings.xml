@@ -488,6 +488,24 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s已開啟的資料夾不受影響。</string>
     <string name="saf_sync_failed_no_write_back">%1$s在你再次開啟這個資料夾之前，變更不會同步過去。</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="other">%2$s：有 %1$d 個資料夾無法讀取，在這裡可能顯示為空白或已過期。請再次開啟該資料夾重試。</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="other">%2$s：有 %1$d 個超過 50 MiB 的檔案未複製到編輯器中。它們在裝置資料夾中維持原狀。</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="other">%2$s：有 %1$d 個項目因名稱在這裡無法使用而被略過。它們在裝置資料夾中維持原狀；在裝置上重新命名後，即可在這裡看到。</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,

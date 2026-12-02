@@ -9,6 +9,10 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.attribute.BasicFileAttributes
 import com.vscodroid.storage.SafSyncEngine.Companion.MAX_ENUMERATION_DEPTH
+import com.vscodroid.storage.SafSyncEngine.Companion.LISTING_ERROR_ASKS
+import com.vscodroid.storage.SafSyncEngine.Companion.LISTING_LOADING_ASKS
+import com.vscodroid.storage.SafSyncEngine.Companion.LISTING_PAUSE_FIRST_MS
+import com.vscodroid.storage.SafSyncEngine.Companion.LISTING_PAUSE_MAX_MS
 import com.vscodroid.storage.SafSyncEngine.Companion.CREATED_FILE_MIME_TYPE
 import com.vscodroid.storage.SafSyncEngine.Companion.claimProviderMutationWithin
 import com.vscodroid.storage.SafSyncEngine.Companion.ownsProviderMutation
@@ -310,6 +314,17 @@ internal fun SafSyncEngine.deviceDirectoryFor(
 /**
  * Recursively walks a SAF document tree, collecting [DocumentInfo] entries.
  *
+ * A directory the provider answers for with [DocumentsContract.EXTRA_LOADING] is asked again after a pause, which is
+ * what that flag is for: a provider backed by a network says the rows it has are not all of them, and goes on
+ * loading. Asked once, such a directory was recorded unread at the first answer, which is the usual first answer of
+ * a cloud folder, and the editor showed it empty or out of date. The asking is bounded: a few pauses for one
+ * directory, and one budget for the whole walk ([ListingGaps.waitedMs], [SafSyncEngine.listingRetryBudgetMs]), since
+ * the open runs behind a dialog nobody can cancel. An answer with [DocumentsContract.EXTRA_ERROR] gets two more asks
+ * at most: the provider says the load failed, and nothing promises it recovers. A null answer or an exception is
+ * not asked again, since neither is the provider saying more is coming.
+ *
+ * What still could not be brought in is collected in [gaps] for the notice the open ends with.
+ *
  * @return whether every directory under [parentDocId] could be enumerated. A false
  *   here is what stops [reconcileDeletions] from reading a provider that stopped
  *   answering as a device folder that was emptied.
@@ -321,16 +336,127 @@ internal fun SafSyncEngine.walkTreeImpl(
     result: MutableList<DocumentInfo>,
     skipped: MutableList<String>,
     ancestors: Set<String> = emptySet(),
+    gaps: ListingGaps = ListingGaps(),
 ): Boolean {
     if (parentDocId in ancestors || ancestors.size >= MAX_ENUMERATION_DEPTH) {
-        skipped.add(parentRelPath)
         Logger.w(tag, "Not following a repeated or overly deep device directory: $parentRelPath")
-        return false
+        return unreadDirectory(parentRelPath, skipped, gaps)
     }
     val branch = ancestors + parentDocId
     val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
     var complete = true
 
+    var answer = askForChildren(treeUri, childrenUri, parentRelPath)
+        ?: return unreadDirectory(parentRelPath, skipped, gaps)
+    var asked = 0
+    // A provider backed by a network answers with the rows it has and says more
+    // are coming, or says it failed. The rows are real, and they are not all of
+    // them: read as the whole folder, what they leave out looked deleted on the
+    // device and its mirror copy was removed, or looked missing and was created
+    // again. So the provider is asked again, as far as it may be, and what is still
+    // not whole is treated as the listing that failed is treated, which is the
+    // machinery for exactly this: the folder is recorded as unread, so what is
+    // under it stays guarded, and nothing is deleted or put across on its word.
+    // Only the rows of the last answer stand: those of an answer that said more
+    // was coming are dropped when the next one arrives, so a directory whose last
+    // answer is whole is exactly a whole directory.
+    while (answer.loading || answer.failed) {
+        val pause = listingPauseFor(asked++, answer.failed, gaps)
+        val again = if (pause != null && pauseForListing(pause, gaps)) {
+            askForChildren(treeUri, childrenUri, parentRelPath)
+        } else {
+            null
+        }
+        if (again == null) {
+            // Nothing more may be asked, or the provider stopped answering: the rows of the last answer stand.
+            complete = false
+            skipped.add(parentRelPath)
+            gaps.unreadFolders.add(parentRelPath)
+            break
+        }
+        answer = again
+    }
+    skipped.addAll(answer.skippedOnPurpose)
+
+    // Cursor is closed before caching or descending so at most one CursorWindow is held open
+    // at any depth, and duplicated names are filtered out before populating docIdCache.
+    val repeatedPaths = if (answer.repeatedNames.isNotEmpty()) {
+        complete = false
+        answer.repeatedNames.mapTo(HashSet()) { name ->
+            val path = if (parentRelPath.isEmpty()) name else "$parentRelPath/$name"
+            skipped.add(path)
+            forgetCachedSubtree(treeUri, path)
+            path
+        }.also {
+            Logger.w(
+                tag,
+                "Left ${answer.repeatedNames.size} names alone in " +
+                    (if (parentRelPath.isEmpty()) "the folder root" else parentRelPath) +
+                    ": the provider lists two documents under each",
+            )
+        }
+    } else {
+        emptySet()
+    }
+    // Documents the editor does not show for their names, of either kind; the open says how many.
+    gaps.unusableNames += answer.leftOutByName + answer.repeatedNames.size
+
+    for (entry in answer.entries) {
+        if (entry.relativePath in repeatedPaths) continue
+        // Cache the docId so write-back resolves this path without walking the tree again.
+        cacheDocId(treeUri, entry.relativePath, entry.docId)
+        result.add(entry)
+        if (entry.isDirectory &&
+            !walkTreeImpl(treeUri, entry.docId, entry.relativePath, result, skipped, branch, gaps)
+        ) {
+            complete = false
+            // Recorded for the same reason a skipped directory is, and it
+            // is the same loss: the children could not be enumerated, so
+            // none of them becomes a DocumentInfo, none reaches phase 2,
+            // and none reaches an `unfetched.add`. Without this the DELETE
+            // guard proves "the device holds the only copy" from a set that
+            // cannot contain them and lets deleteDocument take the whole
+            // directory on the device, including documents the mirror never
+            // held. Unlike a skipped name, nothing filters this one out
+            // earlier: [shouldWriteBack] drops SKIP_DIRECTORIES by name,
+            // and a directory whose enumeration merely failed has an
+            // ordinary one.
+            skipped.add(entry.relativePath)
+        }
+    }
+    return complete
+}
+
+
+/** Records [relativePath] as a directory this walk could not read, for the guards and for the notice; always false. */
+private fun unreadDirectory(relativePath: String, skipped: MutableList<String>, gaps: ListingGaps): Boolean {
+    skipped.add(relativePath)
+    gaps.unreadFolders.add(relativePath)
+    return false
+}
+
+
+/**
+ * One answer of the provider for a directory, read whole so that its cursor is closed before anything else is done.
+ * See [askForChildren].
+ */
+private class DirectoryAnswer(
+    val entries: List<DocumentInfo>,
+    /** Names the directory lists more than once. */
+    val repeatedNames: Set<String>,
+    /** Rows left out for a name that cannot stand as a path segment, and the later rows of each repeated name. */
+    val leftOutByName: Int,
+    /** Directories skipped on purpose ([SafSyncEngine.SKIP_DIRECTORIES]), by relative path. */
+    val skippedOnPurpose: List<String>,
+    /** The provider says more rows are coming. */
+    val loading: Boolean,
+    /** The provider says the load failed. */
+    val failed: Boolean,
+)
+
+
+/** The provider's answer for the directory at [parentRelPath], or null when it gave none: no cursor, or an exception. */
+private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentRelPath: String): DirectoryAnswer? {
     val projection = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID,
         DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -341,6 +467,10 @@ internal fun SafSyncEngine.walkTreeImpl(
 
     val entries = ArrayList<DocumentInfo>()
     val repeatedNames = LinkedHashSet<String>()
+    val skippedOnPurpose = ArrayList<String>()
+    var leftOutByName = 0
+    var loading = false
+    var failed = false
 
     try {
         val listed = context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
@@ -351,20 +481,10 @@ internal fun SafSyncEngine.walkTreeImpl(
             // Not every provider fills this one, so a missing column is not fatal.
             val modifiedIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
-            // A provider backed by a network answers with the rows it has and says more
-            // are coming, or says it failed. The rows are real, and they are not all of
-            // them: read as the whole folder, what they leave out looked deleted on the
-            // device and its mirror copy was removed, or looked missing and was created
-            // again. Treated as the listing that failed is treated, which is the
-            // machinery for exactly this: the folder is recorded as unread, so what is
-            // under it stays guarded, and nothing is deleted or put across on its word.
-            if (cursor.extras?.let {
-                    it.getBoolean(DocumentsContract.EXTRA_LOADING) ||
-                        it.containsKey(DocumentsContract.EXTRA_ERROR)
-                } == true
-            ) {
-                complete = false
-                skipped.add(parentRelPath)
+            // What the provider says of this answer; [walkTreeImpl] decides what is done about it.
+            cursor.extras?.let {
+                loading = it.getBoolean(DocumentsContract.EXTRA_LOADING)
+                failed = it.containsKey(DocumentsContract.EXTRA_ERROR)
             }
 
             // Names this directory lists more than once: a drive that allows two documents
@@ -392,6 +512,7 @@ internal fun SafSyncEngine.walkTreeImpl(
                 // [isSafeSegment].
                 if (!isSafeSegment(name)) {
                     Logger.w(tag, "Skipped a document whose display name is not a path segment")
+                    leftOutByName++
                     continue
                 }
 
@@ -416,12 +537,13 @@ internal fun SafSyncEngine.walkTreeImpl(
                     // is the reason the mirror never held. The MOVED_FROM hold
                     // already refuses to lose this exact content; this is what
                     // lets the outright delete refuse it too.
-                    skipped.add(relativePath)
+                    skippedOnPurpose.add(relativePath)
                     continue
                 }
 
                 if (!seenNames.add(name)) {
                     repeatedNames.add(name)
+                    leftOutByName++
                     continue
                 }
 
@@ -430,11 +552,10 @@ internal fun SafSyncEngine.walkTreeImpl(
             true
         }
         if (listed == null) {
-            skipped.add(parentRelPath)
-            return false
+            Logger.w(tag, "No answer for " + (if (parentRelPath.isEmpty()) "the folder root" else parentRelPath))
+            return null
         }
     } catch (e: Exception) {
-        skipped.add(parentRelPath)
         // The path inside the folder, not the document id, which the platform
         // provider spells as the user's own directory; and the exception's class,
         // because a provider quotes the document URI in its message.
@@ -444,52 +565,34 @@ internal fun SafSyncEngine.walkTreeImpl(
                 (if (parentRelPath.isEmpty()) "the folder root" else parentRelPath) +
                 ": ${e.javaClass.simpleName}",
         )
-        return false
+        return null
     }
+    return DirectoryAnswer(entries, repeatedNames, leftOutByName, skippedOnPurpose, loading, failed)
+}
 
-    // Cursor is closed before caching or descending so at most one CursorWindow is held open
-    // at any depth, and duplicated names are filtered out before populating docIdCache.
-    val repeatedPaths = if (repeatedNames.isNotEmpty()) {
-        complete = false
-        repeatedNames.mapTo(HashSet()) { name ->
-            val path = if (parentRelPath.isEmpty()) name else "$parentRelPath/$name"
-            skipped.add(path)
-            forgetCachedSubtree(treeUri, path)
-            path
-        }.also {
-            Logger.w(
-                tag,
-                "Left ${repeatedNames.size} names alone in " +
-                    (if (parentRelPath.isEmpty()) "the folder root" else parentRelPath) +
-                    ": the provider lists two documents under each",
-            )
-        }
-    } else {
-        emptySet()
-    }
 
-    for (entry in entries) {
-        if (entry.relativePath in repeatedPaths) continue
-        // Cache the docId so write-back resolves this path without walking the tree again.
-        cacheDocId(treeUri, entry.relativePath, entry.docId)
-        result.add(entry)
-        if (entry.isDirectory && !walkTreeImpl(treeUri, entry.docId, entry.relativePath, result, skipped, branch)) {
-            complete = false
-            // Recorded for the same reason a skipped directory is, and it
-            // is the same loss: the children could not be enumerated, so
-            // none of them becomes a DocumentInfo, none reaches phase 2,
-            // and none reaches an `unfetched.add`. Without this the DELETE
-            // guard proves "the device holds the only copy" from a set that
-            // cannot contain them and lets deleteDocument take the whole
-            // directory on the device, including documents the mirror never
-            // held. Unlike a skipped name, nothing filters this one out
-            // earlier: [shouldWriteBack] drops SKIP_DIRECTORIES by name,
-            // and a directory whose enumeration merely failed has an
-            // ordinary one.
-            skipped.add(entry.relativePath)
-        }
+/**
+ * How long to wait before asking again for a listing the provider says is not whole, or null when nothing more may
+ * be asked: [asked] answers like this one were waited for already, or the walk's budget is spent. The pauses double
+ * from [LISTING_PAUSE_FIRST_MS] to [LISTING_PAUSE_MAX_MS], and a pause never runs past what is left of the budget.
+ */
+private fun SafSyncEngine.listingPauseFor(asked: Int, failed: Boolean, gaps: ListingGaps): Long? {
+    if (asked >= if (failed) LISTING_ERROR_ASKS else LISTING_LOADING_ASKS) return null
+    val left = listingRetryBudgetMs - gaps.waitedMs
+    return if (left <= 0) null else minOf(LISTING_PAUSE_FIRST_MS shl asked, LISTING_PAUSE_MAX_MS, left)
+}
+
+
+/** Waits [pauseMs], counted against the walk's budget; false when an interrupt ended the wait, which ends the asking. */
+private fun SafSyncEngine.pauseForListing(pauseMs: Long, gaps: ListingGaps): Boolean {
+    gaps.waitedMs += pauseMs
+    return try {
+        listingPause(pauseMs)
+        true
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        false
     }
-    return complete
 }
 
 

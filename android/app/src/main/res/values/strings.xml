@@ -495,6 +495,27 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s The folder already open is unaffected.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Changes will not sync to this folder until you open it again.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: a folder could not be read, so it may look empty or out of date here. Open the folder again to try once more.</item>
+        <item quantity="other">%2$s: %1$d folders could not be read, so they may look empty or out of date here. Open the folder again to try once more.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: a file over 50 MiB was not copied into the editor. It is unchanged in the device folder.</item>
+        <item quantity="other">%2$s: %1$d files over 50 MiB were not copied into the editor. They are unchanged in the device folder.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: an item was left out because its name cannot be used here. It is unchanged in the device folder; renaming it there brings it in.</item>
+        <item quantity="other">%2$s: %1$d items were left out because their names cannot be used here. They are unchanged in the device folder; renaming them there brings them in.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,
