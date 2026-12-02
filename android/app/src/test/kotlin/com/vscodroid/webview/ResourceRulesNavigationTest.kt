@@ -34,6 +34,10 @@ import java.nio.file.Files
  * These drive the client's own navigation callback and its two entry points against real files, so what decides is
  * the code that runs on a device; only the response object and the descriptor open are stood in for, as in
  * [ResourceInterceptionWiringTest].
+ *
+ * The projects folder is served as the open folder, which is what the page names in its address (`?folder=`) and
+ * what a webview is given until the page publishes its workspace (`FallbackResourceRootsTest`): it is no root of
+ * its own, so every client here is told it is the folder that is open.
  */
 class ResourceRulesNavigationTest {
 
@@ -80,7 +84,7 @@ class ResourceRulesNavigationTest {
     private fun client() = VSCodroidWebViewClient(
         allowedPort = { PORT },
         resourceRules = rules,
-        openFolder = { null },
+        openFolder = { File(filesDir, "projects").path },
         connectionToken = { null },
         onCrash = {},
         onPageLoaded = {},
@@ -144,7 +148,8 @@ class ResourceRulesNavigationTest {
         val client = client()
         val holder = rules
         VSCodroidWebViewClient.setupServiceWorkerInterception(
-            { PORT }, { holder.roots }, { holder.sensitive }, { null }, { null }, { holder.staticRoots },
+            { PORT }, { holder.roots }, { holder.sensitive }, { File(filesDir, "projects").path }, { null },
+            { holder.staticRoots },
         ) { null }
         registered.captured.shouldInterceptRequest(request())
         assertTrue(served.size == 1 && refused.isEmpty(), "the control was not served, so nothing below is measured: $logged")
