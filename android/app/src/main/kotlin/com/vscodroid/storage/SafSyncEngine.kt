@@ -2648,6 +2648,12 @@ class SafSyncEngine(internal val context: Context) {
          * tree), and .vscode/ holds launch.json, settings.json and
          * extensions.json, the workspace settings users most want synced.
          * Adding either back silently stops those files reaching the device.
+         *
+         * `.venv` is here beside `venv`: it is the name `python3 -m venv .venv` gives (the user guide's own
+         * example), and what uv and the Python extension use. A virtual environment is thousands of files in
+         * hundreds of directories, which spend the watch cap and write to the device on every `pip install`, and
+         * its commands and links mean nothing in the device folder. A mirror an earlier build opened may hold
+         * one: its rows are carried and its files stay ([reconcileDeletions]), neither synced nor removed.
          */
         internal val SKIP_DIRECTORIES = setOf(
             "node_modules",
@@ -2656,6 +2662,7 @@ class SafSyncEngine(internal val context: Context) {
             ".gradle",
             ".idea",
             "venv",
+            ".venv",
             ".env"
         )
 
@@ -2714,6 +2721,14 @@ class SafSyncEngine(internal val context: Context) {
             if (!isDir) return false
             return name in SKIP_DIRECTORIES
         }
+
+        /**
+         * Whether [relativePath] is inside a directory the sync leaves alone, which is what a row of the synced
+         * record under such a directory means: an earlier build, whose skipped set was smaller, read the device's copy
+         * in. The open no longer lists it, and not because it was deleted.
+         */
+        internal fun isUnderSkippedDirectory(relativePath: String): Boolean =
+            relativePath.split('/').dropLast(1).any { shouldSkip(it, isDir = true) }
 
         /**
          * Everything under [root] that has to be created on the device when [root]

@@ -79,9 +79,10 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
 - A device folder is edited as a copy inside the app. The copy is read from the
   device when you open the folder, and each save is written back to the device
   as you make it. It leaves out files the device folder reports as over 50 MiB,
-  and the directories `.git`, `node_modules`, `.gradle`, `.idea`, `venv`, `.env`
-  and `__pycache__` are neither read in nor written back, so a git repository
-  opened this way has no history here. Changes another app makes while the
+  and the directories `.git`, `node_modules`, `.gradle`, `.idea`, `venv`,
+  `.venv`, `.env` and `__pycache__` are neither read in nor written back, so a
+  git repository opened this way has no history here, and a virtual environment
+  made in the folder stays inside the app. Changes another app makes while the
   folder is open do not reach the editor until you open the folder again. If you
   save a file that another app changed since you opened the folder or last saved
   that file, the other app's version is normally kept beside yours as
@@ -1841,7 +1842,8 @@ in-app routes exist:
   (**Ctrl+Shift+P**), choose a folder outside the app such as Documents, and copy
   your work there. A folder opened that way lives outside the app's storage, so
   Clear Data does not touch it. Device-folder sync skips directories named
-  `.git`, `.env`, `node_modules`, `.gradle`, `.idea`, `venv` and `__pycache__`.
+  `.git`, `.env`, `node_modules`, `.gradle`, `.idea`, `venv`, `.venv` and
+  `__pycache__`.
   An ordinary `.env` file is copied, including any configuration or secrets it
   contains. This rescues your files, but the excluded `.git` directory means it
   does not preserve repository history.

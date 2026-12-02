@@ -257,7 +257,7 @@ class SafSyncEngineTest {
 
         @Test
         fun `SKIP_DIRECTORIES contains exactly the expected entries`() {
-            val expected = setOf("node_modules", ".git", "__pycache__", ".gradle", ".idea", "venv", ".env")
+            val expected = setOf("node_modules", ".git", "__pycache__", ".gradle", ".idea", "venv", ".venv", ".env")
             assertEquals(expected, SafSyncEngine.SKIP_DIRECTORIES)
         }
 
