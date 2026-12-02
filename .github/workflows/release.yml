@@ -114,6 +114,20 @@ jobs:
           # versions, and this setting is right whatever the location is.
           persist-credentials: false
 
+      # The first thing asked of a release, ahead of everything that costs time: was the
+      # instrumented suite ever run on a device against what this commit ships? No runner
+      # can start an arm64 Android guest, so CI compiles that suite and never runs it, and
+      # until this step nothing tied a tag to a run of it. DEVICE_RUN_RECORD is written by
+      # scripts/device-test.sh --instrumented and by nothing else; this fails when the trees
+      # it names are not this commit's, when the run was not clean or whole, or when it ran
+      # against another server than SERVER_SHA256 pins, and it says what to run.
+      #
+      # No `if:`, so a dispatched dry run goes red for the reason the tag would. Not in
+      # lint.yml or build.yml: until the record is made, last, on the tree to be released,
+      # every pull request would be red.
+      - name: Check a run of the on-device suite certifies this tree
+        run: python3 scripts/check-device-run-record.py
+
       # A tag that does not name the version it builds makes every later question
       # about what a device is running unanswerable: the tag is the only durable
       # record tying a published artefact to a tree. Setup itself no longer rests
@@ -499,6 +513,12 @@ jobs:
 
       - name: Check the device suite can still read what it asserts
         run: bash scripts/device-test.sh --self-check
+
+      # The first gate of this job refuses a record that no longer describes the tree. This
+      # hands it the records it must refuse, and the runs it must leave unrecorded, so a
+      # refusal that stopped firing cannot pass: a clean tree prints what a broken one does.
+      - name: Check the device run record gate still refuses what it exists to refuse
+        run: python3 scripts/check-device-run-record.py --self-test
 
       - name: Check release version declarations are read exactly
         run: python3 scripts/test-release-versions.py

@@ -66,17 +66,27 @@ def number(token):
     return int(token) if token.isdigit() else WORDS.get(token)
 
 
+def count_tests(suite):
+    """`{class name: number of @Test}` for every Kotlin and Java file under `suite`.
+
+    The count check-device-run-record.py holds a recorded device run to, so the two cannot
+    disagree about what the suite is made of.
+    """
+    counts = {}
+    for path in sorted(p for ext in ("kt", "java") for p in suite.rglob(f"*.{ext}")):
+        found = len(TEST.findall(path.read_text(encoding="utf-8")))
+        if found:
+            counts[path.stem] = found
+    return counts
+
+
 def main() -> int:
     if not SUITE.is_dir() or not README.is_file():
         print(f"::error::{SUITE} or {README} is missing; this check would "
               f"otherwise compare nothing")
         return 1
 
-    counts = {}
-    for path in sorted(p for ext in ("kt", "java") for p in SUITE.rglob(f"*.{ext}")):
-        found = len(TEST.findall(path.read_text(encoding="utf-8")))
-        if found:
-            counts[path.stem] = found
+    counts = count_tests(SUITE)
 
     # The left-hand side of both rules. An empty one would make each of them
     # vacuously true, and "all classes documented" prints the same whether the

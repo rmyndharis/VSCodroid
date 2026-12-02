@@ -19,7 +19,10 @@
 #                    Needs no device, so CI can run it.
 #   --instrumented   Check the preconditions, then run the instrumented suite
 #                    (./gradlew connectedDebugAndroidTest) and exit. Needs a
-#                    booted arm64 emulator or device.
+#                    booted arm64 emulator or device. After a clean and whole run
+#                    on a tree with nothing uncommitted, against the pinned server,
+#                    it writes DEVICE_RUN_RECORD; commit that file, alone. Only this
+#                    script writes it, and release.yml refuses a tag without it.
 #
 # WHEN TO RUN THIS
 #
@@ -34,7 +37,8 @@
 #
 #   * before tagging a release -- this suite AND --instrumented, that one first,
 #     since it is the only one that starts the app rather than reading what was
-#     packed into it;
+#     packed into it, and since its record is what release.yml asks for (on the
+#     tree to be released, with the server fetched and packaged first);
 #   * after changing scripts/download-*.sh or scripts/build-*.sh, which decide
 #     what gets bundled;
 #   * after a Node, Python or VS Code version bump;
@@ -655,6 +659,8 @@ if $INSTRUMENTED; then
             "")     fail "its ABI is arm64-v8a" "could not read ro.product.cpu.abi" ;;
             *)      fail "its ABI is arm64-v8a" "this device reports $ABI; the app ships arm64-v8a only" ;;
         esac
+        # Named in the record, so that a release says which Android the suite ran on.
+        API_LEVEL=$($ADB shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')
     fi
 
     # The gitignored build output. A fresh worktree has none of it, nothing
@@ -704,9 +710,11 @@ if $INSTRUMENTED; then
     # trace is a run nobody can be asked to have done.
     #
     # Nothing runs this suite automatically and no runner measured here can, so
-    # the only thing between a release and an unrun suite is a person
-    # remembering. A record does not make anyone run it. It makes the answer to
-    # "was it run, on what, and when" a file rather than a recollection.
+    # what stood between a release and an unrun suite was a person remembering.
+    # The record below is what release.yml now asks for before it builds anything:
+    # it makes "was it run, on what, and when" a committed file that names the
+    # trees it ran on, and a release without a current one is refused. The
+    # untracked summary beside it is for reading; the committed record is the gate.
     #
     # The results directory is emptied first, so the record below reads only
     # what this run wrote. A run that stops before the tests (a compile error, a
@@ -751,6 +759,28 @@ else:
 PY
 )
     FINGERPRINT=$($ADB ${DEVICE:+-s "$DEVICE"} shell getprop ro.build.fingerprint 2>/dev/null | tr -d '\r')
+
+    # The record a release is held to: DEVICE_RUN_RECORD at the root, which only this script
+    # writes (scripts/check-device-run-record.py, which release.yml runs first of all). It is
+    # written for a run Gradle passed and whose XML says it was clean and whole, on a tree with
+    # nothing uncommitted and against the pinned server, and for no other, so a run on a dirty
+    # tree stays a good run and says plainly that nothing was recorded. Exit status 1 from the
+    # writer is a run that was not clean and whole although Gradle said 0, which the exit status
+    # alone used to let through (a run that wrote no results exited 0), and it is passed on.
+    SUITE_STATUS=$GRADLE_STATUS
+    RECORD_NOTE="DEVICE_RUN_RECORD not written: Gradle exited $GRADLE_STATUS"
+    if [ "$GRADLE_STATUS" -eq 0 ]; then
+        if $HAVE_PYTHON3; then
+            RECORD_NOTE=$(python3 "$SCRIPT_DIR/check-device-run-record.py" --write --results "$RESULT_DIR" \
+                --api "${API_LEVEL:-}" --abi "${ABI:-}" --device "${FINGERPRINT:-unknown}" 2>&1)
+            case $? in
+                0|2) ;;
+                *)   SUITE_STATUS=1 ;;
+            esac
+        else
+            RECORD_NOTE="DEVICE_RUN_RECORD not written: python3 is not available on this host"
+        fi
+    fi
     {
         printf 'instrumented suite\n'
         printf '  when        %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
@@ -758,12 +788,13 @@ PY
         printf '  device      %s\n' "${FINGERPRINT:-unknown}"
         printf '  gradle exit %s\n' "$GRADLE_STATUS"
         printf '  %s\n' "$COUNTS"
+        printf '  record      %s\n' "$RECORD_NOTE"
     } > "$RECORD"
 
     printf '\n'
     cat "$RECORD"
     printf '\n  recorded in %s\n\n' "${RECORD#"$ROOT_DIR"/}"
-    exit "$GRADLE_STATUS"
+    exit "$SUITE_STATUS"
 fi
 
 # ═══════════════════════════════════════════════════════════════════

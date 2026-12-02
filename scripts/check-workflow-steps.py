@@ -35,7 +35,9 @@ Eight assertions:
     that run them, nor any job those jobs need carry an `if:` or
     `continue-on-error` that ALLOWED_CONDITIONS does not list. They only check
     something, so a workflow that has lost one, or skips it, parses, loads and
-    runs green, and none of the rules above can see an absence;
+    runs green, and none of the rules above can see an absence. In release.yml the
+    check of the device run record has to be the step right after checkout, so that a
+    tag and a dry run are refused for it before anything is built;
   * a publish never reads the tarball cache: build-vscode-oss.yml hands the
     shared build `fresh: true`, and that build skips its cache when given it;
   * every `apt-get update` runs under `timeout <seconds>` in a step with
@@ -220,6 +222,7 @@ REQUIRED_STEPS = {
         "Check the shipped documents are not dated before their contents",
         "Check every patch is still readable by git",
         "Check the device suite can still read what it asserts",
+        "Check the device run record gate still refuses what it exists to refuse",
         "Check the bundled JavaScript runtime",
         "Run lint",
     ),
@@ -246,6 +249,7 @@ REQUIRED_STEPS = {
         "Print the line that pins this server",
     ),
     "release.yml": (
+        "Check a run of the on-device suite certifies this tree",
         "Check the tag matches the app version",
         "Check the published server was built from the same inputs",
         "Check the documented build steps match the workflows",
@@ -267,6 +271,7 @@ REQUIRED_STEPS = {
         "Check the Gradle distribution is pinned to a digest",
         "Check the shipped documents are not dated before their contents",
         "Check the device suite can still read what it asserts",
+        "Check the device run record gate still refuses what it exists to refuse",
         "Check release version declarations are read exactly",
         "Check packaging and device maintenance commands offline",
         "Check native shim behavior",
@@ -426,6 +431,21 @@ def conditioned_steps(name, doc, wanted):
             bad.append(f"{name}: {label} sets continue-on-error, so a required check could fail "
                        f"or be skipped without failing the run")
     return bad
+
+
+# The check that a device has run what is about to ship comes right after the checkout, ahead of the tag check and of
+# everything that takes time, so that a tag and a dry run both go red for it before anything is built.
+FIRST_GATE = "Check a run of the on-device suite certifies this tree"
+
+
+def first_gate_problems(doc):
+    """Complaints when FIRST_GATE is not the step after checkout in release.yml's build-release job."""
+    steps = ((doc.get("jobs") or {}).get("build-release") or {}).get("steps") or []
+    if len(steps) > 1 and str(steps[0].get("uses", "")).startswith("actions/checkout@") \
+            and steps[1].get("name") == FIRST_GATE:
+        return []
+    return [f"release.yml: {FIRST_GATE!r} is not the step right after checkout in job build-release, so something "
+            f"that takes time or touches a secret can run before a tag with no device run behind it is refused"]
 
 
 def unbounded_refreshes(name, doc):
@@ -894,6 +914,19 @@ def self_test() -> int:
             return 1
     print(f"  ok     self-test: a publish that could read the cache is refused {len(fresh_cases)} ways")
 
+    # The first gate of release.yml: where it stands now, then moved down one step and taken out.
+    if first_gate_problems(docs["release.yml"]):
+        print("  FAIL   self-test: release.yml's first gate was refused where it stands")
+        return 1
+    moved = copy.deepcopy(docs["release.yml"])
+    steps = moved["jobs"]["build-release"]["steps"]
+    steps[1], steps[2] = steps[2], steps[1]
+    gone = without_step(docs["release.yml"], FIRST_GATE)
+    if not first_gate_problems(moved) or not first_gate_problems(gone):
+        print("  FAIL   self-test: a device run check that is not the step after checkout was admitted")
+        return 1
+    print("  ok     self-test: a device run check moved after another step, or removed, is refused as the first gate")
+
     refreshing = sorted(name for name, doc in docs.items() if any(
         "apt-get update" in str(step.get("run", "")) for _, _, step in steps_of(doc)))
     if not refreshing or any(unbounded_refreshes(name, docs[name]) for name in refreshing):
@@ -1036,6 +1069,8 @@ def main() -> int:
                 f"REQUIRED_STEPS in this script; if it was removed on purpose, remove it there"
             )
         failures.extend(conditioned_steps(path.name, doc, REQUIRED_STEPS.get(path.name, ())))
+        if path.name == "release.yml":
+            failures.extend(first_gate_problems(doc))
         failures.extend(unbounded_refreshes(path.name, doc))
         failures.extend(concurrency_problems(path.name, doc))
         for job_name, job in (doc.get("jobs") or {}).items():
@@ -1103,6 +1138,7 @@ def main() -> int:
     print(f"  ok     all {sum(map(len, REQUIRED_STEPS.values()))} required steps are in "
           f"{', '.join(REQUIRED_STEPS)}, under no condition ALLOWED_CONDITIONS does not list")
     print("  ok     build-vscode-oss.yml asks for a fresh build and codeoss-build.yml skips its cache for it")
+    print("  ok     the device run record is checked by the step right after checkout in release.yml")
     print("  ok     every apt-get update is bounded on the command and on its step")
     print("  ok     no concurrency block cancels the run of a commit on a branch, and a pull request "
           "supersedes its own earlier run")

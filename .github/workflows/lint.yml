@@ -366,6 +366,13 @@ jobs:
       - name: Check the device suite can still read what it asserts
         run: bash scripts/device-test.sh --self-check
 
+      # release.yml refuses a tag whose DEVICE_RUN_RECORD no longer describes the tree, and
+      # runs that check on tags only: the record is made last, on the tree to be released, so
+      # on a pull request it would always be missing. What can run here is the check against
+      # throwaway repositories, one record that must pass and each way one must not.
+      - name: Check the device run record gate still refuses what it exists to refuse
+        run: python3 scripts/check-device-run-record.py --self-test
+
       # The JavaScript that ships inside the APK: the server bootstrap, the
       # phantom-process monitor and the extension that displays it, the platform
       # override preloaded into every Node process, and the loopback DNS proxy.

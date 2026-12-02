@@ -136,7 +136,9 @@ server build runs it, beside `check-editcontext-sync.py`, and a pull request tha
 changes a patch meets it there. It needs the transform mode of Node's `module.stripTypeScriptTypes`,
 which Node 22.23 and 24.18 have and Node 26.11 does not. `check-markdown-tables.py`
 runs its `--self-test` in its own step, before the check, in `lint.yml` and in
-`release.yml`.
+`release.yml`, and `check-device-run-record.py --self-test` has a step of its own
+in both; the check itself, which needs the record a device run writes, runs only
+at the head of `release.yml`.
 
 **What is enforced**: the suites themselves. A single failing test fails the job.
 No workflow reads a coverage figure, no threshold exists, and none is planned.
@@ -213,7 +215,10 @@ from `android/`, after touching MainActivity, SplashActivity, NodeService,
 ProcessManager or FirstRunSetup, and before tagging a release. Read the XML under
 `app/build/outputs/androidTest-results/connected/` rather than the exit code: a
 run that dies before reaching the tests writes no results and exits the same way
-a genuine failure does.
+a genuine failure does. `scripts/device-test.sh --instrumented` does that reading
+and, for a clean and whole run on a committed tree, writes `DEVICE_RUN_RECORD`;
+`release.yml` refuses a tag whose record does not describe the commit
+(`scripts/check-device-run-record.py`, whose `--self-test` lint runs).
 
 CI compiles them and stops there, in the `Unit Tests` job of `build.yml`
 (`assembleDebugAndroidTest`). That catches them drifting out of the app's API and

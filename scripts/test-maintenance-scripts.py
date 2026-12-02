@@ -2707,6 +2707,7 @@ case "$*" in
     devices) printf 'List of devices attached\nemulator-5554\tdevice\n' ;;
     'shell getprop sys.boot_completed') printf '1\n' ;;
     'shell getprop ro.product.cpu.abi') printf 'arm64-v8a\n' ;;
+    'shell getprop ro.build.version.sdk') printf '29\n' ;;
     'shell getprop ro.build.fingerprint') printf 'fixture/device\n' ;;
     *) printf 'Unexpected stub call: %s\n' "$*" >&2; exit 97 ;;
 esac
@@ -2718,6 +2719,122 @@ esac
         self.assertIn("gradle exit 3", record)
         self.assertNotIn("tests=140", record)
         self.assertIn("no result files", record)
+        self.assertIn("DEVICE_RUN_RECORD not written: Gradle exited 3", record)
+        self.assertFalse((root / "DEVICE_RUN_RECORD").exists())
+
+    GIT_ISOLATED = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    GIT_IDENTITY = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"]
+
+    def instrumented_checkout(self, label):
+        """A committed checkout with the two trees, a pin, a fetched and packaged server, an adb that answers as an
+        arm64 API 29 emulator, and a gradlew that leaves the XML named by FIXTURE_XML and exits as FIXTURE_STATUS."""
+        root = self.root / label
+        for name in ("device-test.sh", "check-device-run-record.py", "check-instrumented-inventory.py",
+                     "check-server-published.py"):
+            write(root / "scripts" / name, (SOURCE / "scripts" / name).read_text(), executable=name.endswith(".sh"))
+        tarball, name = b"server bytes\n", "vscode-reh-web-linux-arm64-1.2.3.tar.gz"
+        write(root / ".gitignore", "/server/\nandroid/app/src/main/assets/\nandroid/app/src/main/jniLibs/\n"
+                                   "android/app/build/\n")
+        write(root / "VSCODE_VERSION", "1.2.3\n")
+        write(root / "SERVER_SHA256", f"{hashlib.sha256(tarball).hexdigest()}  {name}\n")
+        write(root / "android/app/src/main/Main.kt", "class Main\n")
+        write(root / "android/app/src/androidTest/kotlin/ATest.kt",
+              "class ATest {\n    @Test fun one() {}\n    @Test fun two() {}\n}\n")
+        write(root / "android/gradlew",
+              '#!/bin/bash\nif [ -n "${FIXTURE_XML:-}" ]; then\n'
+              '  mkdir -p app/build/outputs/androidTest-results/connected/debug\n'
+              '  cp "$FIXTURE_XML" app/build/outputs/androidTest-results/connected/debug/TEST-fixture.xml\nfi\n'
+              'exit "${FIXTURE_STATUS:-0}"\n', True)
+        for args in (["init", "-q"], ["add", "--", ".gitignore", "VSCODE_VERSION", "SERVER_SHA256", "scripts", "android"],
+                     [*self.GIT_IDENTITY, "commit", "-q", "-m", "fixture"]):
+            subprocess.run(["git", *args], cwd=root, env={**os.environ, **self.GIT_ISOLATED}, check=True,
+                           capture_output=True)
+        main = root / "android/app/src/main"
+        (main / "jniLibs/arm64-v8a").mkdir(parents=True)
+        (main / "jniLibs/arm64-v8a/libnode.so").write_bytes(b"\0" * 2000)
+        (main / "assets/usr").mkdir(parents=True)
+        for member, text in (("out/server-main.js", ""), ("product.json", "{}\n"), ("vscodroid-patches.json", "{}\n")):
+            write(main / "assets/vscode-reh" / member, text)
+            if "/" not in member:
+                write(root / "server/vscode-reh" / member, text)
+        (root / "server" / name).write_bytes(tarball)
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "python3").symlink_to(sys.executable)
+        write(bin_dir / "adb", '''#!/bin/bash
+case "$*" in
+    devices) printf 'List of devices attached\\nemulator-5554\\tdevice\\n' ;;
+    'shell getprop sys.boot_completed') printf '1\\n' ;;
+    'shell getprop ro.product.cpu.abi') printf 'arm64-v8a\\n' ;;
+    'shell getprop ro.build.version.sdk') printf '29\\n' ;;
+    'shell getprop ro.build.fingerprint') printf 'fixture/device:16/userdebug\\n' ;;
+    *) printf 'Unexpected stub call: %s\\n' "$*" >&2; exit 97 ;;
+esac
+''', True)
+        return root
+
+    def instrumented_run(self, root, xml=None, status=0):
+        suite = None
+        if xml is not None:
+            suite = root / "fixture.xml"
+            suite.write_text(xml, encoding="utf-8")
+        extra = {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "FIXTURE_STATUS": str(status), **self.GIT_ISOLATED}
+        if suite:
+            extra["FIXTURE_XML"] = str(suite)
+        return run(["/bin/bash", str(root / "scripts/device-test.sh"), "--instrumented"], root, extra)
+
+    def test_instrumented_run_records_what_a_release_is_held_to_and_nothing_less(self):
+        clean = ('<testsuites tests="2" failures="0" errors="0" skipped="0"><testsuite name="com.example.ATest" '
+                 'tests="2" failures="0" errors="0" skipped="0"><testcase name="one" classname="com.example.ATest"/>'
+                 '<testcase name="two" classname="com.example.ATest"/></testsuite></testsuites>')
+        checker = ["python3", "-I", "scripts/check-device-run-record.py"]
+
+        def check(root):
+            return run(checker, root, {"PATH": f"{root / 'bin'}:/usr/bin:/bin", **self.GIT_ISOLATED})
+
+        # A clean and whole run on a committed tree writes the record, and the checker then passes on it.
+        root = self.instrumented_checkout("recorded")
+        result = self.instrumented_run(root, clean)
+        self.assertEqual(0, result["status"], result)
+        self.assertIn("DEVICE_RUN_RECORD written: 2 tests, 0 skipped, API 29, arm64-v8a", result["stdout"], result)
+        record = (root / "DEVICE_RUN_RECORD").read_text()
+        server_digest = hashlib.sha256(b"server bytes\n").hexdigest()
+        for line in ("api 29\n", "abi arm64-v8a\n", "tests 2\n", "failures 0\n", "device fixture/device:16/userdebug\n",
+                     f"server-sha256 {server_digest}\n", "server-name vscode-reh-web-linux-arm64-1.2.3.tar.gz\n"):
+            self.assertIn(line, record)
+        self.assertIn("digest ", record.splitlines()[-1])
+        self.assertEqual(0, check(root)["status"], check(root))
+        # Later work on the app is noticed.
+        write(root / "android/app/src/main/Main.kt", "class Main2\n")
+        for args in (["add", "--", "android/app/src/main/Main.kt"], [*self.GIT_IDENTITY, "commit", "-q", "-m", "app"]):
+            subprocess.run(["git", *args], cwd=root, env={**os.environ, **self.GIT_ISOLATED}, check=True,
+                           capture_output=True)
+        stale = check(root)
+        self.assertEqual(1, stale["status"], stale)
+        self.assertIn("android/app/src/main is not the tree the run saw", stale["stdout"], stale)
+        self.assertIn("scripts/device-test.sh --instrumented --device <serial>", stale["stdout"], stale)
+
+        # A good run on a tree with something uncommitted stays a good run and records nothing.
+        root = self.instrumented_checkout("dirty")
+        write(root / "android/app/src/androidTest/kotlin/NewTest.kt", "class NewTest\n")
+        result = self.instrumented_run(root, clean)
+        self.assertEqual(0, result["status"], result)
+        self.assertFalse((root / "DEVICE_RUN_RECORD").exists(), result)
+        self.assertIn("uncommitted change", result["stdout"], result)
+
+        # Gradle said 0 but the results say the suite did not pass: that is a failed run, and nothing is written.
+        failing = clean.replace('<testcase name="one" classname="com.example.ATest"/>',
+                                '<testcase name="one" classname="com.example.ATest"><failure message="x"/></testcase>')
+        for label, xml in (("failing", failing), ("silent", None)):
+            root = self.instrumented_checkout(label)
+            result = self.instrumented_run(root, xml)
+            self.assertEqual(1, result["status"], (label, result))
+            self.assertFalse((root / "DEVICE_RUN_RECORD").exists(), (label, result))
+        # Gradle's own failure stays Gradle's status.
+        root = self.instrumented_checkout("gradle-failed")
+        result = self.instrumented_run(root, clean, status=3)
+        self.assertEqual(3, result["status"], result)
+        self.assertFalse((root / "DEVICE_RUN_RECORD").exists(), result)
 
     # -- check-instrumented-inventory.py ---------------------------------
 
