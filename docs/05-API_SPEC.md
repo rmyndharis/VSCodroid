@@ -442,7 +442,9 @@ fun claimWorkspacePaths(authToken: String, pathsJson: String): Boolean
 fun workspaceFoldersTrusted(authToken: String, pathsJson: String): Boolean
 // Whether every absolute path in the list is a folder the person has trusted, asked by
 // patch 0056 before folders join an open workspace in place. False reloads the page, and
-// the load asks; malformed input, a relative path and a stale session all answer false.
+// the load asks; in a page entering another workspace, whose load follows and asks, false
+// keeps the folders out instead. Malformed input, a relative path and a stale session all
+// answer false.
 
 @JavascriptInterface
 fun publishWorkspaceRoots(authToken: String, pageGeneration: Long, pathsJson: String): Boolean

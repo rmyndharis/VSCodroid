@@ -11,6 +11,12 @@ are trusted. If not, reload the page instead, so that the load asks about
 them. Reload once for each set of folders: a load that lets them through
 without asking keeps them out rather than reloading again.
 
+A page that enters another workspace without a load (Add Folder to Workspace
+in a folder window, Save Workspace As) loads it right after, and that load
+asks. Until then the page takes none of its folders that are not trusted and
+does not reload: a reload would load the page's old address and drop the
+workspace it was entering.
+
 diff --git a/src/vs/workbench/browser/androidFolderTrust.ts b/src/vs/workbench/browser/androidFolderTrust.ts
 new file mode 100644
 --- /dev/null
@@ -89,17 +95,38 @@ diff --git a/src/vs/workbench/services/configuration/browser/configurationServic
  import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
  import { IFileService } from '../../../../platform/files/common/files.js';
  import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-@@ -846,6 +847,16 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -85,6 +86,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 	private cachedFolderConfigs: DisposableMap<URI, FolderConfiguration> = this._register(new DisposableMap(new ResourceMap()));
+ 	// The settings the page read for the workspace the first load opens; see IWorkbenchConstructionOptions.initialWorkspaceSettings.
+ 	private initialWorkspaceSettings: string | null | undefined;
++	// Whether this page entered another workspace without a load (Add Folder to Workspace in a folder window, Save Workspace As), which a load follows.
++	private enteredInPlace = false;
+ 	private readonly workspaceEditingQueue: Queue<void>;
+ 
+ 	private readonly _onDidChangeConfiguration: Emitter<IConfigurationChangeEvent> = this._register(new Emitter<IConfigurationChangeEvent>());
+@@ -454,6 +457,11 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 		const trigger = this.initialized;
+ 		this.initialized = false;
+ 		const workspace = await this.createWorkspace(arg);
++		/* A workspace this page enters opens with a load of its own, where the app asks: until then no folder it does not trust joins this page */
++		if (trigger) {
++			this.enteredInPlace = true;
++			workspace.folders = workspace.folders.filter(folder => addedFoldersAreTrusted([folder.uri]));
++		}
+ 		await claimSafMirrorPaths([...workspace.folders.map(folder => folder.uri), ...(workspace.configuration ? [workspace.configuration] : [])]).catch(error => this.logService.warn('Could not claim initial workspace paths', error));
+ 		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger);
+ 		await claimSafMirrorPaths([...this.workspace.folders.map(folder => folder.uri), ...(this.workspace.configuration ? [this.workspace.configuration] : [])], true).catch(error => this.logService.warn('Could not publish workspace resource roots', error));
+@@ -846,6 +854,16 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  			if (this.workspace.initialized) {
  				const { added, removed, changed } = this.compareFolders(this.workspace.folders, newFolders);
  
 +				/* A folder joining in place is asked about first, at a load of the page: on Android the app asks there */
 +				if (added.length && !addedFoldersAreTrusted(added.map(folder => folder.uri))) {
-+					if (reloadOnceFor(added.map(folder => folder.uri))) {
++					if (!this.enteredInPlace && reloadOnceFor(added.map(folder => folder.uri))) {
 +						mainWindow.location.reload();
 +						return;
 +					}
-+					/* The load let them through without asking: keep them out rather than reload again */
++					/* The load let them through without asking, or the load of the workspace this page entered asks: keep them out rather than reload */
 +					newFolders = newFolders.filter(folder => !added.includes(folder));
 +				}
 +
