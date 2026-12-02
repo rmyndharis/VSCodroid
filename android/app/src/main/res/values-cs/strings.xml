@@ -43,6 +43,11 @@
     <string name="setup_step_extensions">Nastavení rozšíření\u2026</string>
     <string name="setup_step_environment">Konfigurace prostředí\u2026</string>
     <string name="setup_step_done">Hotovo!</string>
+    <!-- Shown once on the splash screen when the launch repair replaced the person's .bashrc, which opened with
+         this app's first line and ended where a cut-short copy of ours would. What the file held is kept as
+         ~/.vscodroid/bashrc.before-repair and the sentence names it. A .bashrc a person edited is not replaced,
+         so this is not said for one. The paths are written out as they are typed in the terminal. -->
+    <string name="setup_bashrc_replaced">Váš soubor ~/.bashrc byl useknutý, proto VSCodroid vytvořil nový. Starý text je uložen jako ~/.vscodroid/bashrc.before-repair.</string>
     <string name="error_server_start">Vývojový server se nepodařilo spustit</string>
     <string name="error_server_timeout">Spuštění serveru trvalo příliš dlouho</string>
 

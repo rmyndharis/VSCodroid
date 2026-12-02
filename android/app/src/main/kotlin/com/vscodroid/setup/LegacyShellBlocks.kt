@@ -623,3 +623,34 @@ internal val LEGACY_PROMPT_BLOCKS: List<String> =
 
 /** The first line of each of [LEGACY_PROMPT_BLOCKS]: the version marker. */
 internal val LEGACY_PROMPT_MARKERS: List<String> = LEGACY_PROMPT_BLOCKS.map { it.substringBefore('\n') }.distinct()
+
+
+/**
+ * What follows the first line of a `.bashrc` this app wrote, up to the line before its `export PROJECTS_DIR`,
+ * for each shape of it that a release before the current one wrote: the unfenced prompt of v1.0.0 (the one
+ * release whose file writes were not atomic) and the fenced ones of v1.1.0 to v1.11.0. The caller adds the
+ * current one. Used to tell a cut-short copy of ours from a file a person wrote.
+ */
+internal val LEGACY_STOCK_BASHRC_REGIONS: List<String> = listOf(
+    latin1Spelling(
+        """
+# Prompt via PROMPT_COMMAND (readline can't show PS1 on pipe stdin)
+__vscodroid_prompt() {
+    local dir="${'$'}PWD"
+    dir="${'$'}{dir/#${'$'}HOME/~}"
+    [[ "${'$'}dir" == /* ]] && dir="${'$'}{dir/#${'$'}PROJECTS_DIR/projects}"
+    # Abbreviate SAF mirror paths: /data/.../saf-mirrors/<hash>/... @@ARROW@@ [folder]/...
+    if [[ "${'$'}dir" == *saf-mirrors/* ]]; then
+        dir="${'$'}{dir#*saf-mirrors/}"
+        dir="${'$'}{dir#*/}"  # strip hash dir
+        [ -z "${'$'}dir" ] && dir="[saf]"
+        dir="[saf]/${'$'}dir"
+    fi
+    printf '\033[32m%s\033[0m ${'$'} ' "${'$'}dir"
+}
+PROMPT_COMMAND=__vscodroid_prompt
+PS1=''
+
+"""
+    ),
+) + LEGACY_PROMPT_BLOCKS.map { "\n" + it + "\n\n" }

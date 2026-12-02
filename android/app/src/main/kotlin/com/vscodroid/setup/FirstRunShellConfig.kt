@@ -1,6 +1,7 @@
 package com.vscodroid.setup
 
 import android.system.Os
+import com.vscodroid.R
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import org.json.JSONObject
@@ -897,15 +898,22 @@ internal fun FirstRunSetup.dropDeviceLinesFromLinkedNpmrc(link: File) {
  *    most often leaves; the NULs are what a power loss leaves on f2fs, the
  *    file's length with none of its text.
  *  - a `.bashrc` that still opens with the header this app writes but has
- *    lost the `PROJECTS_DIR` export that always followed it. Someone
- *    replacing our file writes their own; someone editing it does not
- *    usually keep our first line and delete our third. Text after the
- *    header is kept aside first. When `.bashrc` is a link, the file it
+ *    lost the `PROJECTS_DIR` export that always followed it, and whose text
+ *    after the header is no more than the beginning of what this app writes
+ *    there ([isCutShortStockBashrc]); the header alone, or with nothing but
+ *    NUL bytes after it, is the same, and is replaced with no copy kept.
+ *    Text that is not a beginning of ours is a person's own: someone who keeps
+ *    our first line and writes the rest, say `PROJECTS_DIR=$HOME/code` with no
+ *    `export`, has a file of the same shape, and replacing it on every launch
+ *    they edit it again is not a repair. It is left as it is and logged. Where
+ *    a cut-short copy with text after the header is replaced, that text is
+ *    kept aside first and the person is told where
+ *    ([FirstRunSetup.noteRepair]). When `.bashrc` is a link, the file it
  *    names is kept elsewhere and may be read by other machines, so a header
- *    with text after it is left as it is there. The header alone is still
- *    rewritten through the link, and so is a linked file that is empty or
- *    NUL bytes (the first case): both are what a cut-short write leaves,
- *    with nothing of the person's in them.
+ *    with text after it is left as it is there. The header alone, or with
+ *    NUL bytes after it, is still rewritten through the link, and so is a
+ *    linked file that is empty or NUL bytes (the first case): all of them are
+ *    what a cut-short write leaves, with nothing of the person's in them.
  *
  * A partial file that is neither -- one that got far enough to look
  * plausible -- is left alone, and that is deliberate. It cannot be told
@@ -989,15 +997,22 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
             val bytes = runCatching { bashrc.readBytes() }.getOrNull()
             val text = bytes?.let { String(it, Charsets.UTF_8) }
             val emptied = text != null && isLeftBlank(text)
-            val headerWithoutBody = text != null &&
-                text.startsWith(BASHRC_HEADER) &&
-                !text.contains("export PROJECTS_DIR")
-            // A header with nothing after it is a cut-short copy of ours. Text after the header is a
-            // person's own or a longer cut, and the header proves nothing about it.
-            val beyondHeader = headerWithoutBody && text.orEmpty().removePrefix(BASHRC_HEADER).isNotBlank()
+            val afterHeader = text
+                ?.takeIf { it.startsWith(BASHRC_HEADER) && !it.contains("export PROJECTS_DIR") }
+                ?.removePrefix(BASHRC_HEADER)
+            val headerWithoutBody = afterHeader != null
+            // A header with nothing after it is a cut-short copy of ours, and so is text that is no more than
+            // the beginning of what this app writes there ([isCutShortStockBashrc]). Any other text is a
+            // person's own: they kept our first line and wrote the rest, and nothing says it is not the file
+            // they want. That is a file replaced on every launch they edit it again, with the copy kept aside
+            // the only trace, so it is left as it is.
+            val beyondHeader = afterHeader != null && !isLeftBlank(afterHeader)
+            val editedByPerson = beyondHeader &&
+                !isCutShortStockBashrc(String(bytes ?: ByteArray(0), Charsets.ISO_8859_1).removePrefix(BASHRC_HEADER))
             // And a link is the file they keep elsewhere, often in a repository other machines read:
             // the rewrite would put this device's paths into what the link names. Left as it is.
-            val theirs = beyondHeader && Files.isSymbolicLink(bashrc.toPath())
+            val linked = beyondHeader && Files.isSymbolicLink(bashrc.toPath())
+            val theirs = editedByPerson || linked
             if ((emptied || headerWithoutBody) && !theirs) {
                 // Written OVER, never deleted first. Deleting is what satisfied
                 // createBashrc's `!exists()` guard, and it is also what let this
@@ -1038,6 +1053,8 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
                     .getOrDefault(false)
                 if (rewritten) {
                     Logger.i(tag, "Rewrote a half-written .bashrc")
+                    // The one case where text that was in the file is no longer there: say where it is.
+                    if (beyondHeader) FirstRunSetup.noteRepair(R.string.setup_bashrc_replaced)
                 } else {
                     Logger.e(
                         tag,
@@ -1046,7 +1063,11 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
                     )
                 }
             } else if (theirs) {
-                Logger.i(tag, "Left a linked .bashrc that holds text of its own after the header as it is")
+                Logger.i(
+                    tag,
+                    if (linked) "Left a linked .bashrc that holds text of its own after the header as it is"
+                    else "Left a .bashrc that holds text of its own after our first line as it is",
+                )
             }
         } else if (!bashrc.exists() && bashrc.parentFile?.isDirectory == true) {
             // The parent test is not defensive tidying; without it this arm fired
@@ -1178,11 +1199,7 @@ internal fun FirstRunSetup.ensureToolchainEnvSourcingImpl() {
             // in the comment this block opens with, so an append cut short
             // by process death satisfied the check that would have finished
             // it and left a truncated `[ -f ...` line behind for good.
-            val block = """
-
-# On-demand toolchain env vars
-[ -f "${'$'}HOME/.vscodroid/toolchain-env.sh" ] && . "${'$'}HOME/.vscodroid/toolchain-env.sh"
-"""
+            val block = TOOLCHAIN_SOURCING_BLOCK
             if (writeAtomically(bashrc, throughLink = true) { it.write(existing); it.write(block.toByteArray()) }) {
                 Logger.i(tag, "Appended toolchain-env.sh sourcing to .bashrc")
             } else {
@@ -2219,6 +2236,45 @@ internal const val LINKED_SETTINGS_UNWRITTEN =
  * moved the repair would silently stop recognising its own output.
  */
 private const val BASHRC_HEADER = "# VSCodroid bash configuration"
+
+
+/** What [ensureToolchainEnvSourcing] appends to a `.bashrc` that does not source the toolchain file. */
+private val TOOLCHAIN_SOURCING_BLOCK = """
+
+# On-demand toolchain env vars
+[ -f "${'$'}HOME/.vscodroid/toolchain-env.sh" ] && . "${'$'}HOME/.vscodroid/toolchain-env.sh"
+"""
+
+
+/** [text] as the ISO-8859-1 reading of a file shows it, where one byte is one character and nothing is lost. */
+private fun latin1View(text: String) = String(text.toByteArray(), Charsets.ISO_8859_1)
+
+
+/**
+ * Whether [afterHeader], what follows the first line of a `.bashrc` read as ISO-8859-1, is a half-written copy of
+ * ours: no more than the beginning of what this app writes there, cut short ([LEGACY_STOCK_BASHRC_REGIONS] and the
+ * current prompt block, up to the `export PROJECTS_DIR` the caller has already found missing), with any of the
+ * blocks the app itself appends to a `.bashrc` it finds after it.
+ *
+ * What a half-written file of ours looks like, and the only thing that does: the writes of the app itself are
+ * atomic and have been since before v1.1.0, so the one release whose file could be cut short is v1.0.0, whose prompt
+ * is the first of [LEGACY_STOCK_BASHRC_REGIONS]. The appended blocks are in because the per-launch writers add them
+ * to whatever file is there before the next launch repairs it, and a copy that is still ours must stay repairable
+ * after that. Read as bytes, not as decoded text, because a cut can end inside a character. NUL bytes at the end
+ * are where a power loss took the text and kept the length (f2fs), so they are not held against it. A person's
+ * own text is not a prefix of any of this, and neither is a block they have changed.
+ */
+private fun isCutShortStockBashrc(afterHeader: String): Boolean {
+    val appended = LEGACY_FUNCTION_BLOCKS + listOf(
+        npmBashFunctions(), pipBashFunctions(), claudeBashFunction(), sshBashFunction(), scpBashFunction(),
+        sftpBashFunction(), TOOLCHAIN_SOURCING_BLOCK,
+    ).map(::latin1View)
+    // The NULs a power loss leaves where the end of the text was are no part of what the person wrote.
+    val rest = appended.fold(afterHeader) { text, block -> text.replace(block, "") }.trimEnd('\u0000')
+    if (isLeftBlank(rest)) return true
+    return (LEGACY_STOCK_BASHRC_REGIONS + latin1View("\n" + PROMPT_BLOCK + "\n\n"))
+        .any { (it + "export PROJECTS_DIR").startsWith(rest) }
+}
 
 
 /**

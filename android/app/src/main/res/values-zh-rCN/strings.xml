@@ -43,6 +43,11 @@
     <string name="setup_step_extensions">设置扩展\u2026</string>
     <string name="setup_step_environment">配置环境\u2026</string>
     <string name="setup_step_done">完成！</string>
+    <!-- Shown once on the splash screen when the launch repair replaced the person's .bashrc, which opened with
+         this app's first line and ended where a cut-short copy of ours would. What the file held is kept as
+         ~/.vscodroid/bashrc.before-repair and the sentence names it. A .bashrc a person edited is not replaced,
+         so this is not said for one. The paths are written out as they are typed in the terminal. -->
+    <string name="setup_bashrc_replaced">~/.bashrc 文件被截断了，因此 VSCodroid 写入了一个新文件。旧内容已保存为 ~/.vscodroid/bashrc.before-repair。</string>
     <string name="error_server_start">无法启动开发服务器</string>
     <string name="error_server_timeout">服务器启动耗时过长</string>
 

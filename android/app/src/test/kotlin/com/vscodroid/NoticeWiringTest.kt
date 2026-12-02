@@ -49,7 +49,7 @@ class NoticeWiringTest {
 
         assertEquals(29, Regex("""\bAppNotices\.showNotice\s*\(""").findAll(main).count())
         assertEquals(2, Regex("""\bAppNotices\.showNotice\s*\(""").findAll(toolchain).count())
-        assertEquals(2, Regex("""\bAppNotices\.showNotice\s*\(""").findAll(splash).count())
+        assertEquals(3, Regex("""\bAppNotices\.showNotice\s*\(""").findAll(splash).count())
 
         for ((name, source) in listOf(
             "MainActivity.kt" to main,
