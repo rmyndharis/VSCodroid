@@ -557,10 +557,12 @@ internal class WatchSession(
     @Volatile var overflowed = false
 
     /**
-     * Whether the person has been told this session that directories below the watch cap are unwatched: once,
-     * however often the cap is met.
+     * Whether the person has been told this session that directories below the watch cap are unwatched, and
+     * that a rescan after lost events could not be completed: once each, however often the cap is met or
+     * the rescan runs.
      */
     val watchLimitAnnounced = AtomicBoolean(false)
+    val rescanIncompleteAnnounced = AtomicBoolean(false)
 
     /** Ensures at most one asynchronous overflow reconciliation is queued or running per burst. */
     val overflowPending = AtomicBoolean(false)

@@ -307,6 +307,14 @@ class SafStorageManager(context: Context) {
     }
 
     /**
+     * Told, once per watch session, that the rescan after lost watcher events could not be completed
+     * ([SafSyncEngine.onRescanIncomplete]). Forwarded and unthrottled, for the same reason.
+     */
+    fun onRescanIncomplete(announce: (File) -> Unit) {
+        syncEngine.onRescanIncomplete = announce
+    }
+
+    /**
      * Told when an open keeps files only the copy holds inside the app, with how many and the
      * first of them ([SafSyncEngine.onFilesKeptInApp]). Forwarded and unthrottled, like
      * [onUploadIncomplete]: once per open or replay, with the whole count.

@@ -261,6 +261,10 @@
          watch: a save in an unwatched one is not seen, so it reaches the device folder only when
          the folder is opened again. -->
     <string name="saf_watch_limit_reached">%1$s tiene más carpetas de las que VSCodroid puede vigilar. Los guardados en las más profundas llegan a la carpeta del dispositivo solo cuando la vuelves a abrir.</string>
+    <!-- Told once per folder open when the rescan that follows lost file events could not read what
+         the device folder holds, so some changes may be inside VSCodroid only until the folder is
+         opened again. -->
+    <string name="saf_rescan_incomplete">Es posible que algunos cambios en %1$s no hayan llegado a la carpeta del dispositivo. Vuelve a abrir la carpeta para enviarlos.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of

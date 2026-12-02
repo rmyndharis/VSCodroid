@@ -155,7 +155,11 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   back into the editor the next time you open the folder. A folder you delete in
   the Explorer is deleted in the device folder a moment later, under the same
   conditions: VSCodroid waits that moment to see whether the folder is being
-  renamed. A file you delete in the copy while the folder is closed is not
+  renamed. When VSCodroid falls behind a large burst of changes, as a branch
+  switch or deleting thousands of files can make it, it compares its copy with
+  the device folder and sends what it missed, deletions included; where it
+  cannot, a notice says some changes may reach the device folder only when you
+  open it again. A file you delete in the copy while the folder is closed is not
   deleted in the device folder: it is copied in again the next time you open the
   folder.
 - If opening a folder cannot list it or one of its subdirectories, saves and

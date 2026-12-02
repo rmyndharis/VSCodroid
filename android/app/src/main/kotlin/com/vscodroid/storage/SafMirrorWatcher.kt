@@ -533,33 +533,140 @@ internal fun SafSyncEngine.pruneStaleWatchers(owner: WatchSession) {
 }
 
 
+/**
+ * Makes up what the watcher missed after [handleOverflow], by comparing the mirror with the record of what the
+ * device holds, and tells the person when it could not.
+ *
+ * The one live trigger is the observer queue being full: `FileObserver` never delivers the kernel's own overflow,
+ * which carries watch descriptor -1 and has no observer to go to, so what the kernel dropped cannot be known and
+ * only what this engine dropped can be made up. A rescan that was cut at [MAX_UPLOAD_ENTRIES] entries, and
+ * that never looked for a deletion, left a mirror past that size with files never sent and a file deleted in the
+ * editor on the device for good, brought back at the next open.
+ *
+ * Run on the observer dispatcher's thread, which is why it contains its own failure: an exception that ends that
+ * thread ends the process. A walk ended by the folder closing or switching is not a failure; what it had not
+ * reached is a change made while the folder was closed, which the next open reads.
+ */
 internal fun SafSyncEngine.reconcileAfterOverflow(rootDir: File, safTreeUri: Uri, owner: WatchSession) {
     owner.overflowPending.set(false)
     if (shutDown || !isWatching || owner !== session) return
+    try {
+        rescanMirror(rootDir, safTreeUri, owner)
+    } catch (_: RescanEnded) {
+        Logger.i(tag, "Stopped rescanning ${rootDir.name}: the folder was closed")
+    } catch (e: Exception) {
+        Logger.w(tag, "Could not finish rescanning ${rootDir.name} after lost watcher events: ${e.javaClass.simpleName}")
+        rescanIncomplete(rootDir, owner)
+    }
+}
+
+private class RescanEnded : RuntimeException()
+
+/** How many entries a rescan looks at between asking whether its folder is still the open one. */
+private const val RESCAN_CHECK_EVERY = 256
+
+private fun SafSyncEngine.rescanIncomplete(rootDir: File, owner: WatchSession) {
+    if (owner === session && owner.rescanIncompleteAnnounced.compareAndSet(false, true)) onRescanIncomplete(rootDir)
+}
+
+private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: WatchSession) {
+    val ended = { shutDown || !isWatching || owner !== session }
     pruneStaleWatchers(owner)
     watchTreeImpl(rootDir, rootDir, safTreeUri, owner)
     val lines = readSyncedRecord(File(rootDir.path + SYNCED_RECORD_SUFFIX))
-    if (lines?.firstOrNull() != RECORD_HEADER) return
-    val known = lines.drop(1).mapTo(HashSet()) { splitRecordLine(it).first }
+    if (lines?.firstOrNull() != RECORD_HEADER) {
+        // Without the record nothing says what the device holds, so neither what is new nor what was deleted.
+        Logger.w(tag, "Cannot tell what changed in ${rootDir.name} while events were lost: its record is missing or unreadable")
+        rescanIncomplete(rootDir, owner)
+        return
+    }
+    val known = HashSet<String>()
     val knownFolders = HashSet<String>()
-    for (row in known) {
-        var folder = parentPathOf(unescapeRecordPath(row.substringBefore('\t')))
+    for (line in lines.drop(1)) {
+        val identity = splitRecordLine(line).first
+        known += identity
+        var folder = parentPathOf(unescapeRecordPath(identity.substringBefore('\t')))
         while (folder.isNotEmpty() && knownFolders.add(folder)) folder = parentPathOf(folder)
     }
-    val createdDirs = ArrayList<String>()
-    for (entry in uploadPlan(rootDir, MAX_UPLOAD_ENTRIES).entries) {
-        if (shutDown || !isWatching || owner !== session) return
-        val path = entry.absolutePath
-        if (createdDirs.any { path.startsWith(it) }) continue
+
+    // What is new or changed: no cap, and no byte read. The walk keeps only the entries the record does not vouch
+    // for, so what it holds is the changed set and not the folder.
+    var looked = 0
+    val plan = uploadPlan(rootDir, Int.MAX_VALUE) { entry ->
+        if (++looked % RESCAN_CHECK_EVERY == 0 && ended()) throw RescanEnded()
         val relative = entry.toRelativeString(rootDir)
+        if (entry.isDirectory) relative !in knownFolders && cachedDocId(safTreeUri, relative) == null
+        else identityLine(relative, entry) !in known
+    }
+    // A directory made while events were lost is sent whole by its own create, so what is under it is not sent again.
+    val createdDirs = HashSet<String>()
+    for (entry in plan.entries) {
+        if (ended()) throw RescanEnded()
+        var parent = entry.parentFile
+        var inside = false
+        while (parent != null && parent != rootDir && !inside) {
+            inside = parent.absolutePath in createdDirs
+            parent = parent.parentFile
+        }
+        if (inside) continue
         if (entry.isDirectory) {
-            if (relative !in knownFolders && cachedDocId(safTreeUri, relative) == null) {
-                createdDirs += path + File.separator
-                handleMirrorEvent(FileObserver.CREATE or IN_ISDIR, entry, rootDir, safTreeUri, owner)
-            }
-        } else if (identityLine(relative, entry) !in known) {
+            createdDirs += entry.absolutePath
+            handleMirrorEvent(FileObserver.CREATE or IN_ISDIR, entry, rootDir, safTreeUri, owner)
+        } else {
             handleMirrorEvent(FileObserver.MODIFY, entry, rootDir, safTreeUri, owner)
         }
+    }
+
+    // What was deleted while events were lost: a row whose copy has gone from the mirror, for a document the device
+    // still holds as far as this engine knows (a delete already sent forgot it). Each goes out as the DELETE event
+    // it stands for, which is the path of any delete, so the device's bytes are proved unchanged against what
+    // this engine last read or wrote before anything is removed, and a file that is only between an unlink and a
+    // create is not removed ([processWriteBackJob]). A mirror that is not there at all proves nothing.
+    if (!rootDir.isDirectory) {
+        Logger.w(tag, "The mirror ${rootDir.name} is not a directory; no deletion is made from what it lacks")
+        rescanIncomplete(rootDir, owner)
+        return
+    }
+    val sending = owner.underway().filter { it.type == SyncType.DELETE }.mapTo(HashSet()) { it.localPath }
+    // What is on its way is not this scan's to delete: a folder that has left and that nothing has claimed yet is the
+    // first half of a rename, or a delete the loop sends when the window has closed ([expireVanished]); a rename
+    // already queued has not yet moved the device's own folder. Their rows read as missing, and deleting them
+    // ahead of the rename left the rename nothing to move and the folder to be made again from the mirror.
+    val leaving = owner.underway().filter { it.type == SyncType.RENAME }.map { it.localPath } +
+        synchronized(vanishedLock) { vanishedDirectories.map { it.localPath } + unclaimedDepartures.map { it.localPath } }
+    fun movingAway(file: File) = leaving.any { file.absolutePath == it || file.absolutePath.startsWith(it + File.separator) }
+    val gone = HashMap<String, Boolean>()
+    fun absent(relative: String) =
+        gone.getOrPut(relative) { Files.notExists(File(rootDir, relative).toPath(), LinkOption.NOFOLLOW_LINKS) }
+    val missingFiles = ArrayList<String>()
+    val missingTops = LinkedHashSet<String>()
+    for (identity in known) {
+        if (++looked % RESCAN_CHECK_EVERY == 0 && ended()) throw RescanEnded()
+        val path = unescapeRecordPath(identity.substringBefore('\t'))
+        if (path.isEmpty() || !shouldWriteBack(path, isDirectory = false) || !absent(path) ||
+            cachedDocId(safTreeUri, path) == null || movingAway(File(rootDir, path))
+        ) continue
+        missingFiles += path
+        // The highest folder above it that has left the mirror too: one delete of it covers what is below.
+        var folder = ""
+        for (part in path.split('/').dropLast(1)) {
+            folder = if (folder.isEmpty()) part else "$folder/$part"
+            if (absent(folder)) {
+                missingTops += folder
+                break
+            }
+        }
+    }
+    for (path in missingFiles) {
+        if (ended()) throw RescanEnded()
+        val file = File(rootDir, path)
+        if (file.absolutePath !in sending) handleMirrorEvent(FileObserver.DELETE, file, rootDir, safTreeUri, owner)
+    }
+    for (top in missingTops) {
+        if (ended()) throw RescanEnded()
+        val folder = File(rootDir, top)
+        if (folder.absolutePath in sending || cachedDocId(safTreeUri, top) == null || movingAway(folder)) continue
+        handleMirrorEvent(FileObserver.DELETE or IN_ISDIR, folder, rootDir, safTreeUri, owner)
     }
 }
 

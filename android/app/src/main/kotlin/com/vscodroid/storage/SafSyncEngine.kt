@@ -946,6 +946,14 @@ class SafSyncEngine(internal val context: Context) {
      */
     internal var onWatchLimitReached: (File) -> Unit = {}
 
+    /**
+     * Told, with the mirror ROOT and once per watch session, that what the watcher missed could not all be made
+     * up: the rescan that follows lost events ([reconcileAfterOverflow]) could not read the record of what the
+     * device holds, or ended in an error. Changes may then be inside the app only, and the next open of the
+     * folder sends them. A no-op by default for the reason [onWriteBackFailed] is.
+     */
+    internal var onRescanIncomplete: (File) -> Unit = {}
+
     internal var onDeviceCopiesPreserved: (List<File>) -> Unit = {}
     internal val preservedDuringSync = ThreadLocal<MutableList<File>>()
 

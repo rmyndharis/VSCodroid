@@ -917,6 +917,15 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             }
         }
 
+        // What the watcher missed could not all be made up, so some changes may be inside the app only.
+        safManager.onRescanIncomplete { dir ->
+            val folder = mirrorDisplayName(storage.getPersistedFolders(), dir)
+            val message = appContext.getString(R.string.saf_rescan_incomplete, folder)
+            toMainThread.post {
+                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
+            }
+        }
+
         // Files only the copy holds that an open keeps inside the app because it cannot tell them
         // from documents deleted on the device. Named, because the person decides about each, and
         // in a sentence of its own: saving such a file again sends it, which is not true of what
