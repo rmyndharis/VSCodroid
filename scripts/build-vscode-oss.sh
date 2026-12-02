@@ -504,6 +504,133 @@ else
     exit 1
 fi
 
+step "Tests the patches add"
+# Patches 0024 and 0037 add tests to upstream's own suites, and until this step nothing ran them: core-ci
+# type-checks and bundles, the Copilot compile and the package task run nothing, and upstream's node runner
+# (test/unit/node/index.js) leaves out every `browser` directory, which is where both files are. They need no
+# Electron and no browser. core-ci transpiles them with the rest of the tree to out-build, but a plain import
+# of that cannot load the editor's browser layer in Node (it imports stylesheets), so each file is bundled
+# from src/ with the tree's own esbuild and run under its mocha, with a page of stand-ins for what the
+# editor's modules ask for when they load. Before core-ci, so that a failing test costs seconds and not the
+# minutes of that build; it needs the dependencies and the patched source and nothing core-ci makes. Written
+# here and not in a script of its own on purpose: this file is in the key of the server cache (hashFiles in
+# codeoss-build.yml) and a new one in scripts/ would not be.
+#
+# A file that loads and registers nothing is no pass: every test the patches add must have run and passed, by
+# title, as well as the rest of each file. The cases that run are upstream's whole cursor suite (all of it
+# exercises the CompositionOperation that 0024 rewrote) and the suite 0037 adds.
+t0=$SECONDS
+mkdir -p "$WORK/patch-tests"
+node - "$SRC" "$WORK/patch-tests" <<'JS'
+'use strict';
+
+// Runs the tests that patches add to upstream's own suites, in Node. Arguments: the source tree, a directory for
+// the bundles. The tree's own esbuild (build/node_modules), mocha and sinon (node_modules) do the work.
+const fs = require('fs');
+const path = require('path');
+const { pathToFileURL } = require('url');
+
+const root = path.resolve(process.argv[2]);
+const scratch = path.resolve(process.argv[3]);
+
+// What each file has to show: every title listed ran and passed, so a file that loads and registers nothing is
+// no pass. 0024 adds the five of cursor.test.ts; 0037 adds the suite of configurationStartup.test.ts.
+const FILES = [
+    {
+        file: 'src/vs/editor/test/browser/controller/cursor.test.ts',
+        titles: [
+            'composition caret offsets cross inserted line breaks',
+            'composition caret offsets retain UTF-16 character counts',
+            'composition caret offsets can reach existing text after the edit',
+            'composition caret offsets can reach existing text before the edit',
+            'composition caret offsets on one line keep their existing meaning',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts',
+        titles: [
+            'a late folder cache cannot replace an accepted file model: undefined',
+            'a late folder cache cannot replace an accepted file model: null',
+            'a late folder cache cannot replace an accepted file model: {"test.remoteCompletion":"page"}',
+            'a folder cache is usable before a pending provider read completes',
+            'an older provider initialization cannot install after another workspace: empty=false',
+            'an older provider initialization cannot install after another workspace: empty=true',
+        ],
+    },
+];
+
+function fail(message) {
+    console.error(`  ERROR: ${message}`);
+    process.exit(1);
+}
+
+// Resolved from the build directory and the root, wherever npm put them: esbuild is a dependency of build/ only.
+const esbuild = require(require.resolve('esbuild', { paths: [path.join(root, 'build'), root] }));
+const Mocha = require(require.resolve('mocha', { paths: [root] }));
+
+// Upstream's browser tests are not run by its node runner (test/unit/node/index.js leaves every `browser` directory
+// out), because the modules they load reach for a page. These two load the editor's browser layer to build a
+// model and a controller and never draw: the page only has to answer when a module asks for it at load. Set after
+// mocha is loaded, which takes a global `document` for a browser. A module of upstream that starts to ask for more
+// stops the build with the name it could not find, and the answer is another line here.
+const element = () => new Proxy(function () { }, {
+    get: (target, key) => key === Symbol.toPrimitive ? () => '' : key === 'style' ? {} : key === 'classList' ? { add() { }, remove() { }, contains: () => false } : element(),
+    apply: () => element(),
+    set: () => true,
+});
+globalThis.window = globalThis;
+globalThis.location = { href: 'file:///', protocol: 'file:' };
+globalThis.document = { createElement: element, body: element(), documentElement: element(), head: element(), addEventListener() { }, location: globalThis.location };
+globalThis.HTMLElement = class HTMLElement { };
+globalThis.customElements = { get: () => undefined, define() { } };
+globalThis.matchMedia = () => ({ matches: false, addEventListener() { } });
+globalThis.addEventListener = () => { };
+
+// The globals test/unit/node/index.js sets for the code under test.
+globalThis._VSCODE_PRODUCT_JSON = require(path.join(root, 'product.json'));
+globalThis._VSCODE_PACKAGE_JSON = require(path.join(root, 'package.json'));
+globalThis._VSCODE_FILE_ROOT = pathToFileURL(path.join(root, 'out')).href;
+
+fs.mkdirSync(scratch, { recursive: true });
+const mocha = new Mocha({ ui: 'tdd', timeout: 20000 });
+for (const { file } of FILES) {
+    const source = path.join(root, file);
+    if (!fs.existsSync(source)) {
+        fail(`${file} is not in the tree. Upstream moved it, or the patch that adds it no longer does.`);
+    }
+    const outfile = path.join(scratch, path.basename(file).replace(/\.ts$/, '.js'));
+    esbuild.buildSync({
+        entryPoints: [source],
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        outfile,
+        tsconfig: path.join(root, 'src/tsconfig.json'),
+        logLevel: 'error',
+    });
+    mocha.addFile(outfile);
+}
+
+const passed = new Set();
+let runner;
+try {
+    runner = mocha.run((failures) => {
+        const missing = FILES.flatMap(({ file, titles }) => titles
+            .filter((title) => !passed.has(title))
+            .map((title) => `${path.basename(file)}: ${title}`));
+        if (missing.length) {
+            fail(`${missing.length} test(s) the patches add did not run and pass:\n    ${missing.join('\n    ')}`);
+        }
+        console.log(`\n  ${runner.total} tests, ${runner.total - failures} passed; every test the patches add ran and passed`);
+        process.exit(failures ? 1 : 0);
+    });
+    runner.on('pass', (test) => passed.add(test.title));
+} catch (error) {
+    fail(`the tests could not be loaded: ${error && error.stack || error}`);
+}
+JS
+elapsed $(( SECONDS - t0 ))
+
 step "Build (core-ci)"
 # Two tasks, in the order Microsoft's own pipelines run them, and NOT the single
 # `vscode-reh-web-linux-$ARCH-min` that looks like the obvious entry point.
