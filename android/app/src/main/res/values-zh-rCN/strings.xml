@@ -255,6 +255,10 @@
     <plurals name="saf_write_back_failed_many">
         <item quantity="other">%1$s 及另外 %2$d 个文件未能写入设备文件夹。唯一的副本在 VSCodroid 内。</item>
     </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">%1$s 中的文件夹数量超出 VSCodroid 可监视的上限。更深层文件夹中的保存只有在再次打开该文件夹时才会写入设备文件夹。</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of

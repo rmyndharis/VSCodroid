@@ -255,6 +255,10 @@
     <plurals name="saf_write_back_failed_many">
         <item quantity="other">%1$s 외 %2$d개 파일이 기기 폴더에 저장되지 않았습니다. 사본은 VSCodroid 안에만 있습니다.</item>
     </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">%1$s의 폴더 수가 VSCodroid가 감시할 수 있는 한도를 넘었습니다. 더 깊은 폴더에서 저장한 내용은 폴더를 다시 열 때만 기기 폴더에 반영됩니다.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of

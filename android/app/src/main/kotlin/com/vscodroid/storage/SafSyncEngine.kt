@@ -938,6 +938,14 @@ class SafSyncEngine(internal val context: Context) {
      */
     internal var onWriteBackFailed: (File) -> Unit = {}
 
+    /**
+     * Told, with the mirror ROOT and once per watch session, that the watch cap ([MAX_WATCHED_DIRECTORIES]) left
+     * directories unwatched: a save in one of them is not seen, so it reaches the device only when the folder is
+     * opened again. A log line was all there was. Its own seam, because none of the others says that: the
+     * file is not refused and nothing failed. A no-op by default for the reason [onWriteBackFailed] is.
+     */
+    internal var onWatchLimitReached: (File) -> Unit = {}
+
     internal var onDeviceCopiesPreserved: (List<File>) -> Unit = {}
     internal val preservedDuringSync = ThreadLocal<MutableList<File>>()
 

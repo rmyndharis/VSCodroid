@@ -298,6 +298,15 @@ class SafStorageManager(context: Context) {
     }
 
     /**
+     * Told, once per watch session, that more directories exist than the watch cap lets the engine watch, so
+     * that a save in one of the deeper ones waits for the next open ([SafSyncEngine.onWatchLimitReached]).
+     * Forwarded and unthrottled, like [onUploadIncomplete]: it is one notice for the session.
+     */
+    fun onWatchLimitReached(announce: (File) -> Unit) {
+        syncEngine.onWatchLimitReached = announce
+    }
+
+    /**
      * Told when an open keeps files only the copy holds inside the app, with how many and the
      * first of them ([SafSyncEngine.onFilesKeptInApp]). Forwarded and unthrottled, like
      * [onUploadIncomplete]: once per open or replay, with the whole count.

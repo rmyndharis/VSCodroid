@@ -257,6 +257,10 @@
         <item quantity="many">%1$s y %2$d archivos más no llegaron a la carpeta del dispositivo. Las únicas copias están dentro de VSCodroid.</item>
         <item quantity="other">%1$s y %2$d archivos más no llegaron a la carpeta del dispositivo. Las únicas copias están dentro de VSCodroid.</item>
     </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">%1$s tiene más carpetas de las que VSCodroid puede vigilar. Los guardados en las más profundas llegan a la carpeta del dispositivo solo cuando la vuelves a abrir.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of

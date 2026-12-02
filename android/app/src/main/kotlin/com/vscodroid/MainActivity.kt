@@ -907,6 +907,16 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             }
         }
 
+        // More folders than the watch cap allows: a save in one of the deeper ones is not seen, so it reaches the
+        // device only when the folder is opened again. Named by the folder's own name, as the upload notice is.
+        safManager.onWatchLimitReached { dir ->
+            val folder = mirrorDisplayName(storage.getPersistedFolders(), dir)
+            val message = appContext.getString(R.string.saf_watch_limit_reached, folder)
+            toMainThread.post {
+                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
+            }
+        }
+
         // Files only the copy holds that an open keeps inside the app because it cannot tell them
         // from documents deleted on the device. Named, because the person decides about each, and
         // in a sentence of its own: saving such a file again sends it, which is not true of what

@@ -179,7 +179,8 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   the editor did not finish is sent. Save a kept file again in the editor to
   send it. In a folder with more than about 2,000 subfolders (not counting
   folders such as `.git` and `node_modules`, which stay inside VSCodroid), a
-  save in the subfolders furthest down is sent at the next opening, not at once.
+  save in the subfolders furthest down is sent at the next opening, not at once,
+  and a notice says so.
 - Device-folder copies stay inside VSCodroid after their folder permission is
   removed. Use **VSCodroid: Manage Device Folder Storage** to see and remove them.
   Copies may contain files that never reached the device folder. Save anything

@@ -41,7 +41,9 @@ internal fun SafSyncEngine.watchTreeImpl(dir: File, rootDir: File, safTreeUri: U
     // much work follows, not a reservation; the cap is enforced again below, where
     // it can be exact.
     val room = synchronized(watchersLock) { MAX_WATCHED_DIRECTORIES - watchers.size }
-    val targets = watchableDirectories(dir, room)
+    // One more than there is room for, so that a tree that fills the room exactly is told apart from one that
+    // overflows it: the limit is reached only when a directory is left that cannot be watched.
+    val targets = watchableDirectories(dir, room.coerceAtLeast(0) + 1)
     // Read outside the locks like the walk, one stat a directory: what its MOVED_FROM cannot read.
     val keys = targets.associateWith { directoryKeyOf(it) }
     val started = mutableListOf<DirectoryObserver>()
@@ -56,7 +58,10 @@ internal fun SafSyncEngine.watchTreeImpl(dir: File, rootDir: File, safTreeUri: U
     synchronized(watchersLock) {
         if (shutDown || !isWatching || owner !== session) return
         for (target in targets) {
-            if (watchers.size >= MAX_WATCHED_DIRECTORIES) {
+            val existing = watchers[target]
+            // Only a directory that would need a watch of its own meets the cap: one already watched needs none, and
+            // a rescan over a tree that fills the cap exactly asks again for the directories it has.
+            if (existing == null && watchers.size >= MAX_WATCHED_DIRECTORIES) {
                 atLimit = true
                 break
             }
@@ -66,7 +71,6 @@ internal fun SafSyncEngine.watchTreeImpl(dir: File, rootDir: File, safTreeUri: U
             // watched the files directly inside the one that arrived.
             val key = keys[target]
             val replaced = key?.let { watchedDirectoryKeys.put(target.absolutePath, it) }.let { it != null && it != key }
-            val existing = watchers[target]
             if (existing != null && !replaced) continue
             existing?.stopWatching()
             val observer = DirectoryObserver(target, rootDir, safTreeUri, owner)
@@ -86,12 +90,16 @@ internal fun SafSyncEngine.watchTreeImpl(dir: File, rootDir: File, safTreeUri: U
         }
     }
 
-    if (atLimit || targets.size >= room) {
+    if (atLimit) {
         Logger.w(
             tag,
             "Watch limit of $MAX_WATCHED_DIRECTORIES reached; directories below " +
                 "${dir.name} are unwatched"
         )
+        // Said as well as logged: a save in a directory nothing watches stays inside the app until the folder is
+        // opened again, and nothing on screen said so. Once for the session, whatever the number of directories
+        // that came after the cap.
+        if (owner.watchLimitAnnounced.compareAndSet(false, true)) onWatchLimitReached(rootDir)
     }
 }
 

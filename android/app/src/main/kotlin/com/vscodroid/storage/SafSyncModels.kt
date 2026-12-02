@@ -556,6 +556,12 @@ internal class WatchSession(
     /** Whether an inotify queue overflow occurred during this watch session. */
     @Volatile var overflowed = false
 
+    /**
+     * Whether the person has been told this session that directories below the watch cap are unwatched: once,
+     * however often the cap is met.
+     */
+    val watchLimitAnnounced = AtomicBoolean(false)
+
     /** Ensures at most one asynchronous overflow reconciliation is queued or running per burst. */
     val overflowPending = AtomicBoolean(false)
 

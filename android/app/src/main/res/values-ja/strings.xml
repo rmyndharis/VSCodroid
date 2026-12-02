@@ -255,6 +255,10 @@
     <plurals name="saf_write_back_failed_many">
         <item quantity="other">%1$s ほか %2$d 個のファイルがデバイスのフォルダーに届きませんでした。唯一のコピーは VSCodroid の中にあります。</item>
     </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">%1$s のフォルダーの数が、VSCodroid が監視できる上限を超えています。深い階層のフォルダーでの保存は、フォルダーをもう一度開いたときにだけデバイスのフォルダーに届きます。</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
