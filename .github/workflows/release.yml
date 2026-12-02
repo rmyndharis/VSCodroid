@@ -501,6 +501,23 @@ jobs:
           fi
           grep '^distributionUrl=\|^distributionSha256Sum=' "$props"
 
+      # And the dependencies themselves, which this job resolves in the job that holds the
+      # signing key: held to checksums in android/gradle/verification-metadata.xml, which
+      # Gradle does not mention when it is absent or told not to verify. See lint.yml.
+      - name: Check Gradle dependencies are held to checksums
+        run: |
+          meta=android/gradle/verification-metadata.xml
+          if [ ! -f "$meta" ] || ! grep -q '<verify-metadata>true</verify-metadata>' "$meta"; then
+            echo "::error file=$meta::dependency verification is absent or switched off; Gradle would" \
+                 "resolve whatever the repositories serve. Run scripts/update-gradle-verification.sh."
+            exit 1
+          fi
+          if grep -qE '<trusted-(artifacts|keys)|<ignored-keys' "$meta"; then
+            echo "::error file=$meta::a blanket trust entry exempts artifacts from verification."
+            exit 1
+          fi
+          echo "ok: $(grep -c '<component ' "$meta") components, $(grep -c '<artifact ' "$meta") artifacts"
+
       # Needs real history, which both this job and lint.yml now take: in
       # actions/checkout's default single-commit clone `git log -1 -- <file>`
       # reports the tip for everything it can see, and the check refuses a

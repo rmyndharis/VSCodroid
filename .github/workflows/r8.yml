@@ -46,6 +46,7 @@ on:
       - "android/build.gradle.kts"
       - "android/app/proguard-rules.pro"
       - "android/gradle/libs.versions.toml"
+      - "android/gradle/verification-metadata.xml"
       - "android/gradle.properties"
       - "android/gradle/wrapper/gradle-wrapper.properties"
       - ".github/workflows/r8.yml"
@@ -63,6 +64,7 @@ on:
       - "android/build.gradle.kts"
       - "android/app/proguard-rules.pro"
       - "android/gradle/libs.versions.toml"
+      - "android/gradle/verification-metadata.xml"
       - "android/gradle.properties"
       # The Gradle distribution is part of the configuration, not a detail below
       # it: AGP declares a minimum Gradle and refuses to apply on an older one,

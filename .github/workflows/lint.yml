@@ -182,6 +182,26 @@ jobs:
           fi
           grep '^distributionUrl=\|^distributionSha256Sum=' "$props"
 
+      # The same question one level down: every dependency, plugin and build tool Gradle
+      # resolves is held to a checksum in android/gradle/verification-metadata.xml, and
+      # Gradle says nothing when that file is absent or told not to verify, which is how
+      # the protection would end. Presence, switched on, no blanket trust. Whether the
+      # checksums are right and complete is Gradle's to refuse, in every job that builds.
+      # scripts/update-gradle-verification.sh rewrites the file on a dependency bump.
+      - name: Check Gradle dependencies are held to checksums
+        run: |
+          meta=android/gradle/verification-metadata.xml
+          if [ ! -f "$meta" ] || ! grep -q '<verify-metadata>true</verify-metadata>' "$meta"; then
+            echo "::error file=$meta::dependency verification is absent or switched off; Gradle would" \
+                 "resolve whatever the repositories serve. Run scripts/update-gradle-verification.sh."
+            exit 1
+          fi
+          if grep -qE '<trusted-(artifacts|keys)|<ignored-keys' "$meta"; then
+            echo "::error file=$meta::a blanket trust entry exempts artifacts from verification."
+            exit 1
+          fi
+          echo "ok: $(grep -c '<component ' "$meta") components, $(grep -c '<artifact ' "$meta") artifacts"
+
       # Same reasoning, one file further: reads two committed sources and no
       # assets. The contract an extension author writes against had never been
       # held to the bridge it describes, and one pass found fourteen
