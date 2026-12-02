@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { EventEmitter, once } = require('node:events');
 const fs = require('node:fs');
 const { stripTypeScriptTypes } = require('node:module');
@@ -480,6 +481,12 @@ function buildBootstrapWorkerScript(temporary, patchedBootstrapSource) {
 		'\t\tprocess.disconnect();',
 		'\t}',
 		'});',
+		// Output written straight to the stream, as a library does that logs with process.stderr.write: the
+		// Pty Host's console goes over the IPC channel, and this is what is left of it.
+		"const noise = Number(process.env.TEST_NOISE_BYTES || 0);",
+		"for (let written = 0; written < noise; written += 1000) {",
+		"\tprocess.stderr.write('x'.repeat(999) + '\\n');",
+		'}',
 		"process.send({ type: 'ready' });",
 	].join('\n');
 
@@ -488,8 +495,8 @@ function buildBootstrapWorkerScript(temporary, patchedBootstrapSource) {
 	return scriptPath;
 }
 
-function loadWorkerAsChildProcess(patchedSource) {
-	const source = stripTypeScriptTypes(
+function workerAsChildProcessJs(patchedSource) {
+	return stripTypeScriptTypes(
 		patchedSource
 			.replace(/^import \{ ChildProcess, ForkOptions \} from 'child_process';$/gm, '')
 			.replace(/^import \{ EventEmitter \} from 'events';$/gm, '')
@@ -497,6 +504,10 @@ function loadWorkerAsChildProcess(patchedSource) {
 			.replace(/^export /gm, ''),
 		{ mode: 'transform', sourceUrl: 'workerAsChildProcess.ts' },
 	);
+}
+
+function loadWorkerAsChildProcess(patchedSource) {
+	const source = workerAsChildProcessJs(patchedSource);
 
 	const activeTimers = new Set();
 	const trackedSetTimeout = (fn, delay, ...args) => {
@@ -958,6 +969,56 @@ async function runTests() {
 			child.kill('SIGKILL');
 			assert.equal(activeTimers.size, 0, 'kill() after exit must not arm a grace timer');
 			assert.equal(exitCount, 1);
+		}
+
+		// 2E: output a Worker writes straight to its stdout or stderr. A Worker given `stdout: true` and
+		// `stderr: true` owns its output as streams its parent has to read. The Pty Host is forked with no
+		// `silent`, so nothing reads them, and a stream holding 64 KiB nobody has read keeps the Worker's event
+		// loop alive after its port is closed: kill() then waited out the whole grace and terminate()d, where
+		// the Extension Host, forked with `silent: true`, reads its streams and has to keep them readable.
+		// Each run is a process of its own, so that the 200 KB is read from a pipe here and not into this log.
+		//
+		// NEGATIVE CONTROL, measured: with `stdout: true, stderr: true` as they were, the first run takes
+		// 3005 ms, the whole of WORKER_EXIT_GRACE_MS, to exit; the second is as it was.
+		{
+			const adapterPath = path.join(temporary, 'worker-as-child-process.cjs');
+			fs.writeFileSync(adapterPath, [
+				"'use strict';",
+				"const { EventEmitter } = require('node:events');",
+				"const { Worker } = require('node:worker_threads');",
+				workerAsChildProcessJs(patchedAdapter),
+				'module.exports = { WorkerAsChildProcess };',
+			].join('\n'), 'utf8');
+			const parentPath = path.join(temporary, 'noisy-parent.cjs');
+			fs.writeFileSync(parentPath, [
+				"'use strict';",
+				"const { WorkerAsChildProcess } = require('./worker-as-child-process.cjs');",
+				'const [workerPath, mode] = process.argv.slice(2);',
+				"const child = new WorkerAsChildProcess(workerPath, [], { env: { ...process.env, TEST_NOISE_BYTES: '200000' }, silent: mode === 'silent' });",
+				'let read = 0;',
+				"if (mode === 'silent') child.stderr.on('data', (chunk) => { read += chunk.length; });",
+				"child.on('message', (msg) => {",
+				"\tif (!msg || msg.type !== 'ready') return;",
+				'\tconst started = process.hrtime.bigint();',
+				"\tchild.kill('SIGTERM');",
+				"\tchild.once('exit', () => {",
+				'\t\tconsole.log(JSON.stringify({ ms: Number(process.hrtime.bigint() - started) / 1e6, read }));',
+				'\t});',
+				'});',
+			].join('\n'), 'utf8');
+
+			for (const mode of ['inherit', 'silent']) {
+				const run = spawnSync(process.execPath, [parentPath, bootstrapWorkerPath, mode], { encoding: 'utf8', timeout: 20000 });
+				assert.equal(run.status, 0, `the ${mode} parent failed: ${(run.stderr || '').slice(0, 300)}`);
+				const { ms, read } = JSON.parse(run.stdout.trim().split('\n').pop());
+				assert.ok(ms < 1000, `a worker with 200 KB of ${mode === 'silent' ? 'read' : 'unread'} output took ${ms.toFixed(0)}ms to exit after kill('SIGTERM'); expected the disconnect to end it`);
+				if (mode === 'silent') {
+					assert.ok(read >= 200000, `silent: the parent read ${read} of the 200000 bytes the worker wrote`);
+					assert.ok(run.stderr.length < 1000, 'silent: the output must stay the parent\'s to read, not be sent on to its own stderr');
+				} else {
+					assert.ok(run.stderr.length >= 200000, `not silent: ${run.stderr.length} of the 200000 bytes reached the parent's own stderr`);
+				}
+			}
 		}
 
 		// Verify patch 0004 + patch 0037 both apply cleanly on upstream extensionHostConnection.ts

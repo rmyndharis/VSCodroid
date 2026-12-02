@@ -869,7 +869,7 @@ and Japanese lines typed, converted and turned came out as typed in 224
 updates with no refusal.
 
 diff --git a/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts b/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts
-index 01f9fb62..15e96fcf 100644
+index e26bb1ef..3bb9a946 100644
 --- a/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts
 +++ b/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts
 @@ -90,9 +90,28 @@ export class NativeEditContext extends AbstractEditContext {
@@ -898,10 +898,10 @@ index 01f9fb62..15e96fcf 100644
 +	// The last update the editor applied that changed the text, kept for the version of the model it left, where the buffer started once it was applied, where it
 +	// started, the text it replaced and the text it wrote, or the one before it when the update only cut or extended its end: see _afterAppliedEdit and _takesBackReplacement.
 +	private _lastReplacement: { version: number; bufferStart: Position; start: number; old: string; text: string } | undefined;
- 	// Model version and monotonic epoch for the last EditContext sync, plus the model version of
- 	// the last input-method edit. Guards against deferred _updateEditContext calls so stale flushes
- 	// cannot clobber an active composition and interleaved textupdates always see current cache.
-@@ -271,6 +290,7 @@ export class NativeEditContext extends AbstractEditContext {
+ 	// Model version of the last EditContext sync, plus the model version of the last input-method
+ 	// edit. Guards against deferred _updateEditContext calls so stale flushes cannot clobber an
+ 	// active composition and interleaved textupdates always see current cache.
+@@ -270,6 +289,7 @@ export class NativeEditContext extends AbstractEditContext {
  		}));
  		this._register(editContextAddDisposableListener(this._editContext, 'compositionstart', (e) => {
  			this._compositionOpen = true;
@@ -909,7 +909,7 @@ index 01f9fb62..15e96fcf 100644
  			this._updateEditContext();
  			// Utlimately fires onDidCompositionStart() on the editor to notify for example suggest model of composition state
  			// Updates the composition state of the cursor controller which determines behavior of typing with interceptors
-@@ -619,6 +639,12 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -611,6 +631,12 @@ export class NativeEditContext extends AbstractEditContext {
  				(!this._previousEditContextSelection.equals(before.selection) && !(before.composing && this._compositionOpen)))) || getActiveElement() !== domNode) {
  				return;
  			}
@@ -922,7 +922,7 @@ index 01f9fb62..15e96fcf 100644
  			this._focusTracker.pause();
  			domNode.blur();
  			domNode.focus();
-@@ -650,6 +676,66 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -642,6 +668,66 @@ export class NativeEditContext extends AbstractEditContext {
  		}
  		const selectionEndOffset = this._previousEditContextSelection.endExclusive;
  		const selectionStartOffset = this._previousEditContextSelection.start;
@@ -989,7 +989,7 @@ index 01f9fb62..15e96fcf 100644
  		this._previousEditContextSelection = new OffsetRange(e.selectionStart, e.selectionEnd);
  
  		// With several cursors, an update that reaches outside the primary selection is about the
-@@ -676,6 +762,7 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -668,6 +754,7 @@ export class NativeEditContext extends AbstractEditContext {
  				this._expectedCaretOffset = e.selectionStart;
  				this._onType(viewController, input);
  				this._expectedCaretOffset = undefined;
@@ -997,7 +997,7 @@ index 01f9fb62..15e96fcf 100644
  				return;
  			}
  			this._dismissOtherCursors();
-@@ -739,6 +826,252 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -731,6 +818,252 @@ export class NativeEditContext extends AbstractEditContext {
  		this._expectedCaretOffset = e.selectionStart === e.selectionEnd ? e.selectionStart : undefined;
  		this._onType(viewController, typeInput);
  		this._expectedCaretOffset = undefined;
@@ -1250,7 +1250,7 @@ index 01f9fb62..15e96fcf 100644
  	}
  
  	// Whether the update changes no text. It replaces nothing with nothing, or its text is the cached
-@@ -861,6 +1194,27 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -853,6 +1186,27 @@ export class NativeEditContext extends AbstractEditContext {
  		this._applyingInputMethodEdit = false;
  	}
  

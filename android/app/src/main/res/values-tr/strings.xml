@@ -43,6 +43,11 @@
     <string name="setup_step_extensions">Uzantılar kuruluyor\u2026</string>
     <string name="setup_step_environment">Ortam yapılandırılıyor\u2026</string>
     <string name="setup_step_done">Tamamlandı!</string>
+    <!-- Shown once on the splash screen when the launch repair replaced the person's .bashrc, which opened with
+         this app's first line and ended where a cut-short copy of ours would. What the file held is kept as
+         ~/.vscodroid/bashrc.before-repair and the sentence names it. A .bashrc a person edited is not replaced,
+         so this is not said for one. The paths are written out as they are typed in the terminal. -->
+    <string name="setup_bashrc_replaced">~/.bashrc dosyanız yarım kalmıştı, bu yüzden VSCodroid yeni bir dosya yazdı. Eski metin ~/.vscodroid/bashrc.before-repair olarak kaydedildi.</string>
     <string name="error_server_start">Geliştirme sunucusu başlatılamadı</string>
     <string name="error_server_timeout">Sunucunun başlaması çok uzun sürdü</string>
 
@@ -192,6 +197,7 @@
     <string name="toolchain_failed_storage">Yeterli depolama alanı yok. Biraz yer açıp yeniden deneyin.</string>
     <string name="toolchain_failed_not_published">Bu araç zinciri geçerli sürümde yok. Bir sonraki uygulama güncellemesinden sonra yeniden deneyin.</string>
     <string name="toolchain_failed_digest">İndirilen dosya, sürümde yayımlananla eşleşmedi. Yeniden deneyin.</string>
+    <string name="toolchain_failed_release">İndirilen dosya, uygulamanın beklediğinden farklı bir sürüme ait. Daha sonra yeniden deneyin veya uygulamayı güncelleyin.</string>
     <string name="toolchain_failed_corrupt">İndirme tamamlanmadı. Yeniden deneyin.</string>
     <string name="toolchain_failed_play">Play, bu araç zincirini yalnızca kendi yüklediği uygulamalara sunar. Play Store\'dan yükleyip yeniden deneyin.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is
@@ -199,8 +205,13 @@
          that got there first, and the only thing the user needs is to stop tapping. -->
     <string name="toolchain_already_installing">Bu araç zinciri zaten yükleniyor.</string>
     <string name="toolchain_failed_internal">Yükleme başarısız oldu. Ayrıntılar uygulama günlüğünde.</string>
-    <!-- Shown when Remove did not take a toolchain away: its record could not be read, a file it names
-         could not be deleted, or the removal stopped on an error. Its own sentence rather than "Install failed",
+    <!-- Shown when an install or a Remove is refused because ~/.vscodroid/toolchains.json, the list of what is
+         installed, holds text that is not a list. It may be a person's edit or the cut half of the real list,
+         so the app does not write over it, and the sentence says what to do instead of sending the person to
+         the log. -->
+    <string name="toolchain_failed_record">~/.vscodroid/toolchains.json içindeki araç zinciri listesi bozuk. Bu dosyayı yeniden adlandırıp tekrar deneyin.</string>
+    <!-- Shown when Remove did not take a toolchain away: a file it names could not be deleted, or the
+         removal stopped on an error. Its own sentence rather than "Install failed",
          and the card stays on Remove, because the record still names the toolchain. -->
     <string name="toolchain_remove_failed">Bu araç zinciri kaldırılamadı. Ayrıntılar uygulama günlüğünde.</string>
     <!-- Shown on the splash screen when Install or Retry was tapped on the Toolchains screen while this
@@ -238,6 +249,21 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">%1$s cihaz klasörüne ulaşmadı. Tek kopyası VSCodroid içinde.</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="one">%1$s ve %2$d dosya daha cihaz klasörüne ulaşmadı. Tek kopyaları VSCodroid içinde.</item>
+        <item quantity="other">%1$s ve %2$d dosya daha cihaz klasörüne ulaşmadı. Tek kopyaları VSCodroid içinde.</item>
+    </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">%1$s, VSCodroid\'in izleyebileceğinden daha fazla klasör içeriyor. Daha derindeki klasörlerde yapılan kayıtlar cihaz klasörüne ancak klasör yeniden açıldığında ulaşır.</string>
+    <!-- Told once per folder open when the rescan that follows lost file events could not read what
+         the device folder holds, so some changes may be inside VSCodroid only until the folder is
+         opened again. -->
+    <string name="saf_rescan_incomplete">%1$s içindeki bazı değişiklikler cihaz klasörüne ulaşmamış olabilir. Göndermek için klasörü yeniden açın.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
@@ -484,6 +510,27 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s Zaten açık olan klasör bundan etkilenmedi.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Bu klasörü yeniden açana kadar değişiklikler ona eşitlenmeyecek.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: bir klasör okunamadı, bu yüzden burada boş veya eski görünebilir. Yeniden denemek için klasörü tekrar açın.</item>
+        <item quantity="other">%2$s: %1$d klasör okunamadı, bu yüzden burada boş veya eski görünebilirler. Yeniden denemek için klasörü tekrar açın.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: 50 MiB\'tan büyük bir dosya düzenleyiciye kopyalanmadı. Cihaz klasöründe değişmeden duruyor.</item>
+        <item quantity="other">%2$s: 50 MiB\'tan büyük %1$d dosya düzenleyiciye kopyalanmadı. Cihaz klasöründe değişmeden duruyorlar.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: bir öğe, adı burada kullanılamadığı için dışarıda bırakıldı. Cihaz klasöründe değişmeden duruyor; orada yeniden adlandırırsanız burada görünür.</item>
+        <item quantity="other">%2$s: %1$d öğe, adları burada kullanılamadığı için dışarıda bırakıldı. Cihaz klasöründe değişmeden duruyorlar; orada yeniden adlandırırsanız burada görünürler.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,
@@ -664,6 +711,7 @@
     <string name="download_saved">%1$s kaydedildi</string>
     <string name="download_cancelled">İndirme iptal edildi</string>
     <string name="download_not_saved">%1$s kaydedilemedi</string>
+    <string name="download_refused">Bu sayfadan yapılan indirme kaydedilemedi</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

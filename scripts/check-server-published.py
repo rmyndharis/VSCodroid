@@ -26,8 +26,19 @@ from a branch that was squash-merged since, so the tag may sit on a commit main 
 Uncommitted edits are not seen. A clone that fetched the tag before a rebuild holds the old
 commit, because `git fetch --tags` refuses to move it, and needs
 `git fetch --force origin 'refs/tags/server-*:refs/tags/server-*'`.
+
+The comparison of trees cannot see the asset itself, and the asset is mutable: a publish
+replaces it in place, and the digest fetch-vscode-oss.sh gets from the release is the digest
+of the bytes the same release serves. So the repository carries its own record of what it
+ships, SERVER_SHA256 at the root, one line in sha256sum format that is committed after each
+publish. This asks, once the trees agree, whether that line is well formed, names this
+VSCODE_VERSION's tarball, and equals the digest of the asset the release carries now (through
+`gh`, which has to answer: an unanswered question is a failure, not a pass). fetch-vscode-oss.sh
+holds the tarball it fetches to the same line, so what is shipped is what was committed.
 """
 
+import json
+import os
 import pathlib
 import re
 import subprocess
@@ -35,6 +46,9 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WORKFLOW = ".github/workflows/codeoss-build.yml"
+# The record of the published tarball, and where its release is, as fetch-vscode-oss.sh names them.
+PIN = "SERVER_SHA256"
+REPO = os.environ.get("REPO", "rmyndharis/VSCodroid")
 
 # What the cache key must still name for this check to mean anything. A parse that came back
 # short would wave through every change to the files it missed.
@@ -44,6 +58,8 @@ MUST_NAME = ("VSCODE_VERSION", "VSCODE_COMMIT", "patches/**", "branding/**",
 
 REPUBLISH = ('Dispatch the "Build Code - OSS server" workflow (build-vscode-oss.yml) from '
              "this ref, wait for it to finish, and run this again.")
+PIN_REMEDY = (f'The "Build Code - OSS server" workflow prints the line to commit as {PIN} in its job '
+              "summary, after comparing the size and digest of the asset with the one it replaced.")
 
 
 def server_inputs(workflow_text):
@@ -57,6 +73,50 @@ def server_inputs(workflow_text):
     if lost:
         raise ValueError(f"the cache key in {WORKFLOW} no longer names {', '.join(lost)}")
     return inputs
+
+
+def tarball_name(version):
+    return f"vscode-reh-web-linux-arm64-{version}.tar.gz"
+
+
+def committed_digest(version, root=ROOT):
+    """`(digest, problem)`: what SERVER_SHA256 pins for this checkout's tarball, or why it pins nothing.
+
+    Also read by check-device-run-record.py, which holds a recorded device run to the same line.
+    """
+    name = tarball_name(version)
+    try:
+        lines = (root / PIN).read_text().splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        return None, f"{PIN} cannot be read ({error}), so nothing records which server this commit ships"
+    if len(lines) != 1 or not re.fullmatch(rf"[0-9a-f]{{64}}  {re.escape(name)}", lines[0]):
+        return None, (f"{PIN} must hold exactly one line, `<64 hex digits>  {name}`, the way sha256sum "
+                      f"prints it. It holds {lines[:2]!r}")
+    return lines[0][:64], None
+
+
+def published_digest(version):
+    """`(digest, problem)`: the sha256 of the asset the server-<version> release carries now, from gh."""
+    name = tarball_name(version)
+    try:
+        asked = subprocess.run(["gh", "release", "view", f"server-{version}", "--repo", REPO, "--json", "assets"],
+                               capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return None, f"gh did not answer ({error}), so the asset's digest cannot be read"
+    if asked.returncode:
+        return None, (f"gh could not say what server-{version} carries, so the asset's digest cannot be "
+                      f"read: {asked.stderr.strip()}")
+    try:
+        assets = json.loads(asked.stdout)["assets"]
+    except (ValueError, KeyError, TypeError):
+        return None, f"gh answered something that is not a list of assets: {asked.stdout[:200]!r}"
+    asset = next((a for a in assets if isinstance(a, dict) and a.get("name") == name), None)
+    if asset is None:
+        return None, f"the server-{version} release carries no asset named {name}"
+    digest = str(asset.get("digest") or "")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        return None, f"the {name} asset names no sha256 digest ({digest!r}), so there is nothing to compare"
+    return digest[len("sha256:"):], None
 
 
 def git(*args):
@@ -110,6 +170,20 @@ def main() -> int:
 
     print(f"  ok     {tag} was built from {built[:8]}; none of the {len(inputs)} patterns "
           f"that decide the server tree ({len(tracked)} files) differ at HEAD")
+
+    pinned, problem = committed_digest(version)
+    if problem:
+        return fail(problem, PIN_REMEDY)
+    published, problem = published_digest(version)
+    if problem:
+        return fail(problem, f"Nothing can be shipped that was not compared with {PIN}. {PIN_REMEDY}")
+    if published != pinned:
+        return fail(
+            f"{PIN} pins {pinned[:12]} and the {tag} release carries {published[:12]}.",
+            "The server was republished after the pin was committed, or the asset was replaced.",
+            PIN_REMEDY,
+            "If nobody published it, do not ship it: the asset is not the one this repository recorded.")
+    print(f"  ok     {PIN} pins {pinned[:12]}, the digest of the {tarball_name(version)} asset published now")
     return 0
 
 

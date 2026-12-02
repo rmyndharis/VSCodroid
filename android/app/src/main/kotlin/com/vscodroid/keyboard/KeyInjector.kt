@@ -345,9 +345,13 @@ class KeyInjector(
      * Three inputs reach the page with no `beforeinput` at all. Two get a hook of
      * their own below so the latch is still spent: a composition on the
      * EditContext path, and typing inside a frame, which no event in this
-     * document can see. The third, a letter committed outright on the EditContext
-     * path, as Gboard 18 commits one, is taken by the same swap; without it the
-     * letter is typed and the latch stays on for the next key. Measured on an API
+     * document can see: a latch standing when focus goes into a frame is spent at
+     * that blur, and one set while a frame has focus is spent when focus comes
+     * back. The third, a letter committed outright on the EditContext
+     * path, as Gboard 18 commits one, is taken by the same swap while Ctrl or Alt
+     * is latched; without it the letter is typed and the latch stays on for the
+     * next key. A lone Shift has no swap, so a `textupdate` that carries text
+     * spends it. Measured on an API
      * 36 emulator with WebView 153 and Gboard 18.4.1, before the swap: Ctrl
      * latched, then `p` gave a keydown 229, a `textupdate` and a keyup, and no
      * `beforeinput`, and `p` was typed with Ctrl still lit. A fourth is the soft
@@ -674,10 +678,12 @@ class KeyInjector(
                     // insertion is untouched, and the only change is that the
                     // latch does not outlive the character it was meant for.
                     // The only other things that clear it while the keyboard is
-                    // up are the two hooks below, for a composition and for
-                    // focus entering a frame, and the soft keyboard Enter script
-                    // in MainActivity, on a filled or trusted plain Enter, which
-                    // a keybinding may accept with no beforeinput to follow. A
+                    // up are the hooks below, for a composition, for a text
+                    // update that is no composition, and for focus going into a
+                    // frame or coming back from one, and the soft keyboard Enter
+                    // script in MainActivity, on a filled or trusted plain Enter,
+                    // which a keybinding may accept with no beforeinput to
+                    // follow. A
                     // latch that survives no longer produces nothing: injectKey
                     // resolves it into a DIFFERENT character, so a Shift the
                     // user has forgotten turns a later tap on `/` into `?`,
@@ -875,11 +881,23 @@ class KeyInjector(
                         mod.alt = false;
                         mod.shift = false;
                     });
+                    // A letter a keyboard commits on this path, as Gboard 18 commits
+                    // every one, is a textupdate with no beforeinput and no
+                    // composition, so a lone Shift met nothing that spends it and
+                    // stayed lit through the typing. Only Shift: Ctrl and Alt are
+                    // the swap's below, which spends them with its chord. An update
+                    // with no text is a selection the keyboard sets, and no letter.
+                    ec.addEventListener('textupdate', function(e) {
+                        if (e.text) window.__vscodroid.shift = false;
+                    });
                     ec.addEventListener('compositionend', function() {
                         composingContexts.delete(ec);
                     });
                 }
                 document.addEventListener('focusin', function(e) {
+                    // Focus coming back from a frame, with a latch set while it was in
+                    // one: see latchedInFrame.
+                    if (latchedInFrame && e.target && e.target.tagName !== 'IFRAME') spendLatches();
                     hookComposition(e.target);
                 }, true);
                 hookComposition(document.activeElement);
@@ -915,8 +933,28 @@ class KeyInjector(
                 // editor's text, as it does when a composing word is ended
                 // below. A chord that takes focus elsewhere, such as Quick
                 // Open, leaves that to the focus change.
-                var held = { ctrl: !!window.__vscodroid.ctrl, alt: !!window.__vscodroid.alt };
+                var held = { ctrl: !!window.__vscodroid.ctrl, alt: !!window.__vscodroid.alt, shift: !!window.__vscodroid.shift };
                 var lent = null;
+
+                // A latch set while a frame has focus. What is typed in a frame is
+                // out of this document's reach, so nothing here sees the character
+                // that should have spent it: the blur hook below spends a latch that
+                // was there when focus went into the frame, and this is the one the
+                // row set afterwards. It stood until the editor had focus again and
+                // attached to the first letter typed there: Ctrl then `a` selected
+                // the file and the next letter replaced it. It is spent at the first
+                // focusin of this document that follows, and only if it was set in a
+                // frame: a latch set in any other box is spent by the character
+                // typed there, so it is the one still standing that a tap into the
+                // editor is meant to carry over (see the lend on focusin below).
+                // Set and cleared with the latch, never with the frame alone.
+                var latchedInFrame = false;
+                function spendLatches() {
+                    var mod = window.__vscodroid;
+                    mod.ctrl = false;
+                    mod.alt = false;
+                    mod.shift = false;
+                }
 
                 // A chord the row started waits for its second key, and that is
                 // a latch with no modifier: the next character is the key, through
@@ -1038,7 +1076,7 @@ class KeyInjector(
                     lent = { host: host, own: host.editContext, empty: empty };
                     host.editContext = empty;
                 }
-                ['ctrl', 'alt'].forEach(function(name) {
+                ['ctrl', 'alt', 'shift'].forEach(function(name) {
                     Object.defineProperty(window.__vscodroid, name, {
                         configurable: true,
                         enumerable: true,
@@ -1046,6 +1084,9 @@ class KeyInjector(
                         set: function(value) {
                             var was = wantsNext();
                             held[name] = !!value;
+                            var active = document.activeElement;
+                            if (held[name] && active && active.tagName === 'IFRAME') latchedInFrame = true;
+                            else if (!held.ctrl && !held.alt && !held.shift) latchedInFrame = false;
                             if (!wantsNext()) giveBack();
                             else if (!was) setTimeout(takeNextCharacter, 0);
                         }
@@ -1084,15 +1125,29 @@ class KeyInjector(
                 // editor's own binding deleted one character with the latch
                 // still on. It goes to the listener above as that edit, which
                 // makes it Ctrl+Backspace.
+                //
+                // Not for the keydown that listener makes of it. With no Ctrl or
+                // Alt latched, a chord the row started still waits for its second
+                // key and gets a Backspace with no modifier at this host, which
+                // this listener took for the keyboard's own again, and again, until
+                // the stack gave out: the workbench never saw the key and the chord
+                // stayed pending. That keydown is the chord's second key, and goes
+                // on to the workbench.
+                var relaying = false;
                 document.addEventListener('keydown', function(e) {
-                    if (!lent || e.target !== lent.host || e.key !== 'Backspace' ||
+                    if (relaying || !lent || e.target !== lent.host || e.key !== 'Backspace' ||
                         e.ctrlKey || e.altKey || e.metaKey) return;
                     e.preventDefault();
                     e.stopImmediatePropagation();
-                    lent.host.dispatchEvent(new InputEvent('beforeinput', {
-                        inputType: 'deleteContentBackward',
-                        bubbles: true, cancelable: true, composed: true
-                    }));
+                    relaying = true;
+                    try {
+                        lent.host.dispatchEvent(new InputEvent('beforeinput', {
+                            inputType: 'deleteContentBackward',
+                            bubbles: true, cancelable: true, composed: true
+                        }));
+                    } finally {
+                        relaying = false;
+                    }
                     giveBack();
                 }, true);
 
@@ -1106,7 +1161,9 @@ class KeyInjector(
                 // already answering with the frame's element, and that is the
                 // one signal this document gets. No chord can follow the focus,
                 // so the latch is spent: standing, it attached to the first
-                // character typed back in the editor. A blur for any other
+                // character typed back in the editor. A latch set after that,
+                // while the frame has focus, meets no blur: it is spent when focus
+                // comes back (latchedInFrame, above). A blur for any other
                 // reason, the app losing the window or a popup taking it, leaves
                 // activeElement where it was and passes through.
                 window.addEventListener('blur', function() {

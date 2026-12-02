@@ -43,6 +43,11 @@
     <string name="setup_step_extensions">Настройка расширений\u2026</string>
     <string name="setup_step_environment">Настройка окружения\u2026</string>
     <string name="setup_step_done">Готово!</string>
+    <!-- Shown once on the splash screen when the launch repair replaced the person's .bashrc, which opened with
+         this app's first line and ended where a cut-short copy of ours would. What the file held is kept as
+         ~/.vscodroid/bashrc.before-repair and the sentence names it. A .bashrc a person edited is not replaced,
+         so this is not said for one. The paths are written out as they are typed in the terminal. -->
+    <string name="setup_bashrc_replaced">Файл ~/.bashrc оказался обрезанным, поэтому VSCodroid записал новый. Прежний текст сохранён как ~/.vscodroid/bashrc.before-repair.</string>
     <string name="error_server_start">Не удалось запустить сервер разработки</string>
     <string name="error_server_timeout">Сервер запускался слишком долго</string>
 
@@ -192,6 +197,7 @@
     <string name="toolchain_failed_storage">Недостаточно места. Освободите его и повторите попытку.</string>
     <string name="toolchain_failed_not_published">Этого набора инструментов нет в текущем выпуске. Повторите попытку после следующего обновления приложения.</string>
     <string name="toolchain_failed_digest">Загруженный файл не совпадает с опубликованным в выпуске. Повторите попытку.</string>
+    <string name="toolchain_failed_release">Загруженные файлы относятся к другому выпуску, чем ожидает приложение. Повторите попытку позже или обновите приложение.</string>
     <string name="toolchain_failed_corrupt">Загрузка осталась незавершённой. Повторите попытку.</string>
     <string name="toolchain_failed_play">Play доставляет этот набор инструментов только приложениям, которые установил сам. Установите приложение из Play Store и повторите попытку.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is
@@ -199,8 +205,13 @@
          that got there first, and the only thing the user needs is to stop tapping. -->
     <string name="toolchain_already_installing">Этот набор инструментов уже устанавливается.</string>
     <string name="toolchain_failed_internal">Не удалось установить. Подробности есть в журнале приложения.</string>
-    <!-- Shown when Remove did not take a toolchain away: its record could not be read, a file it names
-         could not be deleted, or the removal stopped on an error. Its own sentence rather than "Install failed",
+    <!-- Shown when an install or a Remove is refused because ~/.vscodroid/toolchains.json, the list of what is
+         installed, holds text that is not a list. It may be a person's edit or the cut half of the real list,
+         so the app does not write over it, and the sentence says what to do instead of sending the person to
+         the log. -->
+    <string name="toolchain_failed_record">Список наборов инструментов в ~/.vscodroid/toolchains.json повреждён. Переименуйте этот файл и повторите попытку.</string>
+    <!-- Shown when Remove did not take a toolchain away: a file it names could not be deleted, or the
+         removal stopped on an error. Its own sentence rather than "Install failed",
          and the card stays on Remove, because the record still names the toolchain. -->
     <string name="toolchain_remove_failed">Не удалось удалить этот набор инструментов. Подробности есть в журнале приложения.</string>
     <!-- Shown on the splash screen when Install or Retry was tapped on the Toolchains screen while this
@@ -238,6 +249,23 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">Не удалось сохранить %1$s в папку на устройстве. Единственная копия остаётся внутри VSCodroid.</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="one">Не удалось сохранить %1$s и ещё %2$d файл в папку на устройстве. Единственные копии остаются внутри VSCodroid.</item>
+        <item quantity="few">Не удалось сохранить %1$s и ещё %2$d файла в папку на устройстве. Единственные копии остаются внутри VSCodroid.</item>
+        <item quantity="many">Не удалось сохранить %1$s и ещё %2$d файлов в папку на устройстве. Единственные копии остаются внутри VSCodroid.</item>
+        <item quantity="other">Не удалось сохранить %1$s и ещё %2$d файла в папку на устройстве. Единственные копии остаются внутри VSCodroid.</item>
+    </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">В папке %1$s больше вложенных папок, чем VSCodroid может отслеживать. Сохранения в более глубоких попадут в папку на устройстве только после повторного открытия.</string>
+    <!-- Told once per folder open when the rescan that follows lost file events could not read what
+         the device folder holds, so some changes may be inside VSCodroid only until the folder is
+         opened again. -->
+    <string name="saf_rescan_incomplete">Некоторые изменения в папке %1$s могли не попасть в папку на устройстве. Откройте папку снова, чтобы отправить их.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
@@ -498,6 +526,33 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s Уже открытая папка не затронута.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Изменения не будут синхронизироваться с этой папкой, пока вы не откроете её снова.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: не удалось прочитать %1$d папку, поэтому она может выглядеть пустой или устаревшей. Откройте папку снова, чтобы повторить попытку.</item>
+        <item quantity="few">%2$s: не удалось прочитать %1$d папки, поэтому они могут выглядеть пустыми или устаревшими. Откройте папку снова, чтобы повторить попытку.</item>
+        <item quantity="many">%2$s: не удалось прочитать %1$d папок, поэтому они могут выглядеть пустыми или устаревшими. Откройте папку снова, чтобы повторить попытку.</item>
+        <item quantity="other">%2$s: не удалось прочитать %1$d папки, поэтому она может выглядеть пустой или устаревшей. Откройте папку снова, чтобы повторить попытку.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: %1$d файл размером более 50 МиБ не скопирован в редактор. В папке на устройстве он не изменился.</item>
+        <item quantity="few">%2$s: %1$d файла размером более 50 МиБ не скопированы в редактор. В папке на устройстве они не изменились.</item>
+        <item quantity="many">%2$s: %1$d файлов размером более 50 МиБ не скопированы в редактор. В папке на устройстве они не изменились.</item>
+        <item quantity="other">%2$s: %1$d файла размером более 50 МиБ не скопированы в редактор. В папке на устройстве они не изменились.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: %1$d объект пропущен, потому что его имя здесь нельзя использовать. В папке на устройстве он не изменился; переименуйте его там, и он появится здесь.</item>
+        <item quantity="few">%2$s: %1$d объекта пропущены, потому что их имена здесь нельзя использовать. В папке на устройстве они не изменились; переименуйте их там, и они появятся здесь.</item>
+        <item quantity="many">%2$s: %1$d объектов пропущены, потому что их имена здесь нельзя использовать. В папке на устройстве они не изменились; переименуйте их там, и они появятся здесь.</item>
+        <item quantity="other">%2$s: %1$d объекта пропущены, потому что их имена здесь нельзя использовать. В папке на устройстве они не изменились; переименуйте их там, и они появятся здесь.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,
@@ -678,6 +733,7 @@
     <string name="download_saved">Сохранено: %1$s</string>
     <string name="download_cancelled">Загрузка отменена</string>
     <string name="download_not_saved">Не удалось сохранить %1$s</string>
+    <string name="download_refused">Не удалось сохранить загрузку с этой страницы</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

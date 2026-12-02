@@ -322,8 +322,9 @@ owning extension is what frees a slot.
 **Rationale**:
 - On-demand packs keep the base module clear of the toolchains entirely. The constraint it is
   measured against is Play's 500 MB compressed cap on the base module, checked by
-  `scripts/check-bundle-size.py`; the last measurement was around 270 MiB compressed, and it
-  moves with every VS Code bump, so re-measure from the AAB rather than quoting a figure
+  `scripts/check-bundle-size.py`; the last measurement, on the v1.11.0 AAB, was 199.6 MiB
+  compressed (659.3 MiB raw), and it moves with every VS Code bump, so re-measure from the
+  AAB rather than quoting a figure
 - User selects needed languages during first-run, so only what they ask for is downloaded
 - `android/toolchain_ruby/build.gradle.kts`, `android/toolchain_java/build.gradle.kts`, `android/toolchain_cpp/build.gradle.kts` and `android/toolchain_codex/build.gradle.kts` each declare `dynamicDelivery { deliveryType.set("on-demand") }`, and `ToolchainRegistry.available` is the single list the picker and the manage screen read
 - Play Store handles download/install automatically (no manual steps for user)
@@ -336,7 +337,7 @@ owning extension is what frees a slot.
   the bundled saf-bridge extension contributes and which reaches `ToolchainActivity` through the
   `openToolchainSettings` relay command. `ToolchainActivity` is not exported, so those two are
   all of them
-- Sideloads are served by the same registry rather than by the APK: `ToolchainManager.shouldUseHttpFallback()` reads `getInstallSourceInfo().installingPackageName`, and anything outside `PLAY_INSTALLERS` (`com.android.vending` and Play's legacy `com.google.android.feedback`), a null installer included, sends `install()` into `downloadViaHttp()`, which fetches the `releases/latest` ZIP that `ToolchainRegistry` records as each entry's `downloadUrl`. `ToolchainManager.pinLatest` resolves that URL before the transfer: this build's own `releases/download/v<versionName>/` asset when the release publishes it, otherwise the tag `releases/latest` currently redirects to, and the unpinned `latest` URL if neither can be resolved. Pinning is what keeps a ZIP and the `toolchains.sha256` it is checked against from coming out of two different releases
+- Sideloads are served by the same registry rather than by the APK: `ToolchainManager.shouldUseHttpFallback()` reads `getInstallSourceInfo().installingPackageName`, and anything outside `PLAY_INSTALLERS` (`com.android.vending` and Play's legacy `com.google.android.feedback`), a null installer included, sends `install()` into `downloadViaHttp()`, which fetches the `releases/latest` ZIP that `ToolchainRegistry` records as each entry's `downloadUrl`. `ToolchainHttpDownloader.pinLatest` resolves that URL before the transfer: this build's own `releases/download/v<versionName>/` asset when the release publishes it (a 404 for the asset is the only answer that moves on; a probe that fails or errors is a network failure), otherwise the tag `releases/latest` currently redirects to, and the unpinned `latest` URL if that names no tag. Pinning is what keeps a ZIP and the `toolchains.sha256` it is checked against from coming out of two different releases, and the manifest's first line (`# release v<tag>`) has to name the release the URL is pinned to, or a signed manifest is refused
 
 **Trade-off**: Requires internet for toolchain download after initial install. Core functionality (Node.js, Python, Git) works fully offline.
 
@@ -608,7 +609,7 @@ colour probe's own WebView records nothing.
 | Android app | Kotlin, compiled to JVM target 17 | The version AGP 9.3.1 brings (`agp` in `android/gradle/libs.versions.toml`) |
 | Build system | Gradle (Kotlin DSL), pinned by the wrapper and its `distributionSha256Sum` | 9.7.1 (`android/gradle/wrapper/gradle-wrapper.properties`) |
 | UI framework | Android View + WebView | API 29-36 |
-| Node.js | Node.js from Termux's `nodejs-lts` package, installed as `libnode.so` by `scripts/download-node.sh` | Whatever `nodejs-lts` the Termux index names on the day of the build (24.22.2 in v1.8.0's `build-manifest.txt`); the pinned VS Code tag's `remote/.npmrc` `target` names 24.21.0, the same major and so the same `NODE_MODULE_VERSION` |
+| Node.js | Node.js from Termux's `nodejs-lts` package, installed as `libnode.so` by `scripts/download-node.sh` | Whatever `nodejs-lts` the Termux index names on the day of the build (24.22.3 in v1.11.0's `build-manifest.txt`); the pinned VS Code tag's `remote/.npmrc` `target` names 24.21.0, the same major and so the same `NODE_MODULE_VERSION` |
 | VS Code | Code - OSS, built from MIT source with the diffs in `patches/` | 1.141.2 (pinned in the `VSCODE_VERSION` file at the repo root) |
 | Extension Host | VS Code Extension Host as a worker_thread (patch `0004`); the Pty Host likewise (patch `0003`) | Same as VS Code |
 | Terminal | node-pty spawning bash on a real PTY (tmux bundled as a standalone tool) | Latest |

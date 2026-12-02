@@ -400,7 +400,10 @@ internal fun isShellFunctionName(name: String): Boolean {
     return name.none { it in SHELL_UNSAFE || it.isWhitespace() || it.isISOControl() }
 }
 
-/** Bash reserved words that cannot appear unquoted as a `name() { ...; }` function identifier. */
+/**
+ * Bash reserved words. As a command word each is a keyword, so a function of that name could never be called by
+ * it, and in the spelling `name() { ...; }` it does not parse at all (`function name { ...; }` accepts it).
+ */
 private val SHELL_RESERVED_WORDS = setOf(
     "if", "then", "else", "elif", "fi",
     "case", "esac", "for", "select", "while", "until", "do", "done", "in",
@@ -585,6 +588,9 @@ enum class ToolchainFailure(@param:StringRes val message: Int) {
     STORAGE(R.string.toolchain_failed_storage),
     NOT_PUBLISHED(R.string.toolchain_failed_not_published),
     DIGEST(R.string.toolchain_failed_digest),
+    // A signed manifest that names no release, or another one than the release it was fetched from: a set
+    // replayed from an older release, or one made before manifests named theirs.
+    WRONG_RELEASE(R.string.toolchain_failed_release),
     CORRUPT(R.string.toolchain_failed_corrupt),
     // Reached from both delivery paths, so its message names what Play will not
     // do rather than which build is running: a sideloaded install with no ZIP for
@@ -594,6 +600,9 @@ enum class ToolchainFailure(@param:StringRes val message: Int) {
     // A Remove that did not happen. Reported with UNKNOWN rather than FAILED, which a card draws as a failed install
     // with a Retry that installs ([ToolchainManager.failRemoval]).
     REMOVAL(R.string.toolchain_remove_failed),
+    // The record of what is installed holds text that is not a list. Refused for an install and a removal alike,
+    // and said with what to do, since the log is not where a person looks ([ToolchainManager.readableState]).
+    RECORD(R.string.toolchain_failed_record),
 }
 
 /**
@@ -695,12 +704,45 @@ internal fun pinnedAssetUrl(assetUrl: String, tag: String): String? {
     val asset = assetUrl.substring(i + LATEST_DOWNLOAD.length)
     if (asset.isEmpty() || asset.contains('/')) return null
     if (!TAG_CHARS.matches(tag)) return null
-    return assetUrl.substring(0, i) + "/releases/download/" + tag + "/" + asset
+    return assetUrl.substring(0, i) + RELEASES_DOWNLOAD + tag + "/" + asset
+}
+
+/**
+ * The release [assetUrl] is pinned to, or null when it names none.
+ *
+ * The inverse of [pinnedAssetUrl]: `.../releases/download/v1.2.3/x.zip` gives `v1.2.3`. An unpinned
+ * `.../releases/latest/download/x.zip` has no tag in it, so the check of a manifest's release asks the URL
+ * the manifest was fetched from and needs nothing handed along from where the pin was decided.
+ */
+internal fun releaseTagOfAssetUrl(assetUrl: String): String? {
+    val i = assetUrl.indexOf(RELEASES_DOWNLOAD)
+    if (i < 0) return null
+    val rest = assetUrl.substring(i + RELEASES_DOWNLOAD.length)
+    val tag = rest.substringBefore('/')
+    return if (rest.contains('/') && TAG_CHARS.matches(tag)) tag else null
 }
 
 private const val LATEST_DOWNLOAD = "/releases/latest/download/"
+private const val RELEASES_DOWNLOAD = "/releases/download/"
 private const val RELEASES_TAG = "/releases/tag/"
 private val TAG_CHARS = Regex("""[A-Za-z0-9._-]+""")
+
+/** The first line of a manifest the signer writes: `# release v1.2.3`. */
+private const val RELEASE_LINE_PREFIX = "# release "
+
+/**
+ * The release a manifest names, or null when it names none.
+ *
+ * Only the first line counts and it has to be exactly `# release <tag>`: a `# release` line further down, or a
+ * second one, is a comment, so a given file has one reading. `sign-toolchain-manifest.sh --manifest` writes it.
+ * [digestFromManifest] skips it like any comment, which is why an app that predates it still reads a manifest
+ * that carries it.
+ */
+internal fun releaseFromManifest(manifest: String): String? {
+    val first = manifest.lineSequence().first()
+    if (!first.startsWith(RELEASE_LINE_PREFIX)) return null
+    return first.removePrefix(RELEASE_LINE_PREFIX).takeIf { TAG_CHARS.matches(it) }
+}
 
 /**
  * The digest a `sha256sum` manifest publishes for [fileName], or null when it
@@ -775,6 +817,49 @@ internal fun isOwnedPathName(relative: String): Boolean {
     return parts.none { it.isEmpty() || it == "." || it == ".." }
 }
 
+/** What a path in a toolchain manifest is, which decides the shape it may have ([isToolchainPath]). */
+internal enum class ManifestPath {
+    /** `installRoot`, a tree an uninstall removes whole. */
+    ROOT,
+
+    /** An `ownedPaths` entry, a file or tree of the toolchain's own in a directory it shares. */
+    OWNED,
+
+    /** A `binaries` entry, a path under `usr/`. */
+    BINARY,
+
+    /** A `libs` entry, a name in `usr/lib`. */
+    LIB,
+
+    /** A `symlinks` key, a name in `usr/bin`. */
+    LINK,
+
+    /** What a `symlinks` entry points at, a path under `usr/`. */
+    LINK_TARGET,
+
+    /** A `libSymlinks` key, a name in `usr/lib`. */
+    LIB_LINK,
+
+    /** What a `libSymlinks` entry points at, a name in `usr/lib`. */
+    LIB_LINK_TARGET,
+}
+
+/**
+ * Whether [value], which a manifest names as a [kind], has the shape a toolchain's own path has.
+ *
+ * The one rule behind both halves of a toolchain's life: an install refuses a manifest that names anything
+ * else, and a removal never deletes it. They are one function because they were two sets of checks, and the
+ * install's were the only ones that ran: a record or a marker that said `"installRoot": "usr"` or `"home"`
+ * was refused by an install and removed by a removal, at the next launch, with nothing to stop it. Shape
+ * only: a link in the way is [confinedUsrPath]'s question, and what another toolchain owns is the removal's.
+ */
+internal fun isToolchainPath(kind: ManifestPath, value: String): Boolean = when (kind) {
+    ManifestPath.ROOT, ManifestPath.OWNED -> isOwnedPathName(value)
+    ManifestPath.BINARY, ManifestPath.LINK_TARGET -> isLexicalUsrPath(value)
+    ManifestPath.LIB, ManifestPath.LINK, ManifestPath.LIB_LINK -> isSinglePathSegment(value)
+    ManifestPath.LIB_LINK_TARGET -> isLexicalUsrPath("usr/lib/$value")
+}
+
 /**
  * The name a toolchain is persisted under, from either form callers use.
  *
@@ -834,6 +919,24 @@ internal fun otherToolchainSymlinks(state: JSONArray, exceptName: String): Set<S
         links.keys().forEach { shared.add(it) }
     }
     return shared
+}
+
+/**
+ * Every tree the install record gives to a toolchain other than [exceptName]: its `installRoot` and its
+ * `ownedPaths`. A removal keeps what lies in, or around, one of them.
+ */
+internal fun otherToolchainTrees(state: JSONArray, exceptName: String): Set<String> {
+    val trees = mutableSetOf<String>()
+    for (i in 0 until state.length()) {
+        val entry = state.optJSONObject(i) ?: continue
+        if (entry.optString("name") == exceptName) continue
+        entry.optString("installRoot", "").takeIf { isToolchainPath(ManifestPath.ROOT, it) }?.let(trees::add)
+        val owned = entry.optJSONArray("ownedPaths") ?: continue
+        for (j in 0 until owned.length()) {
+            owned.optString(j, "").takeIf { isToolchainPath(ManifestPath.OWNED, it) }?.let(trees::add)
+        }
+    }
+    return trees
 }
 
 /** Every manifest binary path declared by another installed toolchain. */
@@ -906,7 +1009,7 @@ internal fun isConfinedUsrTarget(filesDir: File, relative: String): Boolean {
 }
 
 /**
- * The paths a manifest's `ownedPaths` names that [isOwnedPathName] accepts,
+ * The paths a manifest's `ownedPaths` names that [isToolchainPath] accepts,
  * as files under [filesDir].
  */
 internal fun ownedPaths(filesDir: File, manifest: JSONObject, tag: String): List<File> {
@@ -914,7 +1017,7 @@ internal fun ownedPaths(filesDir: File, manifest: JSONObject, tag: String): List
     val out = mutableListOf<File>()
     for (i in 0 until names.length()) {
         val relative = names.optString(i, "")
-        if (isOwnedPathName(relative)) {
+        if (isToolchainPath(ManifestPath.OWNED, relative)) {
             out.add(File(filesDir, relative))
         } else {
             Logger.w(tag, "Ignoring an owned path that is not one: ${redactToken(relative)}")

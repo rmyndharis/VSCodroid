@@ -9,6 +9,7 @@ reads is the one that ships, and the script runs from inside the repository it j
 does in release.yml. git is told to read none of the machine's configuration.
 """
 
+import fnmatch
 import importlib.util
 import os
 from pathlib import Path
@@ -24,6 +25,19 @@ WORKFLOW = ".github/workflows/codeoss-build.yml"
 SCRIPT_IN_REPO = "scripts/check-server-published.py"
 VERSION = "1.2.3"
 TAG = f"server-{VERSION}"
+ASSET = f"vscode-reh-web-linux-arm64-{VERSION}.tar.gz"
+DIGEST = "a" * 64
+# Answers the one call the script makes of gh, from the environment alone: what the release carries.
+FAKE_GH = """#!/bin/sh
+[ "$1 $2" = "release view" ] || { echo "unexpected gh call: $*" >&2; exit 97; }
+case "$FAKE_GH_MODE" in
+  fail) echo "gh: not logged in" >&2; exit 4 ;;
+  noasset) printf '{"assets":[]}\\n' ;;
+  nodigest) printf '{"assets":[{"name":"%s","digest":""}]}\\n' "$FAKE_GH_ASSET" ;;
+  garbage) printf 'not json\\n' ;;
+  *) printf '{"assets":[{"name":"%s","digest":"sha256:%s"}]}\\n' "$FAKE_GH_ASSET" "$FAKE_GH_DIGEST" ;;
+esac
+"""
 
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 IDENTITY = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
@@ -46,6 +60,11 @@ class Repo:
         test.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name) / "repo"
         self.root.mkdir()
+        gh = Path(scratch.name) / "bin/gh"
+        gh.parent.mkdir()
+        gh.write_text(FAKE_GH)
+        gh.chmod(0o755)
+        self.bin = gh.parent
         self.pending = []
         self.git("init", "-q")
         self.write(SCRIPT_IN_REPO, SCRIPT.read_text())
@@ -54,6 +73,7 @@ class Repo:
         self.write("VSCODE_COMMIT", "0" * 40 + "\n")
         self.write("patches/0001-a.patch", "base\n")
         self.write("README.md", "base\n")
+        self.write("SERVER_SHA256", f"{DIGEST}  {ASSET}\n")
         for pattern in INPUTS:
             if not (self.root / file_for(pattern)).exists():
                 self.write(file_for(pattern), "base\n")
@@ -77,9 +97,12 @@ class Repo:
         self.git("commit", "-q", "-m", message)
         self.pending = []
 
-    def run(self, cwd=None):
+    def run(self, cwd=None, gh="ok", published=DIGEST):
+        """The script, from inside the repository, with a gh that answers in mode `gh` with digest `published`."""
         cwd = cwd or self.root
-        return subprocess.run([sys.executable, str(cwd / SCRIPT_IN_REPO)], cwd=cwd, env=ENV,
+        env = dict(ENV, PATH=f"{self.bin}{os.pathsep}{ENV['PATH']}", FAKE_GH_MODE=gh, FAKE_GH_DIGEST=published,
+                   FAKE_GH_ASSET=ASSET)
+        return subprocess.run([sys.executable, str(cwd / SCRIPT_IN_REPO)], cwd=cwd, env=env,
                               capture_output=True, text=True)
 
 
@@ -234,6 +257,43 @@ class ServerPublishedTest(unittest.TestCase):
         repo = self.published()
         repo.write("VSCODE_VERSION", "1.2.3/../x\n")
         self.assert_refused(repo.run(), "not a version number")
+
+    def test_the_asset_published_now_must_be_the_one_the_repository_pins(self):
+        repo = self.published()
+        result = repo.run()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("SERVER_SHA256 pins aaaaaaaaaaaa", result.stdout)
+        self.assert_refused(repo.run(published="b" * 64), "pins aaaaaaaaaaaa", "carries bbbbbbbbbbbb",
+                            "republished after the pin was committed", "job summary")
+
+    def test_a_pin_that_is_not_one_line_for_this_version_is_refused(self):
+        other = "vscode-reh-web-linux-arm64-1.0.0.tar.gz"
+        for text in ("", DIGEST + "\n", f"{DIGEST}  {ASSET}\n{DIGEST}  {ASSET}\n", f"{DIGEST}  {other}\n",
+                     f"{DIGEST[:-1]}  {ASSET}\n", f"{DIGEST} *{ASSET}\n", f"{DIGEST.upper()}  {ASSET}\n"):
+            with self.subTest(text=text):
+                repo = self.published()
+                repo.write("SERVER_SHA256", text)
+                repo.commit("pin")
+                self.assert_refused(repo.run(), "SERVER_SHA256 must hold exactly one line")
+        repo = self.published()
+        repo.git("rm", "-q", "--", "SERVER_SHA256")
+        repo.git("commit", "-q", "-m", "drop the pin")
+        self.assert_refused(repo.run(), "SERVER_SHA256 cannot be read")
+
+    def test_an_answer_gh_cannot_give_is_a_failure_and_never_a_pass(self):
+        for mode, wanted in (("fail", "gh could not say what server-1.2.3 carries"),
+                             ("noasset", f"carries no asset named {ASSET}"),
+                             ("nodigest", "names no sha256 digest"),
+                             ("garbage", "not a list of assets")):
+            with self.subTest(mode=mode):
+                self.assert_refused(self.published().run(gh=mode), wanted)
+
+    def test_a_moved_pin_is_not_an_input_of_the_server_tree(self):
+        """The pin changes after every publish and DEVICE_RUN_RECORD after every device run. Either one in the cache
+        key would make the publish it records stale at once."""
+        for name in ("SERVER_SHA256", "DEVICE_RUN_RECORD"):
+            with self.subTest(name=name):
+                self.assertFalse([p for p in INPUTS if fnmatch.fnmatchcase(name, p)], INPUTS)
 
 
 if __name__ == "__main__":

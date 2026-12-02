@@ -46,6 +46,9 @@ import kotlin.concurrent.thread
  * when it is absent, when the source is newer, or when the two match in time and differ
  * in size. A source carrying no timestamp is decided by the synced record instead,
  * because there is no clock to compare; see [shouldOverwriteMirror] for what that costs.
+ * A mirror copy dated after its document is kept only while it differs from the copy the
+ * record names: one that is still that copy holds no edit, and the document replaces it
+ * whatever its time, as after a restore from a backup ([deviceReplacedUneditedCopy]).
  * That rule alone would let a device edit overwrite a save the write-back never
  * delivered, so before such a replacement the mirror copy is set aside under a
  * `.local-<time>` name; [setAsideDivergedMirror] says exactly when. The other
@@ -183,7 +186,7 @@ class SafSyncEngine(internal val context: Context) {
      */
     internal var monotonicClock: () -> Long = ::defaultMonotonicMillis
 
-    private fun defaultMonotonicMillis(): Long = try {
+    internal fun defaultMonotonicMillis(): Long = try {
         SystemClock.elapsedRealtime()
     } catch (_: RuntimeException) {
         TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
@@ -216,6 +219,14 @@ class SafSyncEngine(internal val context: Context) {
      * with "wt". The monitor is held for a map access and never across a provider call.
      */
     internal val docIdCache = ConcurrentHashMap<String, String>()
+
+    /**
+     * The path last cached for each document id, the other way round, so that "which path is this folder at" is a
+     * lookup and not a scan of every entry for every file a pass creates. Only an index: [cachedPathOf] checks
+     * its answer against [docIdCache] and falls back to the scan, so an entry it lost or left behind costs the
+     * scan and never a wrong answer. Guarded by [docIdCache]'s monitor, with every change to it.
+     */
+    internal val docIdPaths = HashMap<String, String>()
 
     /**
      * Mirror paths the device holds a document for that this sync never read.
@@ -260,10 +271,12 @@ class SafSyncEngine(internal val context: Context) {
      *
      * The refusal fires on every inotify MODIFY, so an editor autosaving a file whose
      * device document this sync could not read reaches it on every save. Announcing each
-     * one would be a wall of the same notice, and worse: the manager's throttle is one
-     * timer for the whole folder, so the wall would swallow an unrelated write-back
-     * failure for as long as it lasted. One notice per path carries the whole fact,
-     * which is that this file is not reaching the device folder.
+     * one would be a wall of the same notice, which the manager folds into counted notices
+     * but cannot make mean more. One notice per path carries the whole fact, which is that
+     * this file is not reaching the device folder. A mark means the path was told of or is
+     * queued to be, since the manager drops none; it ends when a write of the path lands
+     * ([writeLocalToSafHoldingDocument]), so that a later failure of a file that has
+     * reached the device is told of, and when the file is deleted or the folder opened.
      *
      * Absolute paths and scoped per mirror in [initialSync], next to [unfetched] and for
      * the same reason: one engine serves every folder in turn.
@@ -343,8 +356,9 @@ class SafSyncEngine(internal val context: Context) {
         if (access == null) action() else access.update(action)
 
     /**
-     * Saves [keepsDeviceEdit], [writeLocalToSaf], or an open arm held back, by absolute
-     * mirror path: the document each was going to, and when [retryHeldBack] tries it again.
+     * Saves [keepsDeviceEdit], [writeLocalToSaf], or an open arm held back, and writes and
+     * creates the provider refused ([deferWriteBack]), by absolute mirror path: the document
+     * each was going to, or none for a create, and when [retryHeldBack] tries it again.
      *
      * A held-back save used to wait for the next save of that file or the next open of the
      * folder, so on a provider that reads only while it is online, Nextcloud among them, the
@@ -437,7 +451,18 @@ class SafSyncEngine(internal val context: Context) {
     /** Remembers [docId] for [relativePath], unless the cache speaks for another tree by now. */
     @JvmName("cacheDocId")
     internal fun cacheDocId(treeUri: Uri, relativePath: String, docId: String) {
-        synchronized(docIdCache) { if (cacheTree == treeUri) docIdCache[relativePath] = docId }
+        synchronized(docIdCache) {
+            if (cacheTree != treeUri) return
+            docIdCache[relativePath] = docId
+            docIdPaths[docId] = relativePath
+        }
+    }
+
+    /** The path the cache holds [docId] at, or null when it holds it nowhere or does not speak for [treeUri]. */
+    internal fun cachedPathOf(treeUri: Uri, docId: String): String? = synchronized(docIdCache) {
+        if (cacheTree != treeUri) return null
+        docIdPaths[docId]?.takeIf { docIdCache[it] == docId }
+            ?: docIdCache.entries.firstOrNull { it.value == docId }?.key
     }
 
     /**
@@ -453,6 +478,7 @@ class SafSyncEngine(internal val context: Context) {
     internal fun resetCache(treeUri: Uri) {
         synchronized(docIdCache) {
             docIdCache.clear()
+            docIdPaths.clear()
             cacheTree = treeUri
         }
     }
@@ -466,10 +492,19 @@ class SafSyncEngine(internal val context: Context) {
      * first half across to the second: [renameSourceFor] decides whether a MOVED_TO may
      * claim one, and a claim turns the create into a rename of the device's own document.
      *
-     * Entries expire on their own ([RENAME_PAIR_WINDOW_MS]); nothing acts when one does.
-     * An unclaimed entry therefore costs the behaviour that would have happened anyway.
+     * Entries expire on their own ([RENAME_PAIR_WINDOW_MS]), and one that expires unclaimed is sent as the delete
+     * of its directory ([expireVanished]), since nothing else will say the person removed it.
      */
     internal val vanishedDirectories = mutableListOf<VanishedDirectory>()
+
+    /**
+     * The departures whose window closed with nothing claiming them: what [dropVanished] took off
+     * [vanishedDirectories] as expired, until [expireVanished] sends each as the delete it is. A departure that
+     * no rename claims is a directory the editor removed (the workbench deletes a folder by moving it out of the
+     * mirror), and the device still holds it. Guarded by [vanishedLock], and emptied with the rest when the
+     * watcher stops.
+     */
+    internal val unclaimedDepartures = mutableListOf<VanishedDirectory>()
 
     /**
      * The saves, creates and held saves the write-back thread dropped for a file that was under a
@@ -790,6 +825,9 @@ class SafSyncEngine(internal val context: Context) {
             // rather than left standing, because after this nothing can; see
             // [consumeStaleUploadsUnder].
             dropVanished { true }
+            // What expired and was waiting to be sent goes the same way: this watcher can send nothing now, and the
+            // next open reads the folder's absence as a change made while it was closed.
+            synchronized(vanishedLock) { unclaimedDepartures.clear() }
             Logger.i(tag, "File watcher stopped")
         }
     }
@@ -899,8 +937,9 @@ class SafSyncEngine(internal val context: Context) {
     internal var createKeptSave: (kept: File, create: () -> SeekableByteChannel) -> SeekableByteChannel = { _, create -> create() }
 
     /**
-     * Told when a write-back has given up on [File]. Does nothing until something wires
-     * it up, and [MainActivity] is what does.
+     * Told when a write-back has given up on [File]: once per file and failure ([announceLost]),
+     * and folded by the manager into one notice for a burst of them. Does nothing until
+     * something wires it up, and [MainActivity] is what does.
      *
      * The default is a no-op rather than a Toast, and that is not squeamishness about
      * layers. A default that touched `Looper.getMainLooper()` threw "not mocked" in every
@@ -918,6 +957,22 @@ class SafSyncEngine(internal val context: Context) {
      * is gone.
      */
     internal var onWriteBackFailed: (File) -> Unit = {}
+
+    /**
+     * Told, with the mirror ROOT and once per watch session, that the watch cap ([MAX_WATCHED_DIRECTORIES]) left
+     * directories unwatched: a save in one of them is not seen, so it reaches the device only when the folder is
+     * opened again. A log line was all there was. Its own seam, because none of the others says that: the
+     * file is not refused and nothing failed. A no-op by default for the reason [onWriteBackFailed] is.
+     */
+    internal var onWatchLimitReached: (File) -> Unit = {}
+
+    /**
+     * Told, with the mirror ROOT and once per watch session, that what the watcher missed could not all be made
+     * up: the rescan that follows lost events ([reconcileAfterOverflow]) could not read the record of what the
+     * device holds, or ended in an error. Changes may then be inside the app only, and the next open of the
+     * folder sends them. A no-op by default for the reason [onWriteBackFailed] is.
+     */
+    internal var onRescanIncomplete: (File) -> Unit = {}
 
     internal var onDeviceCopiesPreserved: (List<File>) -> Unit = {}
     internal val preservedDuringSync = ThreadLocal<MutableList<File>>()
@@ -940,6 +995,37 @@ class SafSyncEngine(internal val context: Context) {
      * safe where it is. A no-op by default for the reason that one is: no screen here.
      */
     internal var onDocumentsNotCopied: (Int, Boolean) -> Unit = { _, _ -> }
+
+    /**
+     * Told once per [initialSync], with the mirror ROOT, what the open left out of the editor that the device folder
+     * holds: how many folders it could not read, how many documents are over [MAX_FILE_SIZE], and how many items it
+     * left out because their names cannot be used here (see [ListingGaps]).
+     *
+     * Its own seam, because none of the others is true of all three, and [onDocumentsNotCopied] counts copies that
+     * were attempted and failed: a document over the limit is not one, and the decision not to announce it there
+     * stands (see [announceOpenLeftOut] for what keeps it from being told at every open). Told at every open for what
+     * could not be read, since that is what an open can retry; the other two only while they are news.
+     */
+    internal var onOpenLeftOut: (File, Int, Int, Int) -> Unit = { _, _, _, _ -> }
+
+    /**
+     * What [announceOpenLeftOut] last told of the documents an open leaves out for good, by mirror root: how many were
+     * over [MAX_FILE_SIZE] and how many had a name no path can carry. Kept for the life of the engine and not
+     * scoped per open, which is the point of it.
+     */
+    internal val leftOutTold = ConcurrentHashMap<String, Pair<Int, Int>>()
+
+    /**
+     * All the time [walkTreeImpl] may pause in one open for listings the provider says are still loading; a
+     * `var` so a case can spend it in a few steps.
+     */
+    internal var listingRetryBudgetMs: Long = LISTING_RETRY_BUDGET_MS
+
+    /**
+     * How the walk waits between two asks for one listing. A `var` so the suite, which must not sleep, can stand
+     * in for the clock; every engine starts from [defaultListingPause].
+     */
+    internal var listingPause: (Long) -> Unit = defaultListingPause
 
     /**
      * Told when a directory being copied out to the device arrived incomplete: which
@@ -1551,7 +1637,7 @@ class SafSyncEngine(internal val context: Context) {
      * check exists to keep off the observer thread.
      */
     internal fun hasVanishedCandidate(now: Long): Boolean {
-        dropVanished { now - it.atMillis > RENAME_PAIR_WINDOW_MS }
+        dropVanished(expired = true) { now - it.atMillis > RENAME_PAIR_WINDOW_MS }
         return synchronized(vanishedLock) { vanishedDirectories.isNotEmpty() }
     }
 
@@ -1692,6 +1778,30 @@ class SafSyncEngine(internal val context: Context) {
 
     companion object {
         internal const val MAX_ENUMERATION_DEPTH = 128
+
+        /**
+         * The pause before a listing the provider says is not whole is asked again, doubling at each ask up to
+         * [LISTING_PAUSE_MAX_MS]: 250, 500, 1000, 2000 and 4000 ms for a listing that is still loading, which is as
+         * far as [LISTING_LOADING_ASKS] goes. A listing that says its load failed is asked [LISTING_ERROR_ASKS]
+         * times, 250 and 500 ms after: the provider promises nothing of a load that failed, so a hiccup is covered
+         * and a folder that fails for good costs under a second, not the budget, at every open. One budget,
+         * [LISTING_RETRY_BUDGET_MS], bounds all the pausing of one open, because an open runs behind a dialog nobody
+         * can cancel and a tree of many loading directories must not multiply the wait.
+         */
+        internal const val LISTING_PAUSE_FIRST_MS = 250L
+        internal const val LISTING_PAUSE_MAX_MS = 4_000L
+        internal const val LISTING_LOADING_ASKS = 5
+        internal const val LISTING_ERROR_ASKS = 2
+        internal const val LISTING_RETRY_BUDGET_MS = 15_000L
+
+        /**
+         * What [listingPause] starts as in every engine: a sleep.
+         *
+         * A variable so the unit suite can stand it down for the whole JVM, as it does [defaultUsableSpaceOf]: a
+         * case that has a provider answer loading for ever would otherwise sleep out the budget, and there are many.
+         */
+        internal var defaultListingPause: (Long) -> Unit = { Thread.sleep(it) }
+
         /**
          * What [usableSpaceOf] starts as in every engine: the room the filesystem reports.
          *
@@ -2485,6 +2595,11 @@ class SafSyncEngine(internal val context: Context) {
          *   the device is entitled to replace it, so the folder still heals. If it is
          *   not, it holds something written since, and that is the only copy.
          *
+         * Nor is a mirror dated after its document by itself an edit: a document replaced by
+         * an older-dated file (a restore, an unzip, `rsync -t`) leaves a copy nobody touched
+         * dated after it. This answers by time and stays false there; the caller asks the
+         * record before it keeps such a copy ([deviceReplacedUneditedCopy]).
+         *
          * The comparison is only sound because [copyDocumentToLocal] stamps the mirror
          * with the source's own timestamp, so both sides come from the same clock.
          */
@@ -2561,6 +2676,12 @@ class SafSyncEngine(internal val context: Context) {
          * tree), and .vscode/ holds launch.json, settings.json and
          * extensions.json, the workspace settings users most want synced.
          * Adding either back silently stops those files reaching the device.
+         *
+         * `.venv` is here beside `venv`: it is the name `python3 -m venv .venv` gives (the user guide's own
+         * example), and what uv and the Python extension use. A virtual environment is thousands of files in
+         * hundreds of directories, which spend the watch cap and write to the device on every `pip install`, and
+         * its commands and links mean nothing in the device folder. A mirror an earlier build opened may hold
+         * one: its rows are carried and its files stay ([reconcileDeletions]), neither synced nor removed.
          */
         internal val SKIP_DIRECTORIES = setOf(
             "node_modules",
@@ -2569,6 +2690,7 @@ class SafSyncEngine(internal val context: Context) {
             ".gradle",
             ".idea",
             "venv",
+            ".venv",
             ".env"
         )
 
@@ -2627,6 +2749,14 @@ class SafSyncEngine(internal val context: Context) {
             if (!isDir) return false
             return name in SKIP_DIRECTORIES
         }
+
+        /**
+         * Whether [relativePath] is inside a directory the sync leaves alone, which is what a row of the synced
+         * record under such a directory means: an earlier build, whose skipped set was smaller, read the device's copy
+         * in. The open no longer lists it, and not because it was deleted.
+         */
+        internal fun isUnderSkippedDirectory(relativePath: String): Boolean =
+            relativePath.split('/').dropLast(1).any { shouldSkip(it, isDir = true) }
 
         /**
          * Everything under [root] that has to be created on the device when [root]

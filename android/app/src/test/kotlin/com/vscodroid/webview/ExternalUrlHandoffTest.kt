@@ -174,6 +174,8 @@ class ExternalUrlHandoffTest {
         every { uri.host } returns host
         every { uri.port } returns port
         every { uri.path } returns path
+        // What the frame rule reads: the path as written, which is what the server routes by.
+        every { uri.encodedPath } returns path
         // Read by `authRequestIdsIn`, and a relaxed mock's own `toString` names
         // the mock rather than an address, so a case about request ids has to
         // say what the address is. Empty elsewhere: no id, nothing armed.
@@ -408,8 +410,9 @@ class ExternalUrlHandoffTest {
      * its sealed secrets open with, and the bridge token. Measured on an
      * emulator: one tap on a link in a Markdown preview replaced the editor with
      * such a page, which decrypted the stored secrets and read the token. A
-     * subframe is left alone: the web worker extension host iframe is a
-     * same-origin frame under the static path.
+     * subframe is left alone only under the static path, where the web worker
+     * extension host iframe is a same-origin frame; any other page of the origin in
+     * a frame is declined the same way (`FrameDocumentGateTest` has the cases).
      */
     @Test
     fun `another page on the workbench origin is not loaded as the page`() {
@@ -423,6 +426,12 @@ class ExternalUrlHandoffTest {
             view, request("http", "127.0.0.1", ALLOWED_PORT, fromMainFrame = false, path = "/stable-abc/static/x.html")
         )
         assertFalse(framed, "a subframe on our own origin was refused")
+
+        val framedPage = client.shouldOverrideUrlLoading(
+            view, request("http", "127.0.0.1", ALLOWED_PORT, fromMainFrame = false, path = "/vscode-remote-resource")
+        )
+        assertTrue(framedPage, "a workspace file was loaded as a page in a frame of the workbench origin")
+        verify(exactly = 0) { context.startActivity(any()) }
     }
 
     /** The control: an internal URL must NOT be handed to an activity. */

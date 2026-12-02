@@ -43,6 +43,11 @@
     <string name="setup_step_extensions">设置扩展\u2026</string>
     <string name="setup_step_environment">配置环境\u2026</string>
     <string name="setup_step_done">完成！</string>
+    <!-- Shown once on the splash screen when the launch repair replaced the person's .bashrc, which opened with
+         this app's first line and ended where a cut-short copy of ours would. What the file held is kept as
+         ~/.vscodroid/bashrc.before-repair and the sentence names it. A .bashrc a person edited is not replaced,
+         so this is not said for one. The paths are written out as they are typed in the terminal. -->
+    <string name="setup_bashrc_replaced">~/.bashrc 文件被截断了，因此 VSCodroid 写入了一个新文件。旧内容已保存为 ~/.vscodroid/bashrc.before-repair。</string>
     <string name="error_server_start">无法启动开发服务器</string>
     <string name="error_server_timeout">服务器启动耗时过长</string>
 
@@ -192,6 +197,7 @@
     <string name="toolchain_failed_storage">存储空间不足。请释放一些空间后重试。</string>
     <string name="toolchain_failed_not_published">当前版本不包含此工具链。请在应用下次更新后重试。</string>
     <string name="toolchain_failed_digest">下载的内容与发布的内容不一致。请重试。</string>
+    <string name="toolchain_failed_release">下载的内容属于与本应用不匹配的发布版本。请稍后重试，或更新应用。</string>
     <string name="toolchain_failed_corrupt">下载未完成。请重试。</string>
     <string name="toolchain_failed_play">Play 只向由它安装的应用提供此工具链。请从 Play Store 安装后重试。</string>
     <!-- Shown when a second install of the same toolchain is declined because one is
@@ -199,8 +205,13 @@
          that got there first, and the only thing the user needs is to stop tapping. -->
     <string name="toolchain_already_installing">该工具链正在安装中。</string>
     <string name="toolchain_failed_internal">安装失败。详细信息见应用日志。</string>
-    <!-- Shown when Remove did not take a toolchain away: its record could not be read, a file it names
-         could not be deleted, or the removal stopped on an error. Its own sentence rather than "Install failed",
+    <!-- Shown when an install or a Remove is refused because ~/.vscodroid/toolchains.json, the list of what is
+         installed, holds text that is not a list. It may be a person's edit or the cut half of the real list,
+         so the app does not write over it, and the sentence says what to do instead of sending the person to
+         the log. -->
+    <string name="toolchain_failed_record">~/.vscodroid/toolchains.json 中的工具链列表已损坏。请重命名该文件后重试。</string>
+    <!-- Shown when Remove did not take a toolchain away: a file it names could not be deleted, or the
+         removal stopped on an error. Its own sentence rather than "Install failed",
          and the card stays on Remove, because the record still names the toolchain. -->
     <string name="toolchain_remove_failed">无法移除该工具链。详细信息见应用日志。</string>
     <!-- Shown on the splash screen when Install or Retry was tapped on the Toolchains screen while this
@@ -238,6 +249,20 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">%1$s 未能写入设备文件夹。唯一的副本在 VSCodroid 内。</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="other">%1$s 及另外 %2$d 个文件未能写入设备文件夹。唯一的副本在 VSCodroid 内。</item>
+    </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">%1$s 中的文件夹数量超出 VSCodroid 可监视的上限。更深层文件夹中的保存只有在再次打开该文件夹时才会写入设备文件夹。</string>
+    <!-- Told once per folder open when the rescan that follows lost file events could not read what
+         the device folder holds, so some changes may be inside VSCodroid only until the folder is
+         opened again. -->
+    <string name="saf_rescan_incomplete">%1$s 中的部分更改可能未写入设备文件夹。再次打开该文件夹即可发送。</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
@@ -477,6 +502,24 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s已打开的文件夹不受影响。</string>
     <string name="saf_sync_failed_no_write_back">%1$s在您再次打开该文件夹之前，更改不会同步到其中。</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="other">%2$s：有 %1$d 个文件夹无法读取，在这里可能显示为空或已过期。请再次打开该文件夹重试。</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="other">%2$s：有 %1$d 个超过 50 MiB 的文件未复制到编辑器中。它们在设备文件夹中未被更改。</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="other">%2$s：有 %1$d 个项目因名称在这里无法使用而被跳过。它们在设备文件夹中未被更改；在设备上重命名后，即可在这里看到。</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,
@@ -657,6 +700,7 @@
     <string name="download_saved">已保存 %1$s</string>
     <string name="download_cancelled">下载已取消</string>
     <string name="download_not_saved">无法保存 %1$s</string>
+    <string name="download_refused">无法保存此页面的下载内容</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

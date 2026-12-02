@@ -24,7 +24,7 @@ A practical guide to using VSCodroid, the full VS Code IDE running natively on y
 
 ### What Happens on First Open
 
-1. **Install**. Download from the [Play Store](https://play.google.com/store/apps/details?id=com.vscodroid) or [GitHub Releases](https://github.com/rmyndharis/VSCodroid/releases). The core download is roughly 210 MB (the APK on GitHub Releases is 217 MB), and you need about 800 MB free for the extraction that follows.
+1. **Install**. Download from the [Play Store](https://play.google.com/store/apps/details?id=com.vscodroid) or [GitHub Releases](https://github.com/rmyndharis/VSCodroid/releases). The core download is roughly 210 MB (the APK on GitHub Releases is 219 MB), and you need about 800 MB free for the extraction that follows.
 2. **Binary extraction**. On first launch, VSCodroid extracts bundled tools (Node.js, Python, Git, Bash, and others) to internal storage. About 603 MB of files are unpacked, one file at a time behind a progress bar, so allow minutes rather than seconds on a slower device. They occupy more than that on disk, because the filesystem allocates every file and directory in whole blocks, and setup counts that allocation and adds a small margin: the ~800 MB above is what it insists on having free before it will start. It happens on the first launch and again after every app update or reinstall, because extraction follows the installed package's version and update timestamp rather than only what is already unpacked. An update needs far less free space than a fresh install (the app credits what it already holds, so roughly 230 MB for a complete tree rather than 800 MB), but it does re-copy the files and it does take minutes. A first run that is interrupted and retried with the same installed package is the one case that does not start over: files already the right size are left alone.
 3. **Language Picker**. A prompt asks "What do you code in?" with options for Ruby, Java and C/C++. It comes back at each launch until you answer it with Continue or Skip (a Continue that chose something counts once its downloads have ended, so if the app ends before they finish, the picker comes back at the next launch), and your answer is not final: touch and hold the app icon and pick **Manage toolchains** to add or remove them later. Whatever you select downloads there on the setup screen, one at a time; a download that fails is skipped and the rest continue. Skip goes straight to the editor.
 4. **Ready**. The VS Code editor loads with terminal, file explorer, and all bundled tools available immediately.
@@ -79,9 +79,10 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
 - A device folder is edited as a copy inside the app. The copy is read from the
   device when you open the folder, and each save is written back to the device
   as you make it. It leaves out files the device folder reports as over 50 MiB,
-  and the directories `.git`, `node_modules`, `.gradle`, `.idea`, `venv`, `.env`
-  and `__pycache__` are neither read in nor written back, so a git repository
-  opened this way has no history here. Changes another app makes while the
+  and the directories `.git`, `node_modules`, `.gradle`, `.idea`, `venv`,
+  `.venv`, `.env` and `__pycache__` are neither read in nor written back, so a
+  git repository opened this way has no history here, and a virtual environment
+  made in the folder stays inside the app. Changes another app makes while the
   folder is open do not reach the editor until you open the folder again. If you
   save a file that another app changed since you opened the folder or last saved
   that file, the other app's version is normally kept beside yours as
@@ -114,9 +115,15 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   it there. In either kind of folder, an open that finds that version reported
   as over 50 MiB keeps saves of the file inside VSCodroid until an open finds it
   smaller.
+  A save or a new file that the device folder refuses, or that cannot be sent
+  because the device folder is offline, stays inside VSCodroid with a notice and
+  is tried again the same way, and goes through without a second notice once the
+  device folder takes it. When several files fail together, one notice names the
+  first and counts the others.
   When a file and a folder share a name, one on the device and one in the editor,
-  for example after you delete a folder in the Explorer, which leaves it on the
-  device, and make a file of the same name, the device's keeps the name and
+  for example after you delete a folder in the Explorer that the device folder
+  kept because it holds files you never had here, and make a file of the same
+  name, the device's keeps the name and
   yours is kept beside it as `<name>.local-<time>` (the name is cut first when it
   is too long to take the suffix), in the editor and in the device folder, the
   next time you open the folder. Until then a notice says the
@@ -145,9 +152,16 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   the provider file. Such a file is kept in the device folder, and so is a folder holding
   it, or holding a file another app added since you opened the folder, that you
   delete from the terminal; a notice says so, and the file comes
-  back into the editor the next time you open the folder. A file you delete in the
-  copy while the folder is closed is not deleted in the device folder: it is
-  copied in again the next time you open the folder.
+  back into the editor the next time you open the folder. A folder you delete in
+  the Explorer is deleted in the device folder a moment later, under the same
+  conditions: VSCodroid waits that moment to see whether the folder is being
+  renamed. When VSCodroid falls behind a large burst of changes, as a branch
+  switch or deleting thousands of files can make it, it compares its copy with
+  the device folder and sends what it missed, deletions included; where it
+  cannot, a notice says some changes may reach the device folder only when you
+  open it again. A file you delete in the copy while the folder is closed is not
+  deleted in the device folder: it is copied in again the next time you open the
+  folder.
 - If opening a folder cannot list it or one of its subdirectories, saves and
   deletes of existing device documents under that directory are held back.
   Your edits stay inside VSCodroid until you reopen the folder successfully
@@ -170,7 +184,8 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   the editor did not finish is sent. Save a kept file again in the editor to
   send it. In a folder with more than about 2,000 subfolders (not counting
   folders such as `.git` and `node_modules`, which stay inside VSCodroid), a
-  save in the subfolders furthest down is sent at the next opening, not at once.
+  save in the subfolders furthest down is sent at the next opening, not at once,
+  and a notice says so.
 - Device-folder copies stay inside VSCodroid after their folder permission is
   removed. Use **VSCodroid: Manage Device Folder Storage** to see and remove them.
   Copies may contain files that never reached the device folder. Save anything
@@ -187,9 +202,11 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
 - A `.code-workspace` file opens as a multi-root workspace: open the file and
   choose **Open Workspace**. On a device folder its roots have to sit inside the
   folder you granted, because nothing outside a granted folder is reachable. Only
-  one device folder is synced back to the device at a time; if a workspace spans
-  more than one copied device folder, VSCodroid shows a notice and edits in the
-  other folders stay inside VSCodroid until you open those folders directly.
+  one device folder is synced back to the device at a time: the one that holds
+  the workspace file or, for a workspace file kept elsewhere, the first one it
+  lists. If a workspace spans more than one copied device folder, VSCodroid shows
+  a notice and edits in the other folders stay inside VSCodroid until you open
+  those folders directly.
 - Create new files with **Ctrl+N** or by right-clicking in the Explorer.
 - The default workspace is `~/projects/`. Create subdirectories there for each project.
 
@@ -431,7 +448,7 @@ git --version     # Git 2.x
 bash --version    # Bash 5.3.x
 tmux -V           # tmux 3.x
 make --version    # GNU Make 4.4.x
-ssh -V            # OpenSSH 10.x (ssh, scp, sftp, ssh-keygen)
+ssh -V            # OpenSSH 10.x (ssh, ssh-keygen; scp and sftp from the next release)
 rg --version      # ripgrep (powers VS Code search)
 ```
 
@@ -661,7 +678,9 @@ configured formatter is not available instead of falling back to the editor's bu
 
 Extensions that use webview panels (such as theme configurators, documentation viewers, and AI assistants) render correctly in VSCodroid.
 
-Webviews cannot load files from your projects folder while a file or folder that holds sign-in secrets, such as `~/.npmrc`, `~/.config/git` or `~/.ssh`, is a link into it, also a link to a file that does not exist yet, which the first sign-in creates, because serving the folder would serve the secret with it; a Markdown preview there then shows no images. The same holds for a device folder. Open a folder inside it that does not hold the linked file, or keep that file outside the projects folder and the device folders.
+Webviews cannot load files from the folder you have open while a file or folder that holds sign-in secrets, such as `~/.npmrc`, `~/.config/git` or `~/.ssh`, is a link into it, also a link to a file that does not exist yet, which the first sign-in creates, because serving the folder would serve the secret with it; a Markdown preview there then shows no images. That holds for a folder in your projects folder and for a device folder alike. Open a folder that does not hold the linked file, or keep that file outside the projects folder and the device folders.
+
+A webview reads the folder you have open and what the extensions and the editor ship, and no other folder of the projects folder or of the device folders. In a workspace with several folders, a webview reads only the folder that holds the `.code-workspace` file for the first moments after the window opens, until the editor has reported the other folders.
 
 ### Jupyter Notebooks
 
@@ -815,13 +834,13 @@ Host myserver
     User deploy
 ```
 
-In the terminal, `ssh`, `scp`, and `sftp` read this file because each is a shell function
-that adds `-F ~/.ssh/config`. The bundled OpenSSH looks for `~` in a place that does not
-exist on Android, so without those functions it would miss the config, the default key and
-`known_hosts`, and print `Failed to add the host to the list of known hosts`. A `-F` you
-type yourself takes over, and `command ssh` (or `command scp`, `command sftp`) runs the
-bare program. In a config, name any other key by its absolute path: run
-`echo ~/.ssh/work_key` and use what it prints.
+In the terminal, `ssh`, `scp`, and `sftp` (the last two from the next release) read this
+file because each is a shell function that adds `-F ~/.ssh/config`. The bundled OpenSSH
+looks for `~` in a place that does not exist on Android, so without those functions it
+would miss the config, the default key and `known_hosts`, and print `Failed to add the
+host to the list of known hosts`. A `-F` you type yourself takes over, and `command ssh`
+(or `command scp`, `command sftp`) runs the bare program. In a config, name any other key
+by its absolute path: run `echo ~/.ssh/work_key` and use what it prints.
 
 git reads the same file. When `~/.ssh/config` cannot be read, for example because it is a link
 into a folder that is gone, git gives ssh the defaults above instead, so a clone, fetch or push
@@ -840,7 +859,7 @@ For key authentication, generate a key as described above and append the output 
 `cat ~/.ssh/id_ed25519.pub` to `~/.ssh/authorized_keys` on the server. The first connection
 saves the server's host key in `~/.ssh/known_hosts`, and later ones check it.
 
-`scp` and `sftp` are bundled for copying files and transferring directories:
+From the next release, `scp` and `sftp` are bundled for copying files and transferring directories:
 
 ```bash
 scp file myserver:/path/on/server/
@@ -1829,7 +1848,8 @@ in-app routes exist:
   (**Ctrl+Shift+P**), choose a folder outside the app such as Documents, and copy
   your work there. A folder opened that way lives outside the app's storage, so
   Clear Data does not touch it. Device-folder sync skips directories named
-  `.git`, `.env`, `node_modules`, `.gradle`, `.idea`, `venv` and `__pycache__`.
+  `.git`, `.env`, `node_modules`, `.gradle`, `.idea`, `venv`, `.venv` and
+  `__pycache__`.
   An ordinary `.env` file is copied, including any configuration or secrets it
   contains. This rescues your files, but the excluded `.git` directory means it
   does not preserve repository history.

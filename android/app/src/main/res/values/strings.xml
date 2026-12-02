@@ -43,6 +43,11 @@
     <string name="setup_step_extensions">Setting up extensions\u2026</string>
     <string name="setup_step_environment">Configuring environment\u2026</string>
     <string name="setup_step_done">Done!</string>
+    <!-- Shown once on the splash screen when the launch repair replaced the person's .bashrc, which opened with
+         this app's first line and ended where a cut-short copy of ours would. What the file held is kept as
+         ~/.vscodroid/bashrc.before-repair and the sentence names it. A .bashrc a person edited is not replaced,
+         so this is not said for one. The paths are written out as they are typed in the terminal. -->
+    <string name="setup_bashrc_replaced">Your ~/.bashrc was cut short, so VSCodroid wrote a new one. The old text is saved as ~/.vscodroid/bashrc.before-repair.</string>
     <string name="error_server_start">Failed to start development server</string>
     <string name="error_server_timeout">Server took too long to start</string>
 
@@ -192,6 +197,7 @@
     <string name="toolchain_failed_storage">Not enough storage. Free some space and try again.</string>
     <string name="toolchain_failed_not_published">This toolchain is not in the current release. Try again after the next app update.</string>
     <string name="toolchain_failed_digest">The download did not match what the release published. Try again.</string>
+    <string name="toolchain_failed_release">The download is from a different release than this app expects. Try again later, or update the app.</string>
     <string name="toolchain_failed_corrupt">The download was incomplete. Try again.</string>
     <string name="toolchain_failed_play">Play delivers this toolchain only to apps it installed. Install from the Play Store and try again.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is
@@ -199,8 +205,13 @@
          that got there first, and the only thing the user needs is to stop tapping. -->
     <string name="toolchain_already_installing">That toolchain is already being installed.</string>
     <string name="toolchain_failed_internal">Install failed. The app log has the details.</string>
-    <!-- Shown when Remove did not take a toolchain away: its record could not be read, a file it names
-         could not be deleted, or the removal stopped on an error. Its own sentence rather than "Install failed",
+    <!-- Shown when an install or a Remove is refused because ~/.vscodroid/toolchains.json, the list of what is
+         installed, holds text that is not a list. It may be a person's edit or the cut half of the real list,
+         so the app does not write over it, and the sentence says what to do instead of sending the person to
+         the log. -->
+    <string name="toolchain_failed_record">The toolchain list in ~/.vscodroid/toolchains.json is damaged. Rename that file and try again.</string>
+    <!-- Shown when Remove did not take a toolchain away: a file it names could not be deleted, or the
+         removal stopped on an error. Its own sentence rather than "Install failed",
          and the card stays on Remove, because the record still names the toolchain. -->
     <string name="toolchain_remove_failed">That toolchain could not be removed. The app log has the details.</string>
     <!-- Shown on the splash screen when Install or Retry was tapped on the Toolchains screen while this
@@ -238,6 +249,21 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">%1$s did not reach the device folder. The only copy is inside VSCodroid.</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="one">%1$s and %2$d other file did not reach the device folder. The only copies are inside VSCodroid.</item>
+        <item quantity="other">%1$s and %2$d other files did not reach the device folder. The only copies are inside VSCodroid.</item>
+    </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">%1$s has more folders than VSCodroid can watch. Saves in the deeper ones reach the device folder only when you open it again.</string>
+    <!-- Told once per folder open when the rescan that follows lost file events could not read what
+         the device folder holds, so some changes may be inside VSCodroid only until the folder is
+         opened again. -->
+    <string name="saf_rescan_incomplete">Some changes in %1$s may not have reached the device folder. Open the folder again to send them.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
@@ -484,6 +510,27 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s The folder already open is unaffected.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Changes will not sync to this folder until you open it again.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: a folder could not be read, so it may look empty or out of date here. Open the folder again to try once more.</item>
+        <item quantity="other">%2$s: %1$d folders could not be read, so they may look empty or out of date here. Open the folder again to try once more.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: a file over 50 MiB was not copied into the editor. It is unchanged in the device folder.</item>
+        <item quantity="other">%2$s: %1$d files over 50 MiB were not copied into the editor. They are unchanged in the device folder.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: an item was left out because its name cannot be used here. It is unchanged in the device folder; renaming it there brings it in.</item>
+        <item quantity="other">%2$s: %1$d items were left out because their names cannot be used here. They are unchanged in the device folder; renaming them there brings them in.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,
@@ -664,6 +711,7 @@
     <string name="download_saved">Saved %1$s</string>
     <string name="download_cancelled">Download cancelled</string>
     <string name="download_not_saved">Could not save %1$s</string>
+    <string name="download_refused">Could not save a download from this page</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

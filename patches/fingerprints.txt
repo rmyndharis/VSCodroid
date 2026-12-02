@@ -319,7 +319,7 @@
 0024 buffer kept for one caret only|out/vs/code/browser/workbench/workbench.js|this._editContextCursorCount
 0024 count taken on buffer sync and cursor drop|out/vs/code/browser/workbench/workbench.js x2|this._editContextCursorCount=this._cursorCount
 0024 editcontext deferred cache sync guard|out/vs/code/browser/workbench/workbench.js|this._syncEditContextCacheIfDeferred(
-0024 editcontext model version and epoch tracking|out/vs/code/browser/workbench/workbench.js x3|this._editContextEpoch
+0024 editcontext model version tracking|out/vs/code/browser/workbench/workbench.js x3|this._lastInputMethodEditVersion
 # 0025's rows: a composition that typed nothing arms no quick suggestion and
 # checks no trigger character, and on Android a touch outside the editor ends
 # the session. Property names, as for 0024, each 0 times in the shipped

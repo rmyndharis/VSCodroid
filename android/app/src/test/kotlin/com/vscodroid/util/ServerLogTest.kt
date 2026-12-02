@@ -849,12 +849,8 @@ class ServerLogTest {
     }
 
     /**
-     * The wiring, read from the source because the only behavioural route to it
-     * needs a live server process.
-     *
-     * Deliberately not routed through `onServerOutput`. That seam is public and
-     * documented as one, so a consumer assigning it would replace this writer
-     * rather than join it, and the symptom would be an empty report again.
+     * The wiring, read from the source. The behavioural route to it is a live server process, which
+     * `ServerOutputDrainTest` spawns (as `/bin/echo`) and reads `server.log` back from.
      */
     @Test
     fun `the output reader writes every line it reads`() {

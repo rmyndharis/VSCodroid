@@ -59,6 +59,11 @@
  * files, with no patch applied, 204 of the 223 cases fail. Each of these single edits to a
  * copy of a patched file fails at least one case:
  *
+ *   0024  `_onKeyUp` not clearing `_deletingByKey`; `_onKeyDown` never setting it, setting it
+ *         with Ctrl down or for any key; the offset an Enter expects the caret at left set
+ *         after it; MAX_LINES_BEFORE_CARET raised to 2000, lowered to 19, raised to 21, or
+ *         tested with `>=`. The first, the Enter edit and the first constant change survived
+ *         the 236 cases there were before these were written.
  *   0046  the body of the blur listener removed; the composing clause dropped from the
  *         restart test.
  *   0047  the constructor's fill removed; its `initializing` argument ignored.
@@ -291,6 +296,8 @@ function makeDocument() {
     return document;
 }
 
+const KEY_CODES = { Backspace: 1, Enter: 3, KEY_IN_COMPOSITION: 114 };
+
 function fakes(isAndroid, document, real) {
     const { Position } = real('vs/editor/common/core/position');
     return {
@@ -298,6 +305,20 @@ function fakes(isAndroid, document, real) {
         'vs/base/common/strings': {
             isHighSurrogate: code => 0xD800 <= code && code <= 0xDBFF,
             isLowSurrogate: code => 0xDC00 <= code && code <= 0xDFFF,
+        },
+        // What the key handlers read of a key: its code and whether a modifier is down. The numbers are the
+        // fake's own, the file compares them with each other and with nothing else.
+        'vs/base/common/keyCodes': { KeyCode: new Proxy(KEY_CODES, { get: (target, key) => key in target ? target[key] : standIn }) },
+        'vs/base/browser/keyboardEvent': {
+            StandardKeyboardEvent: class {
+                constructor(event) {
+                    this.keyCode = event.keyCode;
+                    this.ctrlKey = !!event.ctrlKey;
+                    this.altKey = !!event.altKey;
+                    this.metaKey = !!event.metaKey;
+                }
+                stopPropagation() { }
+            },
         },
         'vs/base/common/lifecycle': {
             Disposable: class {
@@ -505,6 +526,10 @@ class Page {
                 : this.run(CompositionOperation.getEdits(undefined, undefined, this.model, this.cursors, typed, before, after, delta).commands, CursorChangeReason.NotSet),
             compositionStart() { },
             compositionEnd() { },
+            // The editor hears a key press itself: the file only passes it on, and a case that
+            // needs what it does with it runs the command itself (backspaceKey).
+            emitKeyDown() { },
+            emitKeyUp() { },
         };
         const context = { viewModel, configuration: { options: { get: () => 0 } } };
         const guard = { domNode: new Element(document, 'guard'), appendChild() { } };
@@ -628,9 +653,28 @@ class Page {
         await this.settle();
     }
 
+    // The key's own events at the editing host, which the file hears before and after the command the
+    // key runs: its keydown, while the key is down, and its keyup. Only the code and the modifiers are read.
+    async keyDown(keyCode, modifiers = {}) {
+        this.host.fire('keydown', { keyCode, ...modifiers });
+        await this.settle();
+    }
+
+    async keyUp(keyCode) {
+        this.host.fire('keyup', { keyCode });
+        await this.settle();
+    }
+
+    // The keyboard sends Enter as an edit and not as a key: the editing host gets a beforeinput.
+    async enter() {
+        this.host.fire('beforeinput', { inputType: 'insertParagraph' });
+        await this.settle();
+    }
+
     // A Backspace the keyboard sends as a key press, as Gboard 17.7 and 18.4 do: the editor runs
     // it as its own command, one edit of the unit before each caret, and no update reaches the
-    // edit context. What the key does to the buffer's start until it is released is not modeled.
+    // edit context. This runs the command alone. What the key does to the buffer's start from its
+    // keydown to its keyup is keyDown and keyUp around it: see the cases of 0024 for the key held.
     async backspaceKey() {
         const { Range, ReplaceCommand, CursorChangeReason } = this.tree;
         this.run(this.cursors.map(selection => {
@@ -641,9 +685,10 @@ class Page {
     }
 
     // Simulates a deferred prepareRender scheduler: intercepts _updateEditContext calls originating
-    // from model content or cursor listeners, queueing them (capturing or omitting the edit epoch)
-    // until flushDeferredUpdates() runs, while leaving direct calls (such as refusal recovery) live.
-    deferRenderUpdates({ captureEpoch = false } = {}) {
+    // from model content or cursor listeners, queueing them until flushDeferredUpdates() runs,
+    // while leaving direct calls (such as refusal recovery) live. Upstream's own scheduler is refused
+    // by check-editcontext-sync.py, so this is how the code that copes with a late update is reached.
+    deferRenderUpdates() {
         const original = this.editContext._updateEditContext.bind(this.editContext);
         this._deferredQueue = [];
         this._inModelOrCursorEvent = false;
@@ -665,13 +710,12 @@ class Page {
                 this._inModelOrCursorEvent = false;
             }
         };
-        this.editContext._updateEditContext = (initializing = false, expectedEpoch) => {
+        this.editContext._updateEditContext = (initializing = false) => {
             if (!initializing && this._inModelOrCursorEvent) {
-                const epoch = captureEpoch ? this.editContext._editContextEpoch : undefined;
-                this._deferredQueue.push(() => original(false, epoch));
+                this._deferredQueue.push(() => original(false));
                 return;
             }
-            return original(initializing, expectedEpoch);
+            return original(initializing);
         };
     }
 
@@ -2653,7 +2697,88 @@ check('0054 a composition ended by a Backspace move arms a suggestion at its end
     return [[before, model.armed()], [1, 2]];
 });
 
-// --- 0024 deferred render and edit-epoch guard ---
+// --- 0024: where the buffer starts after what the keyboard does ---
+//
+// The buffer keeps its start across an Enter the keyboard sent and across the Backspace key it sends as a key press, so the
+// keyboard's own copy of the text still lines up with it, and starts at the caret's line again after anything else. Three rules
+// decide that and none was held by a case: the Backspace key keeps the start only from its keydown to its keyup, the offset an
+// Enter expects the caret at is not carried into the next command, and a buffer that has grown by Enter at the end of a line is
+// cut back to the caret's line past twenty lines before it.
+
+// A tap onto the second line while a Backspace key is down, and after it is up. The start was kept on the first line by an Enter
+// at its end; held, the tap leaves it there (the keyboard counts the character the key deletes in its own copy), released, the
+// buffer starts at the line the caret is on.
+const afterEnterAtLineEnd = async () => {
+    const p = page('alpha\nbeta', [5]);
+    await p.enter();
+    return p;
+};
+check('0024 a Backspace key held keeps the buffer where it starts when the caret moves', async () => {
+    const p = await afterEnterAtLineEnd();
+    await p.keyDown(KEY_CODES.Backspace);
+    await p.backspaceKey();
+    await p.tap(8);
+    return [p.state(), { text: 'alpha\nbeta', carets: [8], buffer: 'alpha\nbeta', bufferCaret: 8 }];
+});
+check('0024 a Backspace key released puts the buffer back at the caret\'s line when the caret moves', async () => {
+    const p = await afterEnterAtLineEnd();
+    await p.keyDown(KEY_CODES.Backspace);
+    await p.backspaceKey();
+    await p.keyUp(KEY_CODES.Backspace);
+    await p.tap(8);
+    return [p.state(), { text: 'alpha\nbeta', carets: [8], buffer: 'beta', bufferCaret: 2 }];
+});
+check('0024 a Backspace key with Ctrl is a command of its own: the buffer starts at the caret\'s line when the caret moves', async () => {
+    const p = await afterEnterAtLineEnd();
+    await p.keyDown(KEY_CODES.Backspace, { ctrlKey: true });
+    await p.backspaceKey();
+    await p.tap(8);
+    return [p.state(), { text: 'alpha\nbeta', carets: [8], buffer: 'beta', bufferCaret: 2 }];
+});
+check('0024 a key that is not Backspace keeps nothing: the buffer starts at the caret\'s line when the caret moves', async () => {
+    const p = await afterEnterAtLineEnd();
+    await p.keyDown(KEY_CODES.Enter);
+    await p.backspaceKey();
+    await p.tap(8);
+    return [p.state(), { text: 'alpha\nbeta', carets: [8], buffer: 'beta', bufferCaret: 2 }];
+});
+
+// The offset an Enter expects the caret at is the next command's no more than it is a tap's. Enter inside the second line puts the
+// buffer's start where that offset says (the first line's end, text following the caret); the key press that then joins the lines
+// again is a command with no offset of its own, so the buffer starts at the caret's line, where a stale offset reached back over
+// the line break to the end of the line above.
+check('0024 the offset an Enter expected is gone by the next command: a Backspace key starts the buffer at the caret\'s line', async () => {
+    const p = page('first\nsecond line', [12]);
+    await p.enter();
+    const afterEnter = { buffer: p.state().buffer, bufferCaret: p.state().bufferCaret };
+    await p.backspaceKey();
+    const { text, carets, buffer, bufferCaret } = p.state();
+    return [{ afterEnter, after: { text, carets, buffer, bufferCaret } }, {
+        afterEnter: { buffer: 'second\n line', bufferCaret: 7 },
+        after: { text: 'first\nsecond line', carets: [12], buffer: 'second line', bufferCaret: 6 },
+    }];
+});
+
+// Enter at the end of a line, line after line, keeps the start so the buffer grows with each line the keyboard typed, and cuts it
+// back to the caret's line past twenty lines before the caret's: with the twentieth line break the buffer holds all of them, with
+// the twenty-first it holds the caret's line alone.
+const linesTyped = async (count) => {
+    const p = page('x', [1]);
+    for (let i = 0; i < count; i++) {
+        await p.enter();
+    }
+    return p;
+};
+check('0024 twenty lines typed by Enter at the end of a line keep the buffer\'s start', async () => {
+    const p = await linesTyped(20);
+    return [p.state(), { text: `x${'\n'.repeat(20)}`, carets: [21], buffer: `x${'\n'.repeat(20)}`, bufferCaret: 21 }];
+});
+check('0024 the twenty-first line moves the buffer to the caret\'s line', async () => {
+    const p = await linesTyped(21);
+    return [p.state(), { text: `x${'\n'.repeat(21)}`, carets: [22], buffer: '', bufferCaret: 0 }];
+});
+
+// --- 0024 deferred render and model-version guard ---
 
 check('0024 deferred: interleaved textupdates before prepareRender do not drop edits or trigger false beyond-buffer refusal', async () => {
     const p = page('hello', [5]);
@@ -2674,24 +2799,6 @@ check('0024 deferred: delayed prepareRender after an IME Enter does not clobber 
     await p.flushDeferredUpdates();
     return [{ ...p.state(), composing: p.buffer.composing },
         { text: 'hello\n', carets: [6], version: 2, restarts: 0, buffer: 'hello\n', bufferCaret: 6, composing: true }];
-});
-
-check('0024 deferred: stale captured-epoch _updateEditContext cannot clobber a newer IME edit', async () => {
-    const p = page('hello', [5]);
-    p.deferRenderUpdates({ captureEpoch: true });
-    await p.compose();
-    const staleEpoch = p.editContext._editContextEpoch;
-    await p.update('helloa', 0, 5);
-    // Simulate Blink applying the next keystroke before the stale render callback fires.
-    p.buffer.text = 'helloab';
-    p.editContext._updateEditContext(false, staleEpoch);
-    const bufferAfterStale = p.buffer.text;
-    // Restore buffer to post-first-edit text before sending the real second textupdate.
-    p.buffer.text = 'helloa';
-    await p.update('helloab', 0, 6);
-    await p.flushDeferredUpdates();
-    return [{ ...p.state(), bufferAfterStale },
-        { text: 'helloab', carets: [7], version: 3, restarts: 0, buffer: 'helloab', bufferCaret: 7, bufferAfterStale: 'helloab' }];
 });
 
 check('0024 deferred: external paste followed by deferred prepareRender still restarts input over open composition', async () => {
@@ -2748,9 +2855,9 @@ check('0024 deferred: rapid interleaved multi-cursor IME updates with deferred f
     return [p.state(), { text: 'alphaxyz\nbravoxyz', carets: [8, 17], restarts: 0, buffer: 'alphaxyz', bufferCaret: 8 }];
 });
 
-check('0024 deferred: captured-epoch flush after IME Enter syncs buffer and clears dirty flag', async () => {
+check('0024 deferred: flush after IME Enter syncs buffer and clears dirty flag', async () => {
     const p = page('hello', [5]);
-    p.deferRenderUpdates({ captureEpoch: true });
+    p.deferRenderUpdates();
     await p.compose();
     p.host.fire('beforeinput', { inputType: 'insertParagraph' });
     await p.settle();
@@ -2774,9 +2881,9 @@ check('0024 deferred: captured-epoch flush after IME Enter syncs buffer and clea
     }];
 });
 
-check('0024 deferred: captured-epoch flush after single textupdate clears dirty flag and updates caches', async () => {
+check('0024 deferred: flush after single textupdate clears dirty flag and updates caches', async () => {
     const p = page('hello', [5]);
-    p.deferRenderUpdates({ captureEpoch: true });
+    p.deferRenderUpdates();
     await p.compose();
     await p.update('helloa', 0, 5);
     await p.flushDeferredUpdates();
@@ -2820,7 +2927,7 @@ check('0024 deferred: external tap back to pre-edit caret in multi-line window m
     await sync.tap(10);
 
     const deferred = await setup();
-    deferred.deferRenderUpdates({ captureEpoch: true });
+    deferred.deferRenderUpdates();
     await deferred.update('betax', 6, 10);
     await deferred.tap(10);
     await deferred.flushDeferredUpdates();
@@ -2839,7 +2946,7 @@ check('0024 deferred: external tap back to pre-edit caret in multi-line window m
 
 check('0024 deferred: external tap back to pre-edit caret refuses subsequent stale IME textupdate', async () => {
     const p = page('hello', [5]);
-    p.deferRenderUpdates({ captureEpoch: true });
+    p.deferRenderUpdates();
     await p.compose();
     await p.update('helloa', 0, 5);
     await p.tap(5);
@@ -2850,7 +2957,7 @@ check('0024 deferred: external tap back to pre-edit caret refuses subsequent sta
 
 check('0024 deferred: unrelated out-of-window edit during deferred IME Enter preserves composition', async () => {
     const p = page('alpha\n\nomega', [5]);
-    p.deferRenderUpdates({ captureEpoch: true });
+    p.deferRenderUpdates();
     await p.compose();
     p.host.fire('beforeinput', { inputType: 'insertParagraph' });
     await p.settle();

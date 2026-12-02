@@ -17,7 +17,8 @@ import java.nio.file.Files
 /**
  * HTTP fallback downloader for sideloaded and debug installs without Play Asset Delivery.
  *
- * Coordinates release pinning, digest manifest and ECDSA P-256 signature verification,
+ * Coordinates release pinning, digest manifest and ECDSA P-256 signature verification
+ * (and that the signed manifest names the release the install was pinned to),
  * resumable ZIP download, extraction, and abandoned staging directory cleanup on
  * [ToolchainManager.ioExecutor].
  */
@@ -32,6 +33,11 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
      * A manifest signature that is missing, oversized, malformed, or fails ECDSA P-256 verification.
      */
     private class ManifestSignatureInvalid(message: String) : IOException(message)
+
+    /**
+     * A validly signed manifest that names no release, or another one than the release it was fetched from.
+     */
+    private class ReleaseMismatch(message: String) : IOException(message)
 
     /**
      * A `Range` the origin will not serve: HTTP 416.
@@ -247,6 +253,9 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
             } catch (e: ManifestSignatureInvalid) {
                 Logger.e(manager.tag, "Digest manifest signature check failed for $packName", e)
                 manager.failState(packName, ToolchainFailure.DIGEST, download.transferId)
+            } catch (e: ReleaseMismatch) {
+                Logger.e(manager.tag, "Digest manifest is not from the release $packName was pinned to", e)
+                manager.failState(packName, ToolchainFailure.WRONG_RELEASE, download.transferId)
             } catch (e: MissingFromRelease) {
                 Logger.e(manager.tag, "Not published in the release: $packName", e)
                 manager.failState(packName, ToolchainFailure.NOT_PUBLISHED, download.transferId)
@@ -456,7 +465,12 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
     /**
      * [zipUrl] pointed at a concrete release, or [zipUrl] unchanged when none
      * can be resolved. Prefers this build's own release tag before resolving `latest`.
+     *
+     * Moves from one release to the next only on an answer: a 404 for the asset says this build's release
+     * lacks it, and a redirect (or none, or a 404) from `latest` says what it names. A probe that fails or
+     * answers with an error is thrown as a network failure, so a stall never moves an install to another release.
      */
+    @Throws(IOException::class)
     private fun pinLatest(zipUrl: String, download: ToolchainManager.HttpDownload): String {
         if (download.cancelled) return zipUrl
         ownReleaseAssetUrl(zipUrl, download)?.let {
@@ -465,26 +479,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
         }
         if (download.cancelled) return zipUrl
         val latestUrl = latestReleaseUrlFor(zipUrl) ?: return zipUrl
-        val pinned = try {
-            val conn = URL(latestUrl).openConnection() as HttpURLConnection
-            bindActiveConnection(download, conn)
-            try {
-                conn.connectTimeout = HTTP_TIMEOUT_MS
-                conn.readTimeout = HTTP_TIMEOUT_MS
-                conn.instanceFollowRedirects = false
-                conn.requestMethod = "HEAD"
-                conn.setRequestProperty("User-Agent", "VSCodroid")
-                val code = conn.responseCode
-                val location = if (code in 300..399) conn.getHeaderField("Location") else null
-                location?.let { releaseTagFromLocation(it) }?.let { pinnedAssetUrl(zipUrl, it) }
-            } finally {
-                clearActiveConnection(download, conn)
-                conn.disconnect()
-            }
-        } catch (e: IOException) {
-            Logger.w(manager.tag, "Could not resolve the latest release: ${e.message}")
-            null
-        }
+        val pinned = retrying("the latest release name", download) { latestAssetUrl(latestUrl, zipUrl, download) }
         if (pinned == null) {
             Logger.w(
                 manager.tag,
@@ -498,12 +493,42 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
     }
 
     /**
-     * [zipUrl] served from this build's own release, or null.
+     * What `latest` names, as [zipUrl] pinned to it: null when it names no release (a 404, a 2xx, or a redirect
+     * to something that is not a release tag), so the install keeps the unpinned URL.
+     *
+     * An error status is thrown rather than read as "names nothing", because that reading drops the pin.
      */
+    @Throws(IOException::class)
+    private fun latestAssetUrl(latestUrl: String, zipUrl: String, download: ToolchainManager.HttpDownload): String? {
+        val conn = URL(latestUrl).openConnection() as HttpURLConnection
+        bindActiveConnection(download, conn)
+        try {
+            conn.connectTimeout = HTTP_TIMEOUT_MS
+            conn.readTimeout = HTTP_TIMEOUT_MS
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "HEAD"
+            conn.setRequestProperty("User-Agent", "VSCodroid")
+            val code = conn.responseCode
+            return when {
+                code in 300..399 ->
+                    conn.getHeaderField("Location")?.let { releaseTagFromLocation(it) }?.let { pinnedAssetUrl(zipUrl, it) }
+                code in 200..299 || code == 404 -> null
+                else -> throw IOException("HTTP $code from $latestUrl")
+            }
+        } finally {
+            clearActiveConnection(download, conn)
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * [zipUrl] served from this build's own release, or null when that release answers 404 for it.
+     */
+    @Throws(IOException::class)
     private fun ownReleaseAssetUrl(zipUrl: String, download: ToolchainManager.HttpDownload): String? {
         val ownTag = appReleaseTag(BuildConfig.VERSION_NAME) ?: return null
         val url = pinnedAssetUrl(zipUrl, ownTag) ?: return null
-        if (assetIsPublished(url, download)) return url
+        if (retrying("$ownTag release", download) { assetIsPublished(url, download) }) return url
         Logger.i(
             manager.tag,
             "Release $ownTag does not publish ${zipUrl.substringAfterLast('/')}; " +
@@ -513,9 +538,14 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
     }
 
     /**
-     * Whether the server will serve [url], asked with a HEAD and no body.
+     * Whether the server will serve [url], asked with a HEAD and no body: true for 200 to 399 (a release asset
+     * answers 302 to its CDN address), false only for 404, the one answer that says the release lacks the asset.
+     *
+     * Every other status, and any I/O error (a timeout, a reset, a 5xx, a rate limit), is thrown. The question
+     * was not answered, and reading that as "no" took the install to the newest release.
      */
-    private fun assetIsPublished(url: String, download: ToolchainManager.HttpDownload): Boolean = try {
+    @Throws(IOException::class)
+    private fun assetIsPublished(url: String, download: ToolchainManager.HttpDownload): Boolean {
         val conn = URL(url).openConnection() as HttpURLConnection
         bindActiveConnection(download, conn)
         try {
@@ -524,14 +554,16 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
             conn.instanceFollowRedirects = false
             conn.requestMethod = "HEAD"
             conn.setRequestProperty("User-Agent", "VSCodroid")
-            conn.responseCode in 200..399
+            val code = conn.responseCode
+            return when {
+                code in 200..399 -> true
+                code == 404 -> false
+                else -> throw IOException("HTTP $code from $url")
+            }
         } finally {
             clearActiveConnection(download, conn)
             conn.disconnect()
         }
-    } catch (e: IOException) {
-        Logger.w(manager.tag, "Could not ask whether $url is published: ${e.message}")
-        false
     }
 
     /**
@@ -540,7 +572,13 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
      * Fetches the raw wire bytes of `toolchains.sha256` and, whenever a verification key is
      * configured or [ToolchainManifestVerifier.requireSignedManifest] is enabled, fetches
      * `toolchains.sha256.sig` and verifies the ECDSA P-256 signature over those exact bytes
-     * before decoding or parsing the manifest.
+     * before parsing the manifest.
+     *
+     * A signature says the key holder signed these bytes, not that they belong to the release being installed:
+     * a signed set from an older release copied into a newer release's assets verifies too. So a verified
+     * manifest must also name a release on its first line ([releaseFromManifest]), and when [zipUrl] is pinned
+     * to one ([releaseTagOfAssetUrl]: this build's own, or the tag `latest` named) it must be that release.
+     * An unpinned URL has no tag to compare, so there the line has to be present and nothing more.
      */
     @Throws(IOException::class)
     private fun publishedDigestFor(zipUrl: String, download: ToolchainManager.HttpDownload): String {
@@ -550,6 +588,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
         val manifestBytes = retrying("$zipName digest manifest", download) {
             fetchManifestBytes(manifestUrlFor(zipUrl), download, enforceExactLimit = mustVerify)
         }
+        val manifest = manifestBytes.toString(Charsets.UTF_8)
         if (mustVerify) {
             if (publicKeySpki == null) {
                 throw ManifestSignatureInvalid(
@@ -571,13 +610,25 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                 )
             }
             Logger.i(manager.tag, "Verified ECDSA P-256 signature for $zipName digest manifest")
+            val named = releaseFromManifest(manifest)
+            val pinnedTo = releaseTagOfAssetUrl(zipUrl)
+            if (named == null) {
+                throw ReleaseMismatch(
+                    "Signed digest manifest for $zipName names no release, so it cannot be told " +
+                        "from one an older release published"
+                )
+            }
+            if (pinnedTo != null && named != pinnedTo) {
+                throw ReleaseMismatch(
+                    "Signed digest manifest for $zipName names release $named, but it was fetched from $pinnedTo"
+                )
+            }
         } else {
             Logger.w(
                 manager.tag,
                 "No manifest signing public key configured; relying on HTTPS-pinned SHA-256 verification",
             )
         }
-        val manifest = manifestBytes.toString(Charsets.UTF_8)
         return digestFromManifest(manifest, zipName)
             ?: throw MissingFromRelease(
                 "The release's digest manifest does not name $zipName; refusing to install a " +

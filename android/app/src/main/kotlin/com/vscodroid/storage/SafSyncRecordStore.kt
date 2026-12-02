@@ -31,6 +31,7 @@ import com.vscodroid.storage.SafSyncEngine.Companion.uploadPlan
 import com.vscodroid.storage.SafSyncEngine.Companion.sha256
 import com.vscodroid.storage.SafSyncEngine.Companion.readFully
 import com.vscodroid.storage.SafSyncEngine.Companion.isLink
+import com.vscodroid.storage.SafSyncEngine.Companion.isUnderSkippedDirectory
 
 // Synced record, receipt persistence, and deletion reconciliation helpers for [SafSyncEngine].
 
@@ -513,6 +514,13 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
         val path = unescapeRecordPath(line.substringBefore('\t'))
 
         if (path.isEmpty() || path in present) continue
+        // A row an earlier build wrote under a directory this build leaves alone (`.venv` was copied in before
+        // it was skipped): the document is not listed because it is not read, not because the device deleted it.
+        // Carried as it stands, neither removed nor dropped, so what a person built there is not taken apart.
+        if (isUnderSkippedDirectory(path)) {
+            carried += line
+            continue
+        }
         val gone = removeRecordedCopy(mirrorDir, path, line)
         if (gone == true) removed++
         else if (line.substringBefore('\t') in settled) continue

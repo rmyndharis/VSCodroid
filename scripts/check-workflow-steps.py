@@ -16,7 +16,7 @@ because that workflow is `workflow_dispatch` only and runs perhaps once per VS
 Code bump. The failure would have arrived a month later, on the one job whose
 output every release build depends on.
 
-Seven assertions:
+Eight assertions:
 
   * at least one workflow, carrying at least one step, was actually read. A
     checker that finds nothing reports nothing, and CI reads the exit code
@@ -35,11 +35,15 @@ Seven assertions:
     that run them, nor any job those jobs need carry an `if:` or
     `continue-on-error` that ALLOWED_CONDITIONS does not list. They only check
     something, so a workflow that has lost one, or skips it, parses, loads and
-    runs green, and none of the rules above can see an absence;
+    runs green, and none of the rules above can see an absence. In release.yml the
+    check of the device run record has to be the step right after checkout, so that a
+    tag and a dry run are refused for it before anything is built;
   * a publish never reads the tarball cache: build-vscode-oss.yml hands the
     shared build `fresh: true`, and that build skips its cache when given it;
   * every `apt-get update` runs under `timeout <seconds>` in a step with
-    `timeout-minutes`, so a stalled mirror cannot spend a job's whole budget.
+    `timeout-minutes`, so a stalled mirror cannot spend a job's whole budget;
+  * a concurrency block never cancels the run of a commit on a branch: see the
+    last section.
 
 Both extensions are read. GitHub Actions runs `.yml` and `.yaml` alike, and a
 checker that knows only one of them would go on printing a healthy count while
@@ -113,6 +117,25 @@ install and build steps skipped and every job green. The caller now asks for a
 fresh build and the build skips its cache when asked. Neither half is enough
 alone, and a deleted `fresh: true` line changes nothing else, so both are held
 here.
+
+## Why the last one
+
+A run that a newer run cancelled shows as unsuccessful on its commit for good.
+`build.yml`, `lint.yml` and `r8.yml` grouped every push to main under one key and
+cancelled in progress, so a burst of merges left a quarter of the commits on main
+with a cancelled build (25 of the last 60 on the day this was written), and
+`cancel-in-progress: false` alone does not help: GitHub keeps one pending run per
+group, and a third push replaces it. What keeps every commit's verdict is a group
+per commit.
+
+So the group and `cancel-in-progress` of a workflow-level concurrency block are
+EVALUATED for synthetic runs, not matched as text: two pushes to a branch with
+different commits must land in different groups and cancel nothing, two runs of one
+pull request must share a group and cancel, and a scheduled or hand-started run
+cancels nothing. A workflow whose push trigger names only tags is left alone:
+`release.yml` serialises a moved tag on purpose. `pages.yml` is exempt by name, as
+a deploy that must end up showing the newest commit. A block this cannot evaluate
+is refused rather than passed.
 """
 
 import copy
@@ -172,6 +195,7 @@ REQUIRED_STEPS = {
         "Check every workflow step is runnable and pinned",
         "Check the gates still refuse what they exist to refuse",
         "Check the Gradle distribution is pinned to a digest",
+        "Check Gradle dependencies are held to checksums",
         "Check the bridge API spec matches the registered signatures",
         "Check local network access survives the targetSdk in use",
         "Check the privacy policy matches the permissions that ship",
@@ -187,6 +211,7 @@ REQUIRED_STEPS = {
         "Check the move helper with the host compiler",
         "Check release version declarations are read exactly",
         "Check packaging and device maintenance commands offline",
+        "Check the toolchain manifest is written and signed as the app reads it",
         "Check native shim behavior",
         "Check the release refuses a server built from other inputs",
         "Check no document offers a withdrawn toolchain",
@@ -198,6 +223,7 @@ REQUIRED_STEPS = {
         "Check the shipped documents are not dated before their contents",
         "Check every patch is still readable by git",
         "Check the device suite can still read what it asserts",
+        "Check the device run record gate still refuses what it exists to refuse",
         "Check the bundled JavaScript runtime",
         "Run lint",
     ),
@@ -221,8 +247,10 @@ REQUIRED_STEPS = {
     ),
     "build-vscode-oss.yml": (
         "Point the tag at the commit that was built",
+        "Print the line that pins this server",
     ),
     "release.yml": (
+        "Check a run of the on-device suite certifies this tree",
         "Check the tag matches the app version",
         "Check the published server was built from the same inputs",
         "Check the documented build steps match the workflows",
@@ -242,8 +270,10 @@ REQUIRED_STEPS = {
         "Check the instrumented suite matches what documents it",
         "Check every Markdown table is drawn as written",
         "Check the Gradle distribution is pinned to a digest",
+        "Check Gradle dependencies are held to checksums",
         "Check the shipped documents are not dated before their contents",
         "Check the device suite can still read what it asserts",
+        "Check the device run record gate still refuses what it exists to refuse",
         "Check release version declarations are read exactly",
         "Check packaging and device maintenance commands offline",
         "Check native shim behavior",
@@ -405,6 +435,21 @@ def conditioned_steps(name, doc, wanted):
     return bad
 
 
+# The check that a device has run what is about to ship comes right after the checkout, ahead of the tag check and of
+# everything that takes time, so that a tag and a dry run both go red for it before anything is built.
+FIRST_GATE = "Check a run of the on-device suite certifies this tree"
+
+
+def first_gate_problems(doc):
+    """Complaints when FIRST_GATE is not the step after checkout in release.yml's build-release job."""
+    steps = ((doc.get("jobs") or {}).get("build-release") or {}).get("steps") or []
+    if len(steps) > 1 and str(steps[0].get("uses", "")).startswith("actions/checkout@") \
+            and steps[1].get("name") == FIRST_GATE:
+        return []
+    return [f"release.yml: {FIRST_GATE!r} is not the step right after checkout in job build-release, so something "
+            f"that takes time or touches a secret can run before a tag with no device run behind it is refused"]
+
+
 def unbounded_refreshes(name, doc):
     """Complaints for each step refreshing the apt index with nothing to bound it.
 
@@ -559,6 +604,141 @@ def ungated_writers(path, doc):
                 f"stand in, because a dispatch can be aimed at a tag ref"
             )
     return bad, writers
+
+
+# A deploy shows the newest commit and nothing else: an older run finishing after a newer one
+# would put the older site back, so superseding is what pages.yml wants.
+SUPERSEDING_WORKFLOWS = {"pages.yml"}
+# The three names a concurrency block may read, which is all the blocks here use.
+CONTEXT_NAMES = ("github.event_name", "github.ref", "github.sha")
+STRING_LITERAL = re.compile(r"'((?:[^']|'')*)'")
+
+
+def truthy(value) -> bool:
+    """GitHub's truthiness: false, 0, null and the empty string are the falsy values."""
+    return value not in (False, None, "", 0)
+
+
+def expression_value(expr: str, context: dict):
+    """The value of a GitHub Actions expression over github.event_name, github.ref and github.sha.
+
+    String literals, those names, `==`, `!=`, `&&`, `||` and groups, which is what a concurrency
+    block here needs. `&&` and `||` return an operand, as in Actions: `a && b || c` is b when a and
+    b are truthy and c otherwise. Anything else raises ValueError, so a block this cannot read is
+    refused and never passed.
+    """
+    expr = expr.strip()
+    for operator in ("||", "&&"):
+        parts = split_boolean(expr, operator)
+        if parts is None:
+            raise ValueError(expr)
+        if len(parts) > 1:
+            # `||` stops at the first truthy operand, `&&` at the first falsy one.
+            for part in parts[:-1]:
+                value = expression_value(part, context)
+                if truthy(value) == (operator == "||"):
+                    return value
+            return expression_value(parts[-1], context)
+    for operator in ("==", "!="):
+        parts = split_boolean(expr, operator)
+        if parts is None or len(parts) > 2:
+            raise ValueError(expr)
+        if len(parts) == 2:
+            same = (str(expression_value(parts[0], context)).lower()
+                    == str(expression_value(parts[1], context)).lower())
+            return same == (operator == "==")
+    if expr.startswith("(") and expr.endswith(")") and split_boolean(expr[1:-1], "&&") is not None:
+        return expression_value(expr[1:-1], context)
+    if STRING_LITERAL.fullmatch(expr):
+        return expr[1:-1].replace("''", "'")
+    if expr in CONTEXT_NAMES:
+        return context[expr]
+    if expr in ("true", "false", "null"):
+        return {"true": True, "false": False, "null": None}[expr]
+    raise ValueError(expr)
+
+
+def expanded(text, context: dict):
+    """A workflow value with each `${{ }}` replaced by what GitHub would put there."""
+    if not isinstance(text, str):
+        return text
+
+    def one(match):
+        value = expression_value(match.group(1), context)
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        return "" if value is None else str(value)
+    return re.sub(r"\$\{\{(.*?)\}\}", one, text)
+
+
+def pushes_to_branches(doc) -> bool:
+    """Whether the workflow runs for a push to a branch, not only for a pushed tag."""
+    raw = doc.get("on", doc.get(True))
+    if isinstance(raw, str):  # `on: push`, every branch
+        return raw == "push"
+    if not isinstance(raw, (dict, list)) or "push" not in raw:
+        return False
+    config = raw["push"] if isinstance(raw, dict) else None
+    return not isinstance(config, dict) or "branches" in config or "branches-ignore" in config
+
+
+def concurrency_problems(name, doc):
+    """Complaints about the concurrency blocks of one workflow.
+
+    The workflow-level block is evaluated for synthetic runs (see the end of this file's header):
+    a commit pushed to a branch must have a group of its own and never be cancelled, a pull
+    request must supersede its own earlier run, and nothing started by a schedule or by hand
+    cancels anything. A job-level block must not cancel either: its group is built from job
+    outputs this cannot evaluate, so it has to say `cancel-in-progress: false` outright.
+    """
+    if name in SUPERSEDING_WORKFLOWS:
+        return []
+    bad = []
+    for job_name, job in (doc.get("jobs") or {}).items():
+        block = job.get("concurrency")
+        if isinstance(block, dict) and str(block.get("cancel-in-progress", False)).strip().lower() != "false":
+            bad.append(f"{name}: job {job_name} sets `cancel-in-progress` to something other than false, which "
+                       f"can cancel the run of an earlier commit that is still in that job")
+    block = doc.get("concurrency")
+    if block is None:
+        return bad
+    if isinstance(block, str):
+        block = {"group": block}
+    triggers = triggers_of(doc)
+
+    def run(event, ref, sha):
+        context = {"github.event_name": event, "github.ref": ref, "github.sha": sha}
+        try:
+            cancels = expanded(block.get("cancel-in-progress", False), context)
+            return str(expanded(block.get("group", ""), context)), \
+                cancels is True or str(cancels).strip().lower() == "true"
+        except (ValueError, KeyError) as error:
+            raise ValueError(f"{name}: cannot evaluate the concurrency block ({error}); write the group "
+                             f"and cancel-in-progress with github.event_name, github.ref and github.sha "
+                             f"only, so that this check can tell what they do") from None
+
+    try:
+        for event in sorted(triggers & {"push", "schedule", "workflow_dispatch"}):
+            if run(event, "refs/heads/main", "a" * 40)[1]:
+                bad.append(f"{name}: a {event} run cancels in progress, so a newer run takes the verdict of "
+                           f"the one before it. Only a pull_request run may")
+        if pushes_to_branches(doc):
+            first, second = run("push", "refs/heads/main", "a" * 40)[0], run("push", "refs/heads/main", "b" * 40)[0]
+            if first == second:
+                bad.append(f"{name}: two pushes to one branch share the group {first!r}. With cancelling the "
+                           f"newer one cancels the older, without it GitHub keeps one pending run per group "
+                           f"and a third push drops one: either way a commit is left with a cancelled run. "
+                           f"Put github.sha in the group for a push")
+        if "pull_request" in triggers:
+            first, cancels = run("pull_request", "refs/pull/7/merge", "a" * 40)
+            second = run("pull_request", "refs/pull/7/merge", "b" * 40)[0]
+            if first != second or not cancels:
+                bad.append(f"{name}: a pull request must share one group between its runs and cancel in "
+                           f"progress, so that a new push supersedes the run it replaces (group {first!r} "
+                           f"then {second!r}, cancels: {cancels})")
+    except ValueError as error:
+        bad.append(str(error))
+    return bad
 
 
 def self_test() -> int:
@@ -736,6 +916,19 @@ def self_test() -> int:
             return 1
     print(f"  ok     self-test: a publish that could read the cache is refused {len(fresh_cases)} ways")
 
+    # The first gate of release.yml: where it stands now, then moved down one step and taken out.
+    if first_gate_problems(docs["release.yml"]):
+        print("  FAIL   self-test: release.yml's first gate was refused where it stands")
+        return 1
+    moved = copy.deepcopy(docs["release.yml"])
+    steps = moved["jobs"]["build-release"]["steps"]
+    steps[1], steps[2] = steps[2], steps[1]
+    gone = without_step(docs["release.yml"], FIRST_GATE)
+    if not first_gate_problems(moved) or not first_gate_problems(gone):
+        print("  FAIL   self-test: a device run check that is not the step after checkout was admitted")
+        return 1
+    print("  ok     self-test: a device run check moved after another step, or removed, is refused as the first gate")
+
     refreshing = sorted(name for name, doc in docs.items() if any(
         "apt-get update" in str(step.get("run", "")) for _, _, step in steps_of(doc)))
     if not refreshing or any(unbounded_refreshes(name, docs[name]) for name in refreshing):
@@ -751,6 +944,108 @@ def self_test() -> int:
                 print(f"  FAIL   self-test: an apt refresh in {name} without {label} was admitted")
                 return 1
     print(f"  ok     self-test: an apt refresh without either bound is refused in {', '.join(refreshing)}")
+
+    # The concurrency rule: the workflows as they stand, the evaluator on its own, then each way of
+    # leaving a commit on main with a cancelled run, which no real workflow does any more.
+    every = {path.name: yaml.safe_load(path.read_text()) for path in sorted(WORKFLOWS.iterdir())
+             if path.suffix in (".yml", ".yaml") and path.is_file()}
+    standing = [problem for name, doc in every.items() for problem in concurrency_problems(name, doc)]
+    if standing:
+        print(f"  FAIL   self-test: the concurrency blocks were refused as they stand: {standing[0]}")
+        return 1
+    judged = [name for name, doc in every.items() if name not in SUPERSEDING_WORKFLOWS
+              and doc.get("concurrency") is not None and pushes_to_branches(doc)]
+    if not {"build.yml", "lint.yml", "r8.yml"} <= set(judged):
+        print(f"  FAIL   self-test: only {judged} were judged as workflows that run for a push to a branch")
+        return 1
+
+    push = {"github.event_name": "push", "github.ref": "refs/heads/main", "github.sha": "c0ffee"}
+    pull = {"github.event_name": "pull_request", "github.ref": "refs/pull/7/merge", "github.sha": "c0ffee"}
+    for text, context, wanted in (
+        ("build-${{ github.event_name == 'pull_request' && github.ref || github.sha }}", push, "build-c0ffee"),
+        ("build-${{ github.event_name == 'pull_request' && github.ref || github.sha }}", pull, "build-refs/pull/7/merge"),
+        ("${{ github.event_name == 'pull_request' }}", push, "false"),
+        ("${{ github.event_name == 'pull_request' }}", pull, "true"),
+        ("${{ github.event_name != 'push' }}", push, "false"),
+        ("x-${{ (github.event_name == 'push') && 'it''s' || github.ref }}", push, "x-it's"),
+        ("${{ github.event_name == 'push' || github.event_name == 'pull_request' }}", pull, "true"),
+        ("no expression", push, "no expression"),
+    ):
+        if expanded(text, context) != wanted:
+            print(f"  FAIL   self-test: {text!r} came out as {expanded(text, context)!r}, not {wanted!r}")
+            return 1
+    for text in ("${{ contains(github.ref, 'x') }}", "${{ github.event_name == 'a' == 'b' }}",
+                 "${{ github.workflow }}", "${{ !true }}", "${{ (github.sha }}"):
+        try:
+            expanded(text, push)
+        except ValueError:
+            continue
+        print(f"  FAIL   self-test: {text!r} was evaluated, and this reader knows nothing of it")
+        return 1
+
+    def concurrency(**changes):
+        return lambda doc: doc["concurrency"].update(changes)
+
+    def workflow_doc(triggers, **block):
+        return {"on": triggers, "concurrency": block, "jobs": {}}
+
+    superseding = (
+        ("build.yml cancelling every push", "build.yml", concurrency(**{"cancel-in-progress": True})),
+        ("build.yml grouped by the ref alone", "build.yml", concurrency(group="build-${{ github.ref }}")),
+        ("build.yml grouped by the commit alone", "build.yml", concurrency(group="build-${{ github.sha }}")),
+        ("build.yml never cancelling a pull request", "build.yml", concurrency(**{"cancel-in-progress": False})),
+        ("lint.yml cancelling every push", "lint.yml", concurrency(**{"cancel-in-progress": True})),
+        ("lint.yml with a group it cannot read", "lint.yml",
+         concurrency(group="lint-${{ contains(github.ref, 'x') && github.ref || github.sha }}")),
+        ("r8.yml cancelling a push as well", "r8.yml", concurrency(**{
+            "cancel-in-progress": "${{ github.event_name == 'pull_request' || github.event_name == 'push' }}"})),
+        ("r8.yml keyed on the ref for a push", "r8.yml",
+         concurrency(group="r8-${{ github.event_name }}-${{ github.ref }}")),
+        ("r8.yml cancelling the weekly run", "r8.yml", concurrency(**{"cancel-in-progress": True})),
+        ("pages.yml, which is exempt only by its name", "x.yml", lambda doc: None),
+    )
+    for label, name, edit in superseding:
+        edited = copy.deepcopy(every["pages.yml" if name == "x.yml" else name])
+        edit(edited)
+        if not concurrency_problems(name, edited):
+            print(f"  FAIL   self-test: {label} was admitted")
+            return 1
+    if concurrency_problems("pages.yml", every["pages.yml"]):
+        print("  FAIL   self-test: pages.yml, which is exempt by name, was refused")
+        return 1
+    cancelling_job = copy.deepcopy(every["release.yml"])
+    cancelling_job["jobs"]["build-release"]["concurrency"] = {"group": "g", "cancel-in-progress": True}
+    admitted_by_design = (
+        ("a workflow that runs for tags only, serialised", workflow_doc(
+            {"push": {"tags": ["v*"]}}, group="release-${{ github.ref }}", **{"cancel-in-progress": False})),
+        ("a scheduled workflow that never cancels", workflow_doc(
+            {"schedule": [{"cron": "0 4 * * 1"}], "workflow_dispatch": None}, group="drift",
+            **{"cancel-in-progress": False})),
+        ("a workflow with no concurrency block", {"on": {"push": {"branches": ["main"]}}, "jobs": {}}),
+    )
+    expression_job = copy.deepcopy(every["release.yml"])
+    expression_job["jobs"]["build-release"]["concurrency"] = {
+        "group": "g", "cancel-in-progress": "${{ github.event_name == 'push' }}"}
+    refused_by_design = (
+        ("a hand-started run that cancels", workflow_doc(
+            {"workflow_dispatch": None}, group="x", **{"cancel-in-progress": True})),
+        ("a job that cancels in progress", cancelling_job),
+        ("a job whose cancel-in-progress is an expression this cannot evaluate", expression_job),
+        ("`on: push` written as a string, one group for every commit", {
+            "on": "push", "concurrency": {"group": "x-${{ github.ref }}", "cancel-in-progress": False}, "jobs": {}}),
+        ("`on: [push]` written as a list, one group for every commit", {
+            "on": ["push"], "concurrency": {"group": "x-${{ github.ref }}", "cancel-in-progress": False}, "jobs": {}}),
+    )
+    for label, doc in admitted_by_design:
+        if concurrency_problems("x.yml", doc):
+            print(f"  FAIL   self-test: {label} was refused: {concurrency_problems('x.yml', doc)[0]}")
+            return 1
+    for label, doc in refused_by_design:
+        if not concurrency_problems("x.yml", doc):
+            print(f"  FAIL   self-test: {label} was admitted")
+            return 1
+    print(f"  ok     self-test: {len(superseding) + len(refused_by_design)} concurrency blocks that would "
+          f"leave a commit with a cancelled run are refused, {len(admitted_by_design)} that cannot are admitted")
     return 0
 
 
@@ -776,7 +1071,10 @@ def main() -> int:
                 f"REQUIRED_STEPS in this script; if it was removed on purpose, remove it there"
             )
         failures.extend(conditioned_steps(path.name, doc, REQUIRED_STEPS.get(path.name, ())))
+        if path.name == "release.yml":
+            failures.extend(first_gate_problems(doc))
         failures.extend(unbounded_refreshes(path.name, doc))
+        failures.extend(concurrency_problems(path.name, doc))
         for job_name, job in (doc.get("jobs") or {}).items():
             if "uses" not in job:
                 continue
@@ -842,7 +1140,10 @@ def main() -> int:
     print(f"  ok     all {sum(map(len, REQUIRED_STEPS.values()))} required steps are in "
           f"{', '.join(REQUIRED_STEPS)}, under no condition ALLOWED_CONDITIONS does not list")
     print("  ok     build-vscode-oss.yml asks for a fresh build and codeoss-build.yml skips its cache for it")
+    print("  ok     the device run record is checked by the step right after checkout in release.yml")
     print("  ok     every apt-get update is bounded on the command and on its step")
+    print("  ok     no concurrency block cancels the run of a commit on a branch, and a pull request "
+          "supersedes its own earlier run")
     return 0
 
 

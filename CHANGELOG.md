@@ -10,15 +10,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Bundled OpenSSH `scp` and `sftp` alongside `ssh` and `ssh-keygen`, configured to use `~/.ssh/config` and resolve the bundled `ssh` binary through `PATH`.
+- A notice says what opening a device folder left out of the editor: folders it could not read, files over 50 MiB and items with names the editor cannot use.
+- A notice says when a device folder has more subfolders than VSCodroid can watch, and when it could not make up changes it missed.
 
 ### Changed
 
 - Color picker now opens on swatch click or tap by default (`editor.colorDecoratorsActivatedOn: "click"`) instead of on hover, and uses a compact layout on narrow or short viewports.
 - Toolchain launcher shortcut publication now uses the platform `ShortcutManager`, `ShortcutInfo`, and `Icon` APIs directly, removing AndroidX compat `BitmapFactory.decodeStream` calls flagged by Play Console.
+- `.venv` is left out of device folder sync like `venv`; one an earlier version copied there stays untouched.
+- Webviews read only the open folder, not the whole projects folder, until the editor reports its workspace.
+- A `.bashrc` you edited is no longer replaced; a half-written one still is, with a notice naming the saved copy.
+- Sideloaded toolchain installs stay on the app's own release when a check of it times out or fails, and refuse a signed manifest that names another release.
+- The bundled Python ships `libuuid.so` and its BSD-3-Clause notice, which its `_uuid` module now links against.
+- Fifteen server packages that ship no licence file are named in `docs/LEGAL_NOTICES.md` and `NOTICE.md`, and the build fails when one is missing.
+- Every push to `main` keeps its own CI verdict; a pull request still cancels its superseded runs.
+- A release is refused without a committed run of the on-device suite (`DEVICE_RUN_RECORD`) and a `SERVER_SHA256` that matches the published server.
+- Gradle dependencies are checked against checksums in `android/gradle/verification-metadata.xml`.
+- The weekly patch drift check applies every patch and reports the first failure, how many applied and how many it could not judge.
 
 ### Fixed
 
+- The editor no longer shows "Forbidden." after a week in the background.
+- A frame in a webview can no longer load a workspace file as a page.
+- A server that stops answering is ended and restarted.
 - Cross-port `127.0.0.1` subframe redirects to `localhost` now preserve URL fragments, and the Antigravity relay rewrites its own `Origin` and `Referer` headers, restoring Antigravity panel authentication.
+- Several saves that miss the device folder are told in one counted notice, and each is retried.
+- A folder deleted in the Explorer is deleted in the device folder too, under the checks files get.
+- After a burst of changes it could not follow, VSCodroid compares the whole copy with the device folder and sends what it missed.
+- A device folder listed by a workspace file kept elsewhere is watched and synced.
+- A cloud folder still loading when a device folder opens is asked again, so it opens whole and not empty or out of date.
+- A device document replaced by an older-dated file (restore, unzip, `rsync -t`) replaces the unedited editor copy instead of being overwritten by it.
+- A device folder opened from Open Recent that fails to sync no longer says the folder on screen is unaffected when nothing watches it.
+- Copying out a folder with many files makes far fewer provider queries.
+- npm, npx, pip, claude, ssh and toolchain commands keep working when `.bashrc` aliases the same name.
+- A toolchain list blanked by a power cut no longer blocks installs and removals; unreadable JSON is kept and the message says to rename it.
+- Removing a toolchain deletes only paths that belong to it.
+- Backspace pressed while a key row chord such as Ctrl+K waits no longer overflows the page's stack, and ends the chord.
+- A Ctrl, Alt or Shift latched while a webview has focus is released when focus returns to the editor.
+- A lone Shift is released after a letter a committing keyboard types in the editor.
+- The Copilot SDK addons on Android get their own numbers for page size, processor count, descriptor limit and cache sizes, where they were answered with other queries' numbers.
+- Running a command with a working directory from the Copilot SDK works on Android 10 to 13, where it failed with os error 38.
+- Terminal host output no longer sits unread in a buffer that could delay its shutdown.
 
 ## [1.11.0] - 2026-11-24
 

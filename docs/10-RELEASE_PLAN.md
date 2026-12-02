@@ -142,7 +142,7 @@ empty entry once stood in for the real one. `release.yml` only restores it.
 
 | Workflow | Schedule | Purpose | Failure Action |
 |----------|----------|---------|----------------|
-| `patch-drift.yml` | Monday 04:00 UTC, or dispatched with a tag | Applies every patch in `patches/` to an upstream VS Code tag, cumulatively and in glob order, the way the build does. Not `git apply --check`: two patches touch the same server source, so checking them independently would judge the second against a tree the first was supposed to have changed. Before applying, it runs `check-editcontext-sync.py` on upstream's source: 0022 applies to 1.140.0, and going by the patched source every fingerprint row would pass there (no 1.140.0 bundle was built to confirm it), while the synchronous update its pre-edit copy depends on is deferred | Rebase the patch set, and rework 0022 when its check fails, before the next version bump |
+| `patch-drift.yml` | Monday 04:00 UTC, or dispatched with a tag | Applies every patch in `patches/` to an upstream VS Code tag, cumulatively and in glob order, the way the build does, and carries on after a patch that does not apply: the summary gives the first failure and the counts of applied patches and of patches not judged because they failed after it. Not `git apply --check`: two patches touch the same server source, so checking them independently would judge the second against a tree the first was supposed to have changed. Before applying, it runs `check-editcontext-sync.py` on upstream's source: 0022 applies to 1.140.0, and going by the patched source every fingerprint row would pass there (no 1.140.0 bundle was built to confirm it), while the synchronous update its pre-edit copy depends on is deferred | Rebase the patch set, and rework 0022 when its check fails, before the next version bump |
 | `r8.yml` | Monday 03:00 UTC, pushes to main, pull requests, or dispatched. A pull request is filtered to the files that configure the shrinkers; a push to main also covers the app sources they run over, so a change to Kotlin alone reaches a minified build when it lands rather than at the cron | Runs R8, the resource shrinker and `lintVitalRelease`, so a dependency whose missing consumer rules make R8 fail is caught before a tag; a member R8 removes silently is not, which is what 6.5 step 4 runs the minified build for | Fix the keep rules, or the shrinker configuration, before tagging |
 
 ---
@@ -412,7 +412,7 @@ Notes:
 2. Branch from main, fix, and test on device
 3. Land it on main, so there is one line of history and nothing to cherry-pick afterwards
 4. Bump versionName and versionCode together, and add the CHANGELOG entry
-5. Run the minified build as 6.5 describes, then tag the patch version at that commit (e.g., v1.0.1); release.yml triggers on `v*` and signs the AAB
+5. Run the minified build as 6.5 describes (the server pin and the device run record included), then tag the patch version at that commit (e.g., v1.0.1); release.yml triggers on `v*` and signs the AAB
 6. Upload to Play Store with expedited review request
 7. 100% rollout immediately (critical fix)
 ```
@@ -449,8 +449,16 @@ with no section naming the version a user installed.
      with the commit the `server-<version>` tag points at, and fails with the
      files that differ when main has moved one since the last publish
      (`check-server-published.py`). Dispatch "Build Code - OSS server" on main,
-     wait for it, then dispatch the run again. A change to the Kotlin alone does
-     not need that
+     wait for it, and commit the line its job summary prints as `SERVER_SHA256`
+     (the summary sets the asset it replaced beside the new one, and the run also
+     compares that line with the published asset's digest), then dispatch the run
+     again. A change to the Kotlin alone does not need that
+   - Device run: the run below also starts by checking `DEVICE_RUN_RECORD`
+     (`check-device-run-record.py`). Fetch and package the pinned server, boot a
+     throwaway arm64 AVD, run `bash scripts/device-test.sh --instrumented --device
+     <serial>` and commit the record it writes, alone. It names the git trees of
+     `android/app/src/main` and `android/app/src/androidTest`, so a change to
+     either, a Kotlin-only one included, makes it stale and the run red
    - Build: `gh workflow run release.yml --ref main`. Once that run is green,
      `gh run download <run-id> -n release-artifacts -D /tmp/vscodroid-rc`
    - APK: /tmp/vscodroid-rc/android/app/build/outputs/apk/release/app-release.apk,
@@ -579,14 +587,17 @@ holds whatever was compiled last.
   generated release notes (`release.yml`)
 - **The toolchain ZIPs are a delivery channel, not a convenience artifact.**
   `ToolchainRegistry` points every non-Play install at `releases/latest/download/`, and
-  `ToolchainManager.pinLatest` then prefers `releases/download/v<versionName>/` when that
-  release publishes the asset, falling back to `latest` when it does not. A release that omits
-  the ZIPs, or that publishes them without the matching `toolchains.sha256`, therefore breaks
+  `ToolchainHttpDownloader.pinLatest` then prefers `releases/download/v<versionName>/` when that
+  release publishes the asset, falling back to `latest` when it answers 404 for it (any other
+  failure of the probe is a network failure, never a reason to change release). A release that
+  omits the ZIPs, or that publishes them without the matching `toolchains.sha256`, therefore breaks
   toolchain installation for every install that resolves through it. Both halves have to hold:
   an app version's own release is asked first, and `latest` still has to carry the ZIPs for
   every install that falls back to it. The packs in the AAB and the ZIPs on the release are
   built from the same download in the same job, so the two channels cannot ship different
-  toolchain versions for one app version.
+  toolchain versions for one app version. The manifest is written and signed by
+  `scripts/sign-toolchain-manifest.sh`, and its first line, `# release v<versionName>`, has to
+  name the release it is published in: the app refuses a signed manifest that names another.
 
 ### 8.3 The Python Wheelhouse
 

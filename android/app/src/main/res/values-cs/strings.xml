@@ -43,6 +43,11 @@
     <string name="setup_step_extensions">Nastavení rozšíření\u2026</string>
     <string name="setup_step_environment">Konfigurace prostředí\u2026</string>
     <string name="setup_step_done">Hotovo!</string>
+    <!-- Shown once on the splash screen when the launch repair replaced the person's .bashrc, which opened with
+         this app's first line and ended where a cut-short copy of ours would. What the file held is kept as
+         ~/.vscodroid/bashrc.before-repair and the sentence names it. A .bashrc a person edited is not replaced,
+         so this is not said for one. The paths are written out as they are typed in the terminal. -->
+    <string name="setup_bashrc_replaced">Váš soubor ~/.bashrc byl useknutý, proto VSCodroid vytvořil nový. Starý text je uložen jako ~/.vscodroid/bashrc.before-repair.</string>
     <string name="error_server_start">Vývojový server se nepodařilo spustit</string>
     <string name="error_server_timeout">Spuštění serveru trvalo příliš dlouho</string>
 
@@ -192,6 +197,7 @@
     <string name="toolchain_failed_storage">Nedostatek místa v úložišti. Uvolněte místo a zkuste to znovu.</string>
     <string name="toolchain_failed_not_published">Tato sada nástrojů není v aktuálním vydání. Zkuste to znovu po příští aktualizaci aplikace.</string>
     <string name="toolchain_failed_digest">Stažený soubor neodpovídá tomu, co bylo ve vydání zveřejněno. Zkuste to znovu.</string>
+    <string name="toolchain_failed_release">Stažený soubor pochází z jiného vydání, než jaké aplikace očekává. Zkuste to znovu později nebo aplikaci aktualizujte.</string>
     <string name="toolchain_failed_corrupt">Stahování nebylo úplné. Zkuste to znovu.</string>
     <string name="toolchain_failed_play">Play doručuje tuto sadu nástrojů jen aplikacím, které sám nainstaloval. Nainstalujte aplikaci z Obchodu Play a zkuste to znovu.</string>
     <!-- Shown when a second install of the same toolchain is declined because one is
@@ -199,8 +205,13 @@
          that got there first, and the only thing the user needs is to stop tapping. -->
     <string name="toolchain_already_installing">Tato sada nástrojů se už instaluje.</string>
     <string name="toolchain_failed_internal">Instalace se nezdařila. Podrobnosti jsou v protokolu aplikace.</string>
-    <!-- Shown when Remove did not take a toolchain away: its record could not be read, a file it names
-         could not be deleted, or the removal stopped on an error. Its own sentence rather than "Install failed",
+    <!-- Shown when an install or a Remove is refused because ~/.vscodroid/toolchains.json, the list of what is
+         installed, holds text that is not a list. It may be a person's edit or the cut half of the real list,
+         so the app does not write over it, and the sentence says what to do instead of sending the person to
+         the log. -->
+    <string name="toolchain_failed_record">Seznam sad nástrojů v ~/.vscodroid/toolchains.json je poškozený. Přejmenujte tento soubor a zkuste to znovu.</string>
+    <!-- Shown when Remove did not take a toolchain away: a file it names could not be deleted, or the
+         removal stopped on an error. Its own sentence rather than "Install failed",
          and the card stays on Remove, because the record still names the toolchain. -->
     <string name="toolchain_remove_failed">Tuto sadu nástrojů se nepodařilo odebrat. Podrobnosti jsou v protokolu aplikace.</string>
     <!-- Shown on the splash screen when Install or Retry was tapped on the Toolchains screen while this
@@ -238,6 +249,23 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">Soubor %1$s se nedostal do složky v zařízení. Jediná kopie je uvnitř aplikace VSCodroid.</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="one">Soubor %1$s a %2$d další soubor se nedostaly do složky v zařízení. Jediné kopie jsou uvnitř aplikace VSCodroid.</item>
+        <item quantity="few">Soubor %1$s a %2$d další soubory se nedostaly do složky v zařízení. Jediné kopie jsou uvnitř aplikace VSCodroid.</item>
+        <item quantity="many">Soubor %1$s a %2$d dalšího souboru se nedostaly do složky v zařízení. Jediné kopie jsou uvnitř aplikace VSCodroid.</item>
+        <item quantity="other">Soubor %1$s a %2$d dalších souborů se nedostaly do složky v zařízení. Jediné kopie jsou uvnitř aplikace VSCodroid.</item>
+    </plurals>
+    <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
+         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
+         the folder is opened again. -->
+    <string name="saf_watch_limit_reached">Složka %1$s obsahuje více podsložek, než kolik jich VSCodroid dokáže sledovat. Uložení v hlubších složkách se dostanou do složky v zařízení až po jejím dalším otevření.</string>
+    <!-- Told once per folder open when the rescan that follows lost file events could not read what
+         the device folder holds, so some changes may be inside VSCodroid only until the folder is
+         opened again. -->
+    <string name="saf_rescan_incomplete">Některé změny ve složce %1$s se možná nedostaly do složky v zařízení. Otevřete složku znovu, aby se odeslaly.</string>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of
@@ -498,6 +526,33 @@
     <string name="saf_sync_failed_other_folder_watched">%1$s Již otevřená složka tím není dotčena.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Změny se do této složky nebudou synchronizovat, dokud ji znovu neotevřete.</string>
 
+    <!-- What an open left out of the editor that the device folder holds, told once for the
+         whole open as a line for each thing that applies, with the count (%1$d) and the
+         folder (%2$s). Folders that could not be read are the provider not having finished
+         or not answering, and opening the folder again is the way back. A file over the
+         size limit (50 MiB) and an item whose name cannot be used here, a name with a
+         slash or a name the folder lists twice, are permanent conditions of the device
+         folder, told only while they are news. The opposite of saf_write_back_failed on
+         purpose: all three are unchanged in the device folder, where the device holds them. -->
+    <plurals name="saf_open_folders_unread">
+        <item quantity="one">%2$s: jednu složku se nepodařilo přečíst, takže může vypadat prázdná nebo zastaralá. Otevřete složku znovu a zkuste to ještě jednou.</item>
+        <item quantity="few">%2$s: %1$d složky se nepodařilo přečíst, takže mohou vypadat prázdné nebo zastaralé. Otevřete složku znovu a zkuste to ještě jednou.</item>
+        <item quantity="many">%2$s: %1$d složky se nepodařilo přečíst, takže může vypadat prázdná nebo zastaralá. Otevřete složku znovu a zkuste to ještě jednou.</item>
+        <item quantity="other">%2$s: %1$d složek se nepodařilo přečíst, takže mohou vypadat prázdné nebo zastaralé. Otevřete složku znovu a zkuste to ještě jednou.</item>
+    </plurals>
+    <plurals name="saf_open_files_too_large">
+        <item quantity="one">%2$s: jeden soubor nad 50 MiB nebyl zkopírován do editoru. Ve složce v zařízení zůstává beze změny.</item>
+        <item quantity="few">%2$s: %1$d soubory nad 50 MiB nebyly zkopírovány do editoru. Ve složce v zařízení zůstávají beze změny.</item>
+        <item quantity="many">%2$s: %1$d souboru nad 50 MiB nebylo zkopírováno do editoru. Ve složce v zařízení zůstává beze změny.</item>
+        <item quantity="other">%2$s: %1$d souborů nad 50 MiB nebylo zkopírováno do editoru. Ve složce v zařízení zůstávají beze změny.</item>
+    </plurals>
+    <plurals name="saf_open_names_unusable">
+        <item quantity="one">%2$s: jedna položka byla vynechána, protože její název zde nelze použít. Ve složce v zařízení zůstává beze změny. Přejmenujte ji tam, aby se zobrazila.</item>
+        <item quantity="few">%2$s: %1$d položky byly vynechány, protože jejich názvy zde nelze použít. Ve složce v zařízení zůstávají beze změny. Přejmenujte je tam, aby se zobrazily.</item>
+        <item quantity="many">%2$s: %1$d položky bylo vynecháno, protože jejich názvy zde nelze použít. Ve složce v zařízení zůstává beze změny. Přejmenujte je tam, aby se zobrazily.</item>
+        <item quantity="other">%2$s: %1$d položek bylo vynecháno, protože jejich názvy zde nelze použít. Ve složce v zařízení zůstávají beze změny. Přejmenujte je tam, aby se zobrazily.</item>
+    </plurals>
+
     <!-- Two ways a sign-in started in the browser fails to land back in the
          editor. Worded separately because the causes differ and neither is the
          user's doing: one is the editor having restarted underneath the browser,
@@ -678,6 +733,7 @@
     <string name="download_saved">Uloženo: %1$s</string>
     <string name="download_cancelled">Stahování bylo zrušeno</string>
     <string name="download_not_saved">Nepodařilo se uložit %1$s</string>
+    <string name="download_refused">Stahování z této stránky se nepodařilo uložit</string>
 
     <!-- Stands in for a version the package manager would not report, the way
          tls_unknown_host stands in for an address. Written in Kotlin before, so

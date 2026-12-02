@@ -45,8 +45,8 @@ concurrency:
   # put the weekly run and a manual dispatch in one group with cancellation on:
   # asking for an answer by hand cancelled the scheduled run mid-fetch, and that
   # week recorded a cancellation instead of a verdict. r8.yml keys on the event
-  # for the same reason, and cancels within an event because a branch supersedes
-  # its own earlier run there. Nothing supersedes anything here.
+  # for the same reason, and cancels within an event only for a pull request, which
+  # supersedes its own earlier run there. Nothing supersedes anything here.
   #
   # Nothing here is worth cancelling: there is no pull_request trigger, and the
   # job is a 20-minute clone-and-apply whose result is the point.
@@ -90,13 +90,29 @@ jobs:
         # `tee` would report 0 for a script that exited 1 or 2, losing the
         # distinction between "a patch failed" and "the check could not run"
         # that this script's header defines and a reader depends on.
+        #
+        # The summary block the script ends with comes first on the page, cut at its
+        # marker line, and the whole log is folded under it: the counts are the
+        # answer, and 50 patches' worth of log is not what a reader opens the page for.
+        # A run that stopped before the summary (exit 2, the check could not run) has
+        # no such block, and the log is all there is to show.
         run: |
           status=0
           bash scripts/check-patches-apply.sh "$INPUT_TAG" > drift.txt 2>&1 || status=$?
           cat drift.txt
           {
+            if grep -q '^=== Summary ===$' drift.txt; then
+              echo '```text'
+              sed -n '/^=== Summary ===$/,$p' drift.txt
+              echo '```'
+              echo
+            fi
+            echo '<details><summary>Full log</summary>'
+            echo
             echo '```text'
             cat drift.txt
             echo '```'
+            echo
+            echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"

@@ -757,9 +757,13 @@ for (const tag of ['INPUT', 'TEXTAREA']) {
             // element already the active one. Without a frame, the app losing the
             // window, the active element stays where it was.
             blurWindow(intoFrame) {
-                if (intoFrame) document.activeElement = { tagName: 'IFRAME', classList: { contains: () => false } };
+                if (intoFrame) document.activeElement = listen({ tagName: 'IFRAME', classList: { contains: () => false } });
                 for (const l of window.listeners.slice()) if (l.type === 'blur' && !l.capture) l.fn.call(window, { type: 'blur', target: window });
             },
+            // A focus event at the frame's own element, which the top document may or may not be sent.
+            frameFocusin() { dispatch(document.activeElement, { type: 'focusin', bubbles: true }); },
+            // Focus on nothing in particular, as when a tap lands on a spot that takes none: no focusin comes.
+            focusNowhere() { document.activeElement = null; },
             mods: () => window.__vscodroid,
         };
         return page;
@@ -767,7 +771,14 @@ for (const tag of ['INPUT', 'TEXTAREA']) {
 
     const latchCase = (name, act, want, options) => {
         const page = latchPage(options);
-        const got = act(page);
+        // A listener that throws reaches the caller of dispatchEvent here, where a browser
+        // logs it and goes on, so it is a state to compare and not the end of the run.
+        let got;
+        try {
+            got = act(page);
+        } catch (error) {
+            got = { threw: `${error.name}: ${error.message}` };
+        }
         cases.push([name, JSON.stringify(got), JSON.stringify(want)]);
     };
     const state = (p) => ({ log: p.log, editContext: p.host.editContext.name, ctrl: p.mods().ctrl, alt: p.mods().alt });
@@ -974,6 +985,62 @@ for (const tag of ['INPUT', 'TEXTAREA']) {
     latchCase('the window losing focus with the editor still active keeps the latch',
         (p) => { p.latch({ ctrl: true }); p.blurWindow(false); return { ctrl: p.mods().ctrl }; },
         { ctrl: true });
+    // The blur above is the only signal this document gets of a frame taking focus, so a
+    // latch the row sets while the frame already has it meets none, and what is typed there
+    // is out of reach: it stood until the editor had focus again and was the first letter's.
+    //
+    // NEGATIVE CONTROL, measured: against the interceptor as it was (main at 819cb3dd) the
+    // first case fails with the letter a chord, Ctrl+A, and the second with Shift still
+    // latched; the four after them pass, since they hold what main already did. Each of
+    // these single edits to the fix fails at least one of them: spending at every focusin
+    // and not only for a latch set in a frame, setting the mark for a latch wherever focus
+    // is, never clearing it with the latch, Shift left a plain property, and a focusin at
+    // the frame's own element taken for focus coming back.
+    latchCase('a latch set while a frame has focus is spent when focus comes back, so the next letter is typed and no chord',
+        (p) => { p.blurWindow(true); p.latch({ ctrl: true }); p.host.focus(); p.flush(); p.commit('a'); return state(p); },
+        { log: ['focus host', 'editor typed a'], editContext: 'editor', ctrl: false, alt: false });
+    latchCase('a Shift set while a frame has focus is spent when focus comes back',
+        (p) => { p.blurWindow(true); p.latch({ shift: true }); p.host.focus(); p.flush(); return { shift: p.mods().shift }; },
+        { shift: false });
+    latchCase('a latch set after focus came back from a frame is kept, and the next letter is the chord',
+        (p) => { p.blurWindow(true); p.host.focus(); p.flush(); p.latch({ ctrl: true }); p.compose('p'); return state(p); },
+        { log: ['focus host', 'chord p ctrl KeyP 80', 'blur host', 'focus host'], editContext: 'editor', ctrl: false, alt: false });
+    // Focus can leave a frame for a spot that takes none, and no focusin says so. A latch set
+    // there is not a frame's, and the tap into the editor that follows is meant to carry it.
+    latchCase('a latch set after focus left a frame for nowhere is kept: the tap into the editor carries it',
+        (p) => { p.blurWindow(true); p.focusNowhere(); p.latch({ ctrl: true }); p.host.focus(); p.flush(); p.compose('p'); return state(p); },
+        { log: ['focus host', 'chord p ctrl KeyP 80', 'blur host', 'focus host'], editContext: 'editor', ctrl: false, alt: false });
+    // A focus event at the frame's own element is focus still in the frame, not coming back.
+    latchCase('a focusin at the frame\'s own element keeps the latch it carries',
+        (p) => { p.blurWindow(true); p.latch({ ctrl: true }); p.frameFocusin(); return { ctrl: p.mods().ctrl }; },
+        { ctrl: true });
+    // The mark goes with the latch: one cleared in the frame leaves nothing to spend later.
+    latchCase('a latch cleared in the frame leaves no mark: one set later outside it is carried into the editor',
+        (p) => {
+            p.blurWindow(true);
+            p.latch({ ctrl: true });
+            p.latch({});
+            p.focusNowhere();
+            p.latch({ ctrl: true });
+            p.host.focus();
+            p.flush();
+            p.compose('p');
+            return state(p);
+        },
+        { log: ['focus host', 'chord p ctrl KeyP 80', 'blur host', 'focus host'], editContext: 'editor', ctrl: false, alt: false });
+    // A keyboard that commits on the EditContext path sends a textupdate and no beforeinput
+    // (measured on an API 36 emulator with Gboard 18.4.1, see the KDoc), and nothing lends
+    // an EditContext for a lone Shift, so only the textupdate can spend it.
+    //
+    // NEGATIVE CONTROL, measured: against main at 819cb3dd the first case fails with Shift
+    // still latched after the letter; the second passes. Without the hook the first fails
+    // too, and a hook that spends on an update with no text fails the second.
+    latchCase('a lone Shift is spent by a letter a committing keyboard types into the editor',
+        (p) => { p.latch({ shift: true }); p.imeKey(); p.commit('a'); return { log: p.log, shift: p.mods().shift }; },
+        { log: ['editor typed a'], shift: false });
+    latchCase('a text update with no text, a selection the keyboard sets, leaves a lone Shift lit',
+        (p) => { p.latch({ shift: true }); p.commit(''); return { shift: p.mods().shift }; },
+        { shift: true });
     latchCase('a selection-only update waits for the character',
         (p) => { p.latch({ ctrl: true }); p.compose(''); p.compose('p'); return state(p); },
         { log: ['chord p ctrl KeyP 80', 'blur host', 'focus host'], editContext: 'editor', ctrl: false, alt: false });
@@ -1139,6 +1206,39 @@ for (const tag of ['INPUT', 'TEXTAREA']) {
             const s = chordState(p); return { typed: p.input(p.quickOpen, 'x'), chords: s.chords, editContext: s.editContext };
         },
         { typed: true, chords: ['chord k ctrl KeyK 75'], editContext: 'editor' });
+
+    // The soft keyboard's Backspace as a key press while a chord waits, with no Ctrl or Alt
+    // latched. The empty EditContext is lent for the chord's second key, so the Backspace
+    // is relayed as the edit that stands for it, and with a chord waiting the listener
+    // turns that edit into a keydown at the same host: a Backspace with no modifier, which
+    // the relay took for the keyboard's own again, to the end of the stack. The workbench
+    // never saw the key and the chord stayed pending.
+    //
+    // NEGATIVE CONTROL, measured: against the interceptor as it was (main at 819cb3dd) the
+    // first four cases fail with RangeError: Maximum call stack size exceeded, and the
+    // Alt and Ctrl cases pass, since they hold the relay's own job, which main already did.
+    // Without the flag the first three fail, and a flag never lowered fails the fourth.
+    const endedAt = (p) => p.log.filter((line) => line.startsWith('workbench ends'));
+    chordCase('Ctrl+K from the row, then the keyboard\'s Backspace as a key press: the workbench gets it once, as the second key',
+        (p) => { startFromRow(p); p.key('Backspace', 8); p.flush(); return { ...chordState(p), ended: endedAt(p) }; },
+        { chords: ['chord k ctrl KeyK 75', 'chord Backspace Backspace 8'], typed: [], editContext: 'editor',
+            ended: ['workbench ends the chord at Backspace'] });
+    chordCase('the same with Shift latched after the chord began: the relay does not test Shift, so it recursed too',
+        (p) => { startFromRow(p); p.latch({ shift: true }); p.key('Backspace', 8); p.flush(); return { ...chordState(p), shift: p.mods().shift }; },
+        { chords: ['chord k ctrl KeyK 75', 'chord Backspace shift Backspace 8'], typed: [], editContext: 'editor', shift: false });
+    chordCase('and the chord is over after it: the next letter is typed',
+        (p) => { startFromRow(p); p.key('Backspace', 8); p.flush(); p.commit('q'); return chordState(p); },
+        { chords: ['chord k ctrl KeyK 75', 'chord Backspace Backspace 8'], typed: ['editor typed q'], editContext: 'editor' });
+    // The relay is on again once it has done its job: a flag left up would turn the next one off.
+    chordCase('a Backspace relayed for a latch after the one a chord took is relayed too',
+        (p) => { startFromRow(p); p.key('Backspace', 8); p.flush(); p.latch({ ctrl: true }); p.key('Backspace', 8); p.flush(); return chordState(p); },
+        { chords: ['chord k ctrl KeyK 75', 'chord Backspace Backspace 8', 'chord Backspace ctrl Backspace 8'], typed: [], editContext: 'editor' });
+    chordCase('Alt latched while a chord waits: the Backspace is Alt+Backspace, as the relay made it before',
+        (p) => { startFromRow(p); p.latch({ alt: true }); p.key('Backspace', 8); p.flush(); return chordState(p); },
+        { chords: ['chord k ctrl KeyK 75', 'chord Backspace alt Backspace 8'], typed: [], editContext: 'editor' });
+    chordCase('Ctrl latched while a chord waits: the Backspace is Ctrl+Backspace, as the relay made it before',
+        (p) => { startFromRow(p); p.latch({ ctrl: true }); p.key('Backspace', 8); p.flush(); return chordState(p); },
+        { chords: ['chord k ctrl KeyK 75', 'chord Backspace ctrl Backspace 8'], typed: [], editContext: 'editor' });
 }
 
 let failed = 0;

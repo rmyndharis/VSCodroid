@@ -29,7 +29,11 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.KeyPair
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -123,6 +127,13 @@ private class LoopbackServer {
     private val failuresServed: MutableMap<String, Int> =
         Collections.synchronizedMap(mutableMapOf())
 
+    /**
+     * Paths whose connection is closed after the request is read, with no answer at all: what a
+     * reset, or the end of a stall, looks like to the client. Not a 503, which is an answer.
+     */
+    @Volatile
+    var dropped: Set<String> = emptySet()
+
     private val thread = Thread {
         while (!socket.isClosed) {
             try {
@@ -159,6 +170,8 @@ private class LoopbackServer {
         val path = requestLine.split(" ").getOrNull(1) ?: "/"
         requested.add(path)
         requestedRanges.add(headers["range"])
+
+        if (path in dropped) return
 
         val budget = transientFailures[path] ?: 0
         val alreadyFailed = failuresServed[path] ?: 0
@@ -1078,6 +1091,272 @@ class ToolchainDigestInstallTest {
         )
         assertEquals(1, timesRequested("/o/r/releases/latest"), "the alias was not resolved")
         assertEquals(1, timesRequested("$tagged/toolchain_test.zip"), "the payload was not fetched")
+    }
+
+    // -- a probe that is not answered does not choose the release --
+
+    /**
+     * The newest release, installable in every respect, so that an install which ends up there is the
+     * defect and not a lucky outcome. Reached through the alias.
+     */
+    private fun serveNewestRelease(tag: String = "v9.9.9") {
+        server.redirects = mapOf(
+            "/o/r/releases/latest" to "http://127.0.0.1:${server.port}/o/r/releases/tag/$tag"
+        )
+        server.routes = server.routes + mapOf(
+            "/o/r/releases/download/$tag/toolchain_test.zip" to zipBytes,
+            "/o/r/releases/download/$tag/toolchains.sha256" to "$zipDigest  toolchain_test.zip\n".toByteArray(),
+        )
+    }
+
+    private val ownTag get() = appReleaseTag(BuildConfig.VERSION_NAME)!!
+    private val ownRelease get() = "/o/r/releases/download/$ownTag"
+
+    private fun assertStayedOffTheNewestRelease() {
+        assertEquals(0, timesRequested("/o/r/releases/latest"), "the alias was asked after the own release failed")
+        assertEquals(0, timesRequested("/o/r/releases/download/v9.9.9/toolchains.sha256"), "the newest release's manifest was fetched")
+        assertEquals(0, timesRequested("/o/r/releases/download/v9.9.9/toolchain_test.zip"), "the newest release's payload was fetched")
+    }
+
+    /**
+     * A HEAD that gets no answer used to read as "this release lacks the asset", so a stalled connection
+     * took a 1.11.0 install to the NEWEST release's toolchains. Only a 404 says the release lacks it.
+     *
+     * Reverting `assetIsPublished` to answer false for an IOException turns this red: the install
+     * completes from v9.9.9.
+     */
+    @Test
+    fun `a probe of this build's release that gets no answer is a network failure, not another release`() {
+        publishFrom("/o/r/releases/latest/download")
+        serveNewestRelease()
+        server.dropped = setOf("$ownRelease/toolchain_test.zip")
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.FAILED, statuses().last(), "the install went on without an answer: $events")
+        assertEquals(listOf(ToolchainFailure.NETWORK), synchronized(reasons) { reasons.toList() })
+        assertStayedOffTheNewestRelease()
+        assertFalse(recorded().contains("\"test\""), "something was installed")
+    }
+
+    @Test
+    fun `a probe of this build's release that answers 5xx is a network failure after three attempts`() {
+        publishFrom("/o/r/releases/latest/download")
+        serveNewestRelease()
+        server.transientFailures = mapOf("$ownRelease/toolchain_test.zip" to 99)
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.FAILED, statuses().last(), "the install went on past a 503: $events")
+        assertEquals(listOf(ToolchainFailure.NETWORK), synchronized(reasons) { reasons.toList() })
+        assertEquals(3, timesRequested("$ownRelease/toolchain_test.zip"), "the probe was not asked three times")
+        assertStayedOffTheNewestRelease()
+    }
+
+    /**
+     * The other half, so that failing the probe is not just failing: one 503 is a hiccup on mobile data,
+     * the manifest and the payload already ride one out, and the install stays on its own release.
+     */
+    @Test
+    fun `a probe that fails once is asked again and the install stays on this build's release`() {
+        publishFrom("/o/r/releases/latest/download")
+        server.routes = mapOf(
+            "$ownRelease/toolchain_test.zip" to zipBytes,
+            "$ownRelease/toolchains.sha256" to "$zipDigest  toolchain_test.zip\n".toByteArray(),
+        )
+        server.transientFailures = mapOf("$ownRelease/toolchain_test.zip" to 1)
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.COMPLETED, statuses().last(), "one 503 ended the install: $events")
+        // The 503, the HEAD that answers, and the GET.
+        assertEquals(3, timesRequested("$ownRelease/toolchain_test.zip"))
+        assertEquals(0, timesRequested("/o/r/releases/latest"))
+    }
+
+    /**
+     * The same defect one step further on. `latest` that cannot be asked used to drop the pin and fetch
+     * from the unpinned URL, which is the newest release again, with nothing to compare a manifest against.
+     * A 404 from it still means "names nothing" (`an install still works when the alias cannot be resolved`).
+     */
+    @Test
+    fun `an alias that cannot be asked is a network failure, not an unpinned install`() {
+        publishFrom("/o/r/releases/latest/download")
+        serveNewestRelease()
+        server.routes = server.routes + mapOf(
+            "/o/r/releases/latest/download/toolchain_test.zip" to zipBytes,
+            "/o/r/releases/latest/download/toolchains.sha256" to "$zipDigest  toolchain_test.zip\n".toByteArray(),
+        )
+        server.transientFailures = mapOf("/o/r/releases/latest" to 99)
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.FAILED, statuses().last(), "the install went on without the alias: $events")
+        assertEquals(listOf(ToolchainFailure.NETWORK), synchronized(reasons) { reasons.toList() })
+        assertEquals(3, timesRequested("/o/r/releases/latest"))
+        assertEquals(0, timesRequested("/o/r/releases/latest/download/toolchains.sha256"), "the unpinned manifest was fetched")
+        assertEquals(0, timesRequested("/o/r/releases/latest/download/toolchain_test.zip"), "the unpinned payload was fetched")
+    }
+
+    // -- a signed manifest has to name the release it was fetched from --
+
+    private fun p256(): KeyPair =
+        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+
+    /**
+     * Turns signature enforcement on, with a key made here, and serves the ZIP, [manifest] and a valid
+     * signature of it under [dir]. The class runs with enforcement off, as a build with no embedded key
+     * does, and the release line is read only under enforcement: nothing vouches for it without one.
+     * tearDown puts the real values back.
+     */
+    private fun serveSigned(dir: String, manifest: String) {
+        val keys = p256()
+        ToolchainManifestVerifier.manifestPublicKeySpki = keys.public.encoded
+        ToolchainManifestVerifier.requireSignedManifest = true
+        val bytes = manifest.toByteArray()
+        val signature = Signature.getInstance("SHA256withECDSA").run {
+            initSign(keys.private)
+            update(bytes)
+            sign()
+        }
+        server.routes = mapOf(
+            "$dir/toolchain_test.zip" to zipBytes,
+            "$dir/toolchains.sha256" to bytes,
+            "$dir/toolchains.sha256.sig" to signature,
+        )
+    }
+
+    private fun assertRefusedAsAnotherRelease() {
+        assertEquals(AssetPackStatus.FAILED, statuses().last(), "a manifest of another release was installed: $events")
+        assertEquals(listOf(ToolchainFailure.WRONG_RELEASE), synchronized(reasons) { reasons.toList() })
+        assertFalse(recorded().contains("\"test\""), "a set of another release was recorded as installed")
+        assertFalse(File(filesDir, "usr/opt/test").exists(), "a set of another release was extracted")
+    }
+
+    @Test
+    fun `a signed manifest that names this build's release installs`() {
+        // The positive control: without it every refusal below passes against a build that refuses
+        // every signed manifest.
+        publishFrom("/o/r/releases/latest/download")
+        serveSigned(ownRelease, "# release $ownTag\n$zipDigest  toolchain_test.zip\n")
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.COMPLETED, statuses().last(), "the install did not complete: $events; $reasons")
+        assertTrue(reasons.isEmpty(), "unexpected failures: $reasons")
+    }
+
+    /**
+     * The replay: a manifest, signature and ZIP set that a release before this one published, copied into
+     * this build's release. Every byte of it is validly signed, and it used to install.
+     *
+     * Not downloaded either: the HEAD is the one request the payload sees, against two (the HEAD and the
+     * GET) when it installs.
+     *
+     * Reverting the comparison in `publishedDigestFor` turns this red: the install completes.
+     */
+    @Test
+    fun `a signed manifest from before releases were named is refused and its payload is not downloaded`() {
+        publishFrom("/o/r/releases/latest/download")
+        serveSigned(ownRelease, "$zipDigest  toolchain_test.zip\n")
+
+        installAndWait()
+
+        assertRefusedAsAnotherRelease()
+        assertEquals(1, timesRequested("$ownRelease/toolchain_test.zip"), "the payload was downloaded after the refusal")
+    }
+
+    @Test
+    fun `a signed manifest that names another release is refused and its payload is not downloaded`() {
+        publishFrom("/o/r/releases/latest/download")
+        serveSigned(ownRelease, "# release v0.0.1\n$zipDigest  toolchain_test.zip\n")
+
+        installAndWait()
+
+        assertRefusedAsAnotherRelease()
+        assertEquals(1, timesRequested("$ownRelease/toolchain_test.zip"), "the payload was downloaded after the refusal")
+    }
+
+    @Test
+    fun `a release line that is not the first line does not count`() {
+        publishFrom("/o/r/releases/latest/download")
+        serveSigned(ownRelease, "$zipDigest  toolchain_test.zip\n# release $ownTag\n")
+
+        installAndWait()
+
+        assertRefusedAsAnotherRelease()
+    }
+
+    @Test
+    fun `a signed manifest is compared with the tag latest named when the own release lacks the asset`() {
+        publishFrom("/o/r/releases/latest/download")
+        server.redirects = mapOf(
+            "/o/r/releases/latest" to "http://127.0.0.1:${server.port}/o/r/releases/tag/v9.9.9"
+        )
+        serveSigned("/o/r/releases/download/v9.9.9", "# release v9.9.9\n$zipDigest  toolchain_test.zip\n")
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.COMPLETED, statuses().last(), "the install did not complete: $events; $reasons")
+        assertEquals(1, timesRequested("/o/r/releases/latest"))
+    }
+
+    /**
+     * The release this build belongs to is not the one `latest` names: a set of this build's own release,
+     * replayed into the newer one, is refused as it is in the build's own release.
+     */
+    @Test
+    fun `a signed manifest that names another release than the one latest named is refused`() {
+        publishFrom("/o/r/releases/latest/download")
+        server.redirects = mapOf(
+            "/o/r/releases/latest" to "http://127.0.0.1:${server.port}/o/r/releases/tag/v9.9.9"
+        )
+        serveSigned("/o/r/releases/download/v9.9.9", "# release $ownTag\n$zipDigest  toolchain_test.zip\n")
+
+        installAndWait()
+
+        assertRefusedAsAnotherRelease()
+        assertEquals(0, timesRequested("/o/r/releases/download/v9.9.9/toolchain_test.zip"), "the payload was downloaded")
+    }
+
+    @Test
+    fun `when no release was pinned the manifest has to name one, and any is accepted`() {
+        // The unpinned URL is the floor under every resolution failure, and it has no tag in it to
+        // compare. It still refuses a manifest of the shape that cannot be told from a replay.
+        publishFrom("/download")
+        serveSigned("/download", "$zipDigest  toolchain_test.zip\n")
+
+        installAndWait()
+
+        assertRefusedAsAnotherRelease()
+        assertEquals(0, timesRequested(zipPath), "the payload was downloaded after the refusal")
+    }
+
+    @Test
+    fun `when no release was pinned a signed manifest that names one installs`() {
+        publishFrom("/download")
+        serveSigned("/download", "# release v1.2.3\n$zipDigest  toolchain_test.zip\n")
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.COMPLETED, statuses().last(), "the install did not complete: $events; $reasons")
+    }
+
+    /**
+     * Without enforcement nothing signs the line, and anyone who can replace the assets can write it.
+     * An unprovisioned build keeps what it documents: HTTPS-pinned SHA-256 verification.
+     */
+    @Test
+    fun `an unprovisioned build does not read the release line`() {
+        publishFrom("/o/r/releases/latest/download")
+        server.routes = mapOf(
+            "$ownRelease/toolchain_test.zip" to zipBytes,
+            "$ownRelease/toolchains.sha256" to "# release v0.0.1\n$zipDigest  toolchain_test.zip\n".toByteArray(),
+        )
+
+        installAndWait()
+
+        assertEquals(AssetPackStatus.COMPLETED, statuses().last(), "the install did not complete: $events; $reasons")
     }
 
     // -- redirects on the payload itself --

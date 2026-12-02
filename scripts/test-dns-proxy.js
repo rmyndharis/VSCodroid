@@ -699,6 +699,38 @@ async function main() {
                 `body=${JSON.stringify(truncated.body)}), so a half-downloaded file reads as whole`,
     );
 
+    // --- an origin that answers a status the proxy cannot relay -----------
+    // Node's client accepts `HTTP/1.1 099` and its server refuses to write it
+    // (ERR_HTTP_INVALID_STATUS_CODE for anything under 100). The throw leaves the
+    // origin's response handler, which nothing catches, and this process is the
+    // editor server: one hostile origin ended the whole editor. A 502 is what the
+    // client is owed, and the proxy has to keep answering afterwards.
+    const oddStatusOrigin = net.createServer((sock) => {
+        sock.on('error', () => {});
+        sock.once('data', () =>
+            sock.end('HTTP/1.1 099 Odd\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+    });
+    const oddStatusPort = await listen(oddStatusOrigin);
+    const beforeOdd = logLines.length;
+    const odd = await Promise.race([
+        proxiedGet(proxyPort, `http://127.0.0.1:${oddStatusPort}/`, goodCredentials),
+        new Promise((resolve) => {
+            setTimeout(() => resolve({ status: 'nothing at all within 2000 ms' }), 2000).unref();
+        }),
+    ]);
+    oddStatusOrigin.close();
+    assert.strictEqual(
+        odd.status, 502,
+        `an origin answering HTTP/1.1 099 got the client ${odd.status}, not the 502 that names a bad upstream`,
+    );
+    assert.match(
+        logLines.slice(beforeOdd).join('\n'),
+        /cannot relay/,
+        'a status the proxy could not relay was not logged',
+    );
+    const afterOdd = await proxiedGet(proxyPort, `http://127.0.0.1:${originPort}/`, goodCredentials);
+    assert.strictEqual(afterOdd.status, 200, 'the proxy stopped answering after an origin sent a status it cannot relay');
+
     // --- an origin that switches protocols nobody asked for ---------------
     // A 101 does not reach the response callback at all. Node routes an upgrade
     // response to the request's own 'upgrade' event, and when nothing listens

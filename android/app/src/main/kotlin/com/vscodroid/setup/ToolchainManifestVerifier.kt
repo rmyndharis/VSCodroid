@@ -17,6 +17,10 @@ import java.util.Base64
  * Uses only platform JCA primitives available on Android API 29-37 and OpenJDK, matching
  * `openssl dgst -sha256 -sign` over a `prime256v1` (`secp256r1`) keypair.
  *
+ * A valid signature says only that the key holder signed those bytes. Which release they belong to is the
+ * first line of the manifest (`# release v1.2.3`, [releaseFromManifest]), which `ToolchainHttpDownloader`
+ * compares with the release the install was pinned to after this verifies.
+ *
  * Key provisioning workflow:
  *   1. Generate an offline ECDSA P-256 keypair with `scripts/sign-toolchain-manifest.sh --generate-key`.
  *   2. Store the private key PEM in GitHub Actions secret `TOOLCHAIN_SIGNING_KEY_PEM`.

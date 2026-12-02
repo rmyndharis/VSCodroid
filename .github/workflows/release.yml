@@ -114,6 +114,20 @@ jobs:
           # versions, and this setting is right whatever the location is.
           persist-credentials: false
 
+      # The first thing asked of a release, ahead of everything that costs time: was the
+      # instrumented suite ever run on a device against what this commit ships? No runner
+      # can start an arm64 Android guest, so CI compiles that suite and never runs it, and
+      # until this step nothing tied a tag to a run of it. DEVICE_RUN_RECORD is written by
+      # scripts/device-test.sh --instrumented and by nothing else; this fails when the trees
+      # it names are not this commit's, when the run was not clean or whole, or when it ran
+      # against another server than SERVER_SHA256 pins, and it says what to run.
+      #
+      # No `if:`, so a dispatched dry run goes red for the reason the tag would. Not in
+      # lint.yml or build.yml: until the record is made, last, on the tree to be released,
+      # every pull request would be red.
+      - name: Check a run of the on-device suite certifies this tree
+        run: python3 scripts/check-device-run-record.py
+
       # A tag that does not name the version it builds makes every later question
       # about what a device is running unanswerable: the tag is the only durable
       # record tying a published artefact to a tree. Setup itself no longer rests
@@ -317,8 +331,16 @@ jobs:
       # file that decides the tree differs from the commit the server tag points
       # at, which each publish moves to the commit it built.
       #
+      # It also compares the digest of the asset the release carries now with SERVER_SHA256,
+      # the line committed after the last publish. The asset is replaced in place by every
+      # publish and the digest the fetch step reads comes from the same release, so without
+      # the committed line a replaced asset is accepted. gh needs the token, which only
+      # reads release metadata.
+      #
       # No `if:`, so a dispatched dry run answers the way the tag would.
       - name: Check the published server was built from the same inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/check-server-published.py
 
       - name: Set up JDK 17
@@ -479,6 +501,23 @@ jobs:
           fi
           grep '^distributionUrl=\|^distributionSha256Sum=' "$props"
 
+      # And the dependencies themselves, which this job resolves in the job that holds the
+      # signing key: held to checksums in android/gradle/verification-metadata.xml, which
+      # Gradle does not mention when it is absent or told not to verify. See lint.yml.
+      - name: Check Gradle dependencies are held to checksums
+        run: |
+          meta=android/gradle/verification-metadata.xml
+          if [ ! -f "$meta" ] || ! grep -q '<verify-metadata>true</verify-metadata>' "$meta"; then
+            echo "::error file=$meta::dependency verification is absent or switched off; Gradle would" \
+                 "resolve whatever the repositories serve. Run scripts/update-gradle-verification.sh."
+            exit 1
+          fi
+          if grep -qE '<trusted-(artifacts|keys)|<ignored-keys' "$meta"; then
+            echo "::error file=$meta::a blanket trust entry exempts artifacts from verification."
+            exit 1
+          fi
+          echo "ok: $(grep -c '<component ' "$meta") components, $(grep -c '<artifact ' "$meta") artifacts"
+
       # Needs real history, which both this job and lint.yml now take: in
       # actions/checkout's default single-commit clone `git log -1 -- <file>`
       # reports the tip for everything it can see, and the check refuses a
@@ -491,6 +530,12 @@ jobs:
 
       - name: Check the device suite can still read what it asserts
         run: bash scripts/device-test.sh --self-check
+
+      # The first gate of this job refuses a record that no longer describes the tree. This
+      # hands it the records it must refuse, and the runs it must leave unrecorded, so a
+      # refusal that stopped firing cannot pass: a clean tree prints what a broken one does.
+      - name: Check the device run record gate still refuses what it exists to refuse
+        run: python3 scripts/check-device-run-record.py --self-test
 
       - name: Check release version declarations are read exactly
         run: python3 scripts/test-release-versions.py
@@ -610,7 +655,9 @@ jobs:
 
       # Download and prepare all core assets
       # Built from the MIT source by build-vscode-oss.yml and published as a
-      # server-<version> release; this only downloads and checks it. Before the
+      # server-<version> release; this only downloads and checks it, against the
+      # release's digest and, because no digest or URL is named here, against
+      # SERVER_SHA256 in this commit. Before the
       # pivot the tree came pre-built from Microsoft's update CDN, which is
       # covered by the Microsoft pre-release licence rather than MIT and so could
       # not be modified and redistributed inside an APK.
@@ -1149,7 +1196,14 @@ jobs:
           # device asks for: the release flattens its assets to bare filenames,
           # so a manifest generated from artifact paths would name files nobody
           # downloads, and the app would refuse every toolchain.
-          ( cd toolchain-zips && sha256sum *.zip > toolchains.sha256 )
+          #
+          # Written by the script that also signs it, which the unit suite runs
+          # into the app's own reader, not by shell nothing but a tag run
+          # executes. Its first line names this release (v<versionName>), and the
+          # app refuses a signed manifest that names another. The self-test goes
+          # first, here, because this step has no secret in its environment.
+          bash scripts/sign-toolchain-manifest.sh --self-test
+          bash scripts/sign-toolchain-manifest.sh --manifest toolchain-zips
           cat toolchain-zips/toolchains.sha256
 
           # The same gate as above, from the other side, and it is load-bearing
@@ -1177,65 +1231,11 @@ jobs:
       - name: Sign toolchain digest manifest
         env:
           TOOLCHAIN_SIGNING_KEY_PEM: ${{ secrets.TOOLCHAIN_SIGNING_KEY_PEM }}
-        run: |
-          verifier=android/app/src/main/kotlin/com/vscodroid/setup/ToolchainManifestVerifier.kt
-          embedded_spki="$(python3 - "$verifier" <<'PY'
-          import pathlib, re, sys
-          src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-          code = re.sub(
-              r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*',
-              lambda m: m.group(0) if m.group(0).startswith('"') else ' ',
-              src,
-              flags=re.S,
-          )
-          matches = re.findall(
-              r'\bconst\s+val\s+TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64(?:\s*:\s*String)?\s*=\s*"([^"]*)"',
-              code,
-          )
-          if len(matches) != 1:
-              sys.exit(f"::error::Expected exactly 1 TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64 declaration in {sys.argv[1]}, found {len(matches)}")
-          print("".join(matches[0].split()))
-          PY
-          )"
-          if [ -n "${TOOLCHAIN_SIGNING_KEY_PEM:-}" ]; then
-            sig_tmp="$(mktemp -d)"
-            trap 'rm -rf "$sig_tmp"' EXIT
-            (
-              umask 077
-              printf '%s\n' "$TOOLCHAIN_SIGNING_KEY_PEM" > "$sig_tmp/key.pem"
-            )
-            openssl pkey -in "$sig_tmp/key.pem" -pubout -outform DER -out "$sig_tmp/pub.der"
-            actual_spki="$(python3 - "$sig_tmp/pub.der" <<'PY'
-          import base64, pathlib, sys
-          der = pathlib.Path(sys.argv[1]).read_bytes()
-          prefix = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
-          if len(der) != 91 or not der.startswith(prefix):
-              sys.exit("::error::TOOLCHAIN_SIGNING_KEY_PEM is not an uncompressed NIST P-256 (prime256v1) key.")
-          print(base64.b64encode(der).decode("ascii"))
-          PY
-          )"
-            openssl dgst -sha256 -sign "$sig_tmp/key.pem" \
-              -out toolchain-zips/toolchains.sha256.sig \
-              toolchain-zips/toolchains.sha256
-            openssl pkey -pubin -inform DER -in "$sig_tmp/pub.der" -out "$sig_tmp/pub.pem"
-            openssl dgst -sha256 -verify "$sig_tmp/pub.pem" \
-              -signature toolchain-zips/toolchains.sha256.sig \
-              toolchain-zips/toolchains.sha256
-            if [ -z "$embedded_spki" ]; then
-              echo "::error::TOOLCHAIN_SIGNING_KEY_PEM is configured, but TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64 in $verifier is empty."
-              exit 1
-            fi
-            if [ "$embedded_spki" != "$actual_spki" ]; then
-              echo "::error::Embedded SPKI in $verifier does not match TOOLCHAIN_SIGNING_KEY_PEM."
-              exit 1
-            fi
-            echo "Signed and self-verified toolchain-zips/toolchains.sha256.sig against embedded P-256 key"
-          elif [ -n "$embedded_spki" ]; then
-            echo "::error::$verifier embeds a manifest signing public key, but TOOLCHAIN_SIGNING_KEY_PEM secret is not configured."
-            exit 1
-          else
-            echo "::notice::TOOLCHAIN_SIGNING_KEY_PEM is not configured; skipping toolchains.sha256.sig generation."
-          fi
+        # The script holds what this step used to: the secret and the key the
+        # app embeds have to be both set and the same key, or both unset, and
+        # the signature has to verify under the embedded key. Anything else
+        # fails the run.
+        run: bash scripts/sign-toolchain-manifest.sh --release-sign toolchain-zips
 
       # Reporting the sizes was all this did, and `ls a b c | awk` reports awk's
       # exit status, so a path that stopped matching printed one row fewer and
@@ -1268,30 +1268,12 @@ jobs:
               missing=1
             fi
           done
-          embedded_spki="$(python3 - android/app/src/main/kotlin/com/vscodroid/setup/ToolchainManifestVerifier.kt <<'PY'
-          import pathlib, re, sys
-          src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-          code = re.sub(
-              r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*',
-              lambda m: m.group(0) if m.group(0).startswith('"') else ' ',
-              src,
-              flags=re.S,
-          )
-          matches = re.findall(
-              r'\bconst\s+val\s+TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64(?:\s*:\s*String)?\s*=\s*"([^"]*)"',
-              code,
-          )
-          if len(matches) != 1:
-              sys.exit(f"::error::Expected exactly 1 TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64 declaration in {sys.argv[1]}, found {len(matches)}")
-          print("".join(matches[0].split()))
-          PY
-          )"
           if [ -f toolchain-zips/toolchains.sha256.sig ]; then
             wc -c < toolchain-zips/toolchains.sha256.sig | awk '{ printf "  %8.1f MiB  %s\n", $1/1048576, "toolchain-zips/toolchains.sha256.sig" }'
-          elif [ -n "$embedded_spki" ]; then
-            echo "::error::toolchain-zips/toolchains.sha256.sig was not produced even though a manifest signing public key is embedded."
-            missing=1
           fi
+          # The manifest names this release, and while a key is embedded the
+          # signature is there and verifies under it.
+          bash scripts/sign-toolchain-manifest.sh --release-check toolchain-zips || missing=1
           [ "$missing" -eq 0 ]
 
       # mapping.txt is in that list because R8 runs on this build type and on no
@@ -1422,28 +1404,11 @@ jobs:
           # published without the record and nothing would say so.
           ls -la
           test -f build-manifest.txt
-          test -f toolchain-zips/toolchains.sha256
-          embedded_spki="$(python3 - ../android/app/src/main/kotlin/com/vscodroid/setup/ToolchainManifestVerifier.kt <<'PY'
-          import pathlib, re, sys
-          src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
-          code = re.sub(
-              r'"(?:\\.|[^"\\])*"|/\*.*?\*/|//[^\n]*',
-              lambda m: m.group(0) if m.group(0).startswith('"') else ' ',
-              src,
-              flags=re.S,
-          )
-          matches = re.findall(
-              r'\bconst\s+val\s+TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64(?:\s*:\s*String)?\s*=\s*"([^"]*)"',
-              code,
-          )
-          if len(matches) != 1:
-              sys.exit(f"::error::Expected exactly 1 TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64 declaration in {sys.argv[1]}, found {len(matches)}")
-          print("".join(matches[0].split()))
-          PY
-          )"
-          if [ -n "$embedded_spki" ]; then
-            test -f toolchain-zips/toolchains.sha256.sig
-          fi
+          # The manifest that arrived, for the tag being published: it has to
+          # exist, name that release on its first line, and carry a signature
+          # that verifies under the embedded key. A manifest naming another
+          # release is refused here, before anything is attached to this one.
+          bash ../scripts/sign-toolchain-manifest.sh --release-check toolchain-zips "$GITHUB_REF_NAME"
 
       - name: Check whether release notes already exist
         id: release-notes

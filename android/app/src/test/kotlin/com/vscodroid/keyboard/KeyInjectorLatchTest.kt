@@ -47,12 +47,15 @@ import org.junit.jupiter.api.Test
  * listener has no chord for` red.
  *
  * Three inputs never produce a `beforeinput` for any branch to spend on, and the
- * last cases hold the hooks that spend the latch for two of them: a composition
- * on the EditContext edit path, which Chromium reports to the `EditContext`
- * object and not to the element, and typing inside a frame, which no listener in
- * this document can see. Dropping either hook turns its case red at the slice.
- * The third, a letter committed outright on the EditContext path, has no hook
- * and no case: `setupModifierInterceptor` says what was measured there.
+ * last cases hold the hooks that spend the latch for them: a composition on the
+ * EditContext edit path, which Chromium sends to the `EditContext` object and
+ * not to the element, a letter committed outright on that path, which only a
+ * lone Shift is left to spend (the swap takes Ctrl and Alt), and typing inside a
+ * frame, which no listener in this document can see: a latch standing when focus
+ * goes into one is spent at that blur, and one set while a frame has focus when
+ * focus comes back. Dropping any of these hooks turns its case red at the slice.
+ * What each does is run under node by `scripts/test-arrow-edge-guard.js`, and
+ * `setupModifierInterceptor` says what was measured.
  */
 class KeyInjectorLatchTest {
 
@@ -303,6 +306,100 @@ class KeyInjectorLatchTest {
             "the hook acts on the composition instead of only spending the latch: " +
                 "there is no chord for a composed character and cancelling it types " +
                 "nothing. It reads: $hook"
+        )
+    }
+
+    /** The `textupdate` listener the script attaches to an `EditContext`, from its registration to the close of its body. */
+    private fun textUpdateHook(): String {
+        val installed = installedListener()
+        val guard = "ec.addEventListener('textupdate'"
+        val start = installed.indexOf(guard)
+        assertTrue(
+            start >= 0,
+            "nothing listens for a text update on the editor's EditContext, so a letter a " +
+                "keyboard commits there, with no beforeinput and no composition, spends no " +
+                "latch and a lone Shift stays lit through the typing. It reads:\n$installed"
+        )
+        val end = installed.indexOf("});", start)
+        assertTrue(end > start, "the text update hook's body is never closed")
+        return installed.substring(start, end + "});".length)
+    }
+
+    @Test
+    fun `a text update that carries text spends a lone Shift, and one with none does not`() {
+        // A keyboard that commits, as Gboard 18 commits every letter, sends a
+        // textupdate on the EditContext path and nothing else: no beforeinput for
+        // the unhandled-input branch, no composition for the hook above. Nothing
+        // lends an EditContext for a lone Shift, so this is the only thing that
+        // can spend it. An update with no text is a selection the keyboard sets.
+        // The node harness runs both.
+        //
+        // NEGATIVE CONTROL: drop the listener and the slice assertion goes red;
+        // drop `e.text` and the first assertion does; make the hook spend Ctrl
+        // or Alt as well and the second does.
+        val hook = textUpdateHook()
+        assertTrue(
+            hook.contains("e.text") && hook.contains("shift = false;"),
+            "the text update hook spends no Shift, or spends it for an update that has no " +
+                "text. It reads: $hook"
+        )
+        assertFalse(
+            hook.contains("ctrl") || hook.contains("alt") ||
+                hook.contains("preventDefault") || hook.contains("dispatchEvent"),
+            "the hook acts on Ctrl or Alt, which the swap owns, or on the update itself. " +
+                "It reads: $hook"
+        )
+    }
+
+    @Test
+    fun `a latch set while a frame has focus is spent when focus comes back`() {
+        // The blur hook spends what stands when focus goes into a frame. A latch the
+        // row sets afterwards meets no blur and nothing it sees spends it, so it is
+        // marked where it is set, in the accessor every latch goes through, and
+        // spent at the first focusin of this document that follows. Only a marked
+        // latch: one set in any other box is the one a tap into the editor carries.
+        //
+        // NEGATIVE CONTROL: spending without the mark, or marking without the frame
+        // test, turns the node harness red (see its cases); here, dropping the
+        // spend from the focusin listener turns the first assertion red.
+        val installed = installedListener()
+        assertTrue(
+            Regex("""if \(latchedInFrame && [^)]*IFRAME'\) spendLatches\(\);""").containsMatchIn(installed),
+            "focus coming back from a frame spends nothing, so a latch set in it attaches to " +
+                "the first letter typed in the editor. It reads:\n$installed"
+        )
+        assertTrue(
+            installed.contains("active.tagName === 'IFRAME') latchedInFrame = true;") &&
+                installed.contains("latchedInFrame = false;"),
+            "a latch is not marked where it is set, or the mark outlives the latch. " +
+                "It reads:\n$installed"
+        )
+        assertTrue(
+            installed.contains("['ctrl', 'alt', 'shift'].forEach"),
+            "Shift is a plain property, so a Shift set in a frame is never marked. " +
+                "It reads:\n$installed"
+        )
+    }
+
+    @Test
+    fun `a Backspace the listener turned into a keydown is not relayed again`() {
+        // With a chord the row started waiting and nothing latched, the edit that
+        // stands for a Backspace becomes a keydown with no modifier at the lent host,
+        // which the relay took for the keyboard's own Backspace, to the end of the
+        // stack. The relay stands down while it dispatches. The node harness runs it.
+        //
+        // NEGATIVE CONTROL: drop `relaying ||` from the guard and the first
+        // assertion goes red; drop the `finally` and the second does.
+        val installed = installedListener()
+        assertTrue(
+            installed.contains("if (relaying || !lent ||"),
+            "the Backspace relay answers the keydown made of its own edit, with no Ctrl or Alt " +
+                "latched, until the stack gives out. It reads:\n$installed"
+        )
+        assertTrue(
+            installed.contains("} finally {\n") && installed.contains("relaying = false;"),
+            "the relay can leave its flag up, which turns the next Backspace's relay off. " +
+                "It reads:\n$installed"
         )
     }
 

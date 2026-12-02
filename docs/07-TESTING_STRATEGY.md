@@ -136,7 +136,9 @@ server build runs it, beside `check-editcontext-sync.py`, and a pull request tha
 changes a patch meets it there. It needs the transform mode of Node's `module.stripTypeScriptTypes`,
 which Node 22.23 and 24.18 have and Node 26.11 does not. `check-markdown-tables.py`
 runs its `--self-test` in its own step, before the check, in `lint.yml` and in
-`release.yml`.
+`release.yml`, and `check-device-run-record.py --self-test` has a step of its own
+in both; the check itself, which needs the record a device run writes, runs only
+at the head of `release.yml`.
 
 **What is enforced**: the suites themselves. A single failing test fails the job.
 No workflow reads a coverage figure, no threshold exists, and none is planned.
@@ -167,12 +169,14 @@ test source.
 
 ### 3.2 Instrumented Tests
 
-144 tests across 26 classes, in `android/app/src/androidTest/`. They
-need an `arm64-v8a` device or emulator, because the app ships that ABI alone.
-Counted from the sources (`grep -cE '^\s*@Test'` over the directory), because no
-run covers the whole set and none of it is scheduled. Nothing holds this figure
-to the suite; `android/app/src/androidTest/README.md` states the total that
-`scripts/check-instrumented-inventory.py` does check.
+The suite is in `android/app/src/androidTest/`. It needs an `arm64-v8a` device
+or emulator, because the app ships that ABI alone. No total is written here: no
+run covers the whole set and none of it is scheduled, and a count kept in this
+file fell behind the sources with nothing to say so.
+`android/app/src/androidTest/README.md` states the total and carries the
+complete table of classes, and `scripts/check-instrumented-inventory.py` holds
+both to the sources (`grep -cE '^\s*@Test'` over the directory). The table below
+is a summary that gate does not read.
 
 | Test | Description | Setup |
 |------|-------------|-------|
@@ -202,6 +206,7 @@ to the suite; `android/app/src/androidTest/README.md` states the total that
 | **ExclusiveMoveOnDeviceTest** | The packaged helper that moves an entry to a name only while it is free, run as the app runs it: a taken name is refused and nothing is replaced, a free name takes the entry, a directory behaves the same way, a path that leads to another directory moves nothing, a missing entry is not reported as a taken name, and a move is not waited for longer than it takes | arm64 device or emulator |
 | **SafDirectoryWatchTeardownTest** | A directory walk that finishes after shutdown cannot register observers or adopt the replacement watch session, and a stale directory removal cannot release the replacement's observers | arm64 device or emulator |
 | **StorageAnchoredCleanupTest** | Cleanup of app storage against real filesystem semantics: it accepts the canonical target of the context root and both spellings under a trusted alias, rejects a redirected ancestor inside the app root, keeps an opened directory anchored after its path becomes a link, and keeps the removed byte count when one subtree is unreadable | arm64 device or emulator |
+| **CrossPortLoopbackWebViewTest** | `VSCodroidWebViewClient.interceptCrossPortLoopback` under the production WebView settings, in a three-level frame tree (the editor's `127.0.0.1` origin, then `https://test-webview.vscode-cdn.net`, then a frame aimed at another loopback port) served by disposable local servers: the redirect to `localhost` keeps `#fragment` values, special characters included, `127.0.0.1:<otherPort>` is never contacted and `vscode-tkn` is neither sent nor readable, same-origin `POST /auth` and `localStorage` work with third-party cookies left off, and a frame with scripts disabled falls back through the `<noscript>` meta refresh | arm64 device or emulator |
 
 **Framework**: AndroidJUnit4 + Espresso + UI Automator (JUnit 4, on device)
 
@@ -210,7 +215,10 @@ from `android/`, after touching MainActivity, SplashActivity, NodeService,
 ProcessManager or FirstRunSetup, and before tagging a release. Read the XML under
 `app/build/outputs/androidTest-results/connected/` rather than the exit code: a
 run that dies before reaching the tests writes no results and exits the same way
-a genuine failure does.
+a genuine failure does. `scripts/device-test.sh --instrumented` does that reading
+and, for a clean and whole run on a committed tree, writes `DEVICE_RUN_RECORD`;
+`release.yml` refuses a tag whose record does not describe the commit
+(`scripts/check-device-run-record.py`, whose `--self-test` lint runs).
 
 CI compiles them and stops there, in the `Unit Tests` job of `build.yml`
 (`assembleDebugAndroidTest`). That catches them drifting out of the app's API and
@@ -245,7 +253,7 @@ Manual test scenarios that verify the full user experience:
 | E2E-11 | **Phantom process count** | Open editor + 3 terminals + 1 extension with LSP → check `adb shell ps` | The idle count plus one per terminal and one for the language server, well under the 14 at which the monitor calls it a problem |
 | E2E-12 | **Python terminal** | Open terminal → `python3 --version` → `pip install requests` | Correct version, pip works |
 | E2E-13 | **Low-memory handling** | Simulate low-memory via `adb shell am send-trim-memory` | App reduces memory, no crash |
-| E2E-14 | **Package manager** | Terminal → `vscodroid pkg search curl` → `vscodroid pkg install curl` | Package installs successfully (planned Tier 3 package manager) |
+| E2E-14 | **Package manager** | Terminal → `vscodroid pkg search curl` → `vscodroid pkg install curl` | Not built. The Tier 3 package manager is on the post-release roadmap (FR-DEV-06 in the SRS), so this scenario cannot run and is outside every gate and the full suite until it exists |
 
 **Run**: Before each milestone release, on physical devices
 
@@ -436,6 +444,7 @@ Each milestone must pass its test gate before proceeding:
 | M0 (POC) | Manual E2E-01, E2E-03 (node + git only) | Node.js runs, WebView loads |
 | M1 (Core) | Unit tests, Instrumented (Node, WebView, Extensions, Terminal), E2E 1-6 | All pass on Pixel 8, phantom processes with nothing open at or below `IDLE_BASELINE` in `process-monitor.js` |
 | M2 (Mobile) | + E2E 7-10, Compatibility (2 devices) | All pass on 2 devices |
-| M3 (Dev Env) | + E2E-12, E2E-14, Python/Git tests, Toolchain install, RAM check after Python+toolchains | All pass on 2 devices |
+| M3 (Dev Env) | + E2E-12, Python/Git tests, RAM check after Python | All pass on 2 devices |
 | M4 (Polish) | Full suite incl. E2E-11/E2E-13, Performance tests, Compatibility (4 devices), Backup & Restore tests, phantom process count gate (idle at or below `IDLE_BASELINE`) | All targets met |
-| M5 (Release) | Full suite, Security tests (see 06-SECURITY §7), 48-hour beta soak | Zero S1/S2 bugs, security checklist pass |
+| M5 (Toolchain) | + Toolchain install, RAM check after the toolchains | All pass on 2 devices |
+| M6 (Release) | Full suite, Security tests (see 06-SECURITY §7), 48-hour beta soak | Zero S1/S2 bugs, security checklist pass |

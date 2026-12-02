@@ -730,7 +730,13 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             // in, which is how this site was missed while its siblings in
             // `AndroidBridge` were redacted.
             if (detail != null) {
-                Logger.w(tag, "Download of ${redactToken(fileName)}: ${redactToken(detail)}")
+                // A refusal has no name to quote: the page that started it chose the name, and it is
+                // not written to a shipping log any more than it is put on screen.
+                if (outcome == DownloadOutcome.REFUSED) {
+                    Logger.w(tag, "A download was refused: ${redactToken(detail)}")
+                } else {
+                    Logger.w(tag, "Download of ${redactToken(fileName)}: ${redactToken(detail)}")
+                }
             }
             // Resources rather than literals, and the reason is that these three
             // are the whole user-visible outcome of the download feature. A
@@ -742,6 +748,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 DownloadOutcome.SAVED -> getString(R.string.download_saved, fileName)
                 DownloadOutcome.CANCELLED -> getString(R.string.download_cancelled)
                 DownloadOutcome.FAILED -> getString(R.string.download_not_saved, fileName)
+                // Without the name the page gave it, which could be up to 200 bytes of its own words
+                // and, from Android 12, a dialog of them.
+                DownloadOutcome.REFUSED -> getString(R.string.download_refused)
             }
             // Hopped because the bytes arrive on the WebView's bridge thread, so
             // the end of a download is reported from a thread that cannot touch
@@ -856,6 +865,17 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             }
         }
 
+        // Several files in one notice: the first named and the others counted, so the person learns how many
+        // saves are only inside the app. Told in place of the one above, never beside it.
+        safManager.onWriteBackFailures { first, others ->
+            val message = appContext.resources.getQuantityString(
+                R.plurals.saf_write_back_failed_many, others, first.name, others,
+            )
+            toMainThread.post {
+                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
+            }
+        }
+
         safManager.onDeviceCopiesPreserved { copies ->
             val message = if (copies.size == 1) {
                 appContext.getString(R.string.saf_device_copy_preserved, preservedDeviceNameForNotice(copies.single().name))
@@ -882,6 +902,25 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         safManager.onUploadIncomplete { dir, lost, capped ->
             val folder = mirrorDisplayName(storage.getPersistedFolders(), dir)
             val message = uploadIncompleteNotice(appContext.resources, folder, lost, capped)
+            toMainThread.post {
+                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
+            }
+        }
+
+        // More folders than the watch cap allows: a save in one of the deeper ones is not seen, so it reaches the
+        // device only when the folder is opened again. Named by the folder's own name, as the upload notice is.
+        safManager.onWatchLimitReached { dir ->
+            val folder = mirrorDisplayName(storage.getPersistedFolders(), dir)
+            val message = appContext.getString(R.string.saf_watch_limit_reached, folder)
+            toMainThread.post {
+                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
+            }
+        }
+
+        // What the watcher missed could not all be made up, so some changes may be inside the app only.
+        safManager.onRescanIncomplete { dir ->
+            val folder = mirrorDisplayName(storage.getPersistedFolders(), dir)
+            val message = appContext.getString(R.string.saf_rescan_incomplete, folder)
             toMainThread.post {
                 AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
             }
@@ -937,6 +976,17 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                     Toast.LENGTH_LONG,
                     screen.get(),
                 )
+            }
+        }
+
+        // What an open left out of the editor that the device folder holds: folders it could not read, files over
+        // the size limit and items whose names cannot be used here. One notice with a line for each that applies,
+        // and the folder named as the person knows it, as the upload notice does.
+        safManager.onOpenLeftOut { dir, unreadFolders, tooLarge, unusableNames ->
+            val folder = mirrorDisplayName(storage.getPersistedFolders(), dir)
+            val message = openLeftOutNotice(appContext.resources, folder, unreadFolders, tooLarge, unusableNames)
+            toMainThread.post {
+                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
             }
         }
 
@@ -1663,6 +1713,12 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // or not this passes, which is the behaviour that was here before.
         if (!shouldActOnResume(nodeService?.isServerReady(), ts, serverPort)) return
 
+        // Before any reload below, and whatever the absence was. The server's cookie lasts seven days
+        // from the load that set it and the foreground service keeps this activity as long as that, so
+        // a reload, or a folder switch the workbench makes by itself, meets "Forbidden." with a cookie
+        // that has lapsed. Rewritten here, it also starts its week again.
+        applyConnectionToken(serverPort)
+
         val bgMs = SystemClock.elapsedRealtime() - ts
         when (resumeAction(bgMs, signInIsPending(), fileChooserIsPending(), savePickerIsPending())) {
             ResumeAction.RELOAD -> {
@@ -1675,11 +1731,11 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 // the default projects directory instead.
                 //
                 // Authentication is not a reason to rebuild here: the cookie the
-                // connection token rides in lasts a week and this branch fires at
-                // five minutes. A process idle long enough for it to expire will
-                // have been killed by Android first, and the cold start that
-                // follows re-sends the token in the query, which the server turns
-                // into a fresh cookie.
+                // connection token rides in is written again by the line above, from
+                // the token the app holds, so the reload sends a live one however
+                // long the app was away. The server's own cookie lasts a week, and a
+                // foreground service keeps this process, and so the page, that long;
+                // this comment used to say Android would have killed it first.
                 //
                 // Nor is a server restart. Every spawn writes a new token, and
                 // every spawn is followed by onServerReady, whose loadVSCode
@@ -2856,6 +2912,10 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         initBridge(port)
         applyEditorLanguage()
         applySecretStorage()
+        // The server's own cookie for this page, written from the token it holds. A load that carries
+        // `tkn` makes the server set it again, and a restart's new token is replaced here before the
+        // navigation that needs it. See [applyConnectionToken].
+        applyConnectionToken(port)
         // Before the folder chain, because a closed folder is the one state that
         // chain cannot name and would otherwise fall through to the remembered
         // folder, reopening the workspace the user had just closed. [fromUrl] is
@@ -3159,8 +3219,21 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                     val mirrorCount = safManager.mirrorNamesForWorkspacePaths(
                         paths + resolved.map { it.toString() },
                     ).size
+                    // The copies the workspace lists, resolved here with the rest of the disk work: a workspace file
+                    // held outside every copy never adopts one through the page's URL, so this is where a copy it
+                    // lists is started on being watched.
+                    val mirrorsRoot = Environment.getSafMirrorsDir(applicationContext)
+                    val members = workspaceMemberCopies(paths + resolved.map { it.toString() }, mirrorsRoot)
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
+                        val page = openWorkspaceFolder
+                        val copy = workspaceCopyToAdopt(
+                            pageMirror = SafStorageManager.mirrorNameFor(page, mirrorsRoot),
+                            members = members,
+                            watchedMirror = watchedSafFolder?.first?.name,
+                            syncingMirror = syncingFolder?.let { safManager.getMirrorDir(it).name },
+                        )
+                        if (copy != null && page != null) adoptWorkbenchFolder(copy, pagePath = page)
                         if (shouldAnnounceMultipleDeviceFolders(mirrorCount, generation, announcedMultiMirrorGenerations)) {
                             AppNotices.showNotice(
                                 applicationContext,
@@ -3367,6 +3440,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         )
         wv.webChromeClient = VSCodroidWebChromeClient(
             navigationIsOurs = ::navigationIsOurs,
+            editorPort = { serverPort },
         ) { allowMultiple ->
             // "*/*" rather than the input's accept types: the Upload command's
             // input declares none, and a filter derived from one could only ever

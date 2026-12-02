@@ -805,6 +805,52 @@ def nested():
     return out
 
 
+def unnoticed_packages():
+    """The npm packages in the server tree that ship no notice file, as
+    {package name: declared licence}.
+
+    An MIT or BSD notice normally travels as a file inside the package. For a
+    package whose directory holds none, the only text a person holding the app can
+    be given is what the two attribution documents say, so each of them has to name
+    the package. A package root is a directory with a package.json directly under
+    `node_modules` or `node_modules/@scope`, at any depth of the tree: the Copilot
+    extension and the git extension carry their own. The name is taken from the
+    path and not from the manifest, which a package is free to misstate.
+    """
+    out = {}
+    tree = ASSETS / "vscode-reh"
+    if not tree.is_dir():
+        return out
+    for manifest in sorted(tree.rglob("package.json")):
+        pkg = manifest.parent
+        scope = pkg.parent
+        if scope.name.startswith("@") and scope.parent.name == "node_modules":
+            name = f"{scope.name}/{pkg.name}"
+        elif scope.name == "node_modules":
+            name = pkg.name
+        else:
+            continue
+        if any(f.is_file() and f.name.casefold().startswith(NOTICE_NAMES) for f in pkg.iterdir()):
+            continue
+        try:
+            declared = json.loads(manifest.read_text(encoding="utf-8")).get("license")
+        except (OSError, ValueError):
+            declared = None
+        out.setdefault(name, declared if isinstance(declared, str) and declared else "none declared")
+    return out
+
+
+def unattributed_packages(packages, docs):
+    """One line for each package that a document in `docs` (name -> the names it
+    attributes, as attributed_in returns them) does not name."""
+    lines = []
+    for name, licence in sorted(packages.items()):
+        short = [doc for doc, known in docs.items() if name not in known]
+        if short:
+            lines.append(f"{name} ({licence}), absent from {', '.join(short)}")
+    return lines
+
+
 def nested_pattern(rel):
     """The allowlist entry that claims a nested path, or None."""
     for pattern in NESTED_ORDER:
@@ -1006,6 +1052,24 @@ def main():
         return 1
     docs[NOTICE.name] = attributed_in(notice)
 
+    # Before the binary checks, which can print several reports of their own: a
+    # package that ships no notice file is the cheapest thing here to fix and the
+    # one a pin bump adds without anyone looking.
+    unnoticed = unnoticed_packages()
+    unnamed = unattributed_packages(unnoticed, docs)
+    if unnamed:
+        print(f"FAIL {len(unnamed)} server package(s) ship no notice file and are not "
+              "attributed:", file=sys.stderr)
+        for line in unnamed:
+            print(f"  {line}", file=sys.stderr)
+        print("  -> the package carries no copyright and permission text of its own,"
+              " so what the two documents say is all a reader of the app gets. Add a"
+              " row naming the package, its declared licence and its source to the"
+              " '### Server packages without a notice file' table in"
+              " docs/LEGAL_NOTICES.md and to the '## Server Packages Without a Notice"
+              " File' table in NOTICE.md", file=sys.stderr)
+        return 1
+
     # The source-availability section, isolated so a component merely mentioned
     # elsewhere in the file cannot satisfy the copyleft check.
     m = re.search(r"^## GPL Source Code Availability$(.*?)^## ", notices,
@@ -1204,7 +1268,8 @@ def main():
     # says nothing about which files were held to it.
     print(f"ok: {len(names)} shipped binaries + {len(nest)} nested + "
           f"{len(tc)} toolchain libraries from {len(manifests)} manifest(s), "
-          f"{len(covered)} components, all attributed in {' and '.join(docs)}")
+          f"{len(covered)} components and {len(unnoticed)} server packages without a "
+          f"notice file, all attributed in {' and '.join(docs)}")
     # The names, not just the count. A count alone cannot answer the question that
     # actually matters when two trees disagree -- *which* file is missing -- and
     # some of these are found by `dlopen` at run time rather than through

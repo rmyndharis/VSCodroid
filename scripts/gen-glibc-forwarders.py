@@ -125,10 +125,18 @@ STB_WEAK = 2
 #   gai_strerror  not a struct at all: the two libcs number the EAI_ codes
 #                 differently, glibc negative and Bionic 1..14, with no value in
 #                 common. A code handed back unconverted names a different error
+#   sysconf       the argument is the number: glibc counts its _SC_ names off in
+#                 an enum, Bionic gives each a fixed value, and they agree on almost
+#                 none. glibc's 30 is the page size, and to Bionic it is
+#                 _SC_XOPEN_ENH_I18N, which answers 1; its 84 is the processor
+#                 count, and to Bionic _SC_THREAD_PRIO_PROTECT, which answers -1
+#                 (bits/confname.h of libc6-dev 2.36, bits/sysconf.h of NDK 27 and
+#                 Bionic's sysconf.cpp; not run on a device)
 # The sigset_t helpers come with sigaction: they operate on the 128-byte set its
 # callers pass. getaddrinfo's wrapper carries the AI_/EAI_ translation for the
 # same reason gai_strerror needs one -- a differing constant is as wrong as a
-# differing offset, and neither announces itself.
+# differing offset, and neither announces itself. sysconf's is the same thing with
+# the constant as the whole argument, so its table pairs the two numberings by name.
 TRANSLATED = {
     "sigaction": "__shim_sigaction",
     "sigemptyset": "__shim_sigemptyset",
@@ -142,6 +150,19 @@ TRANSLATED = {
     "freeaddrinfo": "__shim_freeaddrinfo",
     "gai_strerror": "__shim_gai_strerror",
     "getnameinfo": "__shim_getnameinfo",
+    "sysconf": "__shim_sysconf",
+}
+
+# Weak, unversioned imports that libglibc-shim.so also defines, and why each is safe. Such an import is not
+# left null: the shim is in the addon's lookup scope (the stubs depend on it), so the loader binds the import to
+# the shim's function, and the addon, which tests the address, finds a function where a missing one would have
+# been null. That is only harmless when the caller handles the answer the shim gives. posix_spawn_file_actions_addchdir
+# was a name whose caller did not: std took it, called it, was answered ENOSYS below API 34 and failed the
+# spawn with os error 38 instead of using fork and exec. verify_shipped refuses a shim that defines any other.
+SHIM_ANSWERS = {
+    "pidfd_spawnp": "std checks for ENOSYS, remembers it and spawns without a pidfd",
+    "pidfd_getpid": "std calls it only after its own ioctl on a pidfd failed (EINVAL or ENOTTY) and returns the failure either way",
+    "sdallocx": "a working substitute, free(), for a call whose size is only a hint",
 }
 
 # The same hazard, without a wrapper written yet: these abort by name on first
@@ -426,7 +447,7 @@ def verify_shipped(inputs, lib_dir: pathlib.Path,
     print("--- addon imports vs shipped stubs ---")
 
     needed: dict = {}
-    unbound = set()
+    unbound, weak_unversioned = set(), set()
     listed, unshipped = set(), set()
     for path in inputs:
         elf = Elf(path)
@@ -439,17 +460,22 @@ def verify_shipped(inputs, lib_dir: pathlib.Path,
             if RUNTIME_PROVIDED.match(name) or name in WEAK_OPTIONAL:
                 continue
             if soname is None or version is None:
+                if is_weak:
+                    weak_unversioned.add((str(path), name))
                 # No version requirement means the import names no library, so
                 # there is no stub to look it up in. That is not the same as
                 # harmless, and skipping the lot of them was how an addon could
                 # ship asking for a name nothing on the device exports.
                 #
-                # Weak is the one case that is harmless: the loader leaves a
-                # weak import unresolved rather than refusing the object, and
-                # the caller tests the address before using it. Every such
-                # import in the tree today is written that way -- gettid,
-                # pidfd_spawnp, posix_spawn_file_actions_addchdir, sdallocx and
-                # the OPENSSL_memory_/ZSTD_trace_ hooks, all STB_WEAK.
+                # Weak does not refuse the object: the loader leaves a weak
+                # import null when nothing defines it, and the caller tests the
+                # address before using it. Every such import in the tree today is
+                # written that way -- gettid, pidfd_spawnp, pidfd_getpid,
+                # posix_spawn_file_actions_addchdir and its _np name, sdallocx
+                # and the OPENSSL_memory_/ZSTD_trace_ hooks, all STB_WEAK. It is
+                # null only while nothing defines it, though: a name the shim
+                # defines is bound to the shim, and then the caller calls it.
+                # That is checked below, against SHIM_ANSWERS.
                 #
                 # A strong one is the opposite: dlopen fails outright unless
                 # something already loaded exports that exact name, and the
@@ -478,6 +504,11 @@ def verify_shipped(inputs, lib_dir: pathlib.Path,
             if (name, version) not in have:
                 missing.append((soname, name, version))
         print(f"  {soname:<24} {len(wants):4d} imports carried")
+
+    shim = lib_dir / "libglibc-shim.so"
+    shim_defines = {name for name, _ in Elf(shim).exports()} if shim.is_file() else set()
+    answered = sorted((owner, name) for owner, name in weak_unversioned
+                      if name in shim_defines and name not in SHIM_ANSWERS)
 
     unresolved = []
     if bionic_dir:
@@ -516,6 +547,16 @@ def verify_shipped(inputs, lib_dir: pathlib.Path,
               "\n  RUNTIME_PROVIDED. Anything else needs the library that exports"
               "\n  it, or the addon rebuilt without the reference.", file=sys.stderr)
 
+    if answered:
+        print(f"\n  ERROR: {len(answered)} weak import(s) are bound to a function libglibc-shim.so defines,"
+              f"\n  so the addon finds one where it tests for none and gets the shim's answer:",
+              file=sys.stderr)
+        for owner, name in answered:
+            print(f"    {owner}: {name}", file=sys.stderr)
+        print("\n  Delete the definition so the import stays null, or, if the caller handles"
+              "\n  what the shim answers, add the name to SHIM_ANSWERS with the reason.",
+              file=sys.stderr)
+
     if unresolved:
         print(f"\n  ERROR: {len(unresolved)} forwarder target(s) exist neither in Bionic at"
               f" API {bionic_dir.name}"
@@ -524,10 +565,9 @@ def verify_shipped(inputs, lib_dir: pathlib.Path,
         for soname, name in unresolved:
             print(f"    {soname}: {name}", file=sys.stderr)
         print("\n  Define it in scripts/glibc-shim.c, or resolve it there at runtime with"
-              "\n  a fallback, as copy_file_range and posix_spawn_file_actions_addchdir"
-              "\n  already do.", file=sys.stderr)
+              "\n  a fallback, as copy_file_range and statx already do.", file=sys.stderr)
 
-    return 1 if (missing or unbound or unresolved or unshipped) else 0
+    return 1 if (missing or unbound or unresolved or unshipped or answered) else 0
 
 
 def synthetic_object(needed) -> bytes:
@@ -584,6 +624,19 @@ def self_test() -> int:
             print(f"  FAIL   self-test: {label}: expected {expected}, got {got}")
             return 1
     print("  ok     self-test: a forwarder with nothing behind it is refused")
+
+    # sysconf is in Bionic as well, and forwarded to it it answers another question: glibc's 30 is the page
+    # size and Bionic's is a feature test. So Bionic's own is no answer for it, as it is none for sigaction,
+    # and only the wrapper standing behind it is.
+    sysconf = {"libc.so.6": {("sysconf", "GLIBC_2.17")}}
+    for label, provided, expected in (("Bionic's own sysconf is no answer", {"sysconf"},
+                                       [("libc.so.6", "__shim_sysconf")]),
+                                      ("the wrapper is", {"sysconf", "__shim_sysconf"}, [])):
+        got = unresolved_targets(sysconf, provided)
+        if got != expected:
+            print(f"  FAIL   self-test: sysconf, {label}: expected {expected}, got {got}")
+            return 1
+    print("  ok     self-test: sysconf is answered by its wrapper, not by Bionic's own")
 
     with tempfile.TemporaryDirectory() as tmp:
         lib_dir = pathlib.Path(tmp) / "lib"

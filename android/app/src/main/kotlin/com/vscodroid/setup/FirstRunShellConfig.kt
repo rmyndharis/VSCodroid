@@ -1,6 +1,7 @@
 package com.vscodroid.setup
 
 import android.system.Os
+import com.vscodroid.R
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import org.json.JSONObject
@@ -668,11 +669,16 @@ internal fun FirstRunSetup.createNpmWrappersImpl() {
         // carrying the bytes through is what keeps that property.
         val existing = bashrc.readBytes()
         val original = String(existing, Charsets.ISO_8859_1)
-        val content = original.replace(legacyClaudeBlock, claudeBashFunction())
+        val withCurrentClaude = original.replace(legacyClaudeBlock, claudeBashFunction())
             .replace(legacyClaudeBlockFrom110, claudeBashFunction())
+        // The blocks earlier releases appended come to the current spelling, each only when it is exactly the
+        // text that release wrote (see [modernizeLegacyBlocks]). Before the guards below, which count the
+        // definitions in what is left.
+        val content = modernizeLegacyBlocks(withCurrentClaude)
         val additions = StringBuilder()
         val added = mutableListOf<String>()
-        if (content != original) added += "claude"
+        if (withCurrentClaude != original) added += "claude"
+        if (content != withCurrentClaude) added += "function spelling"
         // [npmBlockMarker], not `npm()`, and the difference is what lets this
         // block ever change again: every install that already has the pair
         // matches `npm()`, so that guard froze whatever the release which
@@ -892,15 +898,22 @@ internal fun FirstRunSetup.dropDeviceLinesFromLinkedNpmrc(link: File) {
  *    most often leaves; the NULs are what a power loss leaves on f2fs, the
  *    file's length with none of its text.
  *  - a `.bashrc` that still opens with the header this app writes but has
- *    lost the `PROJECTS_DIR` export that always followed it. Someone
- *    replacing our file writes their own; someone editing it does not
- *    usually keep our first line and delete our third. Text after the
- *    header is kept aside first. When `.bashrc` is a link, the file it
+ *    lost the `PROJECTS_DIR` export that always followed it, and whose text
+ *    after the header is no more than the beginning of what this app writes
+ *    there ([isCutShortStockBashrc]); the header alone, or with nothing but
+ *    NUL bytes after it, is the same, and is replaced with no copy kept.
+ *    Text that is not a beginning of ours is a person's own: someone who keeps
+ *    our first line and writes the rest, say `PROJECTS_DIR=$HOME/code` with no
+ *    `export`, has a file of the same shape, and replacing it on every launch
+ *    they edit it again is not a repair. It is left as it is and logged. Where
+ *    a cut-short copy with text after the header is replaced, that text is
+ *    kept aside first and the person is told where
+ *    ([FirstRunSetup.noteRepair]). When `.bashrc` is a link, the file it
  *    names is kept elsewhere and may be read by other machines, so a header
- *    with text after it is left as it is there. The header alone is still
- *    rewritten through the link, and so is a linked file that is empty or
- *    NUL bytes (the first case): both are what a cut-short write leaves,
- *    with nothing of the person's in them.
+ *    with text after it is left as it is there. The header alone, or with
+ *    NUL bytes after it, is still rewritten through the link, and so is a
+ *    linked file that is empty or NUL bytes (the first case): all of them are
+ *    what a cut-short write leaves, with nothing of the person's in them.
  *
  * A partial file that is neither -- one that got far enough to look
  * plausible -- is left alone, and that is deliberate. It cannot be told
@@ -984,15 +997,22 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
             val bytes = runCatching { bashrc.readBytes() }.getOrNull()
             val text = bytes?.let { String(it, Charsets.UTF_8) }
             val emptied = text != null && isLeftBlank(text)
-            val headerWithoutBody = text != null &&
-                text.startsWith(BASHRC_HEADER) &&
-                !text.contains("export PROJECTS_DIR")
-            // A header with nothing after it is a cut-short copy of ours. Text after the header is a
-            // person's own or a longer cut, and the header proves nothing about it.
-            val beyondHeader = headerWithoutBody && text.orEmpty().removePrefix(BASHRC_HEADER).isNotBlank()
+            val afterHeader = text
+                ?.takeIf { it.startsWith(BASHRC_HEADER) && !it.contains("export PROJECTS_DIR") }
+                ?.removePrefix(BASHRC_HEADER)
+            val headerWithoutBody = afterHeader != null
+            // A header with nothing after it is a cut-short copy of ours, and so is text that is no more than
+            // the beginning of what this app writes there ([isCutShortStockBashrc]). Any other text is a
+            // person's own: they kept our first line and wrote the rest, and nothing says it is not the file
+            // they want. That is a file replaced on every launch they edit it again, with the copy kept aside
+            // the only trace, so it is left as it is.
+            val beyondHeader = afterHeader != null && !isLeftBlank(afterHeader)
+            val editedByPerson = beyondHeader &&
+                !isCutShortStockBashrc(String(bytes ?: ByteArray(0), Charsets.ISO_8859_1).removePrefix(BASHRC_HEADER))
             // And a link is the file they keep elsewhere, often in a repository other machines read:
             // the rewrite would put this device's paths into what the link names. Left as it is.
-            val theirs = beyondHeader && Files.isSymbolicLink(bashrc.toPath())
+            val linked = beyondHeader && Files.isSymbolicLink(bashrc.toPath())
+            val theirs = editedByPerson || linked
             if ((emptied || headerWithoutBody) && !theirs) {
                 // Written OVER, never deleted first. Deleting is what satisfied
                 // createBashrc's `!exists()` guard, and it is also what let this
@@ -1033,6 +1053,8 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
                     .getOrDefault(false)
                 if (rewritten) {
                     Logger.i(tag, "Rewrote a half-written .bashrc")
+                    // The one case where text that was in the file is no longer there: say where it is.
+                    if (beyondHeader) FirstRunSetup.noteRepair(R.string.setup_bashrc_replaced)
                 } else {
                     Logger.e(
                         tag,
@@ -1041,7 +1063,11 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
                     )
                 }
             } else if (theirs) {
-                Logger.i(tag, "Left a linked .bashrc that holds text of its own after the header as it is")
+                Logger.i(
+                    tag,
+                    if (linked) "Left a linked .bashrc that holds text of its own after the header as it is"
+                    else "Left a .bashrc that holds text of its own after our first line as it is",
+                )
             }
         } else if (!bashrc.exists() && bashrc.parentFile?.isDirectory == true) {
             // The parent test is not defensive tidying; without it this arm fired
@@ -1173,11 +1199,7 @@ internal fun FirstRunSetup.ensureToolchainEnvSourcingImpl() {
             // in the comment this block opens with, so an append cut short
             // by process death satisfied the check that would have finished
             // it and left a truncated `[ -f ...` line behind for good.
-            val block = """
-
-# On-demand toolchain env vars
-[ -f "${'$'}HOME/.vscodroid/toolchain-env.sh" ] && . "${'$'}HOME/.vscodroid/toolchain-env.sh"
-"""
+            val block = TOOLCHAIN_SOURCING_BLOCK
             if (writeAtomically(bashrc, throughLink = true) { it.write(existing); it.write(block.toByteArray()) }) {
                 Logger.i(tag, "Appended toolchain-env.sh sourcing to .bashrc")
             } else {
@@ -1310,6 +1332,12 @@ esac
  * a pipe rather than the PTY node-pty now gives us, so that shape is also
  * recognised, by its function name and its `PS1=''`.
  *
+ * Of the versions that carry a marker, a block is replaced only when it is, whole,
+ * the text a release wrote ([LEGACY_PROMPT_BLOCKS]). One of our markers over any
+ * other text means the person changed the block, and it stays as they wrote it.
+ * Only the first shape, which has no marker to say what wrote it, is found by its
+ * anchors.
+ *
  * Safe to call on every launch: it returns immediately once the current marker
  * is present, and a .bashrc whose prompt the user has rewritten matches no
  * anchor at all, so it is left as they wrote it.
@@ -1334,20 +1362,35 @@ internal fun FirstRunSetup.ensurePromptFixImpl() {
         val content = String(bytes, Charsets.ISO_8859_1)
         if (content.contains(PROMPT_MARKER_CURRENT)) return@holdingWriteLock
 
-        // Earliest anchor wins, so the old explanatory comment is swallowed too
-        // rather than left behind describing a mechanism the file no longer uses.
-        val start = listOf(PROMPT_BEGIN, LEGACY_PROMPT_COMMENT, PROMPT_ANCHOR_START)
-            .map { content.indexOf(it) }
-            .filter { it >= 0 }
-            .minOrNull() ?: return@holdingWriteLock
-
-        val fenced = content.indexOf(PROMPT_END, start)
-        val end = if (fenced >= 0) {
-            content.indexOf('\n', fenced).takeIf { it >= 0 } ?: content.length
+        val start: Int
+        val end: Int
+        val exact = LEGACY_PROMPT_BLOCKS.firstOrNull { content.contains(it) }
+        if (exact != null) {
+            // The block of releases 1.1.0 to 1.11.0 (versions v2 and v3) is replaced only when it is exactly what
+            // they wrote, so a person's edit inside it is never overwritten.
+            start = content.indexOf(exact)
+            end = start + exact.length
+        } else if (LEGACY_PROMPT_MARKERS.any { content.contains(it) }) {
+            // One of our markers over text that is not ours: the person changed the block, and it stays as
+            // they wrote it.
+            Logger.i(tag, "Left a .bashrc prompt block the person edited as it is")
+            return@holdingWriteLock
         } else {
-            val legacy = content.indexOf(PROMPT_ANCHOR_END, start)
-            if (legacy < 0) return@holdingWriteLock
-            legacy + PROMPT_ANCHOR_END.length
+            // Earliest anchor wins, so the old explanatory comment is swallowed too
+            // rather than left behind describing a mechanism the file no longer uses.
+            start = listOf(PROMPT_BEGIN, LEGACY_PROMPT_COMMENT, PROMPT_ANCHOR_START)
+                .map { content.indexOf(it) }
+                .filter { it >= 0 }
+                .minOrNull() ?: return@holdingWriteLock
+
+            val fenced = content.indexOf(PROMPT_END, start)
+            end = if (fenced >= 0) {
+                content.indexOf('\n', fenced).takeIf { it >= 0 } ?: content.length
+            } else {
+                val legacy = content.indexOf(PROMPT_ANCHOR_END, start)
+                if (legacy < 0) return@holdingWriteLock
+                legacy + PROMPT_ANCHOR_END.length
+            }
         }
 
         // Through a temporary file, and that is what makes the marker safe to
@@ -1438,17 +1481,39 @@ internal fun FirstRunSetup.ensureStartupDirGuardImpl() {
  * which leaves a `.bashrc` written by an older release carrying two `npm`
  * definitions. bash takes the last one, so that is the one that runs, and
  * appending is the only way to change a file the user is free to edit.
+ *
+ * The name without its parentheses, which is what makes it hold for both
+ * spellings of the definition: the block is written as `function name {` now and
+ * as `name() {` by every release before, and a marker that named the second
+ * would be missing from every file written with the first, so the block would
+ * be appended again on every launch. The helper's call inside `npm` carries the
+ * name too, so the marker is in every block that has the note and in none of
+ * the two shorter ones the first releases wrote.
  */
-private val npmBlockMarker = "__vscodroid_symlink_note()"
+private val npmBlockMarker = "__vscodroid_symlink_note"
 
 
-private fun npmBashFunctions(): String = """
+/**
+ * `npm` and `npx` in a shell, with the note that explains an npm failure on shared storage.
+ *
+ * Every definition in the blocks this app writes into a file a person owns uses
+ * `function name {`, never `name() {`. Interactive bash expands an alias at the
+ * command position BEFORE it reads the name of a definition, so with
+ * `alias npm='npm --no-fund'` in the same file the line `npm() {` is a syntax
+ * error, and bash stops reading the file there: the rest of `.bashrc` is never
+ * run, the toolchain environment and the prompt included. The word after
+ * `function` is not at a command position, so the keyword spelling cannot be
+ * rewritten by an alias. Measured with bash 3.2 and bash 5. An alias is also
+ * expanded in the BODY of a function when it is defined, which is why `pip3`
+ * calls `\pip` and not `pip`: with `alias pip=pip3` the second would call itself.
+ */
+internal fun npmBashFunctions(): String = """
 
 # npm/npx: shell functions (SELinux blocks exec of scripts under filesDir)
 # VSCODROID_PLATFORM_FIX=1: override process.platform to "linux" for npm only
 # (child processes like Rollup/esbuild see real "android" platform)
 # --prefer-offline: use local cache first, saves time on slow mobile connections
-npm() {
+function npm {
     VSCODROID_PLATFORM_FIX=1 node "${'$'}PREFIX/lib/node_modules/npm/bin/npm-cli.js" --prefer-offline "${'$'}@"
     # Captured before anything else runs, and handed back below, so wrapping the
     # command cannot change what a script or a task sees.
@@ -1456,7 +1521,7 @@ npm() {
     [ ${'$'}__npm_status -eq 0 ] || __vscodroid_symlink_note
     return ${'$'}__npm_status
 }
-npx() { VSCODROID_PLATFORM_FIX=1 node "${'$'}PREFIX/lib/node_modules/npm/bin/npx-cli.js" "${'$'}@"; }
+function npx { VSCODROID_PLATFORM_FIX=1 node "${'$'}PREFIX/lib/node_modules/npm/bin/npx-cli.js" "${'$'}@"; }
 
 # One line of cause when npm fails somewhere that cannot hold a symbolic link.
 # npm writes node_modules/.bin/<name> as a link for every package that ships an
@@ -1471,7 +1536,7 @@ npx() { VSCODROID_PLATFORM_FIX=1 node "${'$'}PREFIX/lib/node_modules/npm/bin/npx
 # per shell, because it is a property of the folder rather than of the command,
 # and on stderr, because BASH_ENV is read by the shell behind every $(...) and
 # stdout there belongs to whoever wrote the substitution.
-__vscodroid_symlink_note() {
+function __vscodroid_symlink_note {
     [ -n "${'$'}{__VSCODROID_SYMLINK_NOTED-}" ] && return 0
     # A directory nobody may write refuses the probe for its own reason, and a
     # note blaming symlinks for that would be wrong.
@@ -1507,7 +1572,7 @@ __vscodroid_symlink_note() {
  * `python3` and not `python`, because [setupToolSymlinks] guarantees the
  * first and the second is only conventionally the same thing.
  */
-private fun pipBashFunctions(): String = """
+internal fun pipBashFunctions(): String = """
 
 $PIP_BLOCK_HEADER pip is installed as a library, not as a program:
 # its console script is a #! text file under filesDir, which SELinux refuses to
@@ -1532,7 +1597,7 @@ $PIP_BLOCK_HEADER pip is installed as a library, not as a program:
 # _run_module_as_main is the function -m itself calls, so a venv made without
 # pip gets the one line -m prints; run_module raised the same error as a
 # traceback through these lines.
-pip() {
+function pip {
     local __pip_errors="${'$'}{TMPDIR:-/tmp}/vscodroid-pip.${'$'}{BASHPID:-${'$'}${'$'}}.log"
     # Recorded through ||, which errexit ignores, so under set -e a failed install
     # still removes its file and still returns pip's own status.
@@ -1554,7 +1619,7 @@ runpy._run_module_as_main("pip")' "${'$'}__pip_errors" "${'$'}@" || __pip_status
     rm -f "${'$'}__pip_errors"
     return ${'$'}__pip_status
 }
-pip3() { pip "${'$'}@"; }
+function pip3 { \pip "${'$'}@"; }
 
 # A short note when pip reports a failed build. The optional C/C++ toolchain
 # supports native builds, but packages may still need Android-compatible build
@@ -1580,7 +1645,7 @@ pip3() { pip "${'$'}@"; }
 # subshell, so the flag is set where it cannot be seen again and a session that
 # only ever pipes pip can be told twice. Measured: two plain `pip install` runs
 # print it once, two piped runs print it once each. Not worth a state file.
-__vscodroid_pip_explain() {
+function __vscodroid_pip_explain {
     local __status=${'$'}1 __errors=${'$'}2 __arg __command= __tk= __value=
     shift 2
     # The subcommand is the first word that is not an option: `pip -q install x`.
@@ -1807,7 +1872,7 @@ function $command {
  * A `-F` typed after ours wins, since `ssh`, `scp` and `sftp` keep the last `-F`
  * given to `ssh`.
  */
-private fun sshBashFunction(): String = sshClientBashFunction("ssh", SSH_BLOCK_HEADER)
+internal fun sshBashFunction(): String = sshClientBashFunction("ssh", SSH_BLOCK_HEADER)
 
 private fun scpBashFunction(): String = sshClientBashFunction("scp", SCP_BLOCK_HEADER)
 
@@ -1859,7 +1924,7 @@ private val legacyClaudeBlockFrom110 =
  * terminal and the extension are always on the same version, and the glob
  * picks up whatever version is installed without this needing to change.
  */
-private fun claudeBashFunction(): String = """
+internal fun claudeBashFunction(): String = """
 
 # claude: the CLI the Claude Code extension brings with it. Started through
 # libclaude-launch.so, which execs musl's loader with the seccomp shim as its
@@ -1867,7 +1932,7 @@ private fun claudeBashFunction(): String = """
 # execve but will let a loader map, and its runtime calls a syscall Android does
 # not allow before android15 (see the message below). Both are found on PATH,
 # which already includes nativeLibraryDir.
-claude() {
+function claude {
     local cli="" c
     # An update can leave two versioned directories side by side, which made the
     # old echo-glob expand to two space-joined paths and fail the -f test. Take
@@ -2173,6 +2238,45 @@ internal const val LINKED_SETTINGS_UNWRITTEN =
 private const val BASHRC_HEADER = "# VSCodroid bash configuration"
 
 
+/** What [ensureToolchainEnvSourcing] appends to a `.bashrc` that does not source the toolchain file. */
+private val TOOLCHAIN_SOURCING_BLOCK = """
+
+# On-demand toolchain env vars
+[ -f "${'$'}HOME/.vscodroid/toolchain-env.sh" ] && . "${'$'}HOME/.vscodroid/toolchain-env.sh"
+"""
+
+
+/** [text] as the ISO-8859-1 reading of a file shows it, where one byte is one character and nothing is lost. */
+private fun latin1View(text: String) = String(text.toByteArray(), Charsets.ISO_8859_1)
+
+
+/**
+ * Whether [afterHeader], what follows the first line of a `.bashrc` read as ISO-8859-1, is a half-written copy of
+ * ours: no more than the beginning of what this app writes there, cut short ([LEGACY_STOCK_BASHRC_REGIONS] and the
+ * current prompt block, up to the `export PROJECTS_DIR` the caller has already found missing), with any of the
+ * blocks the app itself appends to a `.bashrc` it finds after it.
+ *
+ * What a half-written file of ours looks like, and the only thing that does: the writes of the app itself are
+ * atomic and have been since before v1.1.0, so the one release whose file could be cut short is v1.0.0, whose prompt
+ * is the first of [LEGACY_STOCK_BASHRC_REGIONS]. The appended blocks are in because the per-launch writers add them
+ * to whatever file is there before the next launch repairs it, and a copy that is still ours must stay repairable
+ * after that. Read as bytes, not as decoded text, because a cut can end inside a character. NUL bytes at the end
+ * are where a power loss took the text and kept the length (f2fs), so they are not held against it. A person's
+ * own text is not a prefix of any of this, and neither is a block they have changed.
+ */
+private fun isCutShortStockBashrc(afterHeader: String): Boolean {
+    val appended = LEGACY_FUNCTION_BLOCKS + listOf(
+        npmBashFunctions(), pipBashFunctions(), claudeBashFunction(), sshBashFunction(), scpBashFunction(),
+        sftpBashFunction(), TOOLCHAIN_SOURCING_BLOCK,
+    ).map(::latin1View)
+    // The NULs a power loss leaves where the end of the text was are no part of what the person wrote.
+    val rest = appended.fold(afterHeader) { text, block -> text.replace(block, "") }.trimEnd('\u0000')
+    if (isLeftBlank(rest)) return true
+    return (LEGACY_STOCK_BASHRC_REGIONS + latin1View("\n" + PROMPT_BLOCK + "\n\n"))
+        .any { (it + "export PROJECTS_DIR").startsWith(rest) }
+}
+
+
 /**
  * A line of `.npmrc` in a shape only this app writes: a script shell that is the bundled bash, and
  * the platform lines of this and earlier versions.
@@ -2311,7 +2415,7 @@ private val LEGACY_STARTUP_DIR_BLOCK = """
 """.trimIndent()
 
 
-private const val PROMPT_VERSION = "v3"
+private const val PROMPT_VERSION = "v4"
 
 private const val PROMPT_BEGIN = "# >>> vscodroid prompt"
 
@@ -2323,8 +2427,11 @@ private const val PROMPT_MARKER_CURRENT = "$PROMPT_BEGIN $PROMPT_VERSION >>>"
 /**
  * The prompt block written into `.bashrc`, shared by the first-run write and by
  * [FirstRunSetup.ensurePromptFix], which replaces the legacy empty-PS1 prompt.
+ *
+ * Version v4 differs from v3 in one thing, the definition of `__vscodroid_prompt` is spelled
+ * `function __vscodroid_prompt {`, as every definition this app writes is (see [npmBashFunctions]).
  */
-private val PROMPT_BLOCK = """
+internal val PROMPT_BLOCK = """
     $PROMPT_MARKER_CURRENT
     # PROMPT_COMMAND computes the directory, PS1 renders it. The \[ \] markers tell
     # readline which bytes take no width; without them Ctrl+L and any wrapped line
@@ -2332,7 +2439,7 @@ private val PROMPT_BLOCK = """
     # PROMPT_COMMAND with an empty PS1, dating from when the terminal was a pipe
     # rather than a PTY: readline could not measure that at all, and VS Code's
     # shell integration ended up wrapping an empty string.
-    __vscodroid_prompt() {
+    function __vscodroid_prompt {
         local dir="${'$'}PWD"
         # The tilde must be escaped. bash expands tildes in a substitution's
         # replacement text, so a bare one turns back into the home path and the
@@ -2368,6 +2475,9 @@ private val PROMPT_BLOCK = """
 /**
  * Anchors for a prompt block written before the versioned markers existed: the
  * shape shipped in v1.0.0, which printed from PROMPT_COMMAND with an empty PS1.
+ *
+ * The old spelling of the definition, on purpose: it matches that shape in a file, and no block written
+ * now has it.
  */
 private const val PROMPT_ANCHOR_START = "__vscodroid_prompt() {"
 

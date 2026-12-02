@@ -1821,6 +1821,24 @@ class FirstRunSetup(
         private var lastProgress: Pair<String, Int>? = null
 
         /**
+         * What the repairs of a launch have to tell the person, as string resources, until a screen takes them.
+         *
+         * The repairs run on an I/O thread, where nothing can be shown. The screen that started them asks for
+         * these when they have ended ([takeRepairNotices]) and shows them on its own thread. Process-wide, as the
+         * progress sink above is: the repair and the screen on show need not belong to one instance. Kept in
+         * memory only, since a notice is raised once, by the repair that changed something, and what it
+         * describes is already done.
+         */
+        private val repairNotices = java.util.concurrent.ConcurrentLinkedQueue<Int>()
+
+        internal fun noteRepair(@androidx.annotation.StringRes message: Int) {
+            repairNotices.add(message)
+        }
+
+        /** The notices the repairs raised since the last call, oldest first, each once. */
+        fun takeRepairNotices(): List<Int> = generateSequence { repairNotices.poll() }.toList()
+
+        /**
          * Claims the sink and replays the current run's latest update in order.
          *
          * This is a leaf lock: only field writes and the sink call belong here.

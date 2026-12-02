@@ -9,11 +9,26 @@ import com.vscodroid.util.Logger
 import com.vscodroid.util.redactSecrets
 
 /**
+ * Whether a console message came from a script of the editor's own origin, `http://127.0.0.1:<port>`,
+ * read off the script's address. A webview document, a remote page in the Simple Browser and a dev server
+ * on another port are none of them it. A `blob:` of that origin is, since the extension host's worker is
+ * made from one.
+ */
+internal fun consoleSourceIsEditor(sourceId: String?, port: Int): Boolean {
+    if (port <= 0 || sourceId == null) return false
+    val origin = "http://127.0.0.1:$port/"
+    return sourceId.startsWith(origin) || sourceId.startsWith("blob:$origin")
+}
+
+/**
+ * @param editorPort the port the editor is served on, or 0 while there is none. Only a message from a script
+ *   of that origin is written at a shipping level, see [onConsoleMessage].
  * @param openFileChooser starts the device file picker and reports whether it
  *   actually got dispatched. `allowMultiple` carries what the page asked for.
  */
 class VSCodroidWebChromeClient(
     private val navigationIsOurs: () -> Boolean,
+    private val editorPort: () -> Int = { 0 },
     private val openFileChooser: (allowMultiple: Boolean) -> Boolean,
 ) : WebChromeClient() {
 
@@ -97,9 +112,14 @@ class VSCodroidWebChromeClient(
             "[JS:${consoleMessage.sourceId()}:${consoleMessage.lineNumber()}] " +
                 consoleMessage.message()
         ))
+        // Errors and warnings reach a shipping level only from the editor's own scripts. The message is
+        // whatever the frame chose to print, from any frame (a webview of a cloned repository, a remote
+        // page in the Simple Browser), once per call and as often as it likes, into a log `READ_LOGS` can
+        // read: the rule the resource arm of `VSCodroidWebViewClient` applies to its refusals.
+        val ours = consoleSourceIsEditor(consoleMessage.sourceId(), editorPort())
         when (consoleMessage.messageLevel()) {
-            ConsoleMessage.MessageLevel.ERROR -> Logger.e(tag, message)
-            ConsoleMessage.MessageLevel.WARNING -> Logger.w(tag, message)
+            ConsoleMessage.MessageLevel.ERROR -> if (ours) Logger.e(tag, message) else Logger.d(tag, message)
+            ConsoleMessage.MessageLevel.WARNING -> if (ours) Logger.w(tag, message) else Logger.d(tag, message)
             ConsoleMessage.MessageLevel.LOG -> Logger.d(tag, message)
             ConsoleMessage.MessageLevel.DEBUG -> Logger.d(tag, message)
             ConsoleMessage.MessageLevel.TIP -> Logger.d(tag, message)

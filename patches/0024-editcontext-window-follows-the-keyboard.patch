@@ -292,12 +292,13 @@ constructor initialization fills the buffer from the primary selection before fo
 without queuing a restart; an open composition is tracked across compositionstart,
 compositionend and blur so an external rewrite while composing still restarts input
 even when the selection moves; a single-caret cursor event that leaves the primary
-selection unmoved keeps the buffer start and trailing lines; and a model-version and
-edit-epoch guard detects deferred _updateEditContext calls so stale updates cannot
-clobber active composition or drop interleaved IME textupdates.
+selection unmoved keeps the buffer start and trailing lines; and a model-version guard
+detects a deferred _updateEditContext call and syncs or refuses before an input method
+update is judged, so stale updates cannot clobber active composition or drop
+interleaved IME textupdates.
 
 diff --git a/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts b/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts
-index 5c79a9b5..210c0a9c 100644
+index 5c79a9b5..003a4141 100644
 --- a/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts
 +++ b/src/vs/editor/browser/controller/editContext/native/nativeEditContext.ts
 @@ -9,6 +9,7 @@ import { addDisposableListener, getActiveElement, getWindow, getWindowId } from
@@ -329,7 +330,7 @@ index 5c79a9b5..210c0a9c 100644
  interface ITextUpdateEvent {
  	text: string;
  	selectionStart: number;
-@@ -60,6 +68,36 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -60,6 +68,35 @@ export class NativeEditContext extends AbstractEditContext {
  	private _previousEditContextSelection: OffsetRange = new OffsetRange(0, 0);
  	private _previousEditContextText: string = '';
  	private _editContextPrimarySelection: Selection = new Selection(1, 1, 1, 1);
@@ -355,18 +356,17 @@ index 5c79a9b5..210c0a9c 100644
 +	// The buffer and selection the input method knew before the first rewrite of the current task,
 +	// kept until the task's rewrites are done: see _restartInputIfUnheard.
 +	private _beforeRewrite: { text: string; selection: OffsetRange; composing: boolean; force?: boolean } | undefined;
-+	// Model version and monotonic epoch for the last EditContext sync, plus the model version of
-+	// the last input-method edit. Guards against deferred _updateEditContext calls so stale flushes
-+	// cannot clobber an active composition and interleaved textupdates always see current cache.
++	// Model version of the last EditContext sync, plus the model version of the last input-method
++	// edit. Guards against deferred _updateEditContext calls so stale flushes cannot clobber an
++	// active composition and interleaved textupdates always see current cache.
 +	private _editContextModelVersion = -1;
-+	private _editContextEpoch = 0;
 +	private _lastInputMethodEditVersion = -1;
 +	private _editContextWindowDirty = false;
 +	private _pendingExternalSync = false;
  
  	// Overflow guard container
  	private readonly _parent: HTMLElement;
-@@ -149,6 +187,10 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -149,6 +186,10 @@ export class NativeEditContext extends AbstractEditContext {
  		this._register(addDisposableListener(this.domNode.domNode, 'selectionchange', () => {
  			inputLatency.onSelectionChange();
  		}));
@@ -377,7 +377,7 @@ index 5c79a9b5..210c0a9c 100644
  
  		this._register(addDisposableListener(this.domNode.domNode, 'keyup', (e) => this._onKeyUp(e)));
  		this._register(addDisposableListener(this.domNode.domNode, 'keydown', async (e) => this._onKeyDown(e)));
-@@ -157,7 +199,11 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -157,7 +198,11 @@ export class NativeEditContext extends AbstractEditContext {
  		this._register(addDisposableListener(this.domNode.domNode, 'beforeinput', async (e) => {
  			inputLatency.onBeforeInput();
  			if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
@@ -389,7 +389,7 @@ index 5c79a9b5..210c0a9c 100644
  			}
  		}));
  		this._register(addDisposableListener(this.domNode.domNode, 'paste', (e) => {
-@@ -221,6 +267,7 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -221,6 +266,7 @@ export class NativeEditContext extends AbstractEditContext {
  			this._emitTypeEvent(this._viewController, e);
  		}));
  		this._register(editContextAddDisposableListener(this._editContext, 'compositionstart', (e) => {
@@ -397,7 +397,7 @@ index 5c79a9b5..210c0a9c 100644
  			this._updateEditContext();
  			// Utlimately fires onDidCompositionStart() on the editor to notify for example suggest model of composition state
  			// Updates the composition state of the cursor controller which determines behavior of typing with interceptors
-@@ -229,6 +276,7 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -229,6 +275,7 @@ export class NativeEditContext extends AbstractEditContext {
  			this._context.viewModel.onCompositionStart();
  		}));
  		this._register(editContextAddDisposableListener(this._editContext, 'compositionend', (e) => {
@@ -405,7 +405,7 @@ index 5c79a9b5..210c0a9c 100644
  			this._updateEditContext();
  			// Utlimately fires compositionEnd() on the editor to notify for example suggest model of composition state
  			// Updates the composition state of the cursor controller which determines behavior of typing with interceptors
-@@ -253,16 +301,29 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -253,16 +300,28 @@ export class NativeEditContext extends AbstractEditContext {
  		this._register(context.viewModel.model.onDidChangeContent((e) => {
  			let doChange = false;
  			for (const change of e.changes) {
@@ -419,7 +419,6 @@ index 5c79a9b5..210c0a9c 100644
  			}
  			if (doChange) {
 +				this._editContextWindowDirty = true;
-+				this._editContextEpoch++;
 +				if (this._applyingInputMethodEdit) {
 +					this._lastInputMethodEditVersion = context.viewModel.model.getVersionId();
 +				} else {
@@ -437,7 +436,7 @@ index 5c79a9b5..210c0a9c 100644
  	}
  
  	// --- Public methods ---
-@@ -305,6 +366,26 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -305,6 +364,25 @@ export class NativeEditContext extends AbstractEditContext {
  
  	public override onCursorStateChanged(e: ViewCursorStateChangedEvent): boolean {
  		this._primarySelection = e.modelSelections[0] ?? new Selection(1, 1, 1, 1);
@@ -453,7 +452,6 @@ index 5c79a9b5..210c0a9c 100644
 +			}
 +			this._editContextStart = this._editContextStartAfter(e.reason);
 +			this._editContextWindowDirty = true;
-+			this._editContextEpoch++;
 +			if (this._applyingInputMethodEdit || this._keepEditContextStart) {
 +				this._lastInputMethodEditVersion = this._context.viewModel.model.getVersionId();
 +			} else {
@@ -464,7 +462,7 @@ index 5c79a9b5..210c0a9c 100644
  		this._screenReaderSupport.onCursorStateChanged(e);
  		this._updateEditContext();
  		return true;
-@@ -395,6 +476,7 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -395,6 +473,7 @@ export class NativeEditContext extends AbstractEditContext {
  
  	private _onKeyUp(e: KeyboardEvent) {
  		inputLatency.onKeyUp();
@@ -472,7 +470,7 @@ index 5c79a9b5..210c0a9c 100644
  		this._viewController.emitKeyUp(new StandardKeyboardEvent(e));
  	}
  
-@@ -405,6 +487,16 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -405,6 +484,16 @@ export class NativeEditContext extends AbstractEditContext {
  		if (standardKeyboardEvent.keyCode === KeyCode.KEY_IN_COMPOSITION) {
  			standardKeyboardEvent.stopPropagation();
  		}
@@ -489,15 +487,12 @@ index 5c79a9b5..210c0a9c 100644
  		this._viewController.emitKeyDown(standardKeyboardEvent);
  	}
  
-@@ -413,12 +505,21 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -413,12 +502,18 @@ export class NativeEditContext extends AbstractEditContext {
  		this.domNode.domNode.setAttribute('tabindex', String(options.get(EditorOption.tabIndex)));
  	}
  
 -	private _updateEditContext(): void {
-+	private _updateEditContext(initializing = false, expectedEpoch?: number): void {
-+		if (expectedEpoch !== undefined && expectedEpoch !== this._editContextEpoch) {
-+			return;
-+		}
++	private _updateEditContext(initializing = false): void {
  		const editContextState = this._getNewEditContextState();
  		if (!editContextState) {
  			return;
@@ -512,7 +507,7 @@ index 5c79a9b5..210c0a9c 100644
  		// The buffer can hold IME edits this class did not write, so compare with and replace all
  		// of it: a range sized from the previous write leaves the IME's text after the new line.
  		if (newText !== this._editContext.text) {
-@@ -430,17 +531,140 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -430,17 +525,138 @@ export class NativeEditContext extends AbstractEditContext {
  			this._editContext.updateSelection(editContextState.selectionStartOffset, editContextState.selectionEndOffset);
  		}
  		this._editContextPrimarySelection = editContextState.editContextPrimarySelection;
@@ -522,7 +517,6 @@ index 5c79a9b5..210c0a9c 100644
 +		this._editContextWindowDirty = false;
 +		this._pendingExternalSync = false;
 +		this._lastInputMethodEditVersion = -1;
-+		this._editContextEpoch++;
 +		// An edit or a selection of the input method's own is in its copy of the text already.
 +		// Initial state predates the input connection and must not queue a restart either.
 +		if (!initializing && isAndroid && !isOwnEdit &&
@@ -554,7 +548,6 @@ index 5c79a9b5..210c0a9c 100644
 +			this._editContextCursorCount = this._cursorCount;
 +			this._editContextModelVersion = modelVersion;
 +			this._editContextWindowDirty = false;
-+			this._editContextEpoch++;
 +		} else {
 +			this._editContextModelVersion = modelVersion;
 +		}
@@ -653,7 +646,7 @@ index 5c79a9b5..210c0a9c 100644
  		let replaceNextCharCnt = 0;
  		let replacePrevCharCnt = 0;
  		if (e.updateRangeEnd > selectionEndOffset) {
-@@ -471,15 +695,24 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -471,15 +687,24 @@ export class NativeEditContext extends AbstractEditContext {
  			replaceNextCharCnt,
  			positionDelta
  		};
@@ -678,7 +671,7 @@ index 5c79a9b5..210c0a9c 100644
  	}
  
  	private _getNewEditContextState(): { text: string; selectionStartOffset: number; selectionEndOffset: number; editContextPrimarySelection: Selection } | undefined {
-@@ -488,13 +721,17 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -488,13 +713,17 @@ export class NativeEditContext extends AbstractEditContext {
  		if (!model.isValidRange(editContextPrimarySelection)) {
  			return;
  		}
@@ -703,7 +696,7 @@ index 5c79a9b5..210c0a9c 100644
  		return {
  			text,
  			selectionStartOffset,
-@@ -503,8 +740,85 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -503,8 +732,85 @@ export class NativeEditContext extends AbstractEditContext {
  		};
  	}
  
@@ -791,7 +784,7 @@ index 5c79a9b5..210c0a9c 100644
  	}
  
  	private _handleTextFormatUpdate(e: TextFormatUpdateEvent): void {
-@@ -512,13 +826,11 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -512,13 +818,11 @@ export class NativeEditContext extends AbstractEditContext {
  			return;
  		}
  		const formats = e.getTextFormats();
@@ -808,7 +801,7 @@ index 5c79a9b5..210c0a9c 100644
  			const decorationRange = Range.fromPositions(startPositionOfDecoration, endPositionOfDecoration);
  			const thickness = f.underlineThickness.toLowerCase();
  			let decorationClassName: string = CompositionClassName.NONE;
-@@ -591,9 +903,7 @@ export class NativeEditContext extends AbstractEditContext {
+@@ -591,9 +895,7 @@ export class NativeEditContext extends AbstractEditContext {
  		const characterBounds: DOMRect[] = [];
  		const offsetTransformer = new PositionOffsetTransformer(this._editContext.text);
  		for (let offset = e.rangeStart; offset < e.rangeEnd; offset++) {
