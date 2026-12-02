@@ -84,6 +84,10 @@ jobs:
   build-release:
     name: Build Release
     runs-on: ubuntu-latest
+    # The signing secrets are read from this environment. It allows only main
+    # and v* tags, so a workflow on any other branch cannot read what is stored
+    # in it, and a dispatch from another ref is refused before the first step.
+    environment: release
     # Two Gradle release builds plus ~450 MB of toolchain downloads, ~90 MB of
     # them the C/C++ toolchain's. Raised before the first tag rather than after
     # one times out at 90%.
