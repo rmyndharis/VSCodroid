@@ -360,7 +360,7 @@ def parse_mapping(mapping_path: pathlib.Path) -> tuple[dict[str, str], dict[str,
     for line in mapping_path.read_text(encoding="utf-8").splitlines():
         if not line or line.lstrip().startswith("#"):
             continue
-        if not line.startswith("    "):
+        if not line[0].isspace():
             m = MAPPING_CLASS.match(line)
             if m:
                 current_class = m.group("orig")
@@ -368,7 +368,7 @@ def parse_mapping(mapping_path: pathlib.Path) -> tuple[dict[str, str], dict[str,
             else:
                 current_class = None
             continue
-        if current_class is None:
+        if current_class is None or not line.startswith("    "):
             continue
         mm = MAPPING_METHOD.match(line)
         if mm:
@@ -396,7 +396,7 @@ def find_forbidden_mapping_entries(mapping_path: pathlib.Path) -> list[str]:
     for line in mapping_path.read_text(encoding="utf-8").splitlines():
         if not line or line.lstrip().startswith("#"):
             continue
-        if not line.startswith("    "):
+        if not line[0].isspace():
             m = MAPPING_CLASS.match(line)
             if m:
                 current_class = m.group("orig")
@@ -406,7 +406,7 @@ def find_forbidden_mapping_entries(mapping_path: pathlib.Path) -> list[str]:
             else:
                 current_class = None
             continue
-        if current_class is None:
+        if current_class is None or not line.startswith("    "):
             continue
         mm = MAPPING_METHOD.match(line)
         if mm:
@@ -417,12 +417,20 @@ def find_forbidden_mapping_entries(mapping_path: pathlib.Path) -> list[str]:
             else:
                 owner, method_name = current_class, orig_name
                 via = f"-> {mm.group('mapped')}"
-            ref_types = [owner, mm.group("ret").rstrip("[]")]
-            if mm.group("params"):
-                ref_types.extend(p.strip().rstrip("[]") for p in mm.group("params").split(",") if p.strip())
-            for prefix in FORBIDDEN_CLASS_PREFIXES:
-                if any(matches_class_prefix(t, prefix) for t in ref_types):
-                    hits.add(f"method {owner}.{method_name} ({via})")
+            if any(matches_class_prefix(owner, prefix) for prefix in FORBIDDEN_CLASS_PREFIXES):
+                hits.add(f"method {owner}.{method_name} ({via})")
+            else:
+                sig_types = [mm.group("ret").rstrip("[]")]
+                if mm.group("params"):
+                    sig_types.extend(p.strip().rstrip("[]") for p in mm.group("params").split(",") if p.strip())
+                matched_types = sorted({
+                    t
+                    for t in sig_types
+                    for prefix in FORBIDDEN_CLASS_PREFIXES
+                    if matches_class_prefix(t, prefix)
+                })
+                for matched_cls in matched_types:
+                    hits.add(f"method {owner}.{method_name} ({via}) [references {matched_cls}]")
             for forbidden_cls, forbidden_method in FORBIDDEN_METHODS:
                 if owner == forbidden_cls and method_name == forbidden_method:
                     hits.add(f"method {owner}.{method_name} ({via})")
@@ -774,12 +782,55 @@ def self_test() -> int:
                 ),
                 "IconCompat.getUriInputStream",
             ),
+            (
+                "cross-class method parameter referencing ShortcutInfoCompat names offending type",
+                good_seeds,
+                good_mapping.replace(
+                    "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n",
+                    "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n"
+                    "    1:4:void publish(androidx.core.content.pm.ShortcutInfoCompat):50:53 -> b\n",
+                ),
+                "method com.vscodroid.MainActivity.publish (-> b) [references androidx.core.content.pm.ShortcutInfoCompat]",
+            ),
+            (
+                "cross-class method return type referencing ShortcutInfoCompat inner class names offending type",
+                good_seeds,
+                good_mapping.replace(
+                    "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n",
+                    "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n"
+                    "    1:4:androidx.core.content.pm.ShortcutInfoCompat$Builder makeBuilder():50:53 -> c\n",
+                ),
+                "method com.vscodroid.MainActivity.makeBuilder (-> c) [references androidx.core.content.pm.ShortcutInfoCompat$Builder]",
+            ),
+            (
+                "non-4-space indented line does not wipe current_class for forbidden member lines",
+                good_seeds,
+                good_mapping
+                + "  unexpected-metadata-line\n"
+                + "    1:10:java.io.InputStream getUriInputStream(android.content.Context):610:619 -> c\n",
+                "IconCompat.getUriInputStream",
+            ),
+            (
+                "non-4-space indented line does not wipe current_class for bridge method parsing",
+                good_seeds,
+                good_mapping.replace(
+                    "    1:5:boolean copyToClipboard(java.lang.String,java.lang.String):10:14 -> copyToClipboard",
+                    "  unexpected-metadata-line\n"
+                    "    1:5:boolean copyToClipboard(java.lang.String,java.lang.String):10:14 -> a",
+                ),
+                "AndroidBridge.copyToClipboard",
+            ),
         ]
         for label, seeds, mapping, needle in cases:
             rc, out = run_case(seeds, mapping)
             if rc == 0 or needle not in out:
                 print(f"  FAIL   self-test: {label} was not refused as expected:\n{out}")
                 return 1
+            if label == "horizontally merged/inlined ShortcutManagerCompat method without class header":
+                fail_lines = [ln for ln in out.splitlines() if "FAIL   " in ln]
+                if len(fail_lines) != 1 or "[references " in out:
+                    print(f"  FAIL   self-test: {label} emitted unexpected duplicate or [references] line:\n{out}")
+                    return 1
 
     print(f"  ok     self-test: R8 keep verifier passed clean fixture and refused all {len(cases)} regressions")
     return 0
