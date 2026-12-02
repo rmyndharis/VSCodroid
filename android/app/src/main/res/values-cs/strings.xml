@@ -249,6 +249,15 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">Soubor %1$s se nedostal do složky v zařízení. Jediná kopie je uvnitř aplikace VSCodroid.</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="one">Soubor %1$s a %2$d další soubor se nedostaly do složky v zařízení. Jediné kopie jsou uvnitř aplikace VSCodroid.</item>
+        <item quantity="few">Soubor %1$s a %2$d další soubory se nedostaly do složky v zařízení. Jediné kopie jsou uvnitř aplikace VSCodroid.</item>
+        <item quantity="many">Soubor %1$s a %2$d dalšího souboru se nedostaly do složky v zařízení. Jediné kopie jsou uvnitř aplikace VSCodroid.</item>
+        <item quantity="other">Soubor %1$s a %2$d dalších souborů se nedostaly do složky v zařízení. Jediné kopie jsou uvnitř aplikace VSCodroid.</item>
+    </plurals>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of

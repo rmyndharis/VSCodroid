@@ -82,6 +82,26 @@ class WriteBackNoticeWiringTest {
     }
 
     /**
+     * Several files that failed together are one notice that counts them. Unwired, the manager tells each of them
+     * through the single sentence, which is a wall of notices for a Save All against a provider that refuses.
+     *
+     * Same ceiling and same anchoring as the case above.
+     */
+    @Test
+    fun `MainActivity asks to be told when several files did not reach the device folder`() {
+        val source = activitySource()
+
+        assertTrue(
+            Regex("""(?m)^\s*safManager\.onWriteBackFailures\s*\{""").containsMatchIn(source),
+            "nothing wires the notice for several files, so a burst of failures is told file by file",
+        )
+        assertTrue(
+            Regex("""(?m)^\s*[^/\n]*saf_write_back_failed_many\b""").containsMatchIn(source),
+            "the notice does not name the plural that names the first file and counts the others",
+        )
+    }
+
+    /**
      * The same silence a folder at a time, and a seam of its own because it says
      * something else: a folder created in the editor that reached the device short of
      * some of its files, or that stopped at the cap this app imposes rather than at

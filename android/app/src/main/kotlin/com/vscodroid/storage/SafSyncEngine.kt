@@ -186,7 +186,7 @@ class SafSyncEngine(internal val context: Context) {
      */
     internal var monotonicClock: () -> Long = ::defaultMonotonicMillis
 
-    private fun defaultMonotonicMillis(): Long = try {
+    internal fun defaultMonotonicMillis(): Long = try {
         SystemClock.elapsedRealtime()
     } catch (_: RuntimeException) {
         TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
@@ -263,10 +263,12 @@ class SafSyncEngine(internal val context: Context) {
      *
      * The refusal fires on every inotify MODIFY, so an editor autosaving a file whose
      * device document this sync could not read reaches it on every save. Announcing each
-     * one would be a wall of the same notice, and worse: the manager's throttle is one
-     * timer for the whole folder, so the wall would swallow an unrelated write-back
-     * failure for as long as it lasted. One notice per path carries the whole fact,
-     * which is that this file is not reaching the device folder.
+     * one would be a wall of the same notice, which the manager folds into counted notices
+     * but cannot make mean more. One notice per path carries the whole fact, which is that
+     * this file is not reaching the device folder. A mark means the path was told of or is
+     * queued to be, since the manager drops none; it ends when a write of the path lands
+     * ([writeLocalToSafHoldingDocument]), so that a later failure of a file that has
+     * reached the device is told of, and when the file is deleted or the folder opened.
      *
      * Absolute paths and scoped per mirror in [initialSync], next to [unfetched] and for
      * the same reason: one engine serves every folder in turn.
@@ -346,8 +348,9 @@ class SafSyncEngine(internal val context: Context) {
         if (access == null) action() else access.update(action)
 
     /**
-     * Saves [keepsDeviceEdit], [writeLocalToSaf], or an open arm held back, by absolute
-     * mirror path: the document each was going to, and when [retryHeldBack] tries it again.
+     * Saves [keepsDeviceEdit], [writeLocalToSaf], or an open arm held back, and writes and
+     * creates the provider refused ([deferWriteBack]), by absolute mirror path: the document
+     * each was going to, or none for a create, and when [retryHeldBack] tries it again.
      *
      * A held-back save used to wait for the next save of that file or the next open of the
      * folder, so on a provider that reads only while it is online, Nextcloud among them, the
@@ -902,8 +905,9 @@ class SafSyncEngine(internal val context: Context) {
     internal var createKeptSave: (kept: File, create: () -> SeekableByteChannel) -> SeekableByteChannel = { _, create -> create() }
 
     /**
-     * Told when a write-back has given up on [File]. Does nothing until something wires
-     * it up, and [MainActivity] is what does.
+     * Told when a write-back has given up on [File]: once per file and failure ([announceLost]),
+     * and folded by the manager into one notice for a burst of them. Does nothing until
+     * something wires it up, and [MainActivity] is what does.
      *
      * The default is a no-op rather than a Toast, and that is not squeamishness about
      * layers. A default that touched `Looper.getMainLooper()` threw "not mocked" in every

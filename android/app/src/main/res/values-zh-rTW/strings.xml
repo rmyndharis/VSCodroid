@@ -249,6 +249,12 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">%1$s 未送達裝置資料夾。唯一的副本在 VSCodroid 內。</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="other">%1$s 及另外 %2$d 個檔案未送達裝置資料夾。唯一的副本在 VSCodroid 內。</item>
+    </plurals>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of

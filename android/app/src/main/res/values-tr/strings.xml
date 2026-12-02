@@ -249,6 +249,13 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">%1$s cihaz klasörüne ulaşmadı. Tek kopyası VSCodroid içinde.</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="one">%1$s ve %2$d dosya daha cihaz klasörüne ulaşmadı. Tek kopyaları VSCodroid içinde.</item>
+        <item quantity="other">%1$s ve %2$d dosya daha cihaz klasörüne ulaşmadı. Tek kopyaları VSCodroid içinde.</item>
+    </plurals>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of

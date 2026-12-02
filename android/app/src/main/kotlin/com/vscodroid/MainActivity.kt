@@ -865,6 +865,17 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             }
         }
 
+        // Several files in one notice: the first named and the others counted, so the person learns how many
+        // saves are only inside the app. Told in place of the one above, never beside it.
+        safManager.onWriteBackFailures { first, others ->
+            val message = appContext.resources.getQuantityString(
+                R.plurals.saf_write_back_failed_many, others, first.name, others,
+            )
+            toMainThread.post {
+                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
+            }
+        }
+
         safManager.onDeviceCopiesPreserved { copies ->
             val message = if (copies.size == 1) {
                 appContext.getString(R.string.saf_device_copy_preserved, preservedDeviceNameForNotice(copies.single().name))

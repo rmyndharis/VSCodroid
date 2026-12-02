@@ -196,8 +196,11 @@ internal class DeviceState(
 /**
  * A save [SafSyncEngine] held back: the document it was going to, when it is next tried,
  * and how long it waited for that try.
+ *
+ * [docUri] is null for a file the device was never given a document for, a create the provider
+ * refused or could not be asked about: [tree] then names where the retry makes it.
  */
-internal class HeldBackSave(val docUri: Uri, val dueAt: Long, val wait: Long)
+internal class HeldBackSave(val docUri: Uri?, val dueAt: Long, val wait: Long, val tree: Uri? = null)
 
 internal sealed interface DocumentCopyResult
 

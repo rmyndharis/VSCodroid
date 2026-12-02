@@ -305,6 +305,12 @@ internal fun SafSyncEngine.directoryDeleteIsSafe(job: SyncJob, docUri: Uri): Boo
  * The dropped one is noted for the rename of a directory it may have left with
  * ([rememberDroppedSave]), whose job then sends it at the new name. A try runs as a save
  * does, so one of a file the folder's last open could not read is refused like a save of it.
+ *
+ * A hold with no document is a create the provider did not take ([HeldBackSave.docUri]), of a file or of a
+ * folder with what is in it. Its try is a save of a file the device does not hold, which becomes a create
+ * ([processWriteBackJob]), and it is taken out first: the save's own try ends its hold, and nothing in a
+ * create's job does, so a hold left standing would be due again at once and spin the loop. A create that
+ * fails again holds the file again, at the doubled wait ([deferWriteBack]), which [settledHeldWait] keeps.
  */
 internal fun SafSyncEngine.retryHeldBackImpl(session: WatchSession): Boolean {
     val root = session.root ?: return false
@@ -314,10 +320,19 @@ internal fun SafSyncEngine.retryHeldBackImpl(session: WatchSession): Boolean {
     val now = SystemClock.elapsedRealtime()
     for ((path, held) in heldBack) {
         if (!path.startsWith(prefix) || held.dueAt > now) continue
-        if (!File(path).isFile) {
+        val file = File(path)
+        val creates = held.docUri == null
+        if (if (creates) held.tree == null || !(file.isFile || file.isDirectory) else !file.isFile) {
             heldBack.remove(path, held)
             rememberDroppedSave(session, path)
             continue
+        }
+        if (creates) {
+            heldBack.remove(path, held)
+            settledHeldWait[path] = held.wait
+            // Told of when it first failed, in the notice of its own or its folder's. A try that fails again is not
+            // told of again, and one that lands takes the mark off ([writeLocalToSafHoldingDocument]).
+            refusalsAnnounced.add(path)
         }
         // Sent here rather than queued, and stamped older than any job an observer
         // queues, so the debounce drops the try where a job of the file has arrived
@@ -327,7 +342,8 @@ internal fun SafSyncEngine.retryHeldBackImpl(session: WatchSession): Boolean {
         // names, the try failed there and the file reached no document at all.
         processWriteBackImpl(
             session, SyncJob(
-                SyncType.MODIFY, path, held.docUri, null, null, Long.MIN_VALUE,
+                SyncType.MODIFY, path, held.docUri, null, if (creates) held.tree else null, Long.MIN_VALUE,
+                relativePath = if (creates) file.toRelativeString(root) else "",
                 mirrorRoot = session.root,
                 generation = access.generation,
                 seq = Long.MIN_VALUE,
@@ -668,9 +684,9 @@ internal fun SafSyncEngine.writeLocalToSafImpl(
         deferWriteBack(localFile, safDocUri)
         return false
     }
-    settledHeldWait.remove(localFile.absolutePath)
+    val priorWait = settledHeldWait.remove(localFile.absolutePath)
     try {
-        return writeLocalToSafHoldingDocument(localFile, safDocUri, mirrorRoot)
+        return writeLocalToSafHoldingDocument(localFile, safDocUri, mirrorRoot, priorWait)
     } finally {
         synchronized(documentAccess) {
             val state = documentAccess.getValue(document)
@@ -681,22 +697,50 @@ internal fun SafSyncEngine.writeLocalToSafImpl(
 }
 
 
-internal fun SafSyncEngine.deferWriteBack(localFile: File, docUri: Uri) {
-    val settledWait = settledHeldWait.remove(localFile.absolutePath)
+/**
+ * Holds [localFile] for [retryHeldBack] and says once that it exists only inside the app.
+ *
+ * For a save another write kept from the document, and, with no [docUri], for a create the
+ * provider refused or could not be asked about, which [tree] says where to make again. A write
+ * that failed after it was begun is held the same way, with [priorWait], the wait of the hold
+ * that was settled when this try began, which [writeLocalToSafImpl] has taken out of
+ * [settledHeldWait] by then: without it a file that keeps failing would be tried every
+ * [HELD_BACK_RETRY_FIRST_MS] for good instead of at the doubling waits.
+ *
+ * [say] false holds without a word, for a create that a caller tells of in its own sentence: a directory's
+ * children and the files an open puts across are one notice for the folder, not one per file.
+ */
+internal fun SafSyncEngine.deferWriteBack(
+    localFile: File, docUri: Uri?, tree: Uri? = null, priorWait: Long? = null, say: Boolean = true,
+) {
+    val settledWait = settledHeldWait.remove(localFile.absolutePath) ?: priorWait
     val wait = (heldBack[localFile.absolutePath]?.wait ?: settledWait)
         ?.let { minOf(it * 2, HELD_BACK_RETRY_MAX_MS) }
         ?: HELD_BACK_RETRY_FIRST_MS
-    announceLost(localFile)
+    if (say) announceLost(localFile)
+    // Read as the engine reads its other waits, which answers where there is no platform clock to ask: a write
+    // that fails in a case that never held anything now holds, and that case may not have a clock to mock.
     heldBack[localFile.absolutePath] = HeldBackSave(
-        docUri, SystemClock.elapsedRealtime() + wait, wait,
+        docUri, defaultMonotonicMillis() + wait, wait, tree,
     )
 }
 
 
-/** The copy itself, with the document already claimed by the caller. */
-internal fun SafSyncEngine.writeLocalToSafHoldingDocument(localFile: File, safDocUri: Uri, mirrorRoot: File): Boolean {
+/**
+ * The copy itself, with the document already claimed by the caller.
+ *
+ * A write that fails for a reason that can pass (the journal cannot be written, the provider
+ * refuses the stream twice) is held for [retryHeldBack] as well as announced, so that a file
+ * the person does not save again still reaches the device once the provider works; the journal
+ * line stands meanwhile, as it always did. A revoked grant is announced and not held: nothing
+ * about it improves until the person grants the folder again, which opens it again.
+ * [priorWait] is what [deferWriteBack] says it is.
+ */
+internal fun SafSyncEngine.writeLocalToSafHoldingDocument(
+    localFile: File, safDocUri: Uri, mirrorRoot: File, priorWait: Long? = null,
+): Boolean {
     val claim = markUploadInFlightImpl(localFile.absolutePath) ?: run {
-        onWriteBackFailed(localFile)
+        deferWriteBack(localFile, safDocUri, priorWait = priorWait)
         return false
     }
     // What a hold was waiting to send goes out now, as the file stands, so the hold ends
@@ -774,7 +818,7 @@ internal fun SafSyncEngine.writeLocalToSafHoldingDocument(localFile: File, safDo
                 attempts++
             } catch (e: SecurityException) {
                 Logger.e(tag, "Permission revoked while writing back: ${localFile.name}")
-                onWriteBackFailed(localFile)
+                announceLost(localFile)
                 return false
             } catch (e: Exception) {
                 attempts++
@@ -785,7 +829,7 @@ internal fun SafSyncEngine.writeLocalToSafHoldingDocument(localFile: File, safDo
                     "Write-back of ${localFile.name} did not finish; its device copy " +
                         "is recorded as not to be trusted"
                 )
-                onWriteBackFailed(localFile)
+                deferWriteBack(localFile, safDocUri, priorWait = priorWait)
                 return false
             }
         }
@@ -794,8 +838,12 @@ internal fun SafSyncEngine.writeLocalToSafHoldingDocument(localFile: File, safDo
         // directory above it moves both records while the stream runs.
         if (landed) clearUploadInFlight(claim)
         else releaseUploadClaimImpl(claim, wroteNothing = !outputOpened)
-        // The version a declined delete kept there is replaced once these bytes land.
-        if (landed) keptOnDevice.remove(localFile.absolutePath)
+        // The version a declined delete kept there is replaced once these bytes land. So is a notice that the
+        // file stayed inside the app: spent, a later failure of the same file would be told of to nobody.
+        if (landed) {
+            keptOnDevice.remove(localFile.absolutePath)
+            refusalsAnnounced.remove(localFile.absolutePath)
+        }
         // An attempted output open may leave this app's bytes, whole or truncated.
         // A refused source leaves the previous device baseline in place instead.
         // A write cut short has no digest because its prefix is unknown.
@@ -1386,6 +1434,19 @@ internal fun SafSyncEngine.resolvedAtRun(queued: SyncJob, access: OutboundAccess
 
 
 /**
+ * Says that [file] did not reach the device because the folder it goes in was not found, and holds it for a later
+ * try unless the provider answers that [folder] is not there.
+ *
+ * A folder the provider could not be asked about is not one it lacks: [resolveDocumentUriImpl] answers null for both. A
+ * folder that is positively gone, as when the rename that would have carried it was dropped, is not helped by a try
+ * every few minutes, and the folder's own create or the next open puts it there.
+ */
+internal fun SafSyncEngine.holdUnlessFolderIsGone(file: File, treeUri: Uri, folder: String) {
+    if (providerHoldsImpl(treeUri, folder) != false) deferWriteBack(file, null, treeUri) else announceLost(file)
+}
+
+
+/**
  * Replays queued writes without repeating a file whose upload already completed. A file no longer
  * there has moved on with a later rename of the directory, and is noted for that rename's job.
  */
@@ -1407,7 +1468,7 @@ internal fun SafSyncEngine.replayRenamedWrites(
         val parentPath = file.parentFile.relativeTo(root).path
         val parentUri = resolveDocumentUriImpl(treeUri, parentPath)
         if (parentUri == null) {
-            announceLost(file)
+            holdUnlessFolderIsGone(file, treeUri, parentPath)
             continue
         }
         val created = createOneInSaf(file, parentUri, treeUri, root, mutation = mutation)
@@ -1458,7 +1519,8 @@ internal fun SafSyncEngine.createInQueuedParent(job: SyncJob, localFile: File, a
         if (isLink(localFile)) return
         parentUri = resolveDocumentUriImpl(treeUri, File(job.relativePath).parent ?: "", access)
         if (parentUri == null) {
-            announceLost(localFile)
+            // Held as well as said, for the reason [replayRenamedWrites] gives.
+            holdUnlessFolderIsGone(localFile, treeUri, File(job.relativePath).parent ?: "")
             return
         }
     }

@@ -701,6 +701,7 @@ internal fun SafSyncEngine.createOneInSaf(
             else validateOutboundDirectory(localFile, mirrorRoot)
             val nothingSent = localFile.isFile &&
                 (recordUploadIntentImpl(localFile.absolutePath) ?: run {
+                    deferWriteBack(localFile, null, treeUri, say = false)
                     announceLost(localFile)
                     return null
                 })
@@ -719,7 +720,11 @@ internal fun SafSyncEngine.createOneInSaf(
                 if (made == null && nothingSent) markUnwritten(localFile.absolutePath)
             }
             made
-        } ?: return null
+        } ?: run {
+            // The provider took no document: held for a later try, and said by the caller.
+            deferWriteBack(localFile, null, treeUri, say = false)
+            return null
+        }
 
         // The device folder decides what the file is called and the mirror follows;
         // [mirrorNamedAsStored] holds the whole argument, including why the three
@@ -794,6 +799,10 @@ internal fun SafSyncEngine.createOneInSaf(
         // spells out: a provider quotes the document URI in its own exception, and
         // the platform provider builds that URI out of the user's own directory path.
         Logger.w(tag, "Failed to create ${localFile.name} in SAF: ${e.javaClass.simpleName}")
+        // A provider that could not be asked, or refused, is not one that will for good: held for a later try
+        // so that a file nobody saves again still arrives. Not a revoked grant, which nothing but a new grant
+        // changes, and a new grant opens the folder again.
+        if (e !is SecurityException) deferWriteBack(localFile, null, treeUri, say = false)
         null
     } finally {
         withCurrentMemory(access) {

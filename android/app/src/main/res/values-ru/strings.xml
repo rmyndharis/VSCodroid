@@ -249,6 +249,15 @@
          consequence rather than the error: the user's next decision is whether to
          copy the file out before uninstalling, not which exception was thrown. -->
     <string name="saf_write_back_failed">Не удалось сохранить %1$s в папку на устройстве. Единственная копия остаётся внутри VSCodroid.</string>
+    <!-- Shown when several saves could not be written out to the device folder: the first is
+         named and the others counted, which is the quantity, so the user learns how many
+         files exist only inside the app. -->
+    <plurals name="saf_write_back_failed_many">
+        <item quantity="one">Не удалось сохранить %1$s и ещё %2$d файл в папку на устройстве. Единственные копии остаются внутри VSCodroid.</item>
+        <item quantity="few">Не удалось сохранить %1$s и ещё %2$d файла в папку на устройстве. Единственные копии остаются внутри VSCodroid.</item>
+        <item quantity="many">Не удалось сохранить %1$s и ещё %2$d файлов в папку на устройстве. Единственные копии остаются внутри VSCodroid.</item>
+        <item quantity="other">Не удалось сохранить %1$s и ещё %2$d файла в папку на устройстве. Единственные копии остаются внутри VSCodroid.</item>
+    </plurals>
 
     <!-- Shown once after a folder opens when documents in it could not be copied into
          the editor: a provider error, or no room left. The opposite of

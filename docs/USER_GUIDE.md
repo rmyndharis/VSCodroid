@@ -114,6 +114,11 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   it there. In either kind of folder, an open that finds that version reported
   as over 50 MiB keeps saves of the file inside VSCodroid until an open finds it
   smaller.
+  A save or a new file that the device folder refuses, or that cannot be sent
+  because the device folder is offline, stays inside VSCodroid with a notice and
+  is tried again the same way, and goes through without a second notice once the
+  device folder takes it. When several files fail together, one notice names the
+  first and counts the others.
   When a file and a folder share a name, one on the device and one in the editor,
   for example after you delete a folder in the Explorer, which leaves it on the
   device, and make a file of the same name, the device's keeps the name and
