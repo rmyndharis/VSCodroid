@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.system.Os
 import com.vscodroid.util.Logger
 import io.mockk.Runs
 import io.mockk.every
@@ -55,6 +56,9 @@ class SafInterveningLocalEditTest {
         every { Logger.w(any(), any(), any()) } just Runs
         every { Logger.e(any(), any()) } just Runs
         every { Logger.e(any(), any(), any()) } just Runs
+        // The provider streams here are real files, which the write-back fsyncs; the JVM's Os is a stub.
+        mockkStatic(Os::class)
+        every { Os.fsync(any()) } just Runs
         mockkStatic(DocumentsContract::class)
         every { DocumentsContract.getTreeDocumentId(any()) } returns "root"
         every { DocumentsContract.buildChildDocumentsUriUsingTree(any(), any()) } returns named("children")

@@ -67,6 +67,20 @@ class DownloadMeasureWiringTest {
     }
 
     @Test
+    fun `the document opened for writing can say that its bytes did not reach storage`() {
+        val open = SourceScan.withoutComments(
+            SourceScan.body(
+                SourceScan.read("src/main/kotlin/com/vscodroid/MainActivity.kt"),
+                "override fun openDestination(",
+            )
+        )
+        assertTrue(open.contains("sync = { requireStored(fd) }")) {
+            "openDestination no longer asks the descriptor whether the bytes reached storage, and the close of a " +
+                "ParcelFileDescriptor drops the error a full disk gives, so a lost download is reported saved"
+        }
+    }
+
+    @Test
     fun `the chosen document's display name is read back from the provider`() {
         val nameBody = SourceScan.withoutComments(
             SourceScan.body(

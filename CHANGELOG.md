@@ -40,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A frame in a webview can no longer load a workspace file as a page.
 - A server that stops answering is ended and restarted.
 - Cross-port `127.0.0.1` subframe redirects to `localhost` now preserve URL fragments, and the Antigravity relay rewrites its own `Origin` and `Referer` headers, restoring Antigravity panel authentication.
-- Several saves that miss the device folder are told in one counted notice, and each is retried.
+- Several saves that miss the device folder are told in one counted notice, and each one the provider refused or failed is retried.
+- A device folder save or a download that a full disk cut short is reported as failed instead of done, and the save is retried.
 - A folder deleted in the Explorer is deleted in the device folder too, under the checks files get.
 - After a burst of changes it could not follow, VSCodroid compares the whole copy with the device folder and sends what it missed.
 - A device folder listed by a workspace file kept elsewhere is watched and synced.

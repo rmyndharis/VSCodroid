@@ -115,11 +115,12 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   it there. In either kind of folder, an open that finds that version reported
   as over 50 MiB keeps saves of the file inside VSCodroid until an open finds it
   smaller.
-  A save or a new file that the device folder refuses, or that cannot be sent
-  because the device folder is offline, stays inside VSCodroid with a notice and
-  is tried again the same way, and goes through without a second notice once the
-  device folder takes it. When several files fail together, one notice names the
-  first and counts the others.
+  A save or a new file that the device folder refuses, that runs out of room on
+  the device part way through, or that cannot be sent because the device folder
+  is offline, stays inside VSCodroid with a notice and is tried again the same
+  way, and goes through without a second notice once the device folder takes it.
+  When several files fail together, one notice names the first and counts the
+  others.
   When a file and a folder share a name, one on the device and one in the editor,
   for example after you delete a folder in the Explorer that the device folder
   kept because it holds files you never had here, and make a file of the same
@@ -1821,7 +1822,7 @@ When opening a device folder brings in a newer copy of a file you already have a
 
 ### Saving a Download Over an Existing File
 
-A download saved over a file that already exists is copied in two steps, and Android offers no way to replace a document in one. If the storage fails in the middle of the second step, for example a memory card is removed or a cloud drive reports an error, that file can be left partly overwritten. Download to a new name when the destination is removable or on a cloud drive.
+A download saved over a file that already exists is copied in two steps, and Android offers no way to replace a document in one. If the storage fails in the middle of the second step, for example a memory card is removed or a cloud drive reports an error, that file can be left partly overwritten. A copy that runs out of room is reported as failed. Download to a new name when the destination is removable or on a cloud drive.
 
 ### Storage
 

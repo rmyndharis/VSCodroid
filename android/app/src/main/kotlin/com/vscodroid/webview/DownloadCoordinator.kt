@@ -113,12 +113,15 @@ class DocumentMeasure(
  *
  * [length] and [truncate] are there when the provider handed back a regular file, and null when
  * it handed back a pipe: a pipe has no length to read or cut, and a provider that serves one
- * takes what arrives through it as the whole document.
+ * takes what arrives through it as the whole document. [sync] throws when the file system says
+ * the bytes written did not reach storage, which a full disk tells no other way
+ * (`requireStored`).
  */
 class OpenDocument(
     val stream: OutputStream,
     val length: (() -> Long)? = null,
     val truncate: ((Long) -> Unit)? = null,
+    val sync: () -> Unit = {},
 )
 
 /**
@@ -537,6 +540,7 @@ class DownloadCoordinator(
             document.stream.use { stream ->
                 stream.flush()
                 settle(document, written)
+                document.sync()
             }
         }
 
@@ -593,6 +597,7 @@ class DownloadCoordinator(
                     }
                     out.flush()
                     settle(document, written)
+                    document.sync()
                 }
             } finally {
                 stage.close()

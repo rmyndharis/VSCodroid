@@ -69,6 +69,7 @@ import com.vscodroid.setup.FirstRunSetup
 import com.vscodroid.setup.ToolchainManager
 import com.vscodroid.storage.SafStorageManager
 import com.vscodroid.storage.SafSyncEngine
+import com.vscodroid.storage.requireStored
 import com.vscodroid.util.Logger
 import com.vscodroid.util.MainThreadWatch
 import com.vscodroid.util.ServerLog
@@ -669,7 +670,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         /**
          * Opened as a descriptor rather than a stream, so that when the provider hands back a
          * regular file its length can be read and cut: the platform's providers open mode "w"
-         * without truncating, and a provider may ignore the "t" of "wt". A pipe has neither.
+         * without truncating, and a provider may ignore the "t" of "wt". A pipe has neither. The
+         * descriptor is also what can say that the bytes did not reach storage, which the close
+         * of a ParcelFileDescriptor keeps to itself.
          */
         override fun openDestination(destination: Uri, mode: String): OpenDocument? {
             val pfd = contentResolver.openFileDescriptor(destination, mode) ?: return null
@@ -683,6 +686,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 ParcelFileDescriptor.AutoCloseOutputStream(pfd),
                 length = if (isFile) ({ Os.fstat(fd).st_size }) else null,
                 truncate = if (isFile) ({ size: Long -> Os.ftruncate(fd, size) }) else null,
+                sync = { requireStored(fd) },
             )
         }
 
