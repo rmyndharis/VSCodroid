@@ -385,6 +385,62 @@ open class SafLostEventRecoveryTest {
         assertTrue(kept.isEmpty() && incomplete.isEmpty())
     }
 
+    /** A folder `..data` beside `keep.txt`, with what the open never read, opened and watched. */
+    private fun openFolderNamedWithTwoDots() {
+        device.addFile("..data/a.txt", "A")
+        device.addFile("..data/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+    }
+
+    @Test
+    fun `a folder whose name starts with two dots, renamed while events were lost, is renamed on the device`() {
+        openFolderNamedWithTwoDots()
+        assertTrue(File(mirror, "..data").renameTo(File(mirror, "data")))
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("..data"), "the device kept the folder under the name it had before the rename")
+        assertEquals("history", device.text("data/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("A", device.text("data/a.txt"))
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told of a kept folder or an incomplete rescan: $kept $incomplete")
+    }
+
+    @Test
+    fun `a folder renamed while events were lost to a name that starts with two dots is renamed on the device`() {
+        device.addFile("data/a.txt", "A")
+        device.addFile("data/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "data").renameTo(File(mirror, "..data")))
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("data"), "the device kept the folder under the name it had before the rename")
+        assertEquals("history", device.text("..data/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("A", device.text("..data/a.txt"))
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told of a kept folder or an incomplete rescan: $kept $incomplete")
+    }
+
+    @Test
+    fun `a folder whose name starts with two dots, whose departure was lost and arrival seen, is renamed on the device`() {
+        openFolderNamedWithTwoDots()
+        assertTrue(File(mirror, "..data").renameTo(File(mirror, "data")))
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "data"), mirror, device.treeUri)
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("..data"), "the device kept the folder under the name it had before the rename")
+        assertEquals("history", device.text("data/.git/config"), "the folder was made again without what the open never read")
+        assertEquals("A", device.text("data/a.txt"))
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told of a kept folder or an incomplete rescan: $kept $incomplete")
+    }
+
     @Test
     fun `what changed in a folder renamed while events were lost is sent at its new name`() {
         device.addFile("repo/a.txt", "A")

@@ -913,9 +913,8 @@ private fun SafSyncEngine.renamedWhileLost(
     val found = ArrayList<LostRename>()
     for ((oldPath, key) in gone) {
         val arrival = arrived[key] ?: continue
-        val old = File(oldPath).toRelativeString(rootDir)
-        val to = arrival.toRelativeString(rootDir)
-        if (old.isEmpty() || old.startsWith("..") || to.isEmpty() || to.startsWith("..")) continue
+        val old = insideOf(rootDir, File(oldPath)) ?: continue
+        val to = insideOf(rootDir, arrival) ?: continue
         if (holdsRecordedFiles(old, arrival, rows)) found += LostRename(old, old, to, key)
     }
     fun under(path: String, folder: String) = path == folder || path.startsWith("$folder/")
@@ -1025,8 +1024,8 @@ private fun SafSyncEngine.departureNeverHeard(arrival: File, rootDir: File, owne
     val lines = readSyncedRecord(File(rootDir.path + SYNCED_RECORD_SUFFIX))
     if (lines?.firstOrNull() != RECORD_HEADER) return null
     val rows = recordRows(lines.drop(1).map { splitRecordLine(it).first })
-    val old = (moved.map { it.relativePath } + left.map { File(it).toRelativeString(rootDir) })
-        .firstOrNull { !it.startsWith("..") && holdsRecordedFiles(it, arrival, rows) } ?: return null
+    val old = (moved.map { it.relativePath } + left.mapNotNull { insideOf(rootDir, File(it)) })
+        .firstOrNull { holdsRecordedFiles(it, arrival, rows) } ?: return null
     synchronized(vanishedLock) { movedDepartures.removeAll { it.owner === owner && it.relativePath == old } }
     return old to key
 }
