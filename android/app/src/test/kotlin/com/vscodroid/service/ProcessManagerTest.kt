@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeFalse
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -2664,6 +2665,7 @@ class HeldPortReadinessTest {
         val process = manager.serverProcessField!!
         assertTrue(manager.probeReadiness(), "the fixture must start out serving")
         assertTrue(process.isAlive, "the fixture must start out alive")
+        manager.nanoClock = clockPastTheSilenceLimit()
 
         holder.status = null
 
@@ -2702,6 +2704,77 @@ class HeldPortReadinessTest {
         assertTrue(process.isAlive, "a server that answers was ended")
         assertTrue(manager.isReady())
         assertNull(reported.get())
+    }
+
+    @Test
+    fun `a spawned server that is busy past two probes is left running while its process lives`() {
+        // A busy editor is not a dead one: a burst of file events or a long collection keeps its main
+        // thread from answering for seconds, and ending it ends every terminal and the program running
+        // in each. Two misses in a row ended it, about ten seconds of silence. Kills: giving up a live
+        // server before it has been silent for SILENT_SERVER_LIMIT_MS.
+        val holder = serving(200, reports = commit)
+        childStaysAliveAfterListening()
+        manager.watchIntervalMs = 20
+        val reported = AtomicReference<Int?>(null)
+        manager.onServerCrashed = { reported.set(it) }
+        assertTrue(manager.startServer())
+        holder.proofKey = awaitListening()
+        val process = manager.serverProcessField!!
+        assertTrue(manager.probeReadiness())
+        manager.nanoClock = clockInsideTheSilenceLimit()
+        val dropped = CountDownLatch(6)
+        holder.onDropped = { dropped.countDown() }
+
+        holder.status = null
+
+        val asked = dropped.await(10, TimeUnit.SECONDS)
+        assertNull(reported.get(), "a live server was given up after ${6 - dropped.count} unanswered asks")
+        assertTrue(asked, "the watch stopped asking the silent server")
+        assertTrue(process.isAlive)
+        val answered = CountDownLatch(2)
+        holder.beforeAnswer = { answered.countDown() }
+        holder.status = 200
+        assertTrue(answered.await(10, TimeUnit.SECONDS), "the watch did not go on asking the server it waited for")
+        assertTrue(process.isAlive)
+        assertTrue(manager.isReady())
+        assertNull(reported.get())
+    }
+
+    @Test
+    fun `an answer starts the silence over`() {
+        // The limit is for one silence, not for every miss of a session added up: a server that missed
+        // an ask a limit ago and misses one now has been silent for one ask. Kills: keeping the start of
+        // a silence, or the count of its misses, across an answer.
+        val holder = serving(200, reports = commit)
+        childStaysAliveAfterListening()
+        manager.watchIntervalMs = 20
+        val reported = AtomicReference<Int?>(null)
+        manager.onServerCrashed = { reported.set(it) }
+        assertTrue(manager.startServer())
+        holder.proofKey = awaitListening()
+        val process = manager.serverProcessField!!
+        assertTrue(manager.probeReadiness())
+        val now = java.util.concurrent.atomic.AtomicLong()
+        manager.nanoClock = { now.addAndGet(TimeUnit.MILLISECONDS.toNanos(1)) }
+        val answered = CountDownLatch(1)
+        // One unanswered ask, then answers again; only answers after that ask are counted.
+        holder.onDropped = {
+            holder.beforeAnswer = { answered.countDown() }
+            holder.status = 200
+        }
+        holder.status = null
+        assertTrue(answered.await(10, TimeUnit.SECONDS), "the server never answered again")
+        holder.beforeAnswer = null
+        now.addAndGet(TimeUnit.MILLISECONDS.toNanos(SILENT_SERVER_LIMIT_MS))
+        val dropped = CountDownLatch(4)
+        holder.onDropped = { dropped.countDown() }
+
+        holder.status = null
+
+        val asked = dropped.await(10, TimeUnit.SECONDS)
+        assertNull(reported.get(), "a new silence was charged with one that had ended a limit ago")
+        assertTrue(asked, "the watch stopped asking the silent server")
+        assertTrue(process.isAlive)
     }
 }
 
@@ -3779,8 +3852,8 @@ class AdoptionTest {
         // note perfectly while having never held the port.
         //
         // Adopting it is a session that never answers: the adoption watch calls it
-        // lost after two missed probes, the restart reads the same note and adopts
-        // the same process, and the budget runs out with the terminal state
+        // lost once its silence passes the limit, the restart reads the same note and
+        // adopts the same process, and the budget runs out with the terminal state
         // reached and no real spawn ever attempted. Nothing clears that note, so
         // the next cold start does it again.
         //
@@ -3792,6 +3865,7 @@ class AdoptionTest {
             manager.portHeldByOurEditorServer(),
             "the note has to pass the ownership test, or the refusal below proves nothing",
         )
+        manager.nanoClock = clockPastTheSilenceLimit()
 
         val exited = CountDownLatch(1)
         manager.onServerCrashed = { exited.countDown() }
@@ -3972,6 +4046,7 @@ class AdoptionTest {
 
         val crashed = CountDownLatch(1)
         manager.onServerCrashed = { crashed.countDown() }
+        manager.nanoClock = clockPastTheSilenceLimit()
 
         // Stops answering without releasing the port, for the reason
         // StubServer.status documents. Freeing it here was the same dependency
@@ -4051,6 +4126,37 @@ class AdoptionTest {
     }
 
     @Test
+    fun `an adopted editor that is busy past two probes stays adopted while its process lives`() {
+        // As for a spawned server, and costlier to get wrong here: giving it up reaps the survivor whose
+        // open editor and terminals adoption exists to keep. Kills: giving up a live adopted editor
+        // before it has been silent for SILENT_SERVER_LIMIT_MS.
+        manager.watchIntervalMs = 20
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        assertTrue(manager.startServer())
+        assertTrue(manager.probeReadiness())
+        val reported = AtomicReference<Int?>(null)
+        manager.onServerCrashed = { reported.set(it) }
+        manager.nanoClock = clockInsideTheSilenceLimit()
+        val dropped = CountDownLatch(6)
+        holder.onDropped = { dropped.countDown() }
+
+        holder.status = null
+
+        val asked = dropped.await(10, TimeUnit.SECONDS)
+        assertNull(reported.get(), "a live adopted editor was given up after ${6 - dropped.count} unanswered asks")
+        assertTrue(asked, "the watch stopped asking the silent editor")
+        assertTrue(manager.isAdopted())
+        val answered = CountDownLatch(2)
+        holder.beforeAnswer = { answered.countDown() }
+        holder.status = 200
+        assertTrue(answered.await(10, TimeUnit.SECONDS), "the watch did not go on asking the editor it waited for")
+        assertTrue(manager.isAdopted())
+        assertTrue(manager.isReady())
+        assertNull(reported.get())
+    }
+
+    @Test
     fun `a previous adoption watch cannot withdraw a replacement server`() {
         val holder = serving(200)
         manager.killRecordedProcess = { }
@@ -4058,6 +4164,7 @@ class AdoptionTest {
         assertTrue(manager.startServer())
         assertTrue(manager.probeReadiness())
         val previousWatch = field("watchdogThread").get(manager) as Thread
+        manager.nanoClock = clockPastTheSilenceLimit()
         val missed = CountDownLatch(ADOPTED_WATCH_MISSES)
         holder.beforeAnswer = { missed.countDown() }
         holder.status = 403
@@ -4173,6 +4280,7 @@ class AdoptionTest {
         assertTrue(manager.probeReadiness())
         val lost = CountDownLatch(1)
         manager.onServerCrashed = { lost.countDown() }
+        manager.nanoClock = clockPastTheSilenceLimit()
         // Stops answering and holds the port, so the editor is wedged and not gone.
         holder.status = null
         assertTrue(lost.await(15, TimeUnit.SECONDS), "the watch never declared the wedged editor lost")
@@ -4203,18 +4311,156 @@ class AdoptionTest {
     }
 
     @Test
+    @Timeout(30)
     fun `a recorded editor that misses every probe is still ended`() {
-        // The control for the case above: asking twice does not turn a wedged editor into a keeper.
+        // The control for the cases around it: asking does not turn a wedged editor into a keeper.
         val killed = mutableListOf<Int>()
         manager.killRecordedProcess = { killed += it }
         val holder = serving(200)
         recordEditorServer(pid = 4242, port = holder.port)
+        manager.nanoClock = clockPastTheSilenceLimit()
         holder.status = null
 
         assertTrue(manager.startServer())
 
         assertFalse(manager.isAdopted())
         assertEquals(listOf(4242), killed, "a survivor that never answered was left running")
+    }
+
+    @Test
+    fun `a recorded editor that is silent past two asks while its process lives is adopted once it answers`() {
+        // A survivor of its bootstrap is most often busy, since what trims a bootstrap is load, and ending
+        // it ends the terminals and programs adoption exists to keep. Two asks a second apart ended it.
+        // Kills: giving up a live survivor before it has been silent for SILENT_SERVER_LIMIT_MS.
+        val killed = mutableListOf<Int>()
+        manager.killRecordedProcess = { killed += it }
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        manager.nanoClock = clockInsideTheSilenceLimit()
+        val drops = java.util.concurrent.atomic.AtomicInteger()
+        holder.onDropped = { if (drops.incrementAndGet() == ADOPTION_PROBES + 1) holder.status = 200 }
+        holder.status = null
+
+        assertTrue(manager.startServer())
+
+        assertTrue(killed.isEmpty(), "a live survivor was ended after ${drops.get()} unanswered asks")
+        assertTrue(manager.isAdopted(), "a survivor that answered after ${drops.get()} silent asks was not adopted")
+    }
+
+    @Test
+    fun `a stop ends a start waiting on a silent survivor`() {
+        // The wait for a live survivor is bounded by the silence limit, and a stop must not have to sit it
+        // out. Here the stop's own reap of the survivor ends the wait, so this pins the outcome whatever
+        // ends it: the start returns at once, adopts and spawns nothing, and the survivor is ended.
+        // `a start its caller gives up does not wait on a silent survivor` is the case only the start's
+        // own check ends.
+        val killed = Collections.synchronizedList(mutableListOf<Int>())
+        manager.killRecordedProcess = { killed += it }
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        manager.nanoClock = clockInsideTheSilenceLimit()
+        val silent = CountDownLatch(ADOPTION_PROBES + 1)
+        holder.onDropped = { silent.countDown() }
+        holder.status = null
+        val started = AtomicReference<Boolean?>(null)
+        val start = thread(isDaemon = true) { started.set(manager.startServer()) }
+        try {
+            assertTrue(silent.await(15, TimeUnit.SECONDS), "the start did not go on asking the silent survivor")
+
+            manager.stopServer()
+
+            start.join(10_000)
+            assertFalse(start.isAlive, "a stop did not end a start waiting on a silent survivor")
+            assertEquals(false, started.get())
+            assertFalse(manager.isAdopted())
+            assertNull(manager.serverProcessField, "a start stopped while it waited spawned a server")
+            assertEquals(listOf(4242), killed.toList(), "the stop left the survivor it landed on running")
+        } finally {
+            start.interrupt()
+            start.join(5_000)
+        }
+    }
+
+    @Test
+    fun `a recorded editor whose process is gone is not waited for`() {
+        // Only a live process earns the wait. Kills: waiting out the silence limit for a survivor whose
+        // process has gone, or giving it up before ADOPTION_PROBES asks.
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        manager.killRecordedProcess = { }
+        manager.nanoClock = clockInsideTheSilenceLimit()
+        val drops = java.util.concurrent.atomic.AtomicInteger()
+        holder.onDropped = { if (drops.incrementAndGet() == 1) File(tempDir, "proc/4242").deleteRecursively() }
+        holder.status = null
+        val started = AtomicReference<Boolean?>(null)
+        val start = thread(isDaemon = true) { started.set(manager.startServer()) }
+        try {
+            start.join(15_000)
+
+            assertFalse(start.isAlive, "the start waited on a survivor whose process had gone")
+            assertEquals(true, started.get())
+            assertFalse(manager.isAdopted())
+            assertEquals(
+                ADOPTION_PROBES, drops.get(),
+                "a survivor whose process had gone was not asked ADOPTION_PROBES times",
+            )
+        } finally {
+            start.interrupt()
+            start.join(5_000)
+        }
+    }
+
+    @Test
+    fun `a recorded editor that answers without the run proof is not waited for`() {
+        // Only silence earns the wait: an editor that answers is not busy, and one that cannot prove the
+        // run is not ours. Kills: waiting out the silence limit for an answer without the proof.
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        holder.proofKey = null
+        manager.killRecordedProcess = { }
+        manager.nanoClock = clockInsideTheSilenceLimit()
+        val started = AtomicReference<Boolean?>(null)
+        val start = thread(isDaemon = true) { started.set(manager.startServer()) }
+        try {
+            start.join(15_000)
+
+            assertFalse(start.isAlive, "the start waited on an editor that answered without the run proof")
+            assertEquals(true, started.get())
+            assertFalse(manager.isAdopted())
+        } finally {
+            start.interrupt()
+            start.join(5_000)
+        }
+    }
+
+    @Test
+    fun `a start its caller gives up does not wait on a silent survivor`() {
+        // When no stop comes, the caller's own check is all that ends the wait: the service's start goes
+        // with its scope, and nothing ends the survivor's silence for it. Kills: not asking between asks
+        // whether the start may go on.
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        manager.killRecordedProcess = { }
+        manager.nanoClock = clockInsideTheSilenceLimit()
+        val silent = CountDownLatch(ADOPTION_PROBES + 1)
+        holder.onDropped = { silent.countDown() }
+        holder.status = null
+        val wanted = AtomicBoolean(true)
+        val started = AtomicReference<Boolean?>(null)
+        val start = thread(isDaemon = true) { started.set(manager.startServer { wanted.get() }) }
+        try {
+            assertTrue(silent.await(15, TimeUnit.SECONDS), "the start did not go on asking the silent survivor")
+
+            wanted.set(false)
+
+            start.join(10_000)
+            assertFalse(start.isAlive, "a start its caller gave up went on waiting on a silent survivor")
+            assertEquals(false, started.get())
+            assertFalse(manager.isAdopted())
+        } finally {
+            start.interrupt()
+            start.join(5_000)
+        }
     }
 
     @Test
@@ -4420,6 +4666,7 @@ class AdoptionTest {
         manager.killRecordedProcess = { killed += it }
         val holder = holdingPortSilently()
         recordEditorServer(pid = 7311, port = holder.port)
+        manager.nanoClock = clockPastTheSilenceLimit()
 
         manager.startServer()
 
@@ -4573,6 +4820,24 @@ class AdoptionTest {
 }
 
 /**
+ * A [ProcessManager.nanoClock] a millisecond further on at every reading: no silence a case
+ * waits out reaches [SILENT_SERVER_LIMIT_MS].
+ */
+private fun clockInsideTheSilenceLimit(): () -> Long {
+    val ticks = java.util.concurrent.atomic.AtomicLong()
+    return { ticks.addAndGet(TimeUnit.MILLISECONDS.toNanos(1)) }
+}
+
+/**
+ * A [ProcessManager.nanoClock] a whole [SILENT_SERVER_LIMIT_MS] further on at every reading:
+ * two misses in a row are past it.
+ */
+private fun clockPastTheSilenceLimit(): () -> Long {
+    val ticks = java.util.concurrent.atomic.AtomicLong()
+    return { ticks.addAndGet(TimeUnit.MILLISECONDS.toNanos(SILENT_SERVER_LIMIT_MS)) }
+}
+
+/**
  * A loopback HTTP server small enough to have no dependencies.
  *
  * `com.sun.net.httpserver` is not on the Android unit-test compile classpath, and
@@ -4625,6 +4890,13 @@ private class StubServer(initialStatus: Int?, initialBody: String = "") {
     @Volatile
     var beforeAnswer: (() -> Unit)? = null
 
+    /**
+     * Run on the serving thread for each connection dropped unanswered because [status] is null, or
+     * null: the count of these is the count of asks a silent server got.
+     */
+    @Volatile
+    var onDropped: (() -> Unit)? = null
+
     private val socket = ServerSocket(0, 0, InetAddress.getByName("127.0.0.1"))
     private val requestLine = AtomicReference<String?>(null)
 
@@ -4646,7 +4918,10 @@ private class StubServer(initialStatus: Int?, initialBody: String = "") {
                         // the probe's `responseCode` throws and readiness is refused.
                         // Holding the port is the point -- releasing it and trusting
                         // that nothing else binds it is a race the CI runner lost.
-                        if (status == null) return@use
+                        if (status == null) {
+                            onDropped?.invoke()
+                            return@use
+                        }
                         val reader = client.getInputStream().bufferedReader()
                         requestLine.set(reader.readLine())
                         // Headers to the blank line, so the client sees a
