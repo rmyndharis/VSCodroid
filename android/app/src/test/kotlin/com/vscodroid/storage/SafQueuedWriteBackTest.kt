@@ -1550,9 +1550,12 @@ class SafQueuedWriteBackTest {
         assertEquals(listOf("notes.txt"), lost)
     }
 
-    /** Waits up to five seconds for the write-back thread to leave the device folder as [done] says. */
+    /**
+     * Waits up to thirty seconds for the write-back thread to leave the device folder as [done] says. A replay of 200
+     * files is 1,000 provider answers, which took over five seconds on a loaded CI runner.
+     */
     private fun waitFor(done: () -> Boolean) {
-        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5)
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)
         while (!done() && System.nanoTime() < deadline) Thread.sleep(10)
     }
 
@@ -3045,7 +3048,10 @@ class SafQueuedWriteBackTest {
         onProviderCall = {
             if (replay == null && Thread.currentThread().name == "saf-writeback") {
                 replay = Thread.currentThread()
-                stopper = thread { engine.stopWatching() }
+                // Named before it starts, so the stop finds itself named when it reaches the watch.
+                val stop = thread(start = false) { engine.stopWatching() }
+                stopper = stop
+                stop.start()
                 stopping.await(5, TimeUnit.SECONDS)
             }
         }
@@ -3110,7 +3116,10 @@ class SafQueuedWriteBackTest {
             if (replay == null && Thread.currentThread().name == "saf-writeback") {
                 replay = Thread.currentThread()
                 assertTrue(made.mkdir())
-                stopper = thread { engine.stopWatching() }
+                // Named before it starts, so the stop finds itself named when it reaches the watch.
+                val stop = thread(start = false) { engine.stopWatching() }
+                stopper = stop
+                stop.start()
                 stopping.await(5, TimeUnit.SECONDS)
             }
         }
