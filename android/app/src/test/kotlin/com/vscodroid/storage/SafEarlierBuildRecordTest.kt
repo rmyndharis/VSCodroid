@@ -1,6 +1,10 @@
 package com.vscodroid.storage
 
 import android.os.FileObserver
+import android.os.SystemClock
+import android.provider.DocumentsContract
+import io.mockk.every
+import io.mockk.mockkStatic
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -68,6 +72,71 @@ class SafEarlierBuildRecordTest : SafInitialSyncTestBase() {
         sync()
         assertEquals(listOf("new.txt"), names(), "a later open sent the copy kept inside the app")
         assertEquals(emptyList<Pair<Int, String>>(), keptInApp)
+    }
+
+    /**
+     * The folder the open could not make on the device is held and made later with what is in it, and that create
+     * sent the copy the open had just said stays inside the app.
+     */
+    @Test
+    fun `a folder create tried again after the open leaves out the copy the open kept inside the app`() {
+        var clock = 1_000_000L
+        mockkStatic(SystemClock::class)
+        every { SystemClock.elapsedRealtime() } answers { clock }
+        deviceTree(mapOf("root" to listOf(Child("keep.txt", contents = "k"))))
+        sync()
+        recordLeftByEarlierBuild()
+        mirrorFile("dir").mkdirs()
+        mirrorOnly("dir/old.txt")
+        mirrorOnly("dir/new.txt", after = 30_000)
+        every { DocumentsContract.createDocument(any(), any(), any(), any()) } returns null
+
+        val engine = sync()
+        assertTrue(engine.heldBack.containsKey(mirrorFile("dir").absolutePath), "setup: the folder the device did not make was not held")
+        assertEquals(1, keptInApp.size, "setup: the open did not say it keeps the older copy inside the app")
+
+        every { DocumentsContract.createDocument(any(), any(), any(), any()) } answers {
+            created.add(thirdArg<String>() to arg<String>(3))
+            named("doc-uri:doc:${arg<String>(3)}")
+        }
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+        assertTrue(engine.retryHeldBack(WatchSession(mirror)), "setup: the held folder was not tried again")
+
+        assertEquals(listOf("dir", "new.txt"), names(), "the try of the folder sent the copy the open kept inside the app")
+        assertEquals("dir/old.txt, only in the app", mirrorFile("dir/old.txt").readText())
+    }
+
+    /**
+     * The same at a later open, which names the copy to nothing: the row the first open wrote keeps it, and the
+     * record is no longer an earlier build's.
+     */
+    @Test
+    fun `a folder create tried again at a later open leaves out the copy an earlier open kept inside the app`() {
+        var clock = 1_000_000L
+        mockkStatic(SystemClock::class)
+        every { SystemClock.elapsedRealtime() } answers { clock }
+        deviceTree(mapOf("root" to listOf(Child("keep.txt", contents = "k"))))
+        sync()
+        recordLeftByEarlierBuild()
+        mirrorFile("dir").mkdirs()
+        mirrorOnly("dir/old.txt")
+        mirrorOnly("dir/new.txt", after = 30_000)
+        every { DocumentsContract.createDocument(any(), any(), any(), any()) } returns null
+        sync()
+        assertEquals(1, keptInApp.size, "setup: the first open did not say it keeps the older copy inside the app")
+
+        val engine = sync()
+        assertTrue(engine.heldBack.containsKey(mirrorFile("dir").absolutePath), "setup: the later open did not hold the folder")
+        assertEquals(emptyList<Pair<Int, String>>(), keptInApp, "setup: the later open told of the kept copy again")
+
+        every { DocumentsContract.createDocument(any(), any(), any(), any()) } answers {
+            created.add(thirdArg<String>() to arg<String>(3))
+            named("doc-uri:doc:${arg<String>(3)}")
+        }
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+        assertTrue(engine.retryHeldBack(WatchSession(mirror)), "setup: the held folder was not tried again")
+
+        assertEquals(listOf("dir", "new.txt"), names(), "the try of the folder sent the copy an earlier open kept inside the app")
     }
 
     /** The upload journal says the device never got the file, whatever its time: it is sent, not kept. */

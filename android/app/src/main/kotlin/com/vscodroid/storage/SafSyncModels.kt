@@ -572,18 +572,20 @@ internal class WatchSession(
     private var observerDispatchClosed = false
     private val pendingOverflowAction = AtomicReference<(() -> Unit)?>(null)
 
+    private fun newObserverDispatcher(capacity: Int) = ThreadPoolExecutor(
+        1,
+        1,
+        0L,
+        TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(capacity.coerceAtLeast(1)),
+    ) { runnable ->
+        Thread(runnable, "saf-observer-dispatch").apply { isDaemon = true }
+    }
+
     private fun getOrCreateObserverDispatcher(capacity: Int): ThreadPoolExecutor? =
         synchronized(observerDispatchLock) {
             if (observerDispatchClosed) return null
-            observerDispatcher ?: ThreadPoolExecutor(
-                1,
-                1,
-                0L,
-                TimeUnit.MILLISECONDS,
-                ArrayBlockingQueue(capacity.coerceAtLeast(1)),
-            ) { runnable ->
-                Thread(runnable, "saf-observer-dispatch").apply { isDaemon = true }
-            }.also { observerDispatcher = it }
+            observerDispatcher ?: newObserverDispatcher(capacity).also { observerDispatcher = it }
         }
 
     private fun drainPendingOverflow() {
@@ -631,13 +633,23 @@ internal class WatchSession(
 
     /**
      * Stops accepting new observer callbacks for this session and waits up to [graceMs] for
-     * already queued callbacks to finish. Forces shutdown and detaches if stalled past [graceMs].
+     * already queued callbacks to finish, and then [last], which runs on the same thread after them.
+     * Forces shutdown and detaches if stalled past [graceMs]. [last] is not run where the queue is full.
      */
-    fun drainObserverDispatcher(graceMs: Long) {
+    fun drainObserverDispatcher(graceMs: Long, last: (() -> Unit)? = null) {
         val executor = synchronized(observerDispatchLock) {
             observerDispatchClosed = true
             pendingOverflowAction.set(null)
-            observerDispatcher?.also { it.shutdown() }
+            (observerDispatcher ?: last?.let { newObserverDispatcher(1).also { observerDispatcher = it } })?.also {
+                if (last != null) {
+                    try {
+                        it.execute(last)
+                    } catch (_: RejectedExecutionException) {
+                        // A full queue: the stop's wait ends before the callbacks ahead of it would.
+                    }
+                }
+                it.shutdown()
+            }
         } ?: return
         val drained = try {
             executor.awaitTermination(graceMs, TimeUnit.MILLISECONDS)

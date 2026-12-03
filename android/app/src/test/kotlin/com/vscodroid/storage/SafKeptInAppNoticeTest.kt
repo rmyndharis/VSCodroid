@@ -1,9 +1,12 @@
 package com.vscodroid.storage
 
 import android.os.FileObserver
+import android.os.SystemClock
 import android.provider.DocumentsContract
 import io.mockk.every
+import io.mockk.mockkStatic
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 
@@ -14,7 +17,8 @@ import java.io.File
  * made in the editor did not bring along, did not reach the device: it may be a folder, or a file whose folder never
  * got there, and saving it again does not send it. A file an open keeps inside the app because it cannot tell it from
  * a document deleted on the device is another case: the person may want it there or may have deleted it there on
- * purpose, and saving it again does send it. Each has its own seam, and the second names a file. The phase 3 rows of
+ * purpose, and saving it again does send it, while nothing else does, not even the later try of its folder when the
+ * open could not make that folder. Each has its own seam, and the second names a file. The phase 3 rows of
  * an earlier build's record are told of in [SafEarlierBuildRecordTest], and a file the watcher does not send after
  * an open in [SafQueuedWriteBackTest].
  */
@@ -49,6 +53,44 @@ class SafKeptInAppNoticeTest : SafInitialSyncTestBase() {
 
         assertEquals(listOf(2 to "a.txt"), keptInApp)
         assertEquals(emptyList<Int>(), didNotReach)
+    }
+
+    /**
+     * The folder such an open could not make on the device is held and made later with what is in it, and that create
+     * sent the file the open had just named as kept inside the app.
+     */
+    @Test
+    fun `a folder create tried again after an open over an empty listing leaves out the file the open kept`() {
+        var clock = 1_000_000L
+        mockkStatic(SystemClock::class)
+        every { SystemClock.elapsedRealtime() } answers { clock }
+        deviceTree(mapOf("root" to emptyList<Child>()))
+        sync()
+        File(mirror, "dir").mkdirs()
+        mirrorFile("dir/old.txt").apply {
+            writeText("old")
+            setLastModified(record.lastModified() - 60_000)
+        }
+        mirrorFile("dir/new.txt").apply {
+            writeText("new")
+            setLastModified(record.lastModified() + 30_000)
+        }
+        every { DocumentsContract.createDocument(any(), any(), any(), any()) } returns null
+
+        val engine = sync()
+        assertEquals(listOf(1 to "dir/old.txt"), keptInApp, "setup: the open did not say it keeps the older file inside the app")
+
+        every { DocumentsContract.createDocument(any(), any(), any(), any()) } answers {
+            created.add(thirdArg<String>() to arg<String>(3))
+            named("doc-uri:doc:${arg<String>(3)}")
+        }
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+        assertTrue(engine.retryHeldBack(WatchSession(mirror)), "setup: the held folder was not tried again")
+
+        assertEquals(
+            listOf("dir", "new.txt"), created.map { it.second },
+            "the try of the folder sent the file the open kept inside the app",
+        )
     }
 
     @Test

@@ -224,6 +224,97 @@ class SafLostEventRecoveryTest {
     }
 
     @Test
+    fun `a folder renamed while events were lost is renamed on the device, with what the open never read`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/src/b.txt", "B")
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        // The watches the folder has while it is watched, which are what tell where a folder went.
+        rescan()
+        assertTrue(queued().isEmpty(), "setup: a rescan of a folder nothing changed in sent something")
+        val createsBefore = device.createCalls.size
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("repo"), "the device kept the folder under the name it had before the rename")
+        assertEquals("history", device.text("repo2/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("A", device.text("repo2/a.txt"))
+        assertEquals("B", device.text("repo2/src/b.txt"))
+        assertTrue(device.deleteCalls.isEmpty(), "the rescan deleted what had only been renamed")
+        assertEquals(createsBefore, device.createCalls.size, "the renamed folder was made again on the device from the mirror")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+    }
+
+    @Test
+    fun `what changed in a folder renamed while events were lost is sent at its new name`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/b.txt", "B")
+        device.addFile("repo/c.txt", "C")
+        device.addFile("repo/.git/config", "history")
+        open()
+        rescan()
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+        assertTrue(File(mirror, "repo2/b.txt").delete())
+        File(mirror, "repo2/c.txt").writeText("C edited")
+        File(mirror, "repo2/d.txt").writeText("D")
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("repo"), "the device kept the folder under the name it had before the rename")
+        assertEquals("history", device.text("repo2/.git/config"))
+        assertEquals("A", device.text("repo2/a.txt"))
+        assertFalse(device.exists("repo2/b.txt"), "a file deleted in the renamed folder stayed on the device")
+        assertEquals("C edited", device.text("repo2/c.txt"), "an edit made in the renamed folder did not reach the device")
+        assertEquals("D", device.text("repo2/d.txt"), "a file made in the renamed folder did not reach the device")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+    }
+
+    @Test
+    fun `a folder moved into another folder while events were lost is moved on the device`() {
+        device.addFile("a/repo/x.txt", "X")
+        device.addFile("a/repo/.git/config", "history")
+        device.addFile("b/keep.txt", "K")
+        open()
+        rescan()
+        val createsBefore = device.createCalls.size
+        assertTrue(File(mirror, "a/repo").renameTo(File(mirror, "b/repo")))
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("a/repo"), "the device kept the folder where it was before the move")
+        assertEquals("history", device.text("b/repo/.git/config"), "the folder in its new place lost what the open never read")
+        assertEquals("X", device.text("b/repo/x.txt"))
+        assertTrue(device.deleteCalls.isEmpty(), "the rescan deleted what had only been moved")
+        assertEquals(createsBefore, device.createCalls.size, "the moved folder was made again on the device from the mirror")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+    }
+
+    @Test
+    fun `a folder removed and made again under another name while events were lost is not taken for a rename`() {
+        val old = device.addDir("old")
+        device.addFile("old/a.txt", "A")
+        open()
+        rescan()
+        // The same identity at another name, as a folder made where the kernel gave it the number of one removed has,
+        // and nothing under it that the record names under the old one.
+        assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
+        File(mirror, "new/a.txt").writeText("something else")
+
+        rescan()
+        drain()
+
+        assertTrue(old in device.deleteCalls, "the folder removed while events were lost was renamed instead of deleted")
+        assertTrue(device.createCalls.any { it.second == "new" }, "the folder made while events were lost was not made")
+        assertFalse(device.exists("old"))
+        assertEquals("something else", device.text("new/a.txt"))
+    }
+
+    @Test
     fun `a record that cannot be read ends the rescan with a notice and no deletion`() {
         device.addFile("a.txt", "A")
         open()

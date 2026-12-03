@@ -251,9 +251,11 @@ class SafSyncEngine(internal val context: Context) {
     internal val fetchedPaths = ConcurrentHashMap.newKeySet<String>()
 
     /**
-     * Copies an open kept inside the app ([ChangesDuringOpen.keptByOpen]) in a folder its replay sends on, by mirror and
-     * identity row ([keptFromCreatesKey]): a create that makes that folder on the device leaves each out while it
-     * matches its row ([createChildrenInSaf]), as the open said it would. Scoped per mirror in [initialSync].
+     * Copies an open kept inside the app, by mirror and identity row ([keptFromCreatesKey]): the files it could not
+     * place and the ones it told of as kept, the ones a row without a digest from an earlier open still keeps there
+     * ([uploadMirrorOnlyDocuments]), and those in a folder its replay sends on ([ChangesDuringOpen.keptByOpen]).
+     * A create that makes their folder on the device, as the try of one the open could not make does, leaves each out
+     * while it matches its row ([createChildrenInSaf]), as the open said it would. Scoped per mirror in [initialSync].
      */
     internal val keptFromCreates = ConcurrentHashMap.newKeySet<String>()
 
@@ -581,7 +583,8 @@ class SafSyncEngine(internal val context: Context) {
             dropChangesDuringOpen()
             // What a switch away from this folder recorded ends before this open's own watches start, which would
             // share each directory's watch with it and lose it when it is stopped. This open reads what changed
-            // since as a change made while the folder was closed.
+            // since as a change made while the folder was closed, except a removal, whose document it copies back
+            // from the device.
             dropPausedChanges(mirrorDir)
             // Kept where a stop or a shutdown arriving during the open finds it and ends its watches.
             if (recordChanges) changes = watchChangesDuringOpen(mirrorDir).also { recording ->
@@ -762,7 +765,14 @@ class SafSyncEngine(internal val context: Context) {
             // sessions or stopping the write-back worker. handleMirrorEvent/watchTree/unwatchTree
             // never acquire lifecycleLock, so awaiting after watchersLock is released cannot
             // deadlock; if a provider call stalls, force-shutdown detaches it from future sessions.
-            closing.drainObserverDispatcher(observerDrainGraceMs)
+            //
+            // Last on that thread, and within the same wait: a folder that left the mirror and that no rename has
+            // claimed goes into the queue the drain below empties, window or not, while the session is still the
+            // current one, which is the only session an event is taken for. Dropped instead, the device kept the
+            // folder and the next open copied it back from there: a folder deleted in the Explorer just before the
+            // folder closed came back. On this thread, a provider that did not answer the delete's lookup held the
+            // stop, and the switch waiting behind it, for as long as it did not answer.
+            closing.drainObserverDispatcher(observerDrainGraceMs) { expireVanished(closing, all = true) }
             dropChangesDuringOpen()
             dropPausedChanges()
             // Kept until a start of this folder takes it, before the drain below, whose wait a program in the folder
@@ -825,8 +835,11 @@ class SafSyncEngine(internal val context: Context) {
             // rather than left standing, because after this nothing can; see
             // [consumeStaleUploadsUnder].
             dropVanished { true }
-            // What expired and was waiting to be sent goes the same way: this watcher can send nothing now, and the
-            // next open reads the folder's absence as a change made while it was closed.
+            // What expired and was waiting to be sent goes the same way. The closing folder's own departures were
+            // queued before its session ended, or, where the observer thread did not reach them within its wait,
+            // are dropped by it, so what is left here is a folder closed earlier or an event that came after that,
+            // and nothing can send it now. The next open does not read such a folder's absence as a change made
+            // while it was closed: the device still holds it, and the open copies it back.
             synchronized(vanishedLock) { unclaimedDepartures.clear() }
             Logger.i(tag, "File watcher stopped")
         }
@@ -840,7 +853,8 @@ class SafSyncEngine(internal val context: Context) {
      * Unrecorded, a file a program saved there while the other folder opened stayed inside the app until its next
      * save or the next open, and one it deleted came back at the next open, while the notice of the failed switch
      * said the folder already open was unaffected. A start of any other folder, an open of this one, a stop and a
-     * shutdown drop the recording; the next open of the folder reads what it held as changes made while it was closed.
+     * shutdown drop the recording; the next open of the folder reads what it held as changes made while it was closed,
+     * except a removal, whose document that open copies back from the device.
      */
     fun pauseWatching() {
         synchronized(lifecycleLock) {
@@ -855,7 +869,8 @@ class SafSyncEngine(internal val context: Context) {
 
     /**
      * Ends what [pauseWatching] recorded when the folder's watcher is not put back after all, as after a switch that
-     * failed on the folder itself; its next open reads what changed as changes made while it was closed.
+     * failed on the folder itself; its next open reads what changed as changes made while it was closed, except a
+     * removal, whose document that open copies back from the device.
      */
     fun dropPausedRecording() = dropPausedChanges()
 

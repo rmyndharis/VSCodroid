@@ -157,11 +157,15 @@ internal fun SafSyncEngine.uploadMirrorOnlyDocuments(
     // and said nothing. It asks what the candidates below ask, so it leaves out only files they never send. A file
     // [leftOut] names still counts, since the shortfall reports it by name: it has no row, and [kept] is filled
     // only over a listing that is not empty, while [leftOut] answers only over an empty one.
+    // A row an earlier open wrote keeps the file here as well when a folder this pass cannot make is made later with
+    // what is in it ([createChildrenInSaf]): this open names no such file to [keptFromCreates] any other way.
     fun keptForGood(original: File, relativePath: String): Boolean {
         if (original.absolutePath in unsent) return false
         val lines = rowsByPath ?: return false
         val line = lines[relativePath] ?: return relativePath in kept
-        return splitRecordLine(line).second == null && isUnprovenCopyOfRecord(mirrorDir, relativePath, line)
+        if (splitRecordLine(line).second != null || !isUnprovenCopyOfRecord(mirrorDir, relativePath, line)) return false
+        keptFromCreates += keptFromCreatesKey(mirrorDir, identityLine(relativePath, original))
+        return true
     }
     // Filtered inside the walk rather than after it, so that an entry the device already answers for, or that
     // stays inside the app for good, spends none of the cap.

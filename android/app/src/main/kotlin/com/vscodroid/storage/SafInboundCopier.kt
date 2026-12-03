@@ -984,6 +984,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 notReached += lost
                 capped = capped || truncated
                 keptFiles += leftOut
+                for (path in leftOut) keptFromCreates += keptFromCreatesKey(mirrorDir, identityLine(path, File(mirrorDir, path)))
             },
         ) { done, total -> onProgress(filesDone + done, totalFiles + total) }
     } else {
@@ -1015,7 +1016,10 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         mirrorDir, documents, enumerationComplete,
         recorded.map { recordLine(it, digests[it] ?: previousRecord?.get(it)) },
         unplaced, recordUnreadable, onWritten = { recordWritten = true },
-        onKept = { rows -> keptFiles += rows.map { unescapeRecordPath(it.substringBefore('\t')) } },
+        onKept = { rows ->
+            keptFiles += rows.map { unescapeRecordPath(it.substringBefore('\t')) }
+            for (row in rows) keptFromCreates += keptFromCreatesKey(mirrorDir, splitRecordLine(row).first)
+        },
         receipts = receiptsBefore.values,
         unlisted = skippedDirs,
     )
@@ -1024,6 +1028,10 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         receiptsTaken.clear()
     }
     changes?.keptByOpen(unplaced)
+    // A folder phase 2b could not make on the device is held and made later with what is in it ([retryHeldBack],
+    // [createChildrenInSaf]), and that create sent the files this open keeps inside the app, here and in the two
+    // callbacks above, which it had just said stay there. Each is left out of it while it is the copy kept.
+    for (row in unplaced) keptFromCreates += keptFromCreatesKey(mirrorDir, splitRecordLine(row).first)
     val clearedPartials = removeRedundantPartials(mirrorDir, documents)
 
     val elapsed = System.currentTimeMillis() - startTime
