@@ -7,6 +7,7 @@ import com.vscodroid.util.Logger
 import com.vscodroid.webview.QuestionAction
 import com.vscodroid.webview.WorkspaceQuestion
 import com.vscodroid.webview.questionAction
+import com.vscodroid.webview.questionFolderList
 import com.vscodroid.webview.questionName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -73,16 +74,17 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
 }
 
 /**
- * What the question about [question] says: why opening it can run code, and for a workspace the
- * folders it opens that nobody has trusted yet, named, since a yes covers them too. A workspace file
- * that cannot be read says that instead.
+ * What the question about [question] says: why opening it can run code, and the folders that open
+ * with it that nobody has trusted yet (a workspace's members, or the folders in the projects
+ * directory), named, since a yes covers them too. A workspace file that cannot be read says that
+ * instead.
  */
 private fun MainActivity.workspaceQuestionMessage(question: WorkspaceQuestion): String {
     if (!question.readable) return getString(R.string.workspace_trust_unreadable)
     val why = getString(R.string.workspace_trust_message)
     if (question.members.isEmpty()) return why
-    val names = question.members.joinToString(", ") { questionName(it, it) }
-    return why + "\n\n" + getString(R.string.workspace_trust_members, questionName(names, names))
+    val list = if (question.workspace) R.string.workspace_trust_members else R.string.workspace_trust_inside
+    return why + "\n\n" + getString(list, questionFolderList(question.members))
 }
 
 /**

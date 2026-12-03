@@ -3319,8 +3319,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             // Asked on the bridge thread, off the one the record is written on: a read of the
             // preferences, which is safe there.
             mirrorIsTrusted = { workspaceTrust.isTrusted(it.path) },
-            // The same, for a folder the page is about to add to an open workspace (patch 0056).
-            folderIsTrusted = { workspaceTrust.isTrusted(it) },
+            // The same, for a folder the page is about to add to an open workspace (patch 0056), by
+            // the gate's own rule, so the projects directory counts the folders in it.
+            folderIsTrusted = { workspaceTrust.opensWithoutQuestion(it) },
         )
         androidBridge = bridge
         wv.addJavascriptInterface(bridge, "AndroidBridge")
@@ -3740,7 +3741,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // Not for a folder the person has not trusted. That one is loaded all the same, because
         // loading it is what raises the question (the client holds the request, see
         // [WorkspaceGate]), but it is neither recorded nor claimed until the answer is yes, and the
-        // load that follows the answer seeds it ([loadTrustedWorkspace]).
+        // load that follows the answer seeds it ([loadTrustedWorkspace]). The projects directory is
+        // seeded here even when the gate holds its load for the folders in it: it is trusted as
+        // itself, is a resource root already, and nothing claims it.
         if (folderPath == null || workspaceTrust.isTrusted(folderPath)) {
             if (!rememberWorkspaceFolder(folderPath, persist = false)) return
         }

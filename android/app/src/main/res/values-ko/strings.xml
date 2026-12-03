@@ -146,6 +146,7 @@
          buttons are this one and the platform's own Cancel. -->
     <string name="workspace_trust_title_workspace">%1$s 작업 영역을 열까요?</string>
     <string name="workspace_trust_members">아직 신뢰하지 않은 다음 폴더도 함께 열립니다: %1$s</string>
+    <string name="workspace_trust_inside">이 폴더에는 아직 신뢰하지 않은 다음 폴더가 있으며 함께 열립니다: %1$s</string>
     <string name="workspace_trust_unreadable">이 작업 영역 파일을 읽을 수 없어 열리는 폴더를 확인할 수 없습니다. 파일을 수정한 다음 다시 여세요.</string>
     <string name="workspace_trust_title">%1$s 폴더를 열까요?</string>
     <string name="workspace_trust_message">폴더를 열면 편집기와 린터 설정처럼 폴더 안 파일의 코드가 실행될 수 있습니다. 신뢰할 수 있는 출처의 폴더만 여세요.</string>
@@ -185,7 +186,7 @@
          terminal writes it. -->
     <string name="trusted_folders_title">신뢰하는 폴더</string>
     <string name="trusted_folders_note">신뢰를 해제해도 폴더는 닫히지 않으며, 다음에 열 때 VSCodroid가 다시 묻습니다.</string>
-    <string name="trusted_folders_none">아직 신뢰한 폴더가 없습니다. ~/projects 자체는 항상 묻지 않고 열립니다.</string>
+    <string name="trusted_folders_none">아직 신뢰한 폴더가 없습니다. ~/projects 자체는 목록에 표시되지 않으며, 열 때 그 안에서 아직 신뢰하지 않은 폴더에 대해 묻습니다.</string>
     <string name="trusted_folders_forget">신뢰 해제</string>
 
     <!-- Toolchain picker (first-run) -->

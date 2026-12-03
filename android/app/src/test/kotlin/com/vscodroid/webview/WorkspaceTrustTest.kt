@@ -196,6 +196,67 @@ class WorkspaceTrustTest {
         assertFalse(trust.isTrusted(dir(projects, "x").let { File(link, "x").path }))
     }
 
+    // ---- what opens with the projects directory --------------------------------------------------
+
+    @Test
+    fun `the folders in the projects directory that nobody trusted open with it, each named once`() {
+        val evil = dir(projects, "evil")
+        val second = dir(projects, "second")
+        dir(projects, "trusted").also { trust.trust(it.path) }
+        dir(projects, ".vscode")
+        File(projects, "notes.txt").writeText("a file is the directory's own content")
+        val elsewhere = dir(base, "elsewhere")
+        link(File(projects, "outlink"), elsewhere)
+        link(File(projects, "zz-same"), elsewhere)
+        link(File(projects, "dangling"), File(base, "gone"))
+        link(File(projects, "to-a-file"), File(projects, "notes.txt"))
+        link(File(projects, "to-trusted"), File(projects, "trusted"))
+        link(File(projects, "self"), projects)
+
+        assertEquals(
+            listOf("evil" to trust.keyOf(evil.path), "outlink" to trust.keyOf(elsewhere.path), "second" to trust.keyOf(second.path)),
+            trust.untrustedIn(trust.keyOf(projects.path)),
+            "a link is named as the directory shows it and recorded as where it leads, once per place",
+        )
+        assertFalse(trust.opensWithoutQuestion(projects.path))
+        assertTrue(trust.isTrusted(projects.path), "the screen's records ask about the path alone, which stays trusted")
+
+        listOf(evil, second, elsewhere).forEach { trust.trust(it.path) }
+        assertEquals(emptyList<Pair<String, String>>(), trust.untrustedIn(trust.keyOf(projects.path)))
+        assertTrue(trust.opensWithoutQuestion(projects.path))
+    }
+
+    @Test
+    fun `a link named like the projects directory's settings is followed`() {
+        val elsewhere = dir(base, "elsewhere")
+        link(File(projects, ".vscode"), elsewhere)
+        assertEquals(listOf(".vscode" to trust.keyOf(elsewhere.path)), trust.untrustedIn(trust.keyOf(projects.path)))
+    }
+
+    @Test
+    fun `an empty projects directory, a trusted folder and one nobody trusted open as their own trust says`() {
+        assertTrue(trust.opensWithoutQuestion(projects.path))
+        val site = dir(projects, "site")
+        dir(site, "inside")
+        assertFalse(trust.opensWithoutQuestion(site.path))
+        trust.trust(site.path)
+        assertTrue(trust.opensWithoutQuestion(site.path), "a trusted folder passes its trust to what it holds")
+        assertEquals(emptyList<Pair<String, String>>(), trust.untrustedIn(trust.keyOf(site.path)))
+        assertEquals(emptyList<Pair<String, String>>(), trust.untrustedIn("vscode-remote://x/data"), "not a path, so nothing is listed")
+    }
+
+    @Test
+    fun `a folder holding a link to the projects directory opens the folders in it too`() {
+        val home = dir(base, "files/home").also { trust.trust(it.path) }
+        link(File(home, "projects"), projects)
+        val evil = dir(projects, "evil")
+
+        assertEquals(listOf("projects/evil" to trust.keyOf(evil.path)), trust.untrustedIn(trust.keyOf(home.path)))
+        assertFalse(trust.opensWithoutQuestion(home.path), "the home directory reached the projects directory's folders through its link")
+        trust.trust(evil.path)
+        assertTrue(trust.opensWithoutQuestion(home.path))
+    }
+
     @Test
     fun `the empty window is not a path and is never asked about`() {
         // The gate never calls with it; a record that answered yes for nothing would be a hole.

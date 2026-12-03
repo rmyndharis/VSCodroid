@@ -220,11 +220,17 @@ the editor does it without a prompt of its own, so the question comes first and 
 **Cancel**, Back or a tap outside the question opens the empty window instead and remembers
 nothing about the folder, so it asks again the next time.
 
-- `~/projects/` itself opens without asking, and so does everything you had open before the
-  update that added the question: the folders directly under `~/projects/`, the device folders you
-  opened and the folder that was open last. A folder made there afterwards, a repository you clone
-  in the terminal for one, asks the first time you open it, and so does a link in `~/projects/` to a
-  folder elsewhere.
+- Everything you had open before the update that added the question opens without asking: the
+  folders directly under `~/projects/`, the device folders you opened and the folder that was open
+  last. A folder made in `~/projects/` afterwards, a repository you clone in the terminal for one,
+  asks the first time you open it, and so does a link in `~/projects/` to a folder elsewhere.
+- `~/projects/` is trusted itself, but opening it opens every folder in it, so it asks first while
+  it holds a folder you have not trusted, or a link to one, and names them; **Trust and open**
+  trusts each of them. So does `~`, your home folder, whose `projects` link leads there. One
+  question names at most 20 folders, and it asks about the rest once you trust those.
+- A folder that arrives in `~/projects/` while `~/projects/` is the open folder is asked about the
+  next time `~/projects/` opens, and until then the window's extensions can read it. After you clone
+  a repository you have not checked, run **Developer: Reload Window** before you open its files.
 - A device folder is asked about right after you pick it, before anything is copied, so Cancel
   leaves no copy of it and leaves the editor as it was.
 - A `.code-workspace` file asks about the folders it opens as well: the question names the ones you
@@ -242,7 +248,7 @@ nothing about the folder, so it asks again the next time.
   is open stays open, and it asks again the next time it is opened; so do the folders inside it,
   unless they were trusted on their own. A folder inside a listed one is not listed itself, because
   the outer folder's trust covers it; it is listed once that folder is forgotten. `~/projects/`
-  itself is not listed, because it always opens without asking.
+  itself is not listed: it is trusted as itself, and asks only about the folders in it.
 - It does not ask when you open a single file.
 
 ### Tabs

@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A notice says when a device folder has more subfolders than VSCodroid can watch, and when it could not make up changes it missed.
 - A workspace file is asked about together with the folders it opens, and a folder added to an open workspace is asked about before it opens; Cancel takes it back out of the workspace.
 - Ask before opening a folder the app has not trusted: Trust and open remembers it, and Cancel opens the empty window.
+- Opening `~/projects` asks first while a folder in it, or a link there to a folder, has not been trusted, and names them.
 - A device folder is asked about right after it is picked, before anything is copied.
 - Folders in `~/projects`, device folders and the folder open last are trusted on the first launch after the update.
 - **VSCodroid: Manage Trusted Folders** lists the folders you trusted and forgets the ones you pick.

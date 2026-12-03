@@ -146,6 +146,7 @@
          buttons are this one and the platform's own Cancel. -->
     <string name="workspace_trust_title_workspace">Arbeitsbereich %1$s öffnen?</string>
     <string name="workspace_trust_members">Er öffnet außerdem diese Ordner, denen Sie noch nicht vertraut haben: %1$s</string>
+    <string name="workspace_trust_inside">Er enthält diese Ordner, denen Sie noch nicht vertraut haben und die mit ihm geöffnet werden: %1$s</string>
     <string name="workspace_trust_unreadable">Diese Arbeitsbereichsdatei kann nicht gelesen werden, daher lassen sich die Ordner, die sie öffnet, nicht prüfen. Korrigieren Sie die Datei und öffnen Sie sie erneut.</string>
     <string name="workspace_trust_title">Ordner %1$s öffnen?</string>
     <string name="workspace_trust_message">Beim Öffnen eines Ordners kann Code aus den darin enthaltenen Dateien ausgeführt werden, etwa die Konfiguration von Editor und Linter. Öffnen Sie nur Ordner aus vertrauenswürdigen Quellen.</string>
@@ -185,7 +186,7 @@
          terminal writes it. -->
     <string name="trusted_folders_title">Vertrauenswürdige Ordner</string>
     <string name="trusted_folders_note">Das Vergessen schließt einen Ordner nicht; VSCodroid fragt erneut, wenn Sie ihn das nächste Mal öffnen.</string>
-    <string name="trusted_folders_none">Sie haben noch keinem Ordner vertraut. ~/projects selbst öffnet sich immer ohne Nachfrage.</string>
+    <string name="trusted_folders_none">Sie haben noch keinem Ordner vertraut. ~/projects selbst wird nicht aufgeführt: Beim Öffnen wird nach den Ordnern darin gefragt, denen Sie noch nicht vertraut haben.</string>
     <string name="trusted_folders_forget">Vergessen</string>
 
     <!-- Toolchain picker (first-run) -->
