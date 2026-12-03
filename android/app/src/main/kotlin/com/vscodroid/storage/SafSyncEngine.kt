@@ -229,6 +229,14 @@ class SafSyncEngine(internal val context: Context) {
     internal val docIdPaths = HashMap<String, String>()
 
     /**
+     * The ids of the documents a folder carried in a rename that landed, by their path now, for the paths the cache held
+     * under the old name ([refileRenamedChildren]). Apart from [docIdCache], which a save waiting for its folder reads as
+     * carried by that folder's create ([createInQueuedParent]): these moved with the folder and hold what they held, so
+     * a save made since still goes. Read by [directoryDeleteIsSafe] only. Guarded by [docIdCache]'s monitor.
+     */
+    internal val renamedDocIds = HashMap<String, String>()
+
+    /**
      * Mirror paths the device holds a document for that this sync never read.
      *
      * A document skipped for size, or one whose copy failed, leaves no trace in
@@ -483,6 +491,7 @@ class SafSyncEngine(internal val context: Context) {
         synchronized(docIdCache) {
             docIdCache.clear()
             docIdPaths.clear()
+            renamedDocIds.clear()
             cacheTree = treeUri
         }
     }

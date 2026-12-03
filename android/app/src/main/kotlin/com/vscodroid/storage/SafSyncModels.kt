@@ -109,6 +109,8 @@ internal data class SyncJob(
     val renamedSaves: List<String> = emptyList(),
     /** The full previous mirror path whose provider state moves only after relocation. */
     val previousPath: String? = null,
+    /** For a RENAME, the paths the document cache held below the old name when its event came, relative to it. */
+    val knownBelow: List<String> = emptyList(),
     /**
      * Whether the device documents this job names are looked up when it runs rather than when its event arrived: the
      * event came while a rename of its path, or of a folder above it, was still queued, so the device held them, if at

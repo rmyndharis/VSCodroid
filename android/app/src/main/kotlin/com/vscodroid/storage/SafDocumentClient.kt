@@ -1355,13 +1355,49 @@ internal fun SafSyncEngine.providerHoldsDocumentImpl(treeUri: Uri, relativePath:
  * *old* path for the renamed document and file new children under a relative path the
  * mirror no longer has. Dropping them costs a tree walk on the next lookup of a path
  * below the new name, which is the slow path that already exists for new files.
+ *
+ * Answers the paths it held below [relativePath], relative to it, here or in [renamedDocIds],
+ * which a rename that lands files under the new name again ([refileRenamedChildren]).
  */
-internal fun SafSyncEngine.forgetCachedSubtree(treeUri: Uri, relativePath: String) {
+internal fun SafSyncEngine.forgetCachedSubtree(treeUri: Uri, relativePath: String): List<String> {
     val prefix = "$relativePath/"
     synchronized(docIdCache) {
-        if (cacheTree == treeUri) {
-            docIdCache.keys.removeAll { it == relativePath || it.startsWith(prefix) }
-            docIdPaths.values.removeAll { it == relativePath || it.startsWith(prefix) }
+        if (cacheTree != treeUri) return emptyList()
+        val below = (docIdCache.keys + renamedDocIds.keys).filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+        docIdCache.keys.removeAll { it == relativePath || it.startsWith(prefix) }
+        docIdPaths.values.removeAll { it == relativePath || it.startsWith(prefix) }
+        renamedDocIds.keys.removeAll { it == relativePath || it.startsWith(prefix) }
+        return below.distinct()
+    }
+}
+
+
+/**
+ * Files in [renamedDocIds], under [newPath], the documents of a folder whose rename has landed as [folderId], for the
+ * paths the cache held below its old name, relative to it ([knownBelow]). A provider whose ids are paths gives every one
+ * of them a new id, so they are read from a listing of the renamed folder, and only for names the cache held: a document
+ * it did not know is not taken for one it did. Left out, the folder deleted in the Explorer next was found holding
+ * documents the cache did not know and was kept on the device as changed ([directoryDeleteIsSafe]). Lists only folders
+ * it held; a listing that fails leaves the rest unfiled, and such a delete is kept as before.
+ */
+internal fun SafSyncEngine.refileRenamedChildren(treeUri: Uri, newPath: String, folderId: String, knownBelow: Set<String>) {
+    val pending = ArrayDeque(listOf(folderId to ""))
+    while (pending.isNotEmpty() && knownBelow.isNotEmpty()) {
+        val (parentId, parentSuffix) = pending.removeFirst()
+        val children = try {
+            listChildDocuments(treeUri, parentId)
+        } catch (e: Exception) {
+            Logger.d(tag, "Could not list $newPath/$parentSuffix after its rename: ${e.javaClass.simpleName}")
+            return
+        }
+        for ((name, documents) in children) {
+            val suffix = if (parentSuffix.isEmpty()) name else "$parentSuffix/$name"
+            val document = documents.singleOrNull()?.takeIf { suffix in knownBelow } ?: continue
+            synchronized(docIdCache) {
+                if (cacheTree != treeUri) return
+                renamedDocIds["$newPath/$suffix"] = document.docId
+            }
+            if (document.isDirectory == true) pending.add(document.docId to suffix)
         }
     }
 }

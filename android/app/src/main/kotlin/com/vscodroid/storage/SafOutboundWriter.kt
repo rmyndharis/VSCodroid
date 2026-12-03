@@ -233,7 +233,7 @@ internal fun SafSyncEngine.directoryDeleteIsSafe(job: SyncJob, docUri: Uri): Boo
     val treeUri = job.safTreeUri ?: return false
     val knownIds = synchronized(docIdCache) {
         if (cacheTree != treeUri) return false
-        docIdCache.toMap()
+        renamedDocIds + docIdCache
     }
     val root = File(job.localPath)
     val states = deviceSeen.toMap()
@@ -1354,7 +1354,13 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                 if (job.safTreeUri != null && job.mirrorRoot != null) {
                                     val actualPath = actualFile.relativeTo(job.mirrorRoot).path
                                     forgetCachedSubtree(job.safTreeUri, job.relativePath)
-                                    cacheDocId(job.safTreeUri, actualPath, DocumentsContract.getDocumentId(storedUri))
+                                    val storedId = DocumentsContract.getDocumentId(storedUri)
+                                    cacheDocId(job.safTreeUri, actualPath, storedId)
+                                    // With what was filed under the old name since the event and is stale now.
+                                    val heldBelow = job.knownBelow + job.previousPath?.let {
+                                        forgetCachedSubtree(job.safTreeUri, File(it).relativeTo(job.mirrorRoot).path)
+                                    }.orEmpty()
+                                    refileRenamedChildren(job.safTreeUri, actualPath, storedId, heldBelow.toSet())
                                     if (actualMirror == actualFile) {
                                         val following = if (actualMirror != localFile) {
                                             session.queue.filter {
@@ -1487,8 +1493,10 @@ internal fun SafSyncEngine.resolvedAtRun(queued: SyncJob, access: OutboundAccess
     val crosses = parentPathOf(from) != parentPathOf(job.relativePath)
     val sourceParent = if (source != null && crosses) resolveDocumentUriImpl(tree, parentPathOf(from), access) else null
     if (source == null || crosses && sourceParent == null) return job.copy(type = SyncType.CREATE, safParentUri = target)
-    withCurrentMemory(access) { forgetCachedSubtree(tree, from) }
-    return job.copy(safDocUri = source, safParentUri = target, safSourceParentUri = sourceParent)
+    val knownBelow = withCurrentMemory(access) { forgetCachedSubtree(tree, from) }.orEmpty()
+    return job.copy(
+        safDocUri = source, safParentUri = target, safSourceParentUri = sourceParent, knownBelow = job.knownBelow + knownBelow,
+    )
 }
 
 

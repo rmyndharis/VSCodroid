@@ -25,14 +25,16 @@ import java.io.File
  * Driven through [SafSyncEngine.reconcileAfterOverflow] on an engine that opened the folder for real, so the record,
  * the document cache and the digests are what an open leaves.
  */
-class SafLostEventRecoveryTest {
+open class SafLostEventRecoveryTest {
+
+    open val pathIds = false
 
     @TempDir
     lateinit var root: File
 
     private lateinit var mirror: File
     private lateinit var filesDir: File
-    private val device = SafVirtualDevice()
+    private val device = SafVirtualDevice(pathIds = pathIds)
     private lateinit var engine: SafSyncEngine
 
     /** What the engine kept on the device instead of deleting, by name and whether it was a folder. */
@@ -367,4 +369,10 @@ class SafLostEventRecoveryTest {
 
         assertTrue(incomplete.isEmpty() && queued().isEmpty())
     }
+}
+
+/** The same cases on a provider whose document ids are paths, as external storage's are. */
+class SafLostEventRecoveryPathIdTest : SafLostEventRecoveryTest() {
+    // A getter: the base class builds its device before a subclass's own fields are set.
+    override val pathIds get() = true
 }

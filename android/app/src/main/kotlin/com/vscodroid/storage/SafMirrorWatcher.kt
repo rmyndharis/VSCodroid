@@ -1042,6 +1042,10 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
     val parentPath = File(relativePath).parent ?: ""
     val underQueuedRename = replayed && cachedDocId(safTreeUri, parentPath) == null &&
         renameQueuedOver(target, localFile)
+    // Asked before the lookup as well as at the offer: a rename of the folder that lands while the lookup reads the
+    // device, as `mv a b && rm b/x` sends it, is gone from the queue by the offer, and the delete named nothing either
+    // time and was refused with the document still on the device.
+    val renameAheadOfLookup = type == SyncType.DELETE && renameQueuedOver(target, localFile)
     val safDocUri =
         if (type == SyncType.CREATE && !isDirectory || underQueuedRename) null
         else resolveDocumentUriImpl(safTreeUri, relativePath, access)
@@ -1107,9 +1111,9 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
     // the device has no document under the old name, there is nothing to rename and
     // nothing to duplicate, so this falls back to creating the new name outright.
     val renamedFromUri = renamedFrom?.let { resolveDocumentUriImpl(safTreeUri, it, access) }
-    if (renamedFrom != null && renamedFromUri != null) {
-        withCurrentMemory(access) { forgetCachedSubtree(safTreeUri, renamedFrom) }
-    }
+    val knownBelow = if (renamedFrom != null && renamedFromUri != null) {
+        withCurrentMemory(access) { forgetCachedSubtree(safTreeUri, renamedFrom) }.orEmpty()
+    } else emptyList()
     // A source the device holds under another name until a rename still queued, of it or of a folder above it,
     // has run, as after `mv a b; mv b c` or `mv a b; mv b/sub b/sub2` inside one poll. Its job looks it up
     // then ([resolvedAtRun]); declined here, the folder was made again under its new name beside the one that
@@ -1188,9 +1192,10 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
             generation = access.generation,
             renamedSaves = renamedSaves,
             previousPath = if (pairedRename) File(rootDir, renamedFrom).absolutePath else null,
+            knownBelow = if (pairedRename) knownBelow else emptyList(),
             // A delete that named nothing because the device holds it under another name until a queued rename runs.
             resolveAtRun = sourceAfterRename ||
-                type == SyncType.DELETE && safDocUri == null && renameQueuedOver(target, localFile),
+                type == SyncType.DELETE && safDocUri == null && (renameAheadOfLookup || renameQueuedOver(target, localFile)),
         ),
         live = !replayed,
     )

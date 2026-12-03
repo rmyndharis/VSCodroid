@@ -31,14 +31,16 @@ import kotlin.concurrent.thread
  * hands, and the device read back afterwards. The loop is what wakes at the moment a window closes, so nothing here
  * calls the code that sends the delete.
  */
-class SafUnclaimedDepartureTest {
+open class SafUnclaimedDepartureTest {
+
+    open val pathIds = false
 
     @TempDir
     lateinit var root: File
 
     private lateinit var mirror: File
     private lateinit var filesDir: File
-    private val device = SafVirtualDevice()
+    private val device = SafVirtualDevice(pathIds = pathIds)
     private lateinit var engine: SafSyncEngine
     private val clock = AtomicLong(10_000L)
     private val kept = mutableListOf<Pair<String, Boolean>>()
@@ -133,6 +135,68 @@ class SafUnclaimedDepartureTest {
         assertTrue(device.deleteCalls.isEmpty(), "a folder a rename had claimed was deleted when its window closed")
         assertFalse(device.exists("old"))
         assertEquals("A", device.text("new/a.txt"))
+    }
+
+    @Test
+    fun `a folder renamed and then deleted in the Explorer is deleted on the device`() {
+        device.addFile("lib/a.ts", "A")
+        device.addFile("lib/sub/b.ts", "B")
+        device.addDir("lib/empty")
+        device.addFile("keep.txt", "K")
+        watching()
+        assertTrue(File(mirror, "lib").renameTo(File(mirror, "src")))
+        engine.handleMirrorEvent(
+            FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "lib"), mirror, device.treeUri,
+        )
+        engine.handleMirrorEvent(
+            FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "src"), mirror, device.treeUri,
+        )
+        assertTrue(
+            awaitTrue { device.exists("src/a.ts") && engine.session.underway().isEmpty() },
+            "setup: the rename did not reach the device",
+        )
+
+        leavesTheMirror("src")
+        windowCloses()
+
+        assertTrue(
+            awaitTrue { !device.exists("src") || kept.isNotEmpty() || refused.isNotEmpty() },
+            "the folder was neither deleted nor kept with a notice",
+        )
+        assertTrue(kept.isEmpty() && refused.isEmpty(), "the renamed folder was kept on the device as changed: $kept $refused")
+        assertFalse(device.exists("src"), "a folder renamed and then deleted in the Explorer stayed on the device")
+        assertTrue(device.exists("keep.txt"), "the delete took more than the folder")
+    }
+
+    @Test
+    fun `a folder renamed twice before the first rename was sent and then deleted in the Explorer is deleted on the device`() {
+        device.addFile("a/x.txt", "X")
+        device.addFile("a/sub/y.txt", "Y")
+        device.addFile("keep.txt", "K")
+        watching()
+        engine.session.holdLiveJobs()
+        assertTrue(File(mirror, "a").renameTo(File(mirror, "b")))
+        engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "a"), mirror, device.treeUri)
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "b"), mirror, device.treeUri)
+        assertTrue(File(mirror, "b").renameTo(File(mirror, "c")))
+        engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "b"), mirror, device.treeUri)
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "c"), mirror, device.treeUri)
+        engine.session.releaseLiveJobs()
+        assertTrue(
+            awaitTrue { device.exists("c/sub/y.txt") && engine.session.underway().isEmpty() },
+            "setup: the renames did not reach the device",
+        )
+
+        leavesTheMirror("c")
+        windowCloses()
+
+        assertTrue(
+            awaitTrue { !device.exists("c") || kept.isNotEmpty() || refused.isNotEmpty() },
+            "the folder was neither deleted nor kept with a notice",
+        )
+        assertTrue(kept.isEmpty() && refused.isEmpty(), "the renamed folder was kept on the device as changed: $kept $refused")
+        assertFalse(device.exists("c"), "a folder renamed twice and then deleted in the Explorer stayed on the device")
+        assertTrue(device.exists("keep.txt"), "the delete took more than the folder")
     }
 
     @Test
@@ -296,4 +360,10 @@ class SafUnclaimedDepartureTest {
         assertTrue(device.deleteCalls.isEmpty(), "a folder that had only been renamed was deleted when the folder closed")
         assertEquals("A", device.text("old/a.txt"))
     }
+}
+
+/** The same cases on a provider whose document ids are paths, as external storage's are. */
+class SafUnclaimedDeparturePathIdTest : SafUnclaimedDepartureTest() {
+    // A getter: the base class builds its device before a subclass's own fields are set.
+    override val pathIds get() = true
 }

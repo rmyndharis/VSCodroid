@@ -16,6 +16,7 @@ import io.mockk.mockkStatic
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
 
 /**
@@ -25,8 +26,13 @@ import java.io.IOException
  *
  * Install it with [install] inside a test whose teardown calls `unmockkAll()`: it stubs [DocumentsContract] and
  * [Logger] as every storage test does. Documents are `<id>` strings; the tree's root is `root`.
+ *
+ * With [pathIds] a document's id is its path, as external storage gives it: a rename or a move gives the document and
+ * everything under it new ids and answers with the new URI, a name already taken gets " (1)" as that provider makes
+ * it, and a call naming an id that no longer exists fails, as that provider's check that a document is inside the
+ * granted tree does.
  */
-internal class SafVirtualDevice(private val authority: String = "test") {
+internal class SafVirtualDevice(private val authority: String = "test", private val pathIds: Boolean = false) {
 
     class Node(
         val id: String,
@@ -54,6 +60,12 @@ internal class SafVirtualDevice(private val authority: String = "test") {
     /** While true every query fails, as a provider that is offline answers. */
     @Volatile var offline = false
 
+    /**
+     * Runs once a listing of the children of a parent id has been read and before it is answered, outside the device's
+     * lock: what a provider answers when the folder changes while it lists.
+     */
+    @Volatile var onListed: ((String) -> Unit)? = null
+
     val rootId = "root"
     val treeUri: Uri
 
@@ -76,11 +88,63 @@ internal class SafVirtualDevice(private val authority: String = "test") {
         }
     }
 
+    /** The id a new document [name] under [parentId] gets. */
+    private fun newId(parentId: String, name: String): String =
+        if (!pathIds) "doc:${++seq}" else if (parentId == rootId) "$rootId:$name" else "$parentId/$name"
+
+    /** [name], or with [pathIds] the first of "name (1)", "name (2)" that no other child of [parentId] carries. */
+    private fun freeName(parentId: String, name: String, except: String? = null): String {
+        if (!pathIds) return name
+        fun taken(candidate: String) = nodes.values.any { it.parentId == parentId && it.name == candidate && it.id != except }
+        if (!taken(name)) return name
+        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+        return generateSequence(1) { it + 1 }.map { "${name.substring(0, dot)} ($it)${name.substring(dot)}" }.first { !taken(it) }
+    }
+
+    /**
+     * Gives the document [docId] the parent [parentId] and the name [name], and with [pathIds] it and everything under
+     * it the ids of their new paths, in place in the listing order. Answers the document's id after the change.
+     */
+    private fun relocate(docId: String, parentId: String, name: String): String {
+        val node = nodes.getValue(docId)
+        if (!pathIds) {
+            node.parentId = parentId
+            node.name = name
+            return docId
+        }
+        val renamed = HashMap<String, String>()
+        fun walk(id: String, to: String) {
+            renamed[id] = to
+            nodes.values.filter { it.parentId == id }.forEach { walk(it.id, "$to/${it.name}") }
+        }
+        walk(docId, newId(parentId, name))
+        val rebuilt = LinkedHashMap<String, Node>()
+        for ((id, old) in nodes) {
+            val to = renamed[id]
+            rebuilt[to ?: id] = if (to == null) old else Node(
+                to,
+                if (id == docId) parentId else renamed.getValue(checkNotNull(old.parentId)),
+                if (id == docId) name else old.name,
+                old.isDirectory, old.bytes, old.lastModified,
+            )
+        }
+        nodes.clear()
+        nodes.putAll(rebuilt)
+        return renamed.getValue(docId)
+    }
+
+    /** With [pathIds], what that provider's tree check answers for an id that names nothing. */
+    private fun requireDocument(docId: String) {
+        if (pathIds && docId !in nodes) {
+            throw IllegalArgumentException("Failed to determine if $docId is child of $rootId: missing file for $docId")
+        }
+    }
+
     fun addDir(path: String): String = synchronized(lock) {
         var parent = rootId
         for (segment in path.split('/').filter { it.isNotEmpty() }) {
             parent = nodes.values.firstOrNull { it.parentId == parent && it.name == segment }?.id
-                ?: "doc:${++seq}".also { nodes[it] = Node(it, parent, segment, isDirectory = true) }
+                ?: newId(parent, segment).also { nodes[it] = Node(it, parent, segment, isDirectory = true) }
         }
         parent
     }
@@ -88,7 +152,7 @@ internal class SafVirtualDevice(private val authority: String = "test") {
     fun addFile(path: String, text: String): String = synchronized(lock) {
         val parts = path.split('/').filter { it.isNotEmpty() }
         val parent = if (parts.size == 1) rootId else addDir(parts.dropLast(1).joinToString("/"))
-        val id = "doc:${++seq}"
+        val id = newId(parent, parts.last())
         nodes[id] = Node(id, parent, parts.last(), isDirectory = false, bytes = text.toByteArray())
         id
     }
@@ -124,7 +188,9 @@ internal class SafVirtualDevice(private val authority: String = "test") {
         nodes.remove(docId)
     }
 
-    private fun cursorFor(rows: List<Node>): Cursor {
+    /** A cursor over [listed] as they were when it was made, as a provider answers with the rows it read. */
+    private fun cursorFor(listed: List<Node>): Cursor {
+        val rows = listed.map { Node(it.id, it.parentId, it.name, it.isDirectory, it.bytes, it.lastModified) }
         var index = -1
         return mockk<Cursor>(relaxed = true) {
             every { extras } returns null
@@ -186,13 +252,15 @@ internal class SafVirtualDevice(private val authority: String = "test") {
         every { DocumentsContract.getDocumentId(any()) } answers {
             firstArg<Uri>().toString().removePrefix("doc-uri:")
         }
+        // The helpers in DocumentsContract catch what the provider throws and answer null or false.
         every { DocumentsContract.createDocument(any(), any(), any(), any()) } answers {
             val parentId = secondArg<Uri>().toString().removePrefix("doc-uri:")
-            val name = arg<String>(3)
             val isDirectory = thirdArg<String>() == DocumentsContract.Document.MIME_TYPE_DIR
             synchronized(lock) {
-                createCalls += parentId to name
-                val id = "doc:${++seq}"
+                createCalls += parentId to arg<String>(3)
+                if (pathIds && parentId !in nodes) return@synchronized null
+                val name = freeName(parentId, arg(3))
+                val id = newId(parentId, name)
                 nodes[id] = Node(id, parentId, name, isDirectory)
                 uriFor(id)
             }
@@ -208,40 +276,69 @@ internal class SafVirtualDevice(private val authority: String = "test") {
         }
         every { DocumentsContract.renameDocument(any(), any(), any()) } answers {
             val docUri = secondArg<Uri>()
-            synchronized(lock) { nodes[docUri.toString().removePrefix("doc-uri:")]?.name = thirdArg<String>() }
-            docUri
+            val docId = docUri.toString().removePrefix("doc-uri:")
+            synchronized(lock) {
+                val node = nodes[docId]
+                when {
+                    !pathIds -> {
+                        node?.name = thirdArg<String>()
+                        docUri
+                    }
+                    node == null -> null
+                    else -> {
+                        val parentId = checkNotNull(node.parentId)
+                        uriFor(relocate(docId, parentId, freeName(parentId, thirdArg(), except = docId)))
+                    }
+                }
+            }
         }
         every { DocumentsContract.moveDocument(any(), any(), any(), any()) } answers {
             val docUri = secondArg<Uri>()
+            val docId = docUri.toString().removePrefix("doc-uri:")
+            val target = arg<Uri>(3).toString().removePrefix("doc-uri:")
             synchronized(lock) {
-                nodes[docUri.toString().removePrefix("doc-uri:")]?.parentId = arg<Uri>(3).toString().removePrefix("doc-uri:")
+                val node = nodes[docId]
+                when {
+                    !pathIds -> {
+                        node?.parentId = target
+                        docUri
+                    }
+                    node == null || target !in nodes -> null
+                    else -> uriFor(relocate(docId, target, freeName(target, node.name)))
+                }
             }
-            docUri
         }
 
         resolver = mockk(relaxed = true)
         every { resolver.query(any(), any(), any(), any(), any()) } answers {
             if (offline) throw IOException("offline")
             val raw = firstArg<Uri>().toString().removePrefix("doc-uri:")
+            val parentId = raw.takeIf { it.startsWith("children|") }?.removePrefix("children|")
             val rows = synchronized(lock) {
-                if (raw.startsWith("children|")) {
-                    val parentId = raw.removePrefix("children|")
+                requireDocument(parentId ?: raw)
+                if (parentId != null) {
                     listings += parentId
                     nodes.values.filter { it.parentId == parentId }.toList()
                 } else {
                     listOfNotNull(nodes[raw])
                 }
             }
-            cursorFor(rows)
+            cursorFor(rows).also { if (parentId != null) onListed?.invoke(parentId) }
         }
         every { resolver.openInputStream(any()) } answers {
             if (offline) throw IOException("offline")
             val docId = firstArg<Uri>().toString().removePrefix("doc-uri:")
+            synchronized(lock) {
+                if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
+            }
             ByteArrayInputStream(synchronized(lock) { nodes[docId]?.bytes ?: ByteArray(0) })
         }
         every { resolver.openOutputStream(any(), any()) } answers {
             if (offline) throw IOException("offline")
             val docId = firstArg<Uri>().toString().removePrefix("doc-uri:")
+            synchronized(lock) {
+                if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
+            }
             object : ByteArrayOutputStream() {
                 override fun close() {
                     super.close()
