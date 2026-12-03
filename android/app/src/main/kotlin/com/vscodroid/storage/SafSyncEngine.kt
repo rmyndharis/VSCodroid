@@ -520,6 +520,15 @@ class SafSyncEngine(internal val context: Context) {
     internal val unclaimedDepartures = mutableListOf<VanishedDirectory>()
 
     /**
+     * The departures whose window closed with nothing claiming them that [expireVanished] kept on the device as moved:
+     * a directory of the mirror has the identity, and a file the record names under the old name is unchanged under
+     * it. What claims one is its second half handled late ([departureNeverHeard]) or a rescan after lost events
+     * ([rescanMirror]); without either the device keeps the folder under its old name. Guarded by [vanishedLock], and
+     * emptied with [unclaimedDepartures].
+     */
+    internal val movedDepartures = mutableListOf<VanishedDirectory>()
+
+    /**
      * The saves, creates and held saves the write-back thread dropped for a file that was under a
      * directory that left the mirror, by that directory's absolute path, the ones it dropped in the
      * moment before the departure was reported included ([WatchSession.recentDrops]). The file is gone
@@ -851,7 +860,10 @@ class SafSyncEngine(internal val context: Context) {
             // are dropped by it, so what is left here is a folder closed earlier or an event that came after that,
             // and nothing can send it now. The next open does not read such a folder's absence as a change made
             // while it was closed: the device still holds it, and the open copies it back.
-            synchronized(vanishedLock) { unclaimedDepartures.clear() }
+            synchronized(vanishedLock) {
+                unclaimedDepartures.clear()
+                movedDepartures.clear()
+            }
             Logger.i(tag, "File watcher stopped")
         }
     }

@@ -216,6 +216,91 @@ open class SafUnclaimedDepartureTest {
         assertTrue(refused.isEmpty() && kept.isEmpty(), "told of a delete nobody asked for")
     }
 
+    private fun windowClosedWithNothingLeft() = assertTrue(
+        awaitTrue { synchronized(engine.vanishedLock) { engine.vanishedDirectories.isEmpty() && engine.unclaimedDepartures.isEmpty() } },
+        "setup: the loop did not take the departure up when its window closed",
+    )
+
+    @Test
+    fun `a folder whose rename came after the window closed is renamed on the device when the arrival is handled`() {
+        device.addFile("old/a.txt", "A")
+        device.addFile("old/.git/config", "history")
+        watching()
+        val createsBefore = device.createCalls.size
+        assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
+        engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "old"), mirror, device.treeUri)
+        windowCloses()
+        windowClosedWithNothingLeft()
+
+        // The second half, handled after the loop took the first up: a provider slow to answer its lookups is enough.
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "new"), mirror, device.treeUri)
+
+        assertTrue(awaitTrue { device.exists("new/a.txt") && engine.session.underway().isEmpty() }, "the folder never reached its new name")
+        assertFalse(device.exists("old"), "the device kept the folder under its old name beside a copy made from the mirror")
+        assertEquals("history", device.text("new/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals(createsBefore, device.createCalls.size, "the renamed folder was made again on the device from the mirror")
+        assertTrue(device.deleteCalls.isEmpty() && kept.isEmpty() && refused.isEmpty(), "$kept $refused")
+    }
+
+    @Test
+    fun `a folder whose departure window closed before its arrival was lost is renamed on the device by the rescan`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        watching()
+        val createsBefore = device.createCalls.size
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+        // The departure was heard; the arrival was lost to a full queue, which is what starts the rescan.
+        engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "repo"), mirror, device.treeUri)
+        windowCloses()
+        windowClosedWithNothingLeft()
+
+        engine.reconcileAfterOverflow(mirror, device.treeUri, engine.session)
+
+        assertTrue(awaitTrue { device.exists("repo2/a.txt") && engine.session.underway().isEmpty() }, "the folder never reached its new name")
+        assertTrue(device.deleteCalls.isEmpty(), "the rescan deleted the files of a folder that had only been renamed")
+        assertEquals("history", device.text("repo2/.git/config"), "the folder at its new name lost what the open never read")
+        assertFalse(device.exists("repo"), "the device kept the folder under its old name")
+        assertEquals(createsBefore, device.createCalls.size, "the renamed folder was made again on the device from the mirror")
+        assertTrue(kept.isEmpty() && refused.isEmpty(), "$kept $refused")
+    }
+
+    @Test
+    fun `a folder whose arrival was lost while its departure was held is renamed on the device by the rescan`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        watching()
+        val createsBefore = device.createCalls.size
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+        engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "repo"), mirror, device.treeUri)
+
+        engine.reconcileAfterOverflow(mirror, device.treeUri, engine.session)
+
+        assertTrue(awaitTrue { device.exists("repo2/a.txt") && engine.session.underway().isEmpty() }, "the folder never reached its new name")
+        assertFalse(device.exists("repo"), "the device kept the folder under its old name beside a copy made from the mirror")
+        assertEquals("history", device.text("repo2/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals(createsBefore, device.createCalls.size, "the renamed folder was made again on the device from the mirror")
+        assertTrue(device.deleteCalls.isEmpty() && kept.isEmpty() && refused.isEmpty(), "$kept $refused")
+    }
+
+    @Test
+    fun `a folder that left with an identity now on a folder holding none of its files is deleted when the window closes`() {
+        device.addFile("dir/a.txt", "A")
+        device.addFile("keep.txt", "K")
+        watching()
+        // The identity at another name, as a folder made where the kernel gave it the number of one removed has, and
+        // nothing under it that the record names under the old one.
+        assertTrue(File(mirror, "dir").renameTo(File(mirror, "other")))
+        File(mirror, "other/a.txt").writeText("something else")
+        engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "dir"), mirror, device.treeUri)
+
+        windowCloses()
+
+        assertTrue(awaitTrue { !device.exists("dir") }, "a folder removed in the editor stayed on the device for a number another folder took")
+        assertTrue(device.exists("keep.txt"), "the delete took more than the folder")
+        assertTrue(kept.isEmpty() && refused.isEmpty(), "$kept $refused")
+    }
+
     @Test
     fun `a folder whose identity is unknown is left on the device and the person is told`() {
         device.addFile("ghost/a.txt", "A")

@@ -297,6 +297,36 @@ open class SafLostEventRecoveryTest {
     }
 
     @Test
+    fun `a folder renamed while events were lost to where no watch is left is renamed on the device`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        val createsBefore = device.createCalls.size
+        // Every watch the cap allows is taken, so the folder at its new name is not watched after the rescan either.
+        synchronized(engine.watchersLock) {
+            var next = 0
+            while (engine.watchers.size < SafSyncEngine.MAX_WATCHED_DIRECTORIES + 8) {
+                val taken = File(root, "taken/${next++}").apply { mkdirs() }
+                engine.watchers[taken] = engine.DirectoryObserver(taken, mirror, device.treeUri, engine.session)
+            }
+        }
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+
+        rescan()
+        drain()
+
+        assertFalse(engine.watchedDirectoryKeys.containsKey(File(mirror, "repo2").absolutePath), "setup: the folder at its new name was watched")
+        assertFalse(device.exists("repo"), "the device kept the folder under the name it had before the rename")
+        assertEquals("history", device.text("repo2/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("A", device.text("repo2/a.txt"))
+        assertTrue(device.deleteCalls.isEmpty(), "the rescan deleted what had only been renamed")
+        assertEquals(createsBefore, device.createCalls.size, "the renamed folder was made again on the device from the mirror")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+    }
+
+    @Test
     fun `a folder removed and made again under another name while events were lost is not taken for a rename`() {
         val old = device.addDir("old")
         device.addFile("old/a.txt", "A")
@@ -314,6 +344,31 @@ open class SafLostEventRecoveryTest {
         assertTrue(device.createCalls.any { it.second == "new" }, "the folder made while events were lost was not made")
         assertFalse(device.exists("old"))
         assertEquals("something else", device.text("new/a.txt"))
+    }
+
+    @Test
+    fun `a folder renamed with every file edited while events were lost keeps what the open never read, and says so`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/b.txt", "B")
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        // Nothing under the new name still has its row's time and length, so nothing proves the rename, and it goes
+        // out as the folder made and the folder deleted that it cannot be told from.
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+        File(mirror, "repo2/a.txt").writeText("A edited")
+        File(mirror, "repo2/b.txt").writeText("B edited")
+
+        rescan()
+        drain()
+
+        assertEquals("history", device.text("repo/.git/config"), "what the open never read went with the old name")
+        assertEquals("A edited", device.text("repo2/a.txt"))
+        assertEquals("B edited", device.text("repo2/b.txt"))
+        assertFalse(device.exists("repo/a.txt") || device.exists("repo/b.txt"), "a file the record vouched for stayed")
+        assertEquals(listOf("repo" to true), kept, "the folder kept for what the open never read was not told of")
+        assertTrue(incomplete.isEmpty())
     }
 
     /**
