@@ -569,7 +569,11 @@ const FILES = [
             'a page whose bridge has no token yet asks',
             'a bridge that throws asks',
             'a workspace entered in place keeps the folders the page has and takes the trusted others',
-            'the page reloads once for a set of folders, and again for another set',
+            'a reload is noted for the next load and taken by it alone',
+            'a reload is for its own workspace and folders in any order, and for nothing else',
+            'a note that is not a reload is dropped',
+            'refused folders leave the workspace file and everything else stays',
+            'a workspace without the refused folders is left as it is',
         ],
     },
     {
@@ -581,6 +585,7 @@ const FILES = [
             'any other workspace opens where it is',
             'without a home of its own an untitled workspace stays where upstream keeps it',
             'a failure on the way keeps the old workspace',
+            'a moved workspace whose old file cannot be deleted opens the new file',
         ],
     },
 ];

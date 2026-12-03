@@ -146,6 +146,7 @@
          buttons are this one and the platform's own Cancel. -->
     <string name="workspace_trust_title_workspace">Open workspace %1$s?</string>
     <string name="workspace_trust_members">It also opens these folders, which have not been trusted yet: %1$s</string>
+    <string name="workspace_trust_inside">It holds these folders, which have not been trusted yet and open with it: %1$s</string>
     <string name="workspace_trust_unreadable">This workspace file cannot be read, so the folders it opens cannot be checked. Correct the file, then open it again.</string>
     <string name="workspace_trust_title">Open folder %1$s?</string>
     <string name="workspace_trust_message">Opening a folder can run code from the files inside it, such as editor and linter configuration. Open only folders from sources you trust.</string>
@@ -185,7 +186,7 @@
          terminal writes it. -->
     <string name="trusted_folders_title">Trusted folders</string>
     <string name="trusted_folders_note">Forgetting a folder does not close it; VSCodroid asks again the next time you open it.</string>
-    <string name="trusted_folders_none">You have not trusted any folder. ~/projects itself always opens without asking.</string>
+    <string name="trusted_folders_none">You have not trusted any folder. ~/projects itself is not listed: opening it asks about the folders in it that have not been trusted.</string>
     <string name="trusted_folders_forget">Forget</string>
 
     <!-- Toolchain picker (first-run) -->

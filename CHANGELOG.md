@@ -14,10 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bundled OpenSSH `scp` and `sftp` alongside `ssh` and `ssh-keygen`, configured to use `~/.ssh/config` and resolve the bundled `ssh` binary through `PATH`.
 - A notice says what opening a device folder left out of the editor: folders it could not read, files over 50 MiB and items with names the editor cannot use.
 - A notice says when a device folder has more subfolders than VSCodroid can watch, and when it could not make up changes it missed.
-- A workspace file is asked about together with the folders it opens, and a folder added to an open workspace is asked about before it opens.
+- A workspace file is asked about together with the folders it opens, and a folder added to an open workspace is asked about before it opens; Cancel takes it back out of the workspace.
 - Ask before opening a folder the app has not trusted: Trust and open remembers it, and Cancel opens the empty window.
+- Opening `~/projects` asks first while a folder in it, or a link there to a folder, has not been trusted, and names them.
+- A folder that arrives in `~/projects` while it is open reloads the editor, which asks about it.
 - A device folder is asked about right after it is picked, before anything is copied.
-- Folders already in use are trusted on the first launch after the update, so nothing you had open asks.
+- Folders in `~/projects`, device folders and the folder open last are trusted on the first launch after the update.
 - **VSCodroid: Manage Trusted Folders** lists the folders you trusted and forgets the ones you pick.
 
 ### Changed
@@ -61,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Copilot SDK addons on Android get their own numbers for page size, processor count, descriptor limit and cache sizes, where they were answered with other queries' numbers.
 - Running a command with a working directory from the Copilot SDK works on Android 10 to 13, where it failed with os error 38.
 - Terminal host output no longer sits unread in a buffer that could delay its shutdown.
+- Choosing **Stay on this page** in the leave-page dialog no longer blanks the screen for a frame.
 
 ## [1.11.0] - 2026-11-24
 

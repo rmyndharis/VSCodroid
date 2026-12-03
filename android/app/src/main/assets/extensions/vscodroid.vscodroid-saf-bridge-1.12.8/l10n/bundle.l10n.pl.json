@@ -32,7 +32,7 @@
   "Failed to load recent folders: {0}": "Nie udało się wczytać ostatnich folderów: {0}",
   "Failed to open About: {0}": "Nie udało się otworzyć Informacji: {0}",
   "Failed to open Toolchains: {0}": "Nie udało się otworzyć narzędzi: {0}",
-  "Failed to open Trusted Folders: {0}": "Nie udało się otworzyć zaufanych folderów: {0}",
+  "Failed to open Trusted Folders: {0}": "Nie udało się otworzyć listy zaufanych folderów: {0}",
   "Failed to open browser: {0}": "Nie udało się otworzyć przeglądarki: {0}",
   "Failed to open folder picker: {0}": "Nie udało się otworzyć wyboru folderu: {0}",
   "Freed {0} of cached data.": "Zwolniono {0} danych podręcznych.",

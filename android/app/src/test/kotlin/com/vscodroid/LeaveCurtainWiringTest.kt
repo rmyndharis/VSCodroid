@@ -76,6 +76,9 @@ class LeaveCurtainWiringTest {
                 "its page",
             "e.returnValue" to "the workbench cancels with returnValue as well, and an event " +
                 "with only that set is a veto too",
+            "requestAnimationFrame(lowerIfVetoed)" to "a vetoed leave is lowered before the next " +
+                "frame paints; asked only a task later, a page resuming from the dialog painted " +
+                "a frame of plain colour first",
             "'pageshow'" to "a page restored from the back-forward cache is not left covered",
             "setTimeout(lower, 5000)" to "a navigation that never commits leaves the page alive, " +
                 "and only a timer gives it back",

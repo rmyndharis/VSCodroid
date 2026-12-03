@@ -32,7 +32,7 @@
   "Failed to load recent folders: {0}": "Не удалось загрузить недавние папки: {0}",
   "Failed to open About: {0}": "Не удалось открыть окно «О приложении»: {0}",
   "Failed to open Toolchains: {0}": "Не удалось открыть наборы инструментов: {0}",
-  "Failed to open Trusted Folders: {0}": "Не удалось открыть доверенные папки: {0}",
+  "Failed to open Trusted Folders: {0}": "Не удалось открыть список доверенных папок: {0}",
   "Failed to open browser: {0}": "Не удалось открыть браузер: {0}",
   "Failed to open folder picker: {0}": "Не удалось открыть выбор папки: {0}",
   "Freed {0} of cached data.": "Освобождено {0} кэшированных данных.",

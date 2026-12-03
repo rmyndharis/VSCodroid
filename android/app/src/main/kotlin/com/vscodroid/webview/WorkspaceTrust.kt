@@ -25,7 +25,8 @@ import java.nio.file.Files
  * Trusted without asking, in this order:
  *  - the default projects directory, as that exact path. It is never stored: stored, every folder
  *    under it would inherit the trust, and the folders that arrive there later (a repository cloned
- *    in the terminal) are exactly the ones to ask about;
+ *    in the terminal) are exactly the ones to ask about. Opening the directory opens them all the
+ *    same, so the gate asks about the ones that are not trusted when it opens ([untrustedIn]);
  *  - what an earlier release already had in use, put in once by [seedOnce];
  *  - a folder under one that is trusted (inheritance);
  *  - the file of an untitled workspace ([isUntitledWorkspaceFile]), never the folders it opens.
@@ -80,8 +81,9 @@ internal class WorkspaceTrust(
 
     /**
      * Whether [path] itself needs no question: it is trusted, or it is an untitled workspace's file
-     * ([isUntitledWorkspaceFile]). The folders a workspace file opens are the gate's to check. Never
-     * throws: a failure to tell asks.
+     * ([isUntitledWorkspaceFile]). The folders a workspace file opens, and the folders that open with
+     * the projects directory ([untrustedIn]), are the gate's to check. Never throws: a failure to tell
+     * asks.
      */
     fun isTrusted(path: String): Boolean = try {
         val key = keyOf(path)
@@ -116,6 +118,63 @@ internal class WorkspaceTrust(
     } catch (_: Exception) {
         false
     }
+
+    /**
+     * The folders that open with the folder whose key is [key] and are not trusted, each as the name
+     * the question gives it and its key, one per key, in name order.
+     *
+     * Only the projects directory has any. It is trusted as that exact path and passes nothing down,
+     * yet opening it opens every folder in it, and the editor then runs their configuration (Tailwind
+     * runs every configuration in the tree at the first file opened, through links too). So each
+     * folder in it, and each folder a link there leads to, counts unless it is trusted. Its own
+     * `.vscode` holds the directory's settings and is not a folder that opens with it, so it is left
+     * out where it is a directory of its own, never where it is a link. A folder whose identity cannot
+     * be told counts: [keyOf] answers with its own text, which nothing trusts. A link directly in
+     * [key] that leads to the projects directory brings the same folders along, named under the link:
+     * the app makes one, `~/projects` in the home directory. Any other folder passes its trust down to
+     * what it holds.
+     *
+     * Reads the disk: off the main thread. A directory that cannot be listed opens nothing in the
+     * editor either, which runs as the same user. Never throws.
+     */
+    fun untrustedIn(key: String): List<Pair<String, String>> = try {
+        val projects = projectsKey()
+        // An entry that cannot be told from a link is followed too: keyOf is the system's own resolution.
+        fun leadsToProjects(entry: File) = runCatching { isLink(entry) }.getOrDefault(true) && keyOf(entry.path) == projects
+        val under = when {
+            key == projects -> ""
+            !key.startsWith('/') -> null
+            else -> listed(key).firstOrNull(::leadsToProjects)?.let { it.name + "/" }
+        }
+        val found = LinkedHashMap<String, String>()
+        if (under != null) {
+            for (child in listed(projects)) {
+                if (child.name == ".vscode" && !isLink(child)) continue
+                if (!child.isDirectory) continue
+                val childKey = keyOf(child.path)
+                if (!isTrustedKey(childKey)) found.putIfAbsent(childKey, under + child.name)
+            }
+        }
+        found.map { (childKey, name) -> name to childKey }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    /**
+     * Whether opening the folder [path] asks nothing: it [isTrusted] and nothing that opens with it is
+     * untrusted ([untrustedIn]). The gate asks about a folder exactly when this is false, and patch
+     * 0056 asks it through the bridge before a folder joins an open workspace in place. Reads the
+     * disk: off the main thread. Never throws: a failure to tell asks.
+     */
+    fun opensWithoutQuestion(path: String): Boolean = try {
+        val key = keyOf(path)
+        (isTrustedKey(key) || isUntitledWorkspaceFile(key)) && untrustedIn(key).isEmpty()
+    } catch (_: Exception) {
+        false
+    }
+
+    /** The entries of the directory [path] in name order, and none for one that cannot be listed. */
+    private fun listed(path: String): List<File> = File(path).listFiles()?.sortedBy { it.name }.orEmpty()
 
     /** Remembers [path], and everything under it. */
     fun trust(path: String) = trustKey(keyOf(path))
@@ -164,7 +223,7 @@ internal class WorkspaceTrust(
         val found = mutableSetOf<String>()
         // A link among them is left out: it leads somewhere this directory does not own, a whole
         // storage volume or a folder of downloads for one, and trusting what it leads to would trust
-        // everything under that. It asks, once, when it is opened.
+        // everything under that. It asks, once, when it or the projects directory is opened.
         // A workspace file opens its members, and the question about it now covers them, so a workspace that
         // was in use passes its members on too: otherwise the first open after the update would ask about
         // folders the person was working in.
@@ -220,15 +279,18 @@ internal class WorkspaceTrust(
         dataDirectorySpellings(path).firstOrNull { it.startsWith("/data/user/") } ?: path
 
     /**
-     * The keys of the folders trusted on their own, sorted: what [trust] and [seedOnce] stored. The
-     * projects directory is never among them, since it is trusted without being stored.
+     * The keys of the folders trusted on their own that no other stored key holds, sorted: what Manage
+     * Trusted Folders lists, so that forgetting any of them makes it ask again. A key under another
+     * stays trusted by that one, and is listed once that one is forgotten. The projects directory is
+     * never among them, since it is trusted without being stored.
      */
-    fun trustedKeys(): List<String> = stored().sorted()
+    fun trustedKeys(): List<String> = stored().let { all -> all.filter { key -> generateSequence(parentOf(key), ::parentOf).none { it in all } } }.sorted()
 
     /**
      * Takes back the trust of [keys], spelled as [trustedKeys] answers them and never resolved again: a
      * key names what was trusted, wherever its path leads now. A folder under one of them asks again
-     * unless another trusted folder still holds it, and the projects directory stays trusted.
+     * unless another trusted folder still holds it. The projects directory stays trusted as itself,
+     * and its next open asks about a folder in it that was forgotten.
      */
     fun forget(keys: Collection<String>) {
         synchronized(lock) {

@@ -1,6 +1,7 @@
 package com.vscodroid.storage
 
 import android.os.FileObserver
+import io.mockk.every
 import io.mockk.unmockkAll
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
@@ -10,8 +11,14 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 
 /**
  * A folder deleted in the Explorer is deleted on the device.
@@ -191,9 +198,9 @@ class SafUnclaimedDepartureTest {
     }
 
     @Test
-    fun `a departure still waiting when the folder closes is not sent`() {
+    fun `a departure of a folder no watcher serves is dropped at the stop, not sent`() {
         device.addFile("dir/a.txt", "A")
-        // No write-back thread, so nothing can send it before the stop: the folder is opened and events arrive.
+        // No watcher, so no session that could send it: the folder is opened and events arrive.
         runBlocking { engine.initialSync(device.treeUri, mirror) { _, _ -> } }
         leavesTheMirror("dir")
         engine.hasVanishedCandidate(clock.get() + SafSyncEngine.RENAME_PAIR_WINDOW_MS + 1)
@@ -201,7 +208,92 @@ class SafUnclaimedDepartureTest {
 
         engine.stopWatching()
 
-        assertTrue(device.deleteCalls.isEmpty(), "a folder that left a closed folder was deleted on the device")
+        assertTrue(device.deleteCalls.isEmpty(), "a departure no watcher served was deleted on the device")
         assertTrue(synchronized(engine.vanishedLock) { engine.unclaimedDepartures.isEmpty() })
+    }
+
+    /** Each way a watched folder closes: a stop, a switch to another folder, and the screen going away. */
+    @ParameterizedTest
+    @ValueSource(strings = ["stop", "switch", "teardown"])
+    fun `a folder deleted just before the folder closes is deleted on the device and does not come back`(close: String) {
+        device.addFile("dir/a.txt", "A")
+        device.addFile("keep.txt", "K")
+        watching()
+
+        // The window a rename may still claim it in has not closed when the folder closes.
+        leavesTheMirror("dir")
+        when (close) {
+            "stop" -> engine.stopWatching()
+            "switch" -> engine.pauseWatching()
+            else -> engine.shutdown()
+        }
+
+        assertFalse(device.exists("dir"), "the folder deleted before the folder closed was left on the device")
+        assertTrue(device.exists("keep.txt"), "the delete took more than the folder")
+        assertTrue(synchronized(engine.vanishedLock) { engine.vanishedDirectories.isEmpty() && engine.unclaimedDepartures.isEmpty() })
+
+        runBlocking { engine.initialSync(device.treeUri, mirror) { _, _ -> } }
+        assertFalse(File(mirror, "dir").exists(), "the next open copied the deleted folder back")
+    }
+
+    /**
+     * The delete of a folder the device was never told of looks the folder up with the provider, and the stop sends it
+     * on the observer thread within that thread's wait: on the stopping thread, a provider that did not answer held the
+     * stop, and a switch waiting behind it, for as long as it did not.
+     */
+    @Test
+    fun `a provider that does not answer the lookup of a deleted folder does not hold the stop`() {
+        device.addFile("keep.txt", "K")
+        runBlocking { engine.initialSync(device.treeUri, mirror) { _, _ -> } }
+        // Made after the open, so no lookup of it is cached and its delete asks the provider.
+        assertTrue(File(mirror, "fresh").mkdirs())
+        engine.startWatching(mirror, device.treeUri)
+        engine.observerDrainGraceMs = 150L
+        val asked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        every { device.resolver.query(any(), any(), any(), any(), any()) } answers {
+            asked.countDown()
+            val end = System.nanoTime() + 10_000_000_000L
+            while (System.nanoTime() < end) {
+                try {
+                    if (release.await(100, TimeUnit.MILLISECONDS)) break
+                } catch (_: InterruptedException) {
+                    // A binder call does not end at an interrupt.
+                }
+            }
+            throw IOException("not answered")
+        }
+        leavesTheMirror("fresh")
+
+        val stopped = CountDownLatch(1)
+        thread(isDaemon = true) {
+            engine.stopWatching()
+            stopped.countDown()
+        }
+        try {
+            assertTrue(asked.await(5, TimeUnit.SECONDS), "setup: the delete of the folder did not ask the provider")
+            assertTrue(
+                stopped.await(SafSyncEngine.DRAIN_GRACE_MS + 2_000L, TimeUnit.MILLISECONDS),
+                "the stop waited for a provider that did not answer",
+            )
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun `a folder renamed just before the folder closes is not deleted at the close`() {
+        device.addFile("old/a.txt", "A")
+        watching()
+        assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
+        // Only the first half is handled before the folder closes.
+        engine.handleMirrorEvent(
+            FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "old"), mirror, device.treeUri,
+        )
+
+        engine.stopWatching()
+
+        assertTrue(device.deleteCalls.isEmpty(), "a folder that had only been renamed was deleted when the folder closed")
+        assertEquals("A", device.text("old/a.txt"))
     }
 }

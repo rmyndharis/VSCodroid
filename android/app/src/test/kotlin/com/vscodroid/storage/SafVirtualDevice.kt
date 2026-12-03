@@ -211,6 +211,13 @@ internal class SafVirtualDevice(private val authority: String = "test") {
             synchronized(lock) { nodes[docUri.toString().removePrefix("doc-uri:")]?.name = thirdArg<String>() }
             docUri
         }
+        every { DocumentsContract.moveDocument(any(), any(), any(), any()) } answers {
+            val docUri = secondArg<Uri>()
+            synchronized(lock) {
+                nodes[docUri.toString().removePrefix("doc-uri:")]?.parentId = arg<Uri>(3).toString().removePrefix("doc-uri:")
+            }
+            docUri
+        }
 
         resolver = mockk(relaxed = true)
         every { resolver.query(any(), any(), any(), any(), any()) } answers {

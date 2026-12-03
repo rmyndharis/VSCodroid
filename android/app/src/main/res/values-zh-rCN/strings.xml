@@ -146,6 +146,7 @@
          buttons are this one and the platform's own Cancel. -->
     <string name="workspace_trust_title_workspace">要打开工作区 %1$s 吗？</string>
     <string name="workspace_trust_members">它还会打开以下尚未信任的文件夹：%1$s</string>
+    <string name="workspace_trust_inside">其中包含以下尚未信任的文件夹，它们会随之一起打开：%1$s</string>
     <string name="workspace_trust_unreadable">无法读取此工作区文件，因此无法检查它打开的文件夹。请修正该文件后再打开。</string>
     <string name="workspace_trust_title">要打开文件夹 %1$s 吗？</string>
     <string name="workspace_trust_message">打开文件夹可能会运行其中文件的代码，例如编辑器和 linter 的配置。请只打开来自可信来源的文件夹。</string>
@@ -185,7 +186,7 @@
          terminal writes it. -->
     <string name="trusted_folders_title">受信任的文件夹</string>
     <string name="trusted_folders_note">取消信任不会关闭文件夹；下次打开时，VSCodroid 会再次询问。</string>
-    <string name="trusted_folders_none">您还没有信任任何文件夹。~/projects 本身始终无需询问即可打开。</string>
+    <string name="trusted_folders_none">您还没有信任任何文件夹。~/projects 本身不会列出：打开它时，会询问其中尚未信任的文件夹。</string>
     <string name="trusted_folders_forget">取消信任</string>
 
     <!-- Toolchain picker (first-run) -->

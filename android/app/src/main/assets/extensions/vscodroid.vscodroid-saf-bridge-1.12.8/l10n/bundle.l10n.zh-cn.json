@@ -32,7 +32,7 @@
   "Failed to load recent folders: {0}": "无法加载最近的文件夹：{0}",
   "Failed to open About: {0}": "无法打开“关于”：{0}",
   "Failed to open Toolchains: {0}": "无法打开工具链界面：{0}",
-  "Failed to open Trusted Folders: {0}": "无法打开受信任的文件夹：{0}",
+  "Failed to open Trusted Folders: {0}": "无法打开受信任文件夹列表：{0}",
   "Failed to open browser: {0}": "无法打开浏览器：{0}",
   "Failed to open folder picker: {0}": "无法打开文件夹选择器：{0}",
   "Freed {0} of cached data.": "已释放 {0} 缓存数据。",

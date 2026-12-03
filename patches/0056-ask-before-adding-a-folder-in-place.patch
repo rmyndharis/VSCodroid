@@ -7,9 +7,15 @@ an edit of the workspace file) never reaches that request: the workbench
 applies it in place, and its configuration runs without the question.
 
 Before applying added folders, ask the app through the bridge whether they
-are trusted. If not, reload the page instead, so that the load asks about
-them. Reload once for each set of folders: a load that lets them through
-without asking keeps them out rather than reloading again.
+are trusted. If not, note the workspace and the folders and reload the page,
+so that the load asks about them. The next load takes the note, so it serves
+that load alone. A load of the same workspace means the app let the folders
+through: if they still read as untrusted there, they are kept out rather
+than reloaded for again. A load of anything else means the answer was no,
+and the folders are taken back out of the workspace file, which would
+otherwise ask about them at every open and open only once they are trusted.
+The note is kept in local storage, so a question the process ended under is
+settled by the load that answers it later.
 
 A page that enters another workspace without a load (Add Folder to Workspace
 in a folder window, Save Workspace As) loads it right after, and that load
@@ -23,26 +29,39 @@ seconds later, as such a change.
 
 diff --git a/src/vs/workbench/browser/androidFolderTrust.ts b/src/vs/workbench/browser/androidFolderTrust.ts
 new file mode 100644
+index 00000000..22054287
 --- /dev/null
 +++ b/src/vs/workbench/browser/androidFolderTrust.ts
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,128 @@
 +/*---------------------------------------------------------------------------------------------
 +*  Copyright (c) Microsoft Corporation. All rights reserved.
 +*  Licensed under the MIT License. See License.txt in the project root for license information.
 +*--------------------------------------------------------------------------------------------*/
 +
 +import { mainWindow } from '../../base/browser/window.js';
++import { VSBuffer } from '../../base/common/buffer.js';
++import { parse } from '../../base/common/json.js';
++import { applyEdits, setProperty } from '../../base/common/jsonEdit.js';
 +import { Schemas } from '../../base/common/network.js';
++import { IExtUri } from '../../base/common/resources.js';
 +import { URI } from '../../base/common/uri.js';
++import { IFileService } from '../../platform/files/common/files.js';
++import { IStoredWorkspaceFolder, toWorkspaceFolders } from '../../platform/workspaces/common/workspaces.js';
 +
-+/** What of the page the functions below read: the Android bridge, its token and the session's storage. */
++/** What of the page the functions below read: the Android bridge, its token and the page's storage. */
 +export interface IFolderTrustWindow {
 +	AndroidBridge?: { workspaceFoldersTrusted?(token: string, pathsJson: string): boolean };
 +	__vscodroid?: { authToken?: string };
-+	sessionStorage?: { getItem(key: string): string | null; setItem(key: string, value: string): void };
++	localStorage?: { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem(key: string): void };
 +}
 +
 +const RELOAD_KEY = 'vscodroid.folderTrustReload';
++
++/** A reload of the page for folders that joined a workspace in place: the workspace's file, and those folders. */
++export interface IFolderTrustReload {
++	readonly workspace: URI;
++	readonly folders: readonly URI[];
++}
 +
 +/**
 + * Whether folders about to join the open workspace may join it in place.
@@ -83,22 +102,67 @@ new file mode 100644
 +}
 +
 +/**
-+ * Whether to reload the page for the folders [added]: once for each set, so that a load that lets the set
-+ * through without asking cannot reload for ever. The second time, the caller keeps the folders out.
++ * Notes what a reload of the page is for, before the page reloads so that the app asks about `folders`, which
++ * joined `workspace` in place. The page that loads next takes the note ([takeReload]), so it serves that load
++ * and no other: a load of the workspace means the app let them through, and the page does not reload for them
++ * again; a load of anything else means the answer was no. Kept in the page's local storage, which outlives the
++ * process, so a question the process ended under is still settled by the load that next answers it.
 + */
-+export function reloadOnceFor(added: readonly URI[], target: IFolderTrustWindow = mainWindow as unknown as IFolderTrustWindow): boolean {
-+	const key = JSON.stringify(added.map(uri => uri.toString()).sort());
++export function noteReload(workspace: URI, folders: readonly URI[], target: IFolderTrustWindow = mainWindow as unknown as IFolderTrustWindow): void {
 +	try {
-+		if (target.sessionStorage?.getItem(RELOAD_KEY) === key) {
-+			return false;
-+		}
-+		target.sessionStorage?.setItem(RELOAD_KEY, key);
++		target.localStorage?.setItem(RELOAD_KEY, JSON.stringify({ workspace: workspace.toString(), folders: folders.map(uri => uri.toString()) }));
 +	} catch {
-+		// A storage that refuses keeps no record, and the reload is still the way to the question.
++		// A storage that refuses keeps no note: the reload still asks, and a no leaves the folders in the file.
 +	}
++}
++
++/** Takes the note [noteReload] left for this load, so that it serves no other; undefined without a valid one. */
++export function takeReload(target: IFolderTrustWindow = mainWindow as unknown as IFolderTrustWindow): IFolderTrustReload | undefined {
++	try {
++		const raw = target.localStorage?.getItem(RELOAD_KEY);
++		if (typeof raw !== 'string') {
++			return undefined;
++		}
++		target.localStorage?.removeItem(RELOAD_KEY);
++		const note = JSON.parse(raw);
++		if (typeof note?.workspace !== 'string' || !Array.isArray(note.folders) || !note.folders.every((folder: unknown) => typeof folder === 'string')) {
++			return undefined;
++		}
++		return { workspace: URI.parse(note.workspace), folders: note.folders.map((folder: string) => URI.parse(folder)) };
++	} catch {
++		return undefined;
++	}
++}
++
++/** Whether `reload` is the one for exactly `folders` joining `workspace`, in any order. */
++export function isReloadFor(reload: IFolderTrustReload | undefined, workspace: URI, folders: readonly URI[], extUri: IExtUri): boolean {
++	return !!reload && extUri.isEqual(reload.workspace, workspace) && reload.folders.length === folders.length &&
++		folders.every(folder => reload.folders.some(noted => extUri.isEqual(noted, folder)));
++}
++
++/**
++ * Takes `folders` out of the file of `workspace`: they joined it in place, and the app's question about them was
++ * answered no. Left in, every open of the workspace would ask about them again, and a no would never open it.
++ * Every other entry and the rest of the file stay as they are. Answers whether the file changed.
++ */
++export async function takeFoldersOut(workspace: URI, folders: readonly URI[], fileService: IFileService, extUri: IExtUri): Promise<boolean> {
++	const contents = (await fileService.readFile(workspace)).value.toString();
++	const entries: unknown = parse(contents)?.folders;
++	if (!Array.isArray(entries)) {
++		return false;
++	}
++	const kept = entries.filter(entry => {
++		const uri = toWorkspaceFolders([entry as IStoredWorkspaceFolder], workspace, extUri)[0]?.uri;
++		return !uri || !folders.some(folder => extUri.isEqual(folder, uri));
++	});
++	if (kept.length === entries.length) {
++		return false;
++	}
++	await fileService.writeFile(workspace, VSBuffer.fromString(applyEdits(contents, setProperty(contents, ['folders'], kept, { insertSpaces: false, tabSize: 4, eol: '\n' }))));
 +	return true;
 +}
 diff --git a/src/vs/workbench/services/configuration/browser/configuration.ts b/src/vs/workbench/services/configuration/browser/configuration.ts
+index 0ad11d3a..1192bb05 100644
 --- a/src/vs/workbench/services/configuration/browser/configuration.ts
 +++ b/src/vs/workbench/services/configuration/browser/configuration.ts
 @@ -663,12 +663,13 @@ export class WorkspaceConfiguration extends Disposable {
@@ -118,30 +182,40 @@ diff --git a/src/vs/workbench/services/configuration/browser/configuration.ts b/
  				this._cachedConfiguration.initialContents = initialContents;
  				this.waitAndInitialize(this._workspaceIdentifier, generation);
 diff --git a/src/vs/workbench/services/configuration/browser/configurationService.ts b/src/vs/workbench/services/configuration/browser/configurationService.ts
+index d7b32bee..eb9c5350 100644
 --- a/src/vs/workbench/services/configuration/browser/configurationService.ts
 +++ b/src/vs/workbench/services/configuration/browser/configurationService.ts
 @@ -25,6 +25,7 @@ import { WorkspaceConfiguration, FolderConfiguration, RemoteUserConfiguration, U
  import { IJSONSchema, IJSONSchemaMap } from '../../../../base/common/jsonSchema.js';
  import { mark } from '../../../../base/common/performance.js';
  import { claimSafMirrorPaths } from '../../../browser/safMirrorUsage.js';
-+import { addedFoldersAreTrusted, foldersEnteringInPlace, reloadOnceFor } from '../../../browser/androidFolderTrust.js';
++import { addedFoldersAreTrusted, foldersEnteringInPlace, IFolderTrustReload, isReloadFor, noteReload, takeFoldersOut, takeReload } from '../../../browser/androidFolderTrust.js';
  import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
  import { IFileService } from '../../../../platform/files/common/files.js';
  import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-@@ -85,6 +86,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -85,6 +86,10 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  	private cachedFolderConfigs: DisposableMap<URI, FolderConfiguration> = this._register(new DisposableMap(new ResourceMap()));
  	// The settings the page read for the workspace the first load opens; see IWorkbenchConstructionOptions.initialWorkspaceSettings.
  	private initialWorkspaceSettings: string | null | undefined;
 +	// Whether this page entered another workspace without a load (Add Folder to Workspace in a folder window, Save Workspace As), which a load follows.
 +	private enteredInPlace = false;
++	// The reload this page is the load of, for folders that joined its workspace in place; see onWorkspaceConfigurationChanged.
++	private folderTrustReload: IFolderTrustReload | undefined;
  	private readonly workspaceEditingQueue: Queue<void>;
  
  	private readonly _onDidChangeConfiguration: Emitter<IConfigurationChangeEvent> = this._register(new Emitter<IConfigurationChangeEvent>());
-@@ -453,7 +456,12 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -453,7 +458,19 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  
  		const trigger = this.initialized;
  		this.initialized = false;
 -		const workspace = await this.createWorkspace(arg);
++		/* A reload for folders that joined a workspace in place ends with this load: a load of that workspace means the app let them through, a load of anything else that the answer was no */
++		const reload = trigger ? undefined : takeReload();
++		if (reload && isWorkspaceIdentifier(arg) && this.uriIdentityService.extUri.isEqual(arg.configPath, reload.workspace)) {
++			this.folderTrustReload = reload;
++		} else if (reload) {
++			takeFoldersOut(reload.workspace, reload.folders, this.fileService, this.uriIdentityService.extUri).catch(error => this.logService.warn('Could not take refused folders out of their workspace', error));
++		}
 +		const workspace = await this.createWorkspace(arg, trigger);
 +		/* A workspace this page enters opens with a load of its own, where the app asks: until then the page keeps the folders it has and takes no other it does not trust */
 +		if (trigger) {
@@ -151,7 +225,7 @@ diff --git a/src/vs/workbench/services/configuration/browser/configurationServic
  		await claimSafMirrorPaths([...workspace.folders.map(folder => folder.uri), ...(workspace.configuration ? [workspace.configuration] : [])]).catch(error => this.logService.warn('Could not claim initial workspace paths', error));
  		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger);
  		await claimSafMirrorPaths([...this.workspace.folders.map(folder => folder.uri), ...(this.workspace.configuration ? [this.workspace.configuration] : [])], true).catch(error => this.logService.warn('Could not publish workspace resource roots', error));
-@@ -518,9 +526,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -518,9 +535,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		return Array.isArray(allProfilesSettings) && allProfilesSettings.includes(key);
  	}
  
@@ -163,7 +237,7 @@ diff --git a/src/vs/workbench/services/configuration/browser/configurationServic
  		}
  
  		if (isSingleFolderWorkspaceIdentifier(arg)) {
-@@ -530,8 +538,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -530,8 +547,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		return this.createEmptyWorkspace(arg);
  	}
  
@@ -175,13 +249,15 @@ diff --git a/src/vs/workbench/services/configuration/browser/configurationServic
  		const workspaceConfigPath = workspaceIdentifier.configPath;
  		const workspaceFolders = toWorkspaceFolders(Array.isArray(this.workspaceConfiguration.getFolders()) ? this.workspaceConfiguration.getFolders() : [], workspaceConfigPath, this.uriIdentityService.extUri);
  		const workspaceId = workspaceIdentifier.id;
-@@ -846,6 +855,16 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -846,6 +864,18 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  			if (this.workspace.initialized) {
  				const { added, removed, changed } = this.compareFolders(this.workspace.folders, newFolders);
  
 +				/* A folder joining in place is asked about first, at a load of the page: on Android the app asks there */
 +				if (added.length && !addedFoldersAreTrusted(added.map(folder => folder.uri))) {
-+					if (!this.enteredInPlace && reloadOnceFor(added.map(folder => folder.uri))) {
++					const joining = added.map(folder => folder.uri);
++					if (!this.enteredInPlace && !isReloadFor(this.folderTrustReload, this.workspace.configuration, joining, this.uriIdentityService.extUri)) {
++						noteReload(this.workspace.configuration, joining);
 +						mainWindow.location.reload();
 +						return;
 +					}
@@ -193,6 +269,7 @@ diff --git a/src/vs/workbench/services/configuration/browser/configurationServic
  				if (added.length || removed.length || changed.length) {
  					newFolders = await this.toValidWorkspaceFolders(newFolders);
 diff --git a/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts b/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
+index 1fd36ebe..2bb26301 100644
 --- a/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
 +++ b/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
 @@ -82,6 +82,26 @@ suite('Remote configuration completion order', () => {
@@ -224,27 +301,36 @@ diff --git a/src/vs/workbench/services/configuration/test/browser/configurationS
              const f = await files();
 diff --git a/src/vs/workbench/test/browser/androidFolderTrust.test.ts b/src/vs/workbench/test/browser/androidFolderTrust.test.ts
 new file mode 100644
+index 00000000..86208f75
 --- /dev/null
 +++ b/src/vs/workbench/test/browser/androidFolderTrust.test.ts
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,164 @@
 +/*---------------------------------------------------------------------------------------------
 +*  Copyright (c) Microsoft Corporation. All rights reserved.
 +*  Licensed under the MIT License. See License.txt in the project root for license information.
 +*--------------------------------------------------------------------------------------------*/
 +
 +import assert from 'assert';
++import { VSBuffer } from '../../../base/common/buffer.js';
++import { DisposableStore } from '../../../base/common/lifecycle.js';
++import { Schemas } from '../../../base/common/network.js';
++import { extUri } from '../../../base/common/resources.js';
 +import { URI } from '../../../base/common/uri.js';
-+import { addedFoldersAreTrusted, foldersEnteringInPlace, IFolderTrustWindow, reloadOnceFor } from '../../browser/androidFolderTrust.js';
++import { FileService } from '../../../platform/files/common/fileService.js';
++import { InMemoryFileSystemProvider } from '../../../platform/files/common/inMemoryFilesystemProvider.js';
++import { NullLogService } from '../../../platform/log/common/log.js';
++import { addedFoldersAreTrusted, foldersEnteringInPlace, IFolderTrustWindow, isReloadFor, noteReload, takeFoldersOut, takeReload } from '../../browser/androidFolderTrust.js';
 +
 +suite('Android folder trust', () => {
 +
 +	const folder = (path: string) => URI.from({ scheme: 'vscode-remote', authority: 'localhost:1', path });
 +
-+	function page(trusted: readonly string[], token: string | null = 'token'): IFolderTrustWindow & { asked: string[][] } {
++	function page(trusted: readonly string[], token: string | null = 'token'): IFolderTrustWindow & { asked: string[][]; stored: Map<string, string> } {
 +		const asked: string[][] = [];
 +		const stored = new Map<string, string>();
 +		return {
 +			asked,
++			stored,
 +			AndroidBridge: {
 +				workspaceFoldersTrusted(given: string, pathsJson: string): boolean {
 +					assert.strictEqual(given, token);
@@ -254,7 +340,7 @@ new file mode 100644
 +				}
 +			},
 +			__vscodroid: token === null ? {} : { authToken: token },
-+			sessionStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); } },
++			localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => { stored.set(key, value); }, removeItem: key => { stored.delete(key); } },
 +		};
 +	}
 +
@@ -298,10 +384,88 @@ new file mode 100644
 +		assert.deepStrictEqual(target.asked, [['/projects/b'], ['/projects/c']]);
 +	});
 +
-+	test('the page reloads once for a set of folders, and again for another set', () => {
++	test('a reload is noted for the next load and taken by it alone', () => {
 +		const target = page([]);
-+		assert.strictEqual(reloadOnceFor([folder('/projects/c'), folder('/projects/d')], target), true);
-+		assert.strictEqual(reloadOnceFor([folder('/projects/d'), folder('/projects/c')], target), false);
-+		assert.strictEqual(reloadOnceFor([folder('/projects/e')], target), true);
++		const workspace = folder('/projects/one.code-workspace');
++		noteReload(workspace, [folder('/projects/c'), folder('/projects/d')], target);
++		const reload = takeReload(target);
++		assert.strictEqual(reload?.workspace.toString(), workspace.toString());
++		assert.deepStrictEqual(reload?.folders.map(uri => uri.toString()), [folder('/projects/c').toString(), folder('/projects/d').toString()]);
++		assert.strictEqual(takeReload(target), undefined);
++		assert.strictEqual(target.stored.size, 0);
++	});
++
++	test('a reload is for its own workspace and folders in any order, and for nothing else', () => {
++		const target = page([]);
++		const one = folder('/projects/one.code-workspace');
++		noteReload(one, [folder('/projects/c'), folder('/projects/d')], target);
++		const reload = takeReload(target);
++		assert.strictEqual(isReloadFor(reload, one, [folder('/projects/d'), folder('/projects/c')], extUri), true);
++		assert.strictEqual(isReloadFor(reload, folder('/projects/two.code-workspace'), [folder('/projects/c'), folder('/projects/d')], extUri), false);
++		assert.strictEqual(isReloadFor(reload, one, [folder('/projects/c')], extUri), false);
++		assert.strictEqual(isReloadFor(reload, one, [folder('/projects/c'), folder('/projects/e')], extUri), false);
++		assert.strictEqual(isReloadFor(undefined, one, [folder('/projects/c')], extUri), false);
++	});
++
++	test('a note that is not a reload is dropped', () => {
++		for (const raw of ['{', '{"workspace":1,"folders":[]}', '{"workspace":"x","folders":[1]}', 'null']) {
++			const target = page([]);
++			target.stored.set('vscodroid.folderTrustReload', raw);
++			assert.strictEqual(takeReload(target), undefined, raw);
++			assert.strictEqual(target.stored.size, 0, raw);
++		}
++		assert.strictEqual(takeReload({}), undefined);
++	});
++
++	suite('refused folders', () => {
++
++		let disposables: DisposableStore;
++		let fileService: FileService;
++
++		setup(() => {
++			disposables = new DisposableStore();
++			fileService = disposables.add(new FileService(new NullLogService()));
++			disposables.add(fileService.registerProvider(Schemas.vscodeRemote, disposables.add(new InMemoryFileSystemProvider())));
++		});
++
++		teardown(() => disposables.dispose());
++
++		test('refused folders leave the workspace file and everything else stays', async () => {
++			const workspace = folder('/projects/one.code-workspace');
++			const contents = [
++				'{',
++				'\t// kept',
++				'\t"folders": [',
++				'\t\t{ "path": "a" },',
++				'\t\t{ "path": "/elsewhere/b" },',
++				`\t\t{ "uri": "${folder('/projects/c').toString()}" },`,
++				'\t\t{ "path": "d", "name": "D" }',
++				'\t],',
++				'\t"settings": { "editor.tabSize": 2 }',
++				'}',
++			].join('\n');
++			await fileService.writeFile(workspace, VSBuffer.fromString(contents));
++
++			assert.strictEqual(await takeFoldersOut(workspace, [folder('/elsewhere/b'), folder('/projects/c')], fileService, extUri), true);
++
++			const written = (await fileService.readFile(workspace)).value.toString();
++			assert.ok(written.includes('// kept'), written);
++			const parsed = JSON.parse(written.replace('\t// kept\n', ''));
++			assert.deepStrictEqual(parsed.folders, [{ path: 'a' }, { path: 'd', name: 'D' }]);
++			assert.deepStrictEqual(parsed.settings, { 'editor.tabSize': 2 });
++		});
++
++		test('a workspace without the refused folders is left as it is', async () => {
++			const workspace = folder('/projects/two.code-workspace');
++			const contents = '{\n\t"folders": [\n\t\t{ "path": "a" }\n\t]\n}';
++			await fileService.writeFile(workspace, VSBuffer.fromString(contents));
++
++			assert.strictEqual(await takeFoldersOut(workspace, [folder('/projects/b')], fileService, extUri), false);
++			assert.strictEqual((await fileService.readFile(workspace)).value.toString(), contents);
++
++			const noFolders = folder('/projects/three.code-workspace');
++			await fileService.writeFile(noFolders, VSBuffer.fromString('{}'));
++			assert.strictEqual(await takeFoldersOut(noFolders, [folder('/projects/b')], fileService, extUri), false);
++		});
 +	});
 +});

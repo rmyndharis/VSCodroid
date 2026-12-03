@@ -32,7 +32,7 @@
   "Failed to load recent folders: {0}": "Falha ao carregar pastas recentes: {0}",
   "Failed to open About: {0}": "Falha ao abrir Sobre: {0}",
   "Failed to open Toolchains: {0}": "Falha ao abrir Toolchains: {0}",
-  "Failed to open Trusted Folders: {0}": "Falha ao abrir as pastas confiáveis: {0}",
+  "Failed to open Trusted Folders: {0}": "Falha ao abrir a lista de pastas confiáveis: {0}",
   "Failed to open browser: {0}": "Falha ao abrir o navegador: {0}",
   "Failed to open folder picker: {0}": "Falha ao abrir o seletor de pastas: {0}",
   "Freed {0} of cached data.": "Liberados {0} de dados em cache.",

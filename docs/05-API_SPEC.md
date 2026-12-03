@@ -790,8 +790,9 @@ fun showAboutDialog(authToken: String)
 ```kotlin
 @JavascriptInterface
 fun manageTrustedFolders(authToken: String)
-// Shows the native list of folders the person trusted (WorkspaceTrust), to forget
-// any of them; a forgotten folder is asked about again the next time it is opened.
+// Shows the native list of folders the person trusted (WorkspaceTrust), each one no
+// other trusted folder covers, to forget any of them; a forgotten folder is asked
+// about again the next time it is opened.
 // Changes nothing on its own. Reachable over the relay as `manageTrustedFolders`;
 // the bundled saf-bridge extension sends it from VSCodroid: Manage Trusted Folders.
 ```

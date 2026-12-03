@@ -75,8 +75,9 @@ class WorkspaceTrustWiringTest {
         assertTrue("mirrorIsTrusted = { workspaceTrust.isTrusted(it.path) }" in wiring) {
             "the bridge is not told which copies are trusted, so it claims every one"
         }
-        assertTrue("folderIsTrusted = { workspaceTrust.isTrusted(it) }" in wiring) {
-            "the bridge cannot tell the page which folders may join an open workspace, so every one reloads the page"
+        assertTrue("folderIsTrusted = { workspaceTrust.opensWithoutQuestion(it) }" in wiring) {
+            "the bridge does not answer by the gate's rule, so the projects directory joins an open workspace in " +
+                "place with folders in it that nobody trusted, or every folder reloads the page"
         }
     }
 
@@ -107,11 +108,12 @@ class WorkspaceTrustWiringTest {
         assertTrue("questionAction(" in show && "showWithReachableButtons(" in show) {
             "the question is not decided by questionAction or not shown through the screen's tracked dialogs: $show"
         }
-        assertTrue(".setOnCancelListener { workspaceGate.answer(key, false) }" in show) {
+        assertTrue(".setOnCancelListener { workspaceGate.answer(question, false) }" in show) {
             "Back or a tap outside is not a no, and the bare page would stay with no question on it: $show"
         }
-        assertTrue(".setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(key, true) }" in show)
-        assertTrue(".setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(key, false) }" in show)
+        // The dialog answers with the question it shows, so a yes trusts only what it named.
+        assertTrue(".setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(question, true) }" in show)
+        assertTrue(".setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(question, false) }" in show)
 
         // The same wiring says that the refusal of a device folder opens nothing and loads nothing.
         val device = squash(code("internal fun MainActivity.askAboutDeviceFolder("))
@@ -144,6 +146,55 @@ class WorkspaceTrustWiringTest {
         val trusted = squash(code("private fun loadTrustedWorkspace("))
         assertTrue(trusted.indexOf("withLiveToken(url, nodeService?.getConnectionToken())") > trusted.indexOf("isServerReady()")) {
             "a yes sends the held address, with whatever token it carried, before asking whether the server is up: $trusted"
+        }
+    }
+
+    @Test
+    fun `a folder that arrives in the projects directory reloads a page that would now be asked about`() {
+        assertTrue("watchProjectsDirectory()" in code("override fun onCreate(")) {
+            "the screen never watches the projects directory, so a clone made while the directory is open opens unasked"
+        }
+        val destroy = squash(code("override fun onDestroy("))
+        assertTrue("projectsWatch?.stopWatching()" in destroy) { "the watch outlives the screen: $destroy" }
+
+        val watch = squash(code("internal fun MainActivity.watchProjectsDirectory("))
+        assertTrue("FileObserver(watched, FileObserver.CREATE or FileObserver.MOVED_TO)" in watch) {
+            "the watch misses a folder made, cloned, linked or moved into the projects directory: $watch"
+        }
+        assertTrue("listOfNotNull(dir, dir.parentFile)" in watch && "projectsDirectoryChanged()" in watch) {
+            "the watch does not follow a projects directory made again, or tells nobody what arrived: $watch"
+        }
+
+        val check = squash(code("private suspend fun MainActivity.reloadIfOpenPageAsks("))
+        val held = check.indexOf("workspaceGate.isHeldDocument(page)")
+        val asks = check.indexOf("workspaceGate.asksAbout(page, target)")
+        val reload = check.indexOf("webView?.reload()")
+        assertTrue(held in 0 until asks && asks < reload) {
+            "the page is reloaded without the gate's rule, or the gate's own bare page is reloaded: $check"
+        }
+        assertTrue("withContext(Dispatchers.IO) { workspaceGate.asksAbout(page, target) }" in check) {
+            "the gate's rule follows links on the main thread: $check"
+        }
+        // Typing in an editor puts the reload off: its edit is not backed up yet, and a refusal stops the page
+        // and leaves its terminals unrecorded.
+        val typing = check.indexOf("if (waits && editorTypedWithin(PROJECTS_IDLE_MS))")
+        assertTrue(asks in 0 until typing && typing < reload) {
+            "the reload does not wait for typing in an editor to pause, or asks about typing before the gate's rule: $check"
+        }
+        val query = code("private suspend fun MainActivity.editorTypedWithin(")
+        val curtain = code("internal fun MainActivity.injectLeaveCurtain(")
+        assertTrue(
+            "var at = window.__vscodroidEditorKeyAt;" in query &&
+                "window.__vscodroidEditorKeyAt = performance.now();" in curtain,
+        ) {
+            "the page notes the last key under one name and the app reads another, so the reload never waits: $query"
+        }
+
+        // Tried again while the page would still ask, each try waiting out a veto but the last, which is
+        // the person's: the platform's dialog.
+        val loop = squash(code("internal fun MainActivity.projectsDirectoryChanged("))
+        assertTrue("reloadIfOpenPageAsks(waits = tries > 0)" in loop && "while (projectsChanged || left > 0)" in loop) {
+            "a refused reload is not tried again, or every try waits and the person is never asked: $loop"
         }
     }
 

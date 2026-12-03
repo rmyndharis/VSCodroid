@@ -1,16 +1,26 @@
 package com.vscodroid
 
+import android.os.FileObserver
+import android.os.SystemClock
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.webview.QuestionAction
+import com.vscodroid.webview.WorkspaceGate
 import com.vscodroid.webview.WorkspaceQuestion
 import com.vscodroid.webview.questionAction
+import com.vscodroid.webview.questionFolderList
 import com.vscodroid.webview.questionName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URI
+import kotlin.coroutines.resume
 
 /**
  * Puts the question about the folder the gate is holding on screen, if there is one and the screen
@@ -45,7 +55,7 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
         QuestionAction.DROP -> return dropWorkspaceQuestion()
         QuestionAction.PROCEED -> {
             dismissWorkspaceDialog()
-            waiting?.let { workspaceGate.answer(it.key, true) }
+            waiting?.let { workspaceGate.answer(it, true) }
             return
         }
         QuestionAction.SHOW -> Unit
@@ -62,26 +72,28 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
             )
         )
         .setMessage(workspaceQuestionMessage(question))
-        .setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(key, false) }
-        .setOnCancelListener { workspaceGate.answer(key, false) }
-    // A workspace whose file cannot be read cannot be checked, so it is not offered.
+        .setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(question, false) }
+        .setOnCancelListener { workspaceGate.answer(question, false) }
+    // A workspace whose file cannot be read cannot be checked, so it is not offered. A yes trusts what
+    // this dialog names, even when the same folder was asked about again meanwhile.
     if (question.readable) {
-        builder.setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(key, true) }
+        builder.setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(question, true) }
     }
     workspaceDialog = showWithReachableButtons(builder)
 }
 
 /**
- * What the question about [question] says: why opening it can run code, and for a workspace the
- * folders it opens that nobody has trusted yet, named, since a yes covers them too. A workspace file
- * that cannot be read says that instead.
+ * What the question about [question] says: why opening it can run code, and the folders that open
+ * with it that nobody has trusted yet (a workspace's members, or the folders in the projects
+ * directory), named, since a yes covers them too. A workspace file that cannot be read says that
+ * instead.
  */
 private fun MainActivity.workspaceQuestionMessage(question: WorkspaceQuestion): String {
     if (!question.readable) return getString(R.string.workspace_trust_unreadable)
     val why = getString(R.string.workspace_trust_message)
     if (question.members.isEmpty()) return why
-    val names = question.members.joinToString(", ") { questionName(it, it) }
-    return why + "\n\n" + getString(R.string.workspace_trust_members, questionName(names, names))
+    val list = if (question.workspace) R.string.workspace_trust_members else R.string.workspace_trust_inside
+    return why + "\n\n" + getString(list, questionFolderList(question.members))
 }
 
 /**
@@ -126,6 +138,119 @@ internal fun MainActivity.askAboutDeviceFolder(copy: String, name: String, open:
         showOwedWorkspaceQuestion()
     }
 }
+
+/**
+ * Watches the projects directory for what arrives in it while this screen lives: a folder made or moved
+ * there, or a link put there, such as a repository cloned in the terminal or a folder made in the
+ * Explorer. The page that is open does not go through the gate again for it, yet when that page opens
+ * the directory (the directory itself, the home directory that links to it, or a workspace that lists
+ * either) the editor opens the newcomer with it: Tailwind runs every configuration in the root's tree at
+ * the first file opened, and the linter runs a folder's own when one of its files opens. So every
+ * arrival asks the gate whether the open page would be asked about now ([projectsDirectoryChanged]).
+ *
+ * The directory's parent is watched too, so that a projects directory deleted and made again is watched
+ * again: an observer follows the directory it found, not the name. The directory is found off the main
+ * thread (it stats the app's files directory); the observer's thread only posts to the main thread, and
+ * `onDestroy` stops it.
+ */
+internal fun MainActivity.watchProjectsDirectory() {
+    lifecycleScope.launch {
+        val dir = withContext(Dispatchers.IO) { File(Environment.getProjectsDir(applicationContext)) }
+        val watched = listOfNotNull(dir, dir.parentFile)
+        projectsWatch = object : FileObserver(watched, FileObserver.CREATE or FileObserver.MOVED_TO) {
+            override fun onEvent(event: Int, path: String?) {
+                runOnUiThread {
+                    // A directory of that name arrived: the projects directory made again, or a folder in it.
+                    if (path == dir.name) projectsWatch?.run { stopWatching(); startWatching() }
+                    projectsDirectoryChanged()
+                }
+            }
+        }.also { it.startWatching() }
+    }
+}
+
+/**
+ * Something arrived in the projects directory. Once arrivals settle ([PROJECTS_SETTLE_MS]: a clone or
+ * `mkdir -p` makes several), the open page is reloaded if the gate would ask about it now
+ * ([reloadIfOpenPageAsks]); an arrival while that check runs is checked after it.
+ *
+ * A reload can be refused: the editor vetoes leaving while it holds work it cannot yet recover, an edit
+ * whose backup is not written yet (about a second after the last keystroke) or a save in flight. A
+ * refusal is not free. The page stops while it is asked, and after one the editor stops recording its
+ * terminals' layout (a refused web shutdown stays a shutdown for them), so a terminal opened after it is
+ * not among those the reload brings back. So the reload waits while a key was pressed in an editor within
+ * [PROJECTS_IDLE_MS], and one refused all the same is marked so that the veto keeps the page with no
+ * dialog ([MainActivity.projectsReload]). While the page would still ask it is checked again every
+ * [PROJECTS_RETRY_MS], [PROJECTS_RETRIES] times. The last check reloads whatever the typing and is not
+ * marked, so a veto then is the platform's leave-page dialog, the person's choice, and a page kept there
+ * asks at its next load. A loaded page or the gate's bare page no longer asks, which ends the checks.
+ * Main thread.
+ */
+internal fun MainActivity.projectsDirectoryChanged() {
+    projectsChanged = true
+    if (projectsCheck?.isActive == true || destroyed || isDestroyed) return
+    projectsCheck = lifecycleScope.launch {
+        var left = 0
+        while (projectsChanged || left > 0) {
+            val arrived = projectsChanged
+            projectsChanged = false
+            delay(if (arrived) PROJECTS_SETTLE_MS else PROJECTS_RETRY_MS)
+            val tries = if (arrived) PROJECTS_RETRIES else left - 1
+            left = if (reloadIfOpenPageAsks(waits = tries > 0)) tries else 0
+        }
+    }
+}
+
+/**
+ * Reloads the page if it is the editor, not the gate's bare page, and the gate would ask about it now
+ * ([WorkspaceGate.asksAbout], worked out off the main thread). `reload()`, as the return from a long
+ * absence does: the gate sees that load as it sees every load. A reload that [waits] is put off while a
+ * key was pressed in an editor within [PROJECTS_IDLE_MS] ([editorTypedWithin]), and keeps the page, with
+ * no dialog, when the editor vetoes leaving all the same. Answers whether the page still has to go: it
+ * was reloaded, or it waits for the typing to pause.
+ */
+private suspend fun MainActivity.reloadIfOpenPageAsks(waits: Boolean): Boolean {
+    val page = webView?.url ?: return false
+    if (!isWorkbenchUrl(page, serverPort) || workspaceGate.isHeldDocument(page)) return false
+    val target = WorkspaceGate.targetOf(runCatching { URI(page).rawQuery }.getOrNull()) ?: return false
+    if (!withContext(Dispatchers.IO) { workspaceGate.asksAbout(page, target) } || webView?.url != page) return false
+    if (waits && editorTypedWithin(PROJECTS_IDLE_MS)) {
+        Logger.i(tag, "A folder that is not trusted arrived in the projects directory; the reload waits for typing in an editor to pause")
+        return webView?.url == page
+    }
+    Logger.i(tag, "A folder that is not trusted arrived in the projects directory the editor has open; reloading, which asks")
+    if (waits) projectsReload.mark(SystemClock.elapsedRealtime()) else projectsReload.clear()
+    webView?.reload()
+    return true
+}
+
+/**
+ * Whether a key was pressed in one of the page's editors within [ms], as the leave curtain notes it
+ * (`window.__vscodroidEditorKeyAt`, [injectLeaveCurtain]). A page that noted none or gives no answer reads
+ * as not typing, and a veto still keeps it.
+ */
+private suspend fun MainActivity.editorTypedWithin(ms: Long): Boolean = suspendCancellableCoroutine { asked ->
+    val wv = webView ?: return@suspendCancellableCoroutine asked.resume(false)
+    wv.evaluateJavascript(
+        "(function() { var at = window.__vscodroidEditorKeyAt; " +
+            "return typeof at === 'number' ? performance.now() - at : -1; })()",
+    ) { answer ->
+        val since = answer?.toDoubleOrNull()
+        if (asked.isActive) asked.resume(since != null && since >= 0 && since < ms)
+    }
+}
+
+/** How long arrivals in the projects directory settle before the open page is checked. */
+private const val PROJECTS_SETTLE_MS = 300L
+
+/** How long the reload waits after the last key pressed in an editor: past that edit's backup and auto save. */
+private const val PROJECTS_IDLE_MS = 2_000L
+
+/** How long the page waits to be checked again, after a refused reload or while typing goes on. */
+private const val PROJECTS_RETRY_MS = 2_500L
+
+/** How many times the page is checked again, a minute of them; the last reloads and leaves a veto to the person. */
+private const val PROJECTS_RETRIES = 24
 
 /** The question and the dialog for it are no longer this screen's: an error page replaced the page they were for. */
 internal fun MainActivity.dropWorkspaceQuestion() {

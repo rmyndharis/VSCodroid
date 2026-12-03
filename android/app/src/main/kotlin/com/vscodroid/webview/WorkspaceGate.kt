@@ -8,10 +8,12 @@ import com.vscodroid.workbenchSelection
  * and all: kept in memory for the load that follows a yes, never logged.
  *
  * [key] names the question: the address's own folder or workspace file. [untrusted] is every key a yes
- * records, worked out off the main thread: the target when it is not trusted, and for a workspace each
- * member folder that is not. [members] are the names of those members, for the question to say what the
- * workspace opens. A workspace file that cannot be read ([readable] false) cannot be checked and is not
- * offered: the only answer is no.
+ * records, worked out off the main thread: the target when it is not trusted, and the folders that open
+ * with it and are not, a workspace's members or the folders in the projects directory
+ * ([WorkspaceTrust.untrustedIn]). [members] are the names of those folders, for the question to say what
+ * a yes trusts: at most [MAX_QUESTION_FOLDERS] of them, and the load that a yes permits asks about the
+ * rest. A workspace file that cannot be read ([readable] false) cannot be checked and is not offered:
+ * the only answer is no.
  */
 internal class WorkspaceQuestion(
     val key: String,
@@ -104,13 +106,15 @@ class WorkspaceGate internal constructor(
     /**
      * The question opening [target] needs, or null when it needs none.
      *
-     * A folder needs one when it is not trusted. A workspace needs one when its file (unless it is an
-     * untitled workspace's, [WorkspaceTrust.isUntitledWorkspaceFile]) or any folder it opens is not
-     * trusted: the workbench starts every member with the page, so answering for the file
-     * alone would let a folder nobody was asked about run its configuration. A workspace file that cannot
-     * be read needs one whatever the record says, and that question has no yes. Works out every key here,
-     * on the interceptor's thread, so that neither the screen nor the answer follows a link on the main
-     * thread.
+     * A folder needs one when it is not trusted, or when a folder that opens with it is not
+     * ([WorkspaceTrust.untrustedIn]: the projects directory, which is trusted as itself, opens every
+     * folder in it): exactly when [WorkspaceTrust.opensWithoutQuestion] is false. A workspace needs one
+     * when its file (unless it is an untitled workspace's, [WorkspaceTrust.isUntitledWorkspaceFile]) or
+     * any folder it opens is not trusted, a trusted member counting what opens with it: the workbench
+     * starts every member with the page, so answering for the file alone would let a folder nobody was
+     * asked about run its configuration. A workspace file that cannot be read needs one whatever the
+     * record says, and that question has no yes. Works out every key here, on the interceptor's thread,
+     * so that neither the screen nor the answer follows a link on the main thread.
      */
     private fun questionFor(url: String, target: WorkbenchSelection): WorkspaceQuestion? {
         val key = trust.keyOf(target.value)
@@ -118,7 +122,8 @@ class WorkspaceGate internal constructor(
         val untrusted = mutableListOf<String>()
         // An untitled workspace's file is the workbench's own; the folders it opens are still asked about.
         if (!trust.isTrustedKey(key) && !trust.isUntitledWorkspaceFile(key)) untrusted += key
-        var memberNames = emptyList<String>()
+        // What opens with the target and is not trusted, by the name the question gives it and its key.
+        var opened = emptyList<Pair<String, String>>()
         var readable = true
         if (workspace) {
             val members = try {
@@ -129,23 +134,38 @@ class WorkspaceGate internal constructor(
             if (members == null) {
                 readable = false
             } else {
-                val waiting = members.map { it to trust.keyOf(it) }.filterNot { trust.isTrustedKey(it.second) }
-                untrusted += waiting.map { it.second }
-                memberNames = waiting.map { displayName(it.first) }
+                opened = members.flatMap { member ->
+                    val memberKey = trust.keyOf(member)
+                    if (trust.isTrustedKey(memberKey)) trust.untrustedIn(memberKey) else listOf(displayName(member) to memberKey)
+                }
             }
+        } else {
+            opened = trust.untrustedIn(key)
         }
+        // A yes records what the question names and nothing more, so every folder is named in full, up to a
+        // number that keeps the dialog a dialog; the load the yes permits asks about the rest.
+        val named = opened.distinctBy { it.second }.filter { it.second !in untrusted }.take(MAX_QUESTION_FOLDERS)
+        untrusted += named.map { it.second }
         if (readable && untrusted.isEmpty()) return null
         return WorkspaceQuestion(
             key = key,
             path = target.value,
             name = displayName(target.value),
             url = url,
-            untrusted = untrusted.distinct(),
-            members = memberNames.distinct(),
+            untrusted = untrusted,
+            members = named.map { it.first },
             workspace = workspace,
             readable = readable,
         )
     }
+
+    /**
+     * Whether the page at [url], which opens [target], would be asked about if it loaded now: the rule of
+     * [hold], with nothing held or raised. A page that is open does not go through [hold] again when a folder
+     * arrives in the projects directory, so the screen asks this then, and reloads the page when it is true.
+     * Reads the disk: off the main thread. Never throws.
+     */
+    internal fun asksAbout(url: String, target: WorkbenchSelection): Boolean = questionFor(url, target) != null
 
     private fun displayName(path: String): String = try {
         nameOf(path)
@@ -164,20 +184,22 @@ class WorkspaceGate internal constructor(
     internal fun question(): WorkspaceQuestion? = synchronized(lock) { pending }
 
     /**
-     * The answer to the question about [key]: ignored when that is not the question waiting (an answer
-     * from a dialog that another question has replaced, or a second tap). A yes is recorded before the
-     * load it permits, for the target and every member the question named, by the keys worked out when it
-     * was asked. A yes to a workspace that could not be read is a no: nothing was offered to say yes to.
+     * The answer to [shown], the question the dialog put on screen: ignored when no question about its key
+     * is waiting (an answer from a dialog that another question has replaced, or a second tap). A yes is
+     * recorded before the load it permits, for what [shown] named, by the keys worked out when it was
+     * asked, and loads the newest address waiting. A question asked again meanwhile with more to trust (its
+     * workspace file changed under the dialog) gets nothing more from that yes: its load asks about the
+     * rest. A yes to a workspace that could not be read is a no: nothing was offered to say yes to.
      */
-    internal fun answer(key: String, trusted: Boolean) {
+    internal fun answer(shown: WorkspaceQuestion, trusted: Boolean) {
         val question = synchronized(lock) {
-            pending?.takeIf { it.key == key }?.also {
+            pending?.takeIf { it.key == shown.key }?.also {
                 pending = null
                 held = null
             }
         } ?: return
-        if (trusted && question.readable) {
-            question.untrusted.forEach { if (!trust.isTrustedKey(it)) trust.trustKey(it) }
+        if (trusted && shown.readable) {
+            shown.untrusted.forEach { if (!trust.isTrustedKey(it)) trust.trustKey(it) }
             host.load(question.url)
         } else {
             host.openEmptyWindow()
@@ -250,6 +272,15 @@ internal fun questionAction(
 
 /** The longest folder name a question carries, in characters. */
 internal const val MAX_QUESTION_NAME = 80
+
+/** The most folders one question names, and so the most one yes trusts besides its target. */
+internal const val MAX_QUESTION_FOLDERS = 20
+
+/**
+ * The folders a question names, as its message lists them: each name cleaned and cut on its own
+ * ([questionName]), the list never, since a yes trusts every folder in it.
+ */
+internal fun questionFolderList(names: List<String>): String = names.joinToString(", ") { questionName(it, it) }
 
 /**
  * [raw] as the question calls a folder: the folder chooses its own name, and a dialog's title is no
