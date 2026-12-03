@@ -41,6 +41,8 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
         val isDirectory: Boolean,
         @Volatile var bytes: ByteArray = ByteArray(0),
         @Volatile var lastModified: Long = 1_700_000_000_000L,
+        /** The size the listing reports in place of the bytes' own, as for a document past the open's size limit. */
+        @Volatile var reportedSize: Long? = null,
     )
 
     private val lock = Any()
@@ -193,7 +195,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
 
     /** A cursor over [listed] as they were when it was made, as a provider answers with the rows it read. */
     private fun cursorFor(listed: List<Node>): Cursor {
-        val rows = listed.map { Node(it.id, it.parentId, it.name, it.isDirectory, it.bytes, it.lastModified) }
+        val rows = listed.map { Node(it.id, it.parentId, it.name, it.isDirectory, it.bytes, it.lastModified, it.reportedSize) }
         var index = -1
         return mockk<Cursor>(relaxed = true) {
             every { extras } returns null
@@ -227,7 +229,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             every { getString(2) } answers {
                 if (rows[index].isDirectory) DocumentsContract.Document.MIME_TYPE_DIR else "text/plain"
             }
-            every { getLong(3) } answers { rows[index].bytes.size.toLong() }
+            every { getLong(3) } answers { rows[index].let { it.reportedSize ?: it.bytes.size.toLong() } }
             every { getLong(4) } answers { rows[index].lastModified }
         }
     }

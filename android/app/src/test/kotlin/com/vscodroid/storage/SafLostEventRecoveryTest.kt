@@ -449,6 +449,84 @@ open class SafLostEventRecoveryTest {
     }
 
     @Test
+    fun `a folder renamed while events were lost, and its old name taken by a new folder, is renamed on the device`() {
+        val kernel = KernelWatches().also { it.install() }
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo.bak")))
+        assertTrue(File(mirror, "repo").mkdir())
+        File(mirror, "repo/new.txt").writeText("N")
+
+        rescan()
+        drain()
+
+        assertEquals("history", device.text("repo.bak/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("A", device.text("repo.bak/a.txt"))
+        assertEquals("N", device.text("repo/new.txt"), "the folder made at the old name did not reach the device")
+        assertFalse(device.exists("repo/.git") || device.exists("repo/a.txt"), "the new folder kept what the rename took away")
+        assertFalse(device.exists("repo.bak/new.txt"), "what was made in the new folder went into the renamed one")
+        assertTrue(device.deleteCalls.isEmpty(), "the rescan deleted what had only been renamed")
+        assertTrue(kernel.watched("repo") && kernel.watched("repo.bak"), "a folder was left unwatched")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told of a kept folder or an incomplete rescan: $kept $incomplete")
+    }
+
+    @Test
+    fun `a folder whose departure was lost, renamed away from a name a new folder then took, is renamed on the device`() {
+        val kernel = KernelWatches().also { it.install() }
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo.bak")))
+        assertTrue(File(mirror, "repo").mkdir())
+        File(mirror, "repo/new.txt").writeText("N")
+        // The departure was lost to a full queue, which is what starts the rescan; the arrival and the new folder
+        // were seen, by then both on disk.
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "repo.bak"), mirror, device.treeUri)
+        engine.handleMirrorEvent(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, File(mirror, "repo"), mirror, device.treeUri)
+
+        rescan()
+        drain()
+
+        assertEquals("history", device.text("repo.bak/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("A", device.text("repo.bak/a.txt"))
+        assertEquals("N", device.text("repo/new.txt"), "the folder made at the old name did not reach the device")
+        assertFalse(device.exists("repo/.git") || device.exists("repo/a.txt"), "the new folder kept what the rename took away")
+        assertFalse(device.exists("repo.bak/new.txt"), "what was made in the new folder went into the renamed one")
+        assertTrue(device.deleteCalls.isEmpty(), "what had only been renamed was deleted")
+        assertTrue(kernel.watched("repo") && kernel.watched("repo.bak"), "a folder was left unwatched")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told of a kept folder or an incomplete rescan: $kept $incomplete")
+    }
+
+    @Test
+    fun `a folder made at a name whose rename is still queued, with its event lost, is made on the device`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo.bak")))
+        engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "repo"), mirror, device.treeUri)
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "repo.bak"), mirror, device.treeUri)
+        // The folder made at the old name was lost to a full queue, with the rename still waiting to be sent.
+        assertTrue(File(mirror, "repo").mkdir())
+        File(mirror, "repo/new.txt").writeText("N")
+
+        rescan()
+        drain()
+
+        assertEquals("history", device.text("repo.bak/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("N", device.text("repo/new.txt"), "the folder made at the old name did not reach the device")
+        assertFalse(device.exists("repo/.git") || device.exists("repo/a.txt"), "the new folder kept what the rename took away")
+        assertTrue(device.deleteCalls.isEmpty(), "what had only been renamed was deleted")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told of a kept folder or an incomplete rescan: $kept $incomplete")
+    }
+
+    @Test
     fun `a record that cannot be read ends the rescan with a notice and no deletion`() {
         device.addFile("a.txt", "A")
         open()
