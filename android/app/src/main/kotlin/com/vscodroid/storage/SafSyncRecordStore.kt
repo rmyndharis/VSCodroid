@@ -510,6 +510,7 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
     // beside it would speak against it at the next open.
     val settled = recorded.mapTo(HashSet()) { it.substringBefore('\t') }
     val letGo = ArrayList<Pair<String, String>>()
+    val unsent by lazy { uploadsInFlight() }
     for (line in entries) {
         val path = unescapeRecordPath(line.substringBefore('\t'))
 
@@ -526,7 +527,16 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
         else if (line.substringBefore('\t') in settled) continue
         // A copy that could not be read keeps its row as well. Let go, the row would leave the
         // copy reading as new local work, and the next open would put a deleted document back.
-        else if (gone == null || isUnprovenCopyOfRecord(mirrorDir, path, line)) carried += line
+        else if (gone == null || isUnprovenCopyOfRecord(mirrorDir, path, line)) {
+            carried += line
+            // Such a copy stays out of the later create of a folder this open could not make as well
+            // ([createChildrenInSaf]), wherever phase 2b's walk stopped and whether or not it could be read: that
+            // create sent it, and a document the device deleted came back with its old bytes. Phase 2b sends a save
+            // in flight under a row without a digest, and so does that create.
+            if (gone == null || File(mirrorDir, path).absolutePath !in unsent) {
+                keptFromCreates += keptFromCreatesKey(mirrorDir, line.split('\t').take(3).joinToString("\t"))
+            }
+        }
         else letGo += path to line
     }
     // So does a row whose copy has left its name while its directory holds an entry named like a removal's

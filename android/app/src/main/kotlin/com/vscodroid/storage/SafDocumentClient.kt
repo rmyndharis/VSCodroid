@@ -158,7 +158,8 @@ internal fun SafSyncEngine.uploadMirrorOnlyDocuments(
     // [leftOut] names still counts, since the shortfall reports it by name: it has no row, and [kept] is filled
     // only over a listing that is not empty, while [leftOut] answers only over an empty one.
     // A row an earlier open wrote keeps the file here as well when a folder this pass cannot make is made later with
-    // what is in it ([createChildrenInSaf]): this open names no such file to [keptFromCreates] any other way.
+    // what is in it ([createChildrenInSaf]). Phase 3 names every such row to [keptFromCreates] too, including those
+    // below where this walk stopped ([reconcileDeletions]).
     fun keptForGood(original: File, relativePath: String): Boolean {
         if (original.absolutePath in unsent) return false
         val lines = rowsByPath ?: return false
@@ -169,8 +170,20 @@ internal fun SafSyncEngine.uploadMirrorOnlyDocuments(
     }
     // Filtered inside the walk rather than after it, so that an entry the device already answers for, or that
     // stays inside the app for good, spends none of the cap.
-    val plan = uploadPlan(mirrorDir, MAX_UPLOAD_ENTRIES) {
-        it.isFile && it.toRelativeString(mirrorDir).let { path -> path !in onDevice && !keptForGood(it, path) }
+    val counted = { file: File ->
+        file.isFile && file.toRelativeString(mirrorDir).let { path -> path !in onDevice && !keptForGood(file, path) }
+    }
+    // A copy that a row with a digest still names, or that cannot be read, is never sent by the candidates below: it is
+    // a document the device deleted, which phase 3 removes. A folder of them deleted on the device stood in front of
+    // every file behind it, and the open said it had stopped at its limit. Asked only once the cap has bitten, since
+    // each is a read that phase 3 makes again.
+    val plan = uploadPlan(mirrorDir, MAX_UPLOAD_ENTRIES, counted).let { first ->
+        if (!first.truncated) first else uploadPlan(mirrorDir, MAX_UPLOAD_ENTRIES) { file ->
+            counted(file) && file.toRelativeString(mirrorDir).let { path ->
+                val line = rowsByPath?.get(path)
+                line == null || splitRecordLine(line).second == null || matchesRecordedCopy(file, path, line) == false
+            }
+        }
     }
     // Logged even where the returns below leave first, because the record can still
     // refuse everything the walk found, and then the entries past the cap are exactly
@@ -220,7 +233,12 @@ internal fun SafSyncEngine.uploadMirrorOnlyDocuments(
     fun leftOut(original: File, relativePath: String) = relativePath !in recordedLines &&
         original.absolutePath !in unsent && madeAfter != null && original.lastModified() <= madeAfter &&
         recordingDuringSync.get()?.renamedIn(original) != true
-    val olderThanRecord = missing.filter { (original, relativePath) -> leftOut(original, relativePath) }.map { it.second }
+    // Past the cap as well: a file left out there was neither told of nor kept out of the later create of a folder
+    // this open could not make, which sent it.
+    val walked = if (plan.truncated && madeAfter != null) {
+        uploadPlan(mirrorDir, Int.MAX_VALUE, counted).entries.map { it to it.toRelativeString(mirrorDir) }
+    } else missing
+    val olderThanRecord = walked.filter { (original, relativePath) -> leftOut(original, relativePath) }.map { it.second }
     val candidates = missing.filter { (original, relativePath) ->
         val line = recordedLines[relativePath]
         if (original.absolutePath in unsent && (line == null || splitRecordLine(line).second == null)) return@filter true
@@ -1033,12 +1051,26 @@ internal fun SafSyncEngine.createChildrenInSaf(
     val movedDirectories = mutableMapOf<String, String>()
     // Each folder is read once for the whole copy: asked for per entry, a folder of N files was listed N times.
     val listings = ChildListings()
+    val keptOut = { original: File ->
+        keptFromCreates.isNotEmpty() && original.isFile &&
+            keptFromCreatesKey(mirrorRoot, identityLine(original.toRelativeString(mirrorRoot), original)) in keptFromCreates
+    }
+    // A folder that holds nothing but such copies is not made either: made, it came back empty on a device that had
+    // deleted it. A folder that is empty in the mirror, or that holds anything else, still is.
+    val holders = HashSet<String>()
+    if (keptFromCreates.isNotEmpty()) {
+        val parents = entries.mapTo(HashSet()) { it.parentFile?.absolutePath }
+        for (entry in entries) {
+            if (keptOut(entry) || entry.isDirectory && entry.absolutePath in parents) continue
+            var dir: File? = if (entry.isDirectory) entry else entry.parentFile
+            while (dir != null && dir != localDir && holders.add(dir.absolutePath)) dir = dir.parentFile
+        }
+    }
     var made = 0
     for (original in entries) {
         val path = original.absolutePath
         if (delivered?.contains(path) == true || movedHere.any { path == it || path.startsWith(it + File.separator) } ||
-            keptFromCreates.isNotEmpty() && original.isFile &&
-            keptFromCreatesKey(mirrorRoot, identityLine(original.toRelativeString(mirrorRoot), original)) in keptFromCreates
+            keptOut(original) || keptFromCreates.isNotEmpty() && original.isDirectory && path !in holders
         ) {
             made++
             continue

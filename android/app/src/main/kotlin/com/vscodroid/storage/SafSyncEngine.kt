@@ -253,7 +253,9 @@ class SafSyncEngine(internal val context: Context) {
     /**
      * Copies an open kept inside the app, by mirror and identity row ([keptFromCreatesKey]): the files it could not
      * place and the ones it told of as kept, the ones a row without a digest from an earlier open still keeps there
-     * ([uploadMirrorOnlyDocuments]), and those in a folder its replay sends on ([ChangesDuringOpen.keptByOpen]).
+     * ([uploadMirrorOnlyDocuments]), every copy phase 3 keeps with its row because it could not be read or proved
+     * ([reconcileDeletions]), and those in a folder its replay sends on ([ChangesDuringOpen.keptByOpen]). A folder
+     * that holds nothing else is not made either.
      * A create that makes their folder on the device, as the try of one the open could not make does, leaves each out
      * while it matches its row ([createChildrenInSaf]), as the open said it would. Scoped per mirror in [initialSync].
      */
