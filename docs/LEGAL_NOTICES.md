@@ -468,18 +468,12 @@ and once after (`.github/workflows/release.yml`).
 
 That last check is the one the permissive rows turn on. A name and a URL in a table is not the notice: MIT, the BSD family, ISC, NCSA, the Unicode and ICU licences and Apache-2.0 section 4 all require the copyright and permission text to be handed over with a binary redistribution, and a link discharges none of it on a device with no network. Every component in the table below now ships its own upstream notice beside the binaries, almost all of them under `usr/share/doc/<termux package>`, placed by `termux_copy_notices` in `scripts/lib/termux-packages.sh`. A directory that is absent, or that holds nothing over 128 bytes, fails the build. The floor is there because a file being present proves nothing: Termux's `libicu` 79.1 ships fourteen bytes reading `404: Not Found` where its licence should be.
 
-Five packages are exceptions, each measured rather than assumed:
+Four packages are exceptions, each measured rather than assumed:
 
 - **ICU**: those fourteen bytes are replaced with ICU 79.1's own `LICENSE`,
   kept here as `licenses/LICENSE.ICU` and taken verbatim from `unicode-org/icu`
   at the tag Termux's own build names. `scripts/download-termux-tools.sh` fails
   the build when the index moves to an ICU that text no longer describes.
-- **libuuid**: Termux splits `libuuid` out of `util-linux` with no
-  `usr/share/doc` directory at all (measured on `libuuid` 2.42.4, and
-  `util-linux` itself carries no licence file in `share/doc` either), so
-  `scripts/download-python.sh` places `licenses/COPYRIGHT.libuuid`, the
-  library's BSD-3-Clause notice and copyright holders from upstream
-  `util-linux`, at `usr/share/doc/libuuid/COPYRIGHT`.
 - **musl**: Alpine's `musl` package carries no notice at all, so
   `scripts/download-musl-loader.sh` places `licenses/COPYRIGHT.musl`, musl's own
   `COPYRIGHT` at the tag `ALPINE_BRANCH` pins.
@@ -537,7 +531,6 @@ files that carry terms of their own changes.
 | [libiconv](https://www.gnu.org/software/libiconv/) | LGPL-2.1, GPL-3.0 | **yes** | `libiconv.so` |
 | [libresolv-wrapper](https://cwrap.org) | BSD-3-Clause | no | `libresolv_wrapper.so` |
 | [libssh2](https://libssh2.org) | BSD-3-Clause | no | `libssh2.so` |
-| [libuuid](https://github.com/util-linux/util-linux) | BSD-3-Clause | no | `libuuid.so` |
 | [musl libc](https://musl.libc.org) | MIT | no | `libldmusl.so` |
 | [ncurses](https://invisible-island.net/ncurses/) | MIT | no | `libncursesw.so.6`, `libpanelw.so.6` |
 | [nghttp2](https://nghttp2.org) | MIT | no | `libnghttp2.so` |
@@ -846,4 +839,4 @@ For questions about licenses, trademarks, or legal notices:
 
 ---
 
-_This document was last updated on December 2, 2026._
+_This document was last updated on December 3, 2026._

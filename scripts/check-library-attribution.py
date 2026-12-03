@@ -233,9 +233,6 @@ LIBRARIES = {
     # libcrypt and not libxcrypt -- the LGPL one is a different project with a
     # confusingly similar soname. `libcrypt.so.1` beside it is our own stub.
     "libcrypt.so": ("libcrypt", "BSD-2-Clause"),
-    # util-linux's libuuid subpackage, BSD-3-Clause (all files under libuuid/src
-    # plus lib/randutils.c; lib/md5.c and lib/sha1.c are public domain).
-    "libuuid.so": ("libuuid", "BSD-3-Clause"),
     "libldns.so": ("ldns", "BSD-3-Clause"),
     "libcares.so": ("c-ares", "MIT"),
     "libsqlite3.so": ("SQLite", "Public Domain"),
@@ -300,7 +297,7 @@ TOOLCHAIN_LIBRARIES = {
 #
 # Almost every entry is `usr/share/doc/<termux package>`, which is where
 # `termux_copy_notices` (scripts/lib/termux-packages.sh) places what upstream
-# ships. Five are not, each measured rather than assumed:
+# ships. Four are not, each measured rather than assumed:
 #
 #   * ripgrep arrives with the server tree rather than from Termux, and
 #     @vscode/ripgrep-universal already carries its LICENSE inside the package;
@@ -310,9 +307,6 @@ TOOLCHAIN_LIBRARIES = {
 #   * libicu's Termux .deb ships a 14-byte "404: Not Found" stub as its
 #     LICENSE (measured on 78.3 and 79.1), so download-termux-tools.sh replaces
 #     it with licenses/LICENSE.ICU;
-#   * libuuid's Termux .deb carries no usr/share/doc directory at all
-#     (measured on 2.42.4), so download-python.sh places
-#     licenses/COPYRIGHT.libuuid into usr/share/doc/libuuid/COPYRIGHT instead;
 #   * termux-exec never passes through a package here: build-termux-exec.sh
 #     compiles it from the upstream tarballs and copies both LICENSE files, the
 #     texts they point at, the headers of the three files with terms of their
@@ -360,7 +354,6 @@ NOTICE_DIRS = {
     "utf8proc": "usr/share/doc/utf8proc",
     "libedit": "usr/share/doc/libedit",
     "libcrypt": "usr/share/doc/libcrypt",
-    "libuuid": "usr/share/doc/libuuid",
     "ldns": "usr/share/doc/ldns",
     "c-ares": "usr/share/doc/c-ares",
     "SQLite": "usr/share/doc/libsqlite",

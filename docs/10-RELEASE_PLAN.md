@@ -484,7 +484,12 @@ with no section naming the version a user installed.
       no "[... is missing from this build]" line, VSCodroid: Open in Browser on
       an https address opens a Custom Tab, and the extra key row swipes through
       its pages. Before the tag exists TC-2 pins the previous release ("falling
-      back to the latest release"): this step tests the app, not the new ZIPs
+      back to the latest release"): this step tests the app, not the new ZIPs.
+      The app takes that release's ZIPs only when its signed toolchains.sha256
+      names it on the first line (`# release <tag>`, written from v1.12.0 on),
+      so against v1.11.0 or older TC-2 ends with "The download is from a
+      different release than this app expects" and passes only once the new
+      release is published
    c. After each half, this prints nothing, and `adb logcat -d -b crash` holds
       no com.vscodroid entry:
       uid=$(adb shell pm list packages -U com.vscodroid |

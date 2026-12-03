@@ -80,7 +80,7 @@ deliberately not asked of that tree: `gen-glibc-forwarders.py --scan` asks it in
 - Stdlib and pip land in `assets/usr/lib/python<major>.<minor>/`, and an older stdlib directory
   is removed rather than left beside the new one.
 - Its own dependencies (`libffi`, `libbz2`, `liblzma`, `libsqlite`, `libcrypt`, `gdbm`, `zstd`,
-  `libandroid-posix-semaphore`, `libuuid`) go to `assets/usr/lib/`.
+  `libandroid-posix-semaphore`) go to `assets/usr/lib/`.
 - `patch-python-platform.py` and `patch-default-shell.py` correct what the stdlib assumes about
   the platform and about where a shell lives.
 

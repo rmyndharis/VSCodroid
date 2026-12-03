@@ -31,7 +31,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webviews read only the open folder, not the whole projects folder, until the editor reports its workspace.
 - A `.bashrc` you edited is no longer replaced; a half-written one still is, with a notice naming the saved copy.
 - Sideloaded toolchain installs stay on the app's own release when a check of it times out or fails, and refuse a signed manifest that names another release.
-- The bundled Python ships `libuuid.so` and its BSD-3-Clause notice, which its `_uuid` module now links against.
 - Fifteen server packages that ship no licence file are named in `docs/LEGAL_NOTICES.md` and `NOTICE.md`, and the build fails when one is missing.
 - Every push to `main` keeps its own CI verdict; a pull request still cancels its superseded runs.
 - A release is refused without a committed run of the on-device suite (`DEVICE_RUN_RECORD`) and a `SERVER_SHA256` that matches the published server.
