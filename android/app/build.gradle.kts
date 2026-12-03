@@ -45,12 +45,11 @@ val appJniLibsDir = file("src/main/jniLibs/arm64-v8a")
 // base APK is LGPL-3.0 too, but its static linking exception relieves section
 // 4, and its own copy of the text travels beside it.
 //
-// Not everything under licenses/ is copied here, and the three that are not are
-// deliberate: LICENSE.ICU, COPYRIGHT.musl and COPYRIGHT.libuuid are placed
-// beside their binaries under assets/usr/share/doc by the download scripts,
-// because that is where the rest of the per-component notices live and where a
-// reader would look for them. This directory is for the licence TEXTS the
-// dialog offers as a set.
+// Not everything under licenses/ is copied here, and the two that are not are
+// deliberate: LICENSE.ICU and COPYRIGHT.musl are placed beside their binaries
+// under assets/usr/share/doc by the download scripts, because that is where the
+// rest of the per-component notices live and where a reader would look for
+// them. This directory is for the licence TEXTS the dialog offers as a set.
 //
 // Copied from the repository root rather than committed under src/main/assets,
 // because a second copy is a copy that goes stale, and a stale licence notice is
