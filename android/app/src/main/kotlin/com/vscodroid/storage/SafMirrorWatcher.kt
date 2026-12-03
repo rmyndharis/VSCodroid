@@ -1276,8 +1276,12 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
     // therefore keeps the document, as the write guard keeps an unread document. One scan of a set that is normally
     // empty, on the observer thread; the binder walk is paid only on a match.
     if (type == SyncType.DELETE && !vacated) {
-        val unread = holdsUnread(localFile.absolutePath, isDirectory)
-        if ((unread || isDirectory && holdsKept(localFile.absolutePath)) &&
+        // What a queued rename carries out of the folder is not the folder's to keep, as `mv p/a q; rm -r p` leaves it:
+        // counted, the delete was refused for a `.git` already on its way to `q`, and the device kept `p`. The drain asks
+        // again once the rename has run ([keepsDeviceDocument]), so a rename the device refuses still keeps the folder.
+        val stays = { path: String -> !isVacated(File(path)) }
+        val unread = holdsUnread(localFile.absolutePath, isDirectory, stays)
+        if ((unread || isDirectory && holdsKept(localFile.absolutePath, stays)) &&
             providerHoldsImpl(safTreeUri, relativePath) != false
         ) {
             keepUnread(localFile, relativePath, isDirectory, changed = !unread)
@@ -1568,24 +1572,24 @@ internal fun SafSyncEngine.renamesAway(job: SyncJob, path: String): Boolean {
  * too. The prefix test for descendants alone cannot match
  * that entry: `below` carries a trailing separator the entry does not have. Deleting the
  * directory itself is exactly the case those entries exist to refuse. Both guards ask
- * [holdsKept] of a directory too.
+ * [holdsKept] of a directory too. What is under the directory counts only where [stays].
  */
-internal fun SafSyncEngine.holdsUnread(path: String, isDirectory: Boolean): Boolean {
+internal fun SafSyncEngine.holdsUnread(path: String, isDirectory: Boolean, stays: (String) -> Boolean = { true }): Boolean {
     if (writeWouldReplaceUnreadDocument(path, true)) return true
     if (!isDirectory) return false
     val below = path + File.separator
-    return unfetched.any { it.startsWith(below) }
+    return unfetched.any { it.startsWith(below) && stays(it) }
 }
 
 
 /**
  * Whether the directory [path] holds a file whose delete [keepsDeviceDocument] declined
- * ([keptOnDevice]), which deleting the directory would take with it. Its own question
- * rather than part of [holdsUnread], because the notice says a different thing for it.
+ * ([keptOnDevice]), which deleting the directory would take with it, where [stays]. Its own
+ * question rather than part of [holdsUnread], because the notice says a different thing for it.
  */
-internal fun SafSyncEngine.holdsKept(path: String): Boolean {
+internal fun SafSyncEngine.holdsKept(path: String, stays: (String) -> Boolean = { true }): Boolean {
     val below = path + File.separator
-    return keptOnDevice.any { it.startsWith(below) }
+    return keptOnDevice.any { it.startsWith(below) && stays(it) }
 }
 
 

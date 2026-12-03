@@ -385,6 +385,29 @@ open class SafNestedRenameTest {
     }
 
     @Test
+    fun `a folder deleted while events were lost after a folder in it was moved out is deleted on the device`() {
+        device.addFile("p/x.txt", "X")
+        device.addFile("p/a/a.txt", "A")
+        device.addFile("p/a/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        move("p/a", "q")
+        assertTrue(File(mirror, "p").deleteRecursively())
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("p"), "the folder deleted while events were lost is still on the device")
+        assertEquals("history", device.text("q/.git/config"), "the moved folder lost what the open never read")
+        assertEquals("A", device.text("q/a.txt"))
+        assertEquals("K", device.text("keep.txt"))
+        assertTrue(
+            kept.isEmpty() && lost.isEmpty() && incomplete.isEmpty() && refused.isEmpty(),
+            "told of a kept, lost or refused file: $kept $lost $incomplete $refused",
+        )
+    }
+
+    @Test
     fun `a folder moved into a folder made while events were lost is moved on the device`() {
         moveIntoANewFolder()
 
