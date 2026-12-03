@@ -12,15 +12,18 @@ absolute path the app names, keep untitled workspaces in that directory
 on the remote. An untitled workspace an earlier version kept in the
 page's storage is moved there when it is opened, with its profile
 association, its workspace storage, its extension and chat storage and
-the backups of its unsaved editors, and its old entry leaves the
-recently opened list. A move that fails opens the old file, as before.
+the backups of its unsaved editors, and its entry in the recently
+opened list moves to the new file before the page loads it, so a load
+that does not complete still leaves a way back. A move that fails opens
+the old file, as before; one that fails only to delete the old file
+opens the new one, whose state is already in place.
 
 diff --git a/src/vs/workbench/browser/androidUntitledWorkspaces.ts b/src/vs/workbench/browser/androidUntitledWorkspaces.ts
 new file mode 100644
-index 00000000..89acdbe6
+index 00000000..dbd78fc4
 --- /dev/null
 +++ b/src/vs/workbench/browser/androidUntitledWorkspaces.ts
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,52 @@
 +/*---------------------------------------------------------------------------------------------
 +*  Copyright (c) Microsoft Corporation. All rights reserved.
 +*  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -52,7 +55,7 @@ index 00000000..89acdbe6
 + * Moves `workspace` into `home` when it is an untitled workspace kept in `legacyHome`, where an earlier
 + * version kept them: the app cannot read such a file, so it could only refuse to open it. The new file opens
 + * the same folders, `moveState` carries what the workbench keeps under the old workspace's identity, and the
-+ * old file goes last, so a failure on the way leaves it to be moved again. Answers where to open the
++ * old file goes last, so a failure before that leaves it to be moved again. Answers where to open the
 + * workspace: the new file, or `workspace` itself when it is no such workspace.
 + */
 +export async function moveLegacyUntitledWorkspace(
@@ -69,7 +72,8 @@ index 00000000..89acdbe6
 +	const contents = (await fileService.readFile(workspace)).value.toString();
 +	await fileService.writeFile(target, VSBuffer.fromString(rewriteWorkspaceFileForNewLocation(contents, workspace, false, target, extUri)));
 +	await moveState(workspace, target);
-+	await fileService.del(workspace);
++	// Moved once its state is: an old file that cannot be deleted stays behind, and the new one opens.
++	await fileService.del(workspace).catch(() => undefined);
 +	return target;
 +}
 diff --git a/src/vs/workbench/services/environment/browser/environmentService.ts b/src/vs/workbench/services/environment/browser/environmentService.ts
@@ -94,7 +98,7 @@ index a448fc10..2eaee6d0 100644
  	@memoize
  	get agentSessionsWorkspace(): URI { return joinPath(this.userRoamingDataHome, 'agent-sessions.code-workspace'); }
 diff --git a/src/vs/workbench/services/host/browser/browserHostService.ts b/src/vs/workbench/services/host/browser/browserHostService.ts
-index 38157134..add0e74b 100644
+index 38157134..12a8fdcd 100644
 --- a/src/vs/workbench/services/host/browser/browserHostService.ts
 +++ b/src/vs/workbench/services/host/browser/browserHostService.ts
 @@ -20,7 +20,7 @@ import { Disposable, DisposableSet, DisposableStore, toDisposable } from '../../
@@ -138,7 +142,7 @@ index 38157134..add0e74b 100644
  					}
  				],
  				cancelButton: true
-@@ -526,6 +533,55 @@ export class BrowserHostService extends Disposable implements IHostService {
+@@ -526,6 +533,56 @@ export class BrowserHostService extends Disposable implements IHostService {
  		}
  	}
  
@@ -180,8 +184,9 @@ index 38157134..add0e74b 100644
 +					}
 +				}
 +
-+				// Its old entry in the recently opened list, written before the page goes: the flush a leaving page starts is not waited for
++				// Its entry in the recently opened list, moved to the new file and written before the page goes: the flush a leaving page starts is not waited for, and a load that does not complete adds no entry
 +				const [workspacesService, storageService] = this.instantiationService.invokeFunction(accessor => [accessor.get(IWorkspacesService), accessor.get(IStorageService)] as const);
++				await workspacesService.addRecentlyOpened([{ workspace: target, remoteAuthority: this.environmentService.remoteAuthority }]);
 +				await workspacesService.removeRecentlyOpened([from]);
 +				await storageService.flush();
 +			});
@@ -196,16 +201,17 @@ index 38157134..add0e74b 100644
  
 diff --git a/src/vs/workbench/test/browser/androidUntitledWorkspaces.test.ts b/src/vs/workbench/test/browser/androidUntitledWorkspaces.test.ts
 new file mode 100644
-index 00000000..2cf57cba
+index 00000000..5929f5f1
 --- /dev/null
 +++ b/src/vs/workbench/test/browser/androidUntitledWorkspaces.test.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,108 @@
 +/*---------------------------------------------------------------------------------------------
 +*  Copyright (c) Microsoft Corporation. All rights reserved.
 +*  Licensed under the MIT License. See License.txt in the project root for license information.
 +*--------------------------------------------------------------------------------------------*/
 +
 +import assert from 'assert';
++import * as sinon from 'sinon';
 +import { VSBuffer } from '../../../base/common/buffer.js';
 +import { DisposableStore } from '../../../base/common/lifecycle.js';
 +import { Schemas } from '../../../base/common/network.js';
@@ -292,5 +298,18 @@ index 00000000..2cf57cba
 +		const missing = joinPath(legacyHome, 'Untitled-3.code-workspace');
 +		await assert.rejects(moveLegacyUntitledWorkspace(missing, legacyHome, home, fileService, async () => assert.fail('moved')));
 +		assert.strictEqual(await fileService.exists(joinPath(home, 'Untitled-3.code-workspace')), false);
++	});
++
++	test('a moved workspace whose old file cannot be deleted opens the new file', async () => {
++		const old = await legacy('Untitled-4.code-workspace', [`${projects}/ws-a`]);
++		const del = sinon.stub(fileService, 'del').rejects(new Error('busy'));
++		try {
++			const target = await moveLegacyUntitledWorkspace(old, legacyHome, home, fileService, async () => { });
++			assert.strictEqual(target.toString(), joinPath(home, 'Untitled-4.code-workspace').toString());
++			assert.strictEqual(await fileService.exists(target), true);
++			assert.strictEqual(del.callCount, 1);
++		} finally {
++			del.restore();
++		}
 +	});
 +});
