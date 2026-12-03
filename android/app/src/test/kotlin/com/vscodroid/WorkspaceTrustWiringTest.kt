@@ -107,11 +107,12 @@ class WorkspaceTrustWiringTest {
         assertTrue("questionAction(" in show && "showWithReachableButtons(" in show) {
             "the question is not decided by questionAction or not shown through the screen's tracked dialogs: $show"
         }
-        assertTrue(".setOnCancelListener { workspaceGate.answer(key, false) }" in show) {
+        assertTrue(".setOnCancelListener { workspaceGate.answer(question, false) }" in show) {
             "Back or a tap outside is not a no, and the bare page would stay with no question on it: $show"
         }
-        assertTrue(".setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(key, true) }" in show)
-        assertTrue(".setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(key, false) }" in show)
+        // The dialog answers with the question it shows, so a yes trusts only what it named.
+        assertTrue(".setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(question, true) }" in show)
+        assertTrue(".setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(question, false) }" in show)
 
         // The same wiring says that the refusal of a device folder opens nothing and loads nothing.
         val device = squash(code("internal fun MainActivity.askAboutDeviceFolder("))

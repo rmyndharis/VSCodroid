@@ -34,6 +34,15 @@ class WorkspaceMembersTest {
     }
 
     @Test
+    fun `a path with no slash separates with backslashes and a drive letter is absolute, as the workbench reads them`() {
+        // Read as one name, ..\other stayed inside the trusted directory while the workbench opened the sibling.
+        assertEquals(
+            listOf("/data/user/0/app/files/other", "$dir/sub/x", "/C:/data", "/d:", "$dir/a/..\\b"),
+            members("""{"folders": [{"path": "..\\other"}, {"path": "sub\\x"}, {"path": "C:\\data"}, {"path": "d:"}, {"path": "a/..\\b"}]}"""),
+        )
+    }
+
+    @Test
     fun `comments, trailing commas and a byte order mark are what the workbench accepts, and so are they here`() {
         val text = "\uFEFF{\n  // the folders\n  \"folders\": [\n    /* one */ {\"path\": \"ws-a\",},\n    {\"path\": \"ws-b\"},\n  ],\n}\n"
         assertEquals(listOf("$dir/ws-a", "$dir/ws-b"), members(text))

@@ -101,6 +101,26 @@ class WorkspaceTrustForgetTest {
     }
 
     @Test
+    fun `a folder another listed one holds is listed only once that one is forgotten`() {
+        val app = dir(projects, "app")
+        val web = dir(app, "packages/web")
+        trust.trust(app.path)
+        trust.trust(web.path)
+
+        // Listed, a forget of it would change nothing: the outer folder still holds it.
+        assertEquals(listOf(trust.keyOf(app.path)), trust.trustedKeys())
+
+        trust.forget(trust.trustedKeys())
+        assertFalse(trust.isTrusted(app.path))
+        assertTrue(trust.isTrusted(web.path), "the inner folder was trusted on its own")
+        assertEquals(listOf(trust.keyOf(web.path)), trust.trustedKeys())
+
+        trust.forget(trust.trustedKeys())
+        assertFalse(trust.isTrusted(web.path), "a listed folder still opened without asking after Forget")
+        assertEquals(emptyList<String>(), trust.trustedKeys())
+    }
+
+    @Test
     fun `forgetting everything leaves the projects directory trusted`() {
         trust.trust(dir(projects, "a").path)
         trust.trust(dir(base, "b").path)

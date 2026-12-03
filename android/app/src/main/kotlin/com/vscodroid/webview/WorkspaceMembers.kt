@@ -56,9 +56,15 @@ internal fun workspaceMembersOf(text: String, directory: String): List<String>? 
     return members.toList()
 }
 
-/** [path] taken from [directory] unless it is absolute, with `.` and `..` resolved as text, as upstream's `resolvePath` does. */
+/**
+ * [path] taken from [directory] unless it is absolute, with `.` and `..` resolved as text, as upstream's
+ * `resolvePath` does. Like its `toPosixPath`, a path with no slash may separate with backslashes, and one
+ * that starts with a drive letter is made absolute: `..\other` leaves the directory as `../other` does.
+ */
 private fun resolvedMember(directory: String, path: String): String {
-    val joined = if (path.startsWith('/')) path else "${directory.trimEnd('/')}/$path"
+    val slashed = if ('/' in path) path else path.replace('\\', '/')
+    val posix = if (DRIVE_LETTER.containsMatchIn(slashed)) "/$slashed" else slashed
+    val joined = if (posix.startsWith('/')) posix else "${directory.trimEnd('/')}/$posix"
     val parts = ArrayDeque<String>()
     for (segment in joined.split('/')) {
         when (segment) {
@@ -69,6 +75,9 @@ private fun resolvedMember(directory: String, path: String): String {
     }
     return "/" + parts.joinToString("/")
 }
+
+/** A drive letter at the start of a path, as upstream's `toPosixPath` tests for it. */
+private val DRIVE_LETTER = Regex("^[a-zA-Z]:(/|$)")
 
 /** Upstream's `URI.parse` pattern: scheme, authority, path, query, fragment. */
 private val URI_PATTERN = Regex("""^(([^:/?#]+?):)?(//([^/?#]*))?([^?#]*)(\?([^#]*))?(#(.*))?""")

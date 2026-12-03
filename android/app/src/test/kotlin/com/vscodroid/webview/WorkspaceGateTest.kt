@@ -255,11 +255,35 @@ class WorkspaceGateTest {
         assertEquals(listOf(trust.keyOf(outside.path)), question.untrusted)
         assertFalse(gate.answeredMeanwhile(question))
 
-        gate.answer(question.key, true)
+        gate.answer(question, true)
 
         assertTrue(trust.isTrusted(outside.path), "a yes did not trust the member it named")
         assertEquals(1, host.loaded.size)
         assertNull(serve("workspace=${file.path}&tkn=T"), "the workspace was asked about again after a yes")
+    }
+
+    @Test
+    fun `a yes trusts what its dialog named, and a folder the file gained meanwhile is asked about at the load`() {
+        val site = dir(projects, "site")
+        val a = dir(projects, "ws-a")
+        val b = dir(projects, "ws-b")
+        trust.trust(site.path)
+        val file = File(site, "all.code-workspace").also { it.writeText("""{"folders": [{"path": "../ws-a"}]}""") }
+
+        assertBarePage(serve("workspace=${file.path}&tkn=T"), "a workspace that opens a folder nobody trusted")
+        val shown = gate.question()!!
+        // The file gains a folder while the dialog is up, and the same address is asked for again.
+        file.writeText("""{"folders": [{"path": "../ws-a"}, {"path": "../ws-b"}]}""")
+        assertBarePage(serve("workspace=${file.path}&tkn=T2"), "the same workspace, asked for again")
+        assertEquals(listOf("ws-a", "ws-b"), gate.question()!!.members)
+
+        gate.answer(shown, true)
+
+        assertTrue(trust.isTrusted(a.path), "the folder the dialog named was not trusted")
+        assertFalse(trust.isTrusted(b.path), "a yes trusted a folder its dialog never named")
+        assertTrue(host.loaded.single().endsWith("tkn=T2"), "the newest address was not the one loaded: ${host.loaded}")
+        assertBarePage(serve("workspace=${file.path}&tkn=T2"), "the load of the workspace with a folder nobody named")
+        assertEquals(listOf("ws-b"), gate.question()!!.members)
     }
 
     @Test
@@ -284,7 +308,7 @@ class WorkspaceGateTest {
         assertFalse(question.readable)
         assertFalse(gate.answeredMeanwhile(question), "a file that cannot be read was taken as answered")
 
-        gate.answer(question.key, true)
+        gate.answer(question, true)
 
         assertEquals(0, host.loaded.size, "a workspace nobody could check was loaded")
         assertEquals(1, host.emptied)
@@ -319,7 +343,7 @@ class WorkspaceGateTest {
         assertEquals(listOf("ws-b"), question.members)
         assertEquals(listOf(trust.keyOf(b.path)), question.untrusted, "a yes would record the workbench's own file")
 
-        gate.answer(question.key, true)
+        gate.answer(question, true)
 
         assertEquals(listOf(trust.keyOf(a.path), trust.keyOf(b.path)).sorted(), trust.trustedKeys())
         assertEquals(1, host.loaded.size)
@@ -430,16 +454,16 @@ class WorkspaceGateTest {
         val x = dir(projects, "x")
         val y = dir(projects, "y")
         serve(folderQuery(x))
-        val keyX = gate.question()!!.key
+        val askedX = gate.question()!!
         serve(folderQuery(y))
-        val keyY = gate.question()!!.key
+        val askedY = gate.question()!!
 
-        gate.answer(keyX, true)
+        gate.answer(askedX, true)
         assertEquals(emptyList<String>(), host.loaded, "the dialog of the first folder answered for the second")
         assertFalse(trust.isTrusted(x.path))
-        assertEquals(keyY, gate.question()!!.key)
+        assertEquals(askedY.key, gate.question()!!.key)
 
-        gate.answer(keyY, false)
+        gate.answer(askedY, false)
         assertEquals(1, host.emptied)
     }
 
@@ -451,16 +475,16 @@ class WorkspaceGateTest {
         val c = client()
         val (request, address) = request(folderQuery(site, "&tkn=SECRET"))
         c.shouldInterceptRequest(view, request)
-        val key = gate.question()!!.key
+        val asked = gate.question()!!
 
-        gate.answer(key, true)
+        gate.answer(asked, true)
 
         assertEquals(listOf(address), host.loaded)
         assertTrue(trust.isTrusted(site.path))
         assertNull(gate.question())
         assertFalse(gate.isHeldDocument(address), "the load that follows is the workbench")
 
-        gate.answer(key, true)
+        gate.answer(asked, true)
         assertEquals(1, host.loaded.size, "a second tap on a dialog that is gone loaded the folder again")
         assertNull(c.shouldInterceptRequest(view, request(folderQuery(site)).first), "and now it goes through")
     }
@@ -469,9 +493,9 @@ class WorkspaceGateTest {
     fun `no opens the empty window and records nothing`() {
         val site = dir(projects, "site")
         serve(folderQuery(site))
-        val key = gate.question()!!.key
+        val asked = gate.question()!!
 
-        gate.answer(key, false)
+        gate.answer(asked, false)
 
         assertEquals(1, host.emptied)
         assertEquals(emptyList<String>(), host.loaded)
@@ -479,15 +503,15 @@ class WorkspaceGateTest {
         assertNull(gate.question())
         assertEquals(emptyList<String>(), prefs.writes, "nothing was written to the record by a refusal")
 
-        gate.answer(key, false)
+        gate.answer(asked, false)
         assertEquals(1, host.emptied)
         assertBarePage(serve(folderQuery(site)), "the same folder, asked for again")
     }
 
     @Test
     fun `an answer for a folder nothing is waiting on does nothing`() {
-        gate.answer("not-a-key", true)
-        gate.answer("not-a-key", false)
+        gate.answer(question("not-a-key"), true)
+        gate.answer(question("not-a-key"), false)
         assertEquals(0, host.loaded.size + host.emptied)
     }
 
@@ -515,7 +539,7 @@ class WorkspaceGateTest {
         c.onPageFinished(view, address)
         assertEquals(listOf<String?>(null), pages, "the bare page was recorded as the open workspace")
 
-        gate.answer(gate.question()!!.key, true)
+        gate.answer(gate.question()!!, true)
         c.onPageFinished(view, address)
         assertEquals(address, pages.last(), "once answered, the same address is the workbench")
     }
@@ -572,14 +596,14 @@ class WorkspaceGateTest {
         val site = dir(projects, "site")
         val (request, address) = request(folderQuery(site))
         client().shouldInterceptRequest(view, request)
-        val key = gate.question()!!.key
+        val asked = gate.question()!!
 
         gate.drop()
 
         assertNull(gate.question())
         assertFalse(gate.isHeldDocument(address))
-        gate.answer(key, true)
-        gate.answer(key, false)
+        gate.answer(asked, true)
+        gate.answer(asked, false)
         assertEquals(0, host.loaded.size + host.emptied, "a dialog that outlived its page loaded or closed a folder")
         assertFalse(trust.isTrusted(site.path))
     }
@@ -639,7 +663,7 @@ class WorkspaceGateTest {
         val question = gate.question()!!
         trust.trust(app.path)
 
-        gate.answer(question.key, true)
+        gate.answer(question, true)
 
         assertEquals(listOf(question.url), host.loaded)
         assertEquals(setOf(trust.keyOf(app.path)), prefs.getStringSet("workspace_trusted_paths", null))

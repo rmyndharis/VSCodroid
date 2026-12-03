@@ -220,10 +220,12 @@ internal class WorkspaceTrust(
         dataDirectorySpellings(path).firstOrNull { it.startsWith("/data/user/") } ?: path
 
     /**
-     * The keys of the folders trusted on their own, sorted: what [trust] and [seedOnce] stored. The
-     * projects directory is never among them, since it is trusted without being stored.
+     * The keys of the folders trusted on their own that no other stored key holds, sorted: what Manage
+     * Trusted Folders lists, so that forgetting any of them makes it ask again. A key under another
+     * stays trusted by that one, and is listed once that one is forgotten. The projects directory is
+     * never among them, since it is trusted without being stored.
      */
-    fun trustedKeys(): List<String> = stored().sorted()
+    fun trustedKeys(): List<String> = stored().let { all -> all.filter { key -> generateSequence(parentOf(key), ::parentOf).none { it in all } } }.sorted()
 
     /**
      * Takes back the trust of [keys], spelled as [trustedKeys] answers them and never resolved again: a

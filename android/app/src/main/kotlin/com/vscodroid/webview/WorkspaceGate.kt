@@ -164,20 +164,22 @@ class WorkspaceGate internal constructor(
     internal fun question(): WorkspaceQuestion? = synchronized(lock) { pending }
 
     /**
-     * The answer to the question about [key]: ignored when that is not the question waiting (an answer
-     * from a dialog that another question has replaced, or a second tap). A yes is recorded before the
-     * load it permits, for the target and every member the question named, by the keys worked out when it
-     * was asked. A yes to a workspace that could not be read is a no: nothing was offered to say yes to.
+     * The answer to [shown], the question the dialog put on screen: ignored when no question about its key
+     * is waiting (an answer from a dialog that another question has replaced, or a second tap). A yes is
+     * recorded before the load it permits, for what [shown] named, by the keys worked out when it was
+     * asked, and loads the newest address waiting. A question asked again meanwhile with more to trust (its
+     * workspace file changed under the dialog) gets nothing more from that yes: its load asks about the
+     * rest. A yes to a workspace that could not be read is a no: nothing was offered to say yes to.
      */
-    internal fun answer(key: String, trusted: Boolean) {
+    internal fun answer(shown: WorkspaceQuestion, trusted: Boolean) {
         val question = synchronized(lock) {
-            pending?.takeIf { it.key == key }?.also {
+            pending?.takeIf { it.key == shown.key }?.also {
                 pending = null
                 held = null
             }
         } ?: return
-        if (trusted && question.readable) {
-            question.untrusted.forEach { if (!trust.isTrustedKey(it)) trust.trustKey(it) }
+        if (trusted && shown.readable) {
+            shown.untrusted.forEach { if (!trust.isTrustedKey(it)) trust.trustKey(it) }
             host.load(question.url)
         } else {
             host.openEmptyWindow()

@@ -45,7 +45,7 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
         QuestionAction.DROP -> return dropWorkspaceQuestion()
         QuestionAction.PROCEED -> {
             dismissWorkspaceDialog()
-            waiting?.let { workspaceGate.answer(it.key, true) }
+            waiting?.let { workspaceGate.answer(it, true) }
             return
         }
         QuestionAction.SHOW -> Unit
@@ -62,11 +62,12 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
             )
         )
         .setMessage(workspaceQuestionMessage(question))
-        .setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(key, false) }
-        .setOnCancelListener { workspaceGate.answer(key, false) }
-    // A workspace whose file cannot be read cannot be checked, so it is not offered.
+        .setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(question, false) }
+        .setOnCancelListener { workspaceGate.answer(question, false) }
+    // A workspace whose file cannot be read cannot be checked, so it is not offered. A yes trusts what
+    // this dialog names, even when the same folder was asked about again meanwhile.
     if (question.readable) {
-        builder.setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(key, true) }
+        builder.setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(question, true) }
     }
     workspaceDialog = showWithReachableButtons(builder)
 }
