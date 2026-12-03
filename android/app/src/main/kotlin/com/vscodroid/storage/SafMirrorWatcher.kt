@@ -802,6 +802,26 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
             }
         }
     }
+    // A folder deleted while events were lost with no row left under it to tell of it, as an empty one has, or one
+    // whose folders all went elsewhere: the folders watched before the events were lost, where the renames above leave
+    // them. Rows alone found none of them, so the device kept each, and an empty folder renamed while events were lost
+    // stood there under both names. Deleted the guarded way any folder is, so what the device holds there that this
+    // engine never read keeps the folder, and says so.
+    for (watched in keysBefore.keys) {
+        if (++looked % RESCAN_CHECK_EVERY == 0 && ended()) throw RescanEnded()
+        var path = insideOf(rootDir, File(watched)) ?: continue
+        for (step in steps) {
+            if (path == step.from || path.startsWith(step.from + "/")) path = step.to + path.removePrefix(step.from)
+        }
+        var folder = ""
+        for (part in path.split('/')) {
+            folder = if (folder.isEmpty()) part else "$folder/$part"
+            if (absent(folder)) {
+                missingTops += folder
+                break
+            }
+        }
+    }
     for (path in missingFiles) {
         if (ended()) throw RescanEnded()
         val file = File(rootDir, path)
@@ -816,6 +836,10 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
         handleMirrorEvent(FileObserver.DELETE or IN_ISDIR, folder, rootDir, safTreeUri, owner)
     }
 }
+
+/** [path] relative to [rootDir], or null where it is [rootDir] itself or lies outside it. */
+private fun insideOf(rootDir: File, path: File): String? =
+    path.toRelativeString(rootDir).takeUnless { it.isEmpty() || it == ".." || it.startsWith("../") }
 
 /**
  * A folder renamed while events were lost, by paths under the mirror: [old] where the record has it, [from] where the

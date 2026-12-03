@@ -191,6 +191,141 @@ open class SafLostEventRecoveryTest {
     }
 
     @Test
+    fun `an empty folder deleted while events were lost is deleted on the device`() {
+        val empty = device.addDir("empty")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "empty").delete())
+
+        rescan()
+        drain()
+
+        assertEquals(listOf(empty), device.deleteCalls, "the empty folder deleted while events were lost stayed on the device")
+        assertEquals("K", device.text("keep.txt"))
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+    }
+
+    @Test
+    fun `empty folders inside one another deleted while events were lost go with one delete`() {
+        device.addDir("e/f/g")
+        val outer = checkNotNull(device.find("e")).id
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "e").deleteRecursively())
+
+        rescan()
+        drain()
+
+        assertEquals(listOf(outer), device.deleteCalls, "the folders were not deleted by one delete of the outermost")
+        assertFalse(device.exists("e"))
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+    }
+
+    @Test
+    fun `folders inside one another deleted while events were lost, kept for what the open never read, are told of once`() {
+        device.addFile("e/f/g/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "e").deleteRecursively())
+
+        rescan()
+        drain()
+
+        assertEquals("history", device.text("e/f/g/.git/config"), "what the open never read was deleted")
+        assertEquals(listOf("e" to true), kept, "each folder of the one deleted was told of on its own")
+    }
+
+    @Test
+    fun `an empty folder renamed while events were lost ends at its new name alone`() {
+        device.addDir("tmp")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "tmp").renameTo(File(mirror, "tmp2")))
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("tmp"), "the device kept the empty folder under the name it had before")
+        assertEquals(true, device.find("tmp2")?.isDirectory, "the folder at its new name did not reach the device")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+    }
+
+    @Test
+    fun `a folder holding only what the open never read, renamed while events were lost, is kept and said so`() {
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        // Nothing the record names is under it, so nothing tells the rename from a folder removed and another made.
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+
+        rescan()
+        drain()
+
+        assertEquals("history", device.text("repo/.git/config"), "what the open never read was deleted")
+        assertEquals(true, device.find("repo2")?.isDirectory, "the folder at its new name did not reach the device")
+        assertEquals(listOf("repo" to true), kept, "the folder kept for what the open never read was not told of")
+    }
+
+    @Test
+    fun `an empty folder another app put a file in, deleted while events were lost, is kept and said so`() {
+        device.addDir("empty")
+        open()
+        rescan()
+        device.addFile("empty/theirs.txt", "another app's file")
+        assertTrue(File(mirror, "empty").delete())
+
+        rescan()
+        drain()
+
+        assertEquals("another app's file", device.text("empty/theirs.txt"), "a rescan deleted a file it never read")
+        assertEquals(listOf("empty" to true), kept)
+    }
+
+    @Test
+    fun `an empty folder deleted in a folder renamed while events were lost is deleted at the new name`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        device.addDir("repo/empty")
+        open()
+        rescan()
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+        assertTrue(File(mirror, "repo2/empty").delete())
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("repo2/empty"), "the empty folder deleted while events were lost stayed on the device")
+        assertFalse(device.exists("repo"), "the device kept the folder under the name it had before the rename")
+        assertEquals("history", device.text("repo2/.git/config"))
+        assertEquals("A", device.text("repo2/a.txt"))
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+    }
+
+    @Test
+    fun `a folder whose only folder was moved out while events were lost is deleted on the device`() {
+        device.addFile("p/a/a.txt", "A")
+        device.addFile("p/a/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "p/a").renameTo(File(mirror, "r")))
+        assertTrue(File(mirror, "p").delete())
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("p"), "the folder deleted while events were lost stayed on the device")
+        assertEquals("history", device.text("r/.git/config"), "the moved folder lost what the open never read")
+        assertEquals("A", device.text("r/a.txt"))
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+    }
+
+    @Test
     fun `a file that is only between an unlink and a create is not deleted`() {
         device.addFile("b.txt", "B")
         open()

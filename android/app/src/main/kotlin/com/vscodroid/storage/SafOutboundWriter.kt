@@ -1465,11 +1465,14 @@ internal fun SafSyncEngine.notVouchedUnder(session: WatchSession, dir: File, job
  * the jobs looked up here that wait for it along ([followCreatedFolder]).
  *
  * A delete names its document only where this engine has read what stands at the path under the name that rename
- * carried it to: a file's bytes, or what is under a folder. [keepsDeviceDocument] then checks the device's copy
- * against them, as for any delete. Elsewhere a lookup by path finds whatever stands there by now, so the delete is
- * left as one that could not name its document. Where that rename gave way to a later one onto the same name
- * ([WatchSession.gaveWay]), the delete is of what the device still holds under the name the rename left, and is
- * looked up, and told of, under that name.
+ * carried it to: a file's bytes, what is under a folder, or, for a folder with nothing under it that this engine read,
+ * as an empty one, the folder itself, which the rename filed there from what this engine had listed
+ * ([refileRenamedChildren]); without the last, the delete of an empty folder in a renamed one was refused and the
+ * device kept the folder. [keepsDeviceDocument] then
+ * checks the device's copy against them, as for any delete. Elsewhere a lookup by path finds whatever stands there by
+ * now, so the delete is left as one that could not name its document. Where that rename gave way to a later one onto
+ * the same name ([WatchSession.gaveWay]), the delete is of what the device still holds under the name the rename left,
+ * and is looked up, and told of, under that name.
  *
  * A rename names its source and, for a move, the folder the source is in. Where the device holds no source, or
  * already holds the new name, the folder is made from the mirror, as a pair that was not claimed is.
@@ -1486,7 +1489,8 @@ internal fun SafSyncEngine.resolvedAtRun(queued: SyncJob, access: OutboundAccess
             val source = File(left.value + queued.localPath.removePrefix(left.key))
             queued.copy(localPath = source.absolutePath, relativePath = source.relativeTo(root).path, safParentUri = null)
         }
-        val read = if (job.isDirectory) deviceSeen.keys.any { it.startsWith(job.localPath + File.separator) }
+        val read = if (job.isDirectory) deviceSeen.keys.any { it.startsWith(job.localPath + File.separator) } ||
+                synchronized(docIdCache) { cacheTree == tree && job.relativePath in renamedDocIds }
             else deviceSeen[job.localPath]?.sha256 != null
         return if (read) job.copy(safDocUri = resolveDocumentUriImpl(tree, job.relativePath, access)) else job
     }

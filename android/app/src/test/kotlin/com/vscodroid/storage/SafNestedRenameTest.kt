@@ -349,6 +349,27 @@ open class SafNestedRenameTest {
     }
 
     @Test
+    fun `two folders that swapped names inside a folder renamed while events were lost leave nothing at its old name`() {
+        // No file of its own: nothing proves the outer rename, and its folders' renames carry what it held.
+        foldersWithHistory("p/a", "p/b")
+        move("p", "q")
+        move("q/a", "q/tmp")
+        move("q/b", "q/a")
+        move("q/tmp", "q/b")
+
+        rescan()
+        drain()
+
+        assertFolderAt("q/a", was = "p/b")
+        assertFolderAt("q/b", was = "p/a")
+        assertFalse(device.exists("p"), "the device kept the renamed folder where it was")
+        assertTrue(
+            kept.isEmpty() && lost.isEmpty() && incomplete.isEmpty() && refused.isEmpty(),
+            "told of a kept, lost or refused file: $kept $lost $incomplete $refused",
+        )
+    }
+
+    @Test
     fun `a folder made in one of two folders that swapped names is sent once with the folder it is in`() {
         foldersWithHistory("a", "b")
         move("a", "tmp")

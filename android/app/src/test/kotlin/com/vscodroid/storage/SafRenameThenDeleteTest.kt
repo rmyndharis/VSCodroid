@@ -87,6 +87,46 @@ open class SafRenameThenDeleteTest {
     }
 
     @Test
+    fun `an empty folder deleted in a folder whose rename is queued is deleted on the device`() {
+        device.addFile("a/y.txt", "Y")
+        device.addDir("a/x")
+        runBlocking { engine.initialSync(device.treeUri, mirror) { _, _ -> } }
+        engine.isWatching = true
+        assertTrue(File(mirror, "a").renameTo(File(mirror, "b")))
+        engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "a"), mirror, device.treeUri)
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "b"), mirror, device.treeUri)
+        assertTrue(File(mirror, "b/x").delete())
+        engine.handleMirrorEvent(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, File(mirror, "b/x"), mirror, device.treeUri)
+
+        drain()
+
+        assertTrue(refused.isEmpty() && kept.isEmpty(), "the delete was refused or kept: $refused $kept")
+        assertFalse(device.exists("b/x"), "the empty folder deleted in the renamed folder stayed on the device")
+        assertEquals("Y", device.text("b/y.txt"))
+        assertFalse(device.exists("a"), "the device kept the folder under the name it had before the rename")
+    }
+
+    @Test
+    fun `an empty folder another app put a file in, deleted in a folder whose rename is queued, is kept and said so`() {
+        device.addFile("a/y.txt", "Y")
+        device.addDir("a/x")
+        runBlocking { engine.initialSync(device.treeUri, mirror) { _, _ -> } }
+        engine.isWatching = true
+        device.addFile("a/x/theirs.txt", "another app's file")
+        assertTrue(File(mirror, "a").renameTo(File(mirror, "b")))
+        engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "a"), mirror, device.treeUri)
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "b"), mirror, device.treeUri)
+        assertTrue(File(mirror, "b/x").delete())
+        engine.handleMirrorEvent(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, File(mirror, "b/x"), mirror, device.treeUri)
+
+        drain()
+
+        assertEquals("another app's file", device.text("b/x/theirs.txt"), "the delete took a file it never read")
+        assertTrue("x" in kept, "the folder the device kept was not told of: $kept")
+        assertEquals("Y", device.text("b/y.txt"))
+    }
+
+    @Test
     fun `a folder deleted right after a folder in it was moved out is deleted on the device`() {
         device.addFile("p/x.txt", "X")
         device.addFile("p/a/a.txt", "A")
