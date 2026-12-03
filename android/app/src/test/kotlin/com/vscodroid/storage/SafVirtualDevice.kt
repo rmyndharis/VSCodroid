@@ -54,6 +54,9 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
     /** The (parent id, name) of every `createDocument`. */
     val createCalls = ArrayList<Pair<String, String>>()
 
+    /** The document ids written to, one entry per stream opened for writing. */
+    val writeCalls = ArrayList<String>()
+
     /** The parent ids whose children were listed, one entry per listing. */
     val listings = ArrayList<String>()
 
@@ -338,6 +341,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             val docId = firstArg<Uri>().toString().removePrefix("doc-uri:")
             synchronized(lock) {
                 if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
+                writeCalls += docId
             }
             object : ByteArrayOutputStream() {
                 override fun close() {

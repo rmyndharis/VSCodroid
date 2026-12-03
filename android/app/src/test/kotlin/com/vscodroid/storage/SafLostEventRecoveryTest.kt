@@ -316,6 +316,83 @@ open class SafLostEventRecoveryTest {
         assertEquals("something else", device.text("new/a.txt"))
     }
 
+    /**
+     * FileObserver as Android has it, for the cases about which directory is still heard: two observers of one
+     * directory share one inotify watch, which belongs to the directory and follows it through a rename; the one started
+     * last gets its events, and stopping either removes the watch for both.
+     */
+    private inner class KernelWatches {
+        private val descriptors = HashMap<Any, Int>()
+        private var next = 1
+
+        fun install() {
+            engine.directoryWatchFactory = { dir, _ ->
+                var watched: Pair<Any, Int>? = null
+                object : OpenWatch {
+                    override fun start() = synchronized(this@KernelWatches) {
+                        val key = SafSyncEngine.directoryKeyOf(dir) ?: return@synchronized
+                        watched = key to descriptors.getOrPut(key) { next++ }
+                    }
+
+                    override fun stop() = synchronized(this@KernelWatches) {
+                        val (key, descriptor) = watched ?: return@synchronized
+                        if (descriptors[key] == descriptor) descriptors.remove(key)
+                    }
+                }
+            }
+        }
+
+        fun watched(dir: String) = synchronized(this) { SafSyncEngine.directoryKeyOf(File(mirror, dir)) in descriptors }
+    }
+
+    @Test
+    fun `a folder whose departure was lost and whose arrival was seen is renamed on the device and stays watched`() {
+        val kernel = KernelWatches().also { it.install() }
+        device.addFile("old/a.txt", "A")
+        device.addFile("old/sub/b.txt", "B")
+        device.addFile("old/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(kernel.watched("old/sub"), "setup: the folder was not watched")
+        assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
+        // The departure was lost to a full queue, which is what starts the rescan; the arrival was seen.
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "new"), mirror, device.treeUri)
+
+        rescan()
+        drain()
+
+        assertTrue(kernel.watched("new") && kernel.watched("new/sub"), "the renamed folder was left unwatched")
+        assertFalse(device.exists("old"), "the device kept the folder under the name it had before the rename")
+        assertEquals("history", device.text("new/.git/config"), "the folder was made again without what the open never read")
+        assertEquals("A", device.text("new/a.txt"))
+        assertEquals("B", device.text("new/sub/b.txt"))
+        assertTrue(device.writeCalls.isEmpty(), "what the rename carried was sent again: ${device.writeCalls}")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told of a kept folder or an incomplete rescan: $kept $incomplete")
+    }
+
+    @Test
+    fun `a folder that arrived with the identity of one removed while events were lost is not taken for a rename`() {
+        val kernel = KernelWatches().also { it.install() }
+        val old = device.addDir("old")
+        device.addFile("old/a.txt", "A")
+        open()
+        rescan()
+        // The same identity at another name, as a folder made where the kernel gave it the number of one removed has,
+        // and nothing under it that the record names under the old one. Only its arrival was seen.
+        assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
+        File(mirror, "new/a.txt").writeText("something else")
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "new"), mirror, device.treeUri)
+
+        rescan()
+        drain()
+
+        assertTrue(kernel.watched("new"), "the folder that arrived was left unwatched")
+        assertTrue(old in device.deleteCalls, "the folder removed while events were lost was renamed instead of deleted")
+        assertFalse(device.exists("old"))
+        assertEquals("something else", device.text("new/a.txt"))
+    }
+
     @Test
     fun `a record that cannot be read ends the rescan with a notice and no deletion`() {
         device.addFile("a.txt", "A")

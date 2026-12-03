@@ -634,8 +634,13 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
     }
     // A directory made while events were lost is sent whole by its own create, so what is under it is not sent again.
     val createdDirs = HashSet<String>()
+    // A folder whose rename is queued, as an arrival claims one ([departureNeverHeard]), is carried by it, and what it
+    // holds that the record does not vouch for goes with that rename's job ([notVouchedUnder]): sent from here as well,
+    // it was all written again.
+    val renaming = owner.underway().filter { it.type == SyncType.RENAME }.map { it.localPath + File.separator }
     for (entry in plan.entries) {
         if (ended()) throw RescanEnded()
+        if (renaming.any { (entry.absolutePath + File.separator).startsWith(it) }) continue
         var parent = entry.parentFile
         var inside = false
         while (parent != null && parent != rootDir && !inside) {
@@ -750,14 +755,38 @@ private fun SafSyncEngine.renamedWhileLost(
         val old = File(oldPath).toRelativeString(rootDir)
         val new = File(newPath).toRelativeString(rootDir)
         if (old.isEmpty() || old.startsWith("..") || cachedDocId(safTreeUri, new) != null) continue
-        val sameFiles = known.any { identity ->
-            val path = unescapeRecordPath(identity.substringBefore('\t'))
-            path.startsWith("$old/") &&
-                File(newPath, path.removePrefix("$old/")).let { it.isFile && identityLine(path, it) == identity }
-        }
-        if (sameFiles) renamed[newPath] = old to key
+        if (holdsRecordedFiles(old, File(newPath), known)) renamed[newPath] = old to key
     }
     return renamed
+}
+
+/** Whether a file the record names under [old] ([known]) still has its row's time and length under [arrival]. */
+private fun SafSyncEngine.holdsRecordedFiles(old: String, arrival: File, known: Set<String>) = known.any { identity ->
+    val path = unescapeRecordPath(identity.substringBefore('\t'))
+    path.startsWith("$old/") &&
+        File(arrival, path.removePrefix("$old/")).let { it.isFile && identityLine(path, it) == identity }
+}
+
+/**
+ * The folder [arrival] was before it arrived, where its departure never reached this watcher, as when the queue was
+ * full as it came, which is what starts a rescan: a folder watched at a name that is gone, with [arrival]'s identity.
+ * Its watches end here, before the arrival's start: they share the kernel's, and stopped by the rescan's prune after
+ * the arrival's had started, they took that along, and nothing in the folder was heard again. Answers its path under
+ * [rootDir] and its identity only where [holdsRecordedFiles] proves the rename, since the kernel gives a removed
+ * folder's number to the next one made.
+ */
+private fun SafSyncEngine.departureNeverHeard(arrival: File, rootDir: File, owner: WatchSession): Pair<String, Any>? {
+    val key = directoryKeyOf(arrival) ?: return null
+    val left = watchedDirectoryKeys.filter { (path, it) -> it == key && path != arrival.absolutePath }.keys
+        .filter { Files.notExists(File(it).toPath(), LinkOption.NOFOLLOW_LINKS) }
+    if (left.isEmpty()) return null
+    left.forEach { unwatchTreeImpl(File(it), owner) }
+    val lines = readSyncedRecord(File(rootDir.path + SYNCED_RECORD_SUFFIX))
+    if (lines?.firstOrNull() != RECORD_HEADER) return null
+    val known = lines.drop(1).mapTo(HashSet()) { splitRecordLine(it).first }
+    val old = left.map { File(it).toRelativeString(rootDir) }
+        .firstOrNull { !it.startsWith("..") && holdsRecordedFiles(it, arrival, known) } ?: return null
+    return old to key
 }
 
 
@@ -851,6 +880,15 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
     val departed = if (isDirectory && type == SyncType.DELETE) {
         departedKey ?: watchedDirectoryKeys[localFile.absolutePath]
     } else null
+
+    // The departure this arrival claims, handled first where it never reached the watcher; see [departureNeverHeard].
+    if (isDirectory && !replayed && expectedMove == null && (event and FileObserver.ALL_EVENTS) == FileObserver.MOVED_TO) {
+        departureNeverHeard(localFile, rootDir, target)?.let { (old, key) ->
+            handleMirrorEventImpl(
+                FileObserver.MOVED_FROM or IN_ISDIR, File(rootDir, old), rootDir, safTreeUri, target, departedKey = key,
+            )
+        }
+    }
 
     // A directory arriving or leaving changes what has to be watched. A live departure
     // unwatches unconditionally, since that is a no-op for anything never watched.
