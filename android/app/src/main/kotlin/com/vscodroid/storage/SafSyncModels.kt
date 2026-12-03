@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
 
@@ -490,7 +491,24 @@ internal class WatchSession(
      */
     private var inFlight: SyncJob? = null
 
-    fun take(): SyncJob? = synchronized(queue) { queue.poll().also { inFlight = it } }
+    /**
+     * While true the write-back thread takes nothing from [queue]: a rescan sets it while it queues the renames it
+     * found, each of which can need the one before it to have run, or a later one to be queued, when it runs
+     * ([SafSyncEngine.reconcileAfterOverflow]). The drain of a stopped session takes what is queued all the same.
+     * Guarded by [queue].
+     */
+    private var takingHeld = false
+
+    fun holdTaking() = synchronized(queue) { takingHeld = true }
+
+    fun releaseTaking() {
+        synchronized(queue) { takingHeld = false }
+        LockSupport.unpark(worker)
+    }
+
+    fun take(draining: Boolean = false): SyncJob? = synchronized(queue) {
+        if (takingHeld && !draining) null else queue.poll().also { inFlight = it }
+    }
 
     fun finished() = synchronized(queue) { inFlight = null }
 

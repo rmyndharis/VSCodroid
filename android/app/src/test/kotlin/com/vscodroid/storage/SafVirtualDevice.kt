@@ -130,7 +130,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
                 to,
                 if (id == docId) parentId else renamed.getValue(checkNotNull(old.parentId)),
                 if (id == docId) name else old.name,
-                old.isDirectory, old.bytes, old.lastModified,
+                old.isDirectory, old.bytes, old.lastModified, old.reportedSize,
             )
         }
         nodes.clear()
@@ -169,6 +169,21 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
                 ?: return@synchronized null
         }
         nodes[current]
+    }
+
+    /** How many documents answer to [path], which on a provider that allows two children of one name can be more than one. */
+    fun count(path: String): Int = synchronized(lock) {
+        var current = listOf(rootId)
+        for (segment in path.split('/').filter { it.isNotEmpty() }) {
+            current = nodes.values.filter { it.parentId in current && it.name == segment }.map { it.id }
+        }
+        current.size
+    }
+
+    /** The names of what the folder at [path] holds, sorted; the root is the empty path. */
+    fun childNames(path: String): List<String> = synchronized(lock) {
+        val id = if (path.isEmpty()) rootId else checkNotNull(find(path)) { "no folder at $path" }.id
+        nodes.values.filter { it.parentId == id }.map { it.name }.sorted()
     }
 
     fun text(path: String): String? = find(path)?.bytes?.toString(Charsets.UTF_8)

@@ -401,10 +401,10 @@ internal fun SafSyncEngine.runWriteBackLoopImpl(session: WatchSession, isRunning
     // carrying the flag, losing exactly what this drain exists to save.
     if (Thread.interrupted()) interrupted = true
 
-    var remaining = session.take()
+    var remaining = session.take(draining = true)
     while (remaining != null) {
         try { processWriteBackImpl(session, remaining) } finally { session.finished() }
-        remaining = session.take()
+        remaining = session.take(draining = true)
     }
     // Said after the last poll rather than before it, so the flag is never set while
     // this thread could still deliver: an event that reads it answers "nothing will
@@ -1440,10 +1440,15 @@ internal fun SafSyncEngine.notVouchedUnder(session: WatchSession, dir: File, job
     val queued = session.queue.toList()
     val queuedPaths = queued.mapTo(HashSet()) { it.localPath }
     val whole = queued.filter { it.type == SyncType.RENAME }.mapTo(ArrayList()) { it.localPath + File.separator }
+    // A path a queued rename takes the device's folder away from holds, until that rename has run, that folder: sent
+    // now, what was made at the name went into it, and the rename carried it on.
+    val leaving = queued.filter { it.type == SyncType.RENAME }.mapNotNull { it.previousPath }
     val found = ArrayList<String>()
     for (entry in uploadPlan(dir, MAX_UPLOAD_ENTRIES).entries) {
         val path = entry.absolutePath
-        if (path in queuedPaths || whole.any { path.startsWith(it) }) continue
+        if (path in queuedPaths || whole.any { path.startsWith(it) } ||
+            leaving.any { path == it || path.startsWith(it + File.separator) }
+        ) continue
         val relative = entry.toRelativeString(root)
         if (if (entry.isDirectory) relative in folders else identityLine(relative, entry) in rows) continue
         if (entry.isDirectory) whole += path + File.separator
