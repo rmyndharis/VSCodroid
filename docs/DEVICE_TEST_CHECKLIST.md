@@ -341,6 +341,7 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | SF-26 | A file and a folder share a name | Open a device folder. In another app or `adb shell`, add a folder `x` holding a file to it; in the terminal, create a file `x` in the same folder. Read the notice. Open the folder again. Repeat the other way round: a file `y` on the device, a folder `y` with a file in it made in the editor | A notice says `x` exists only inside VSCodroid and the device folder is unchanged. After the second open the device keeps `x` as a folder, the editor has it too, and your file is `x.local-<time>` in both, with its content. A third open changes nothing. The same for `y`, with your folder and its file under `y.local-<time>` | | |
 | SF-27 | A busy folder keeps saving | Put a file of about 1 GB into the open device folder's copy so that its upload runs for several seconds, and open the same folder again from **Open Recent Folder** while it does. Then make a small file in the editor | The open says the folder is still syncing and that the folder already open is unaffected; the small file reaches the device after the large one; no notice says saving stopped | | |
 | SF-28 | A notice after a download, with the file renamed in the save dialog | In the Explorer, long-press a file and choose **Download...**. When the save dialog opens, change the file's name to `renamed.txt` and save | The notice after the download names the file as `renamed.txt`, the name it was saved under | | |
+| SF-29 | A folder deleted in the editor goes from the device | Delete a subfolder that holds a file from the Explorer and check the device. Delete another one and, as soon as the confirmation closes, open another device folder from **VSCodroid: Open Recent Folder**; then open this folder again | Each subfolder is gone from the device, and the reopen brings neither back. The editor deletes a folder by moving it out of the copy, which the sync holds for a second as the first half of a rename; a switch inside that second used to drop it, so the device kept the folder and the next open copied it back. A person rarely switches that fast, so the second case was measured with the switch made through the bridge 157 ms after the delete, on an API 29 emulator: the delete reached the device 117 ms after the folder left the copy | | |
 
 ---
 
@@ -370,9 +371,9 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | Performance | 11 | | | |
 | Toolchains | 13 | | | |
 | Terminal & Tools | 18 | | | |
-| SAF & Files | 28 | | | |
+| SAF & Files | 29 | | | |
 | Display Language | 6 | | | |
-| **Total** | **220** | | | |
+| **Total** | **221** | | | |
 
 **Overall Result**: [ ] PASS / [ ] FAIL
 
