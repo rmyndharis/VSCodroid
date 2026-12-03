@@ -32,7 +32,7 @@
   "Failed to load recent folders: {0}": "無法載入最近的資料夾：{0}",
   "Failed to open About: {0}": "無法開啟「關於」：{0}",
   "Failed to open Toolchains: {0}": "無法開啟工具鏈畫面：{0}",
-  "Failed to open Trusted Folders: {0}": "無法開啟受信任的資料夾：{0}",
+  "Failed to open Trusted Folders: {0}": "無法開啟受信任資料夾清單：{0}",
   "Failed to open browser: {0}": "無法開啟瀏覽器：{0}",
   "Failed to open folder picker: {0}": "無法開啟資料夾選擇器：{0}",
   "Freed {0} of cached data.": "已釋放 {0} 快取資料。",

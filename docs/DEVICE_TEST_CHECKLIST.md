@@ -302,7 +302,7 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 > The first time a folder is opened here, the app asks whether to trust it. Answer
 > **Trust and open** in every row below: the question does not come back for that
 > folder, and another spelling of its path, such as `/sdcard/documents` for
-> `Documents`, may ask once more. ED-20 to ED-24 are the rows for the question itself.
+> `Documents`, may ask once more. ED-20 to ED-25 are the rows for the question itself.
 >
 > A failure here is usually silent by construction: the editor reports success and
 > the device copy is what did not change. Verify from the **device** side (a file

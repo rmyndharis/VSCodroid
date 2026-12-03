@@ -554,10 +554,10 @@
          folder, told only while they are news. The opposite of saf_write_back_failed on
          purpose: all three are unchanged in the device folder, where the device holds them. -->
     <plurals name="saf_open_folders_unread">
-        <item quantity="one">%2$s: jednu složku se nepodařilo přečíst, takže může vypadat prázdná nebo zastaralá. Otevřete složku znovu a zkuste to ještě jednou.</item>
-        <item quantity="few">%2$s: %1$d složky se nepodařilo přečíst, takže mohou vypadat prázdné nebo zastaralé. Otevřete složku znovu a zkuste to ještě jednou.</item>
-        <item quantity="many">%2$s: %1$d složky se nepodařilo přečíst, takže může vypadat prázdná nebo zastaralá. Otevřete složku znovu a zkuste to ještě jednou.</item>
-        <item quantity="other">%2$s: %1$d složek se nepodařilo přečíst, takže mohou vypadat prázdné nebo zastaralé. Otevřete složku znovu a zkuste to ještě jednou.</item>
+        <item quantity="one">%2$s: jednu složku se nepodařilo přečíst, takže zde může vypadat prázdná nebo zastaralá. Otevřete složku znovu a zkuste to ještě jednou.</item>
+        <item quantity="few">%2$s: %1$d složky se nepodařilo přečíst, takže zde mohou vypadat prázdné nebo zastaralé. Otevřete složku znovu a zkuste to ještě jednou.</item>
+        <item quantity="many">%2$s: %1$d složky se nepodařilo přečíst, takže zde může vypadat prázdná nebo zastaralá. Otevřete složku znovu a zkuste to ještě jednou.</item>
+        <item quantity="other">%2$s: %1$d složek se nepodařilo přečíst, takže zde mohou vypadat prázdné nebo zastaralé. Otevřete složku znovu a zkuste to ještě jednou.</item>
     </plurals>
     <plurals name="saf_open_files_too_large">
         <item quantity="one">%2$s: jeden soubor nad 50 MiB nebyl zkopírován do editoru. Ve složce v zařízení zůstává beze změny.</item>

@@ -32,7 +32,7 @@
   "Failed to load recent folders: {0}": "最近使ったフォルダーを読み込めませんでした: {0}",
   "Failed to open About: {0}": "バージョン情報を開けませんでした: {0}",
   "Failed to open Toolchains: {0}": "ツールチェーン画面を開けませんでした: {0}",
-  "Failed to open Trusted Folders: {0}": "信頼済みのフォルダーを開けませんでした: {0}",
+  "Failed to open Trusted Folders: {0}": "信頼済みフォルダーの一覧を開けませんでした: {0}",
   "Failed to open browser: {0}": "ブラウザーを開けませんでした: {0}",
   "Failed to open folder picker: {0}": "フォルダー選択を開けませんでした: {0}",
   "Freed {0} of cached data.": "キャッシュデータを {0} 解放しました。",

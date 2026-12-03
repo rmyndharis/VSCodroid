@@ -32,7 +32,7 @@
   "Failed to load recent folders: {0}": "최근 폴더를 불러오지 못했습니다: {0}",
   "Failed to open About: {0}": "정보를 열지 못했습니다: {0}",
   "Failed to open Toolchains: {0}": "툴체인 화면을 열지 못했습니다: {0}",
-  "Failed to open Trusted Folders: {0}": "신뢰하는 폴더를 열지 못했습니다: {0}",
+  "Failed to open Trusted Folders: {0}": "신뢰하는 폴더 목록을 열지 못했습니다: {0}",
   "Failed to open browser: {0}": "브라우저를 열지 못했습니다: {0}",
   "Failed to open folder picker: {0}": "폴더 선택기를 열지 못했습니다: {0}",
   "Freed {0} of cached data.": "캐시 데이터 {0}를 확보했습니다.",

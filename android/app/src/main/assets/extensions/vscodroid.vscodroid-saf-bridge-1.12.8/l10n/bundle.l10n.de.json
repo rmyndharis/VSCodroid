@@ -32,7 +32,7 @@
   "Failed to load recent folders: {0}": "Zuletzt verwendete Ordner konnten nicht geladen werden: {0}",
   "Failed to open About: {0}": "Info konnte nicht geöffnet werden: {0}",
   "Failed to open Toolchains: {0}": "Toolchains konnten nicht geöffnet werden: {0}",
-  "Failed to open Trusted Folders: {0}": "Vertrauenswürdige Ordner konnten nicht geöffnet werden: {0}",
+  "Failed to open Trusted Folders: {0}": "Die Liste der vertrauenswürdigen Ordner konnte nicht geöffnet werden: {0}",
   "Failed to open browser: {0}": "Browser konnte nicht geöffnet werden: {0}",
   "Failed to open folder picker: {0}": "Ordnerauswahl konnte nicht geöffnet werden: {0}",
   "Freed {0} of cached data.": "{0} an Zwischendaten freigegeben.",

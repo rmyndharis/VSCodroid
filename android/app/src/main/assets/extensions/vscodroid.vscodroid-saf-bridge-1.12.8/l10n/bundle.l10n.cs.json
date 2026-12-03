@@ -32,7 +32,7 @@
   "Failed to load recent folders: {0}": "Nepodařilo se načíst nedávné složky: {0}",
   "Failed to open About: {0}": "Nepodařilo se otevřít okno O aplikaci: {0}",
   "Failed to open Toolchains: {0}": "Nepodařilo se otevřít Sady nástrojů: {0}",
-  "Failed to open Trusted Folders: {0}": "Nepodařilo se otevřít důvěryhodné složky: {0}",
+  "Failed to open Trusted Folders: {0}": "Nepodařilo se otevřít seznam důvěryhodných složek: {0}",
   "Failed to open browser: {0}": "Nepodařilo se otevřít prohlížeč: {0}",
   "Failed to open folder picker: {0}": "Nepodařilo se otevřít výběr složky: {0}",
   "Freed {0} of cached data.": "Uvolněno {0} dat v mezipaměti.",

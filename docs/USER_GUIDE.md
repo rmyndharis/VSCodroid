@@ -213,7 +213,7 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
 
 ### Trusting a Folder
 
-The first time you open a folder that VSCodroid has not opened before, it asks. Opening a folder
+When you open a folder you have not trusted, VSCodroid asks first. Opening a folder
 runs code from the files inside it, such as the editor and linter configuration of a project, and
 the editor does it without a prompt of its own, so the question comes first and names the folder.
 **Trust and open** opens it and remembers your answer for that folder and everything inside it.
@@ -232,15 +232,17 @@ nothing about the folder, so it asks again the next time.
   that VSCodroid cannot read is not opened, because what it opens cannot be checked.
 - A folder you add to a workspace that is already open (Add Folder to Workspace, an extension, or
   an edit of the workspace file) is asked about too: if you have not trusted it, the editor reloads
-  and asks before the folder opens.
+  and asks before the folder opens. **Cancel** opens the empty window and takes the folder back out
+  of the workspace, so the workspace opens as it was the next time.
 - A trusted folder still runs its own configuration: the question is whether to open the folder at
   all.
 - To take a trust back, run **VSCodroid: Manage Trusted Folders** from the Command Palette, check
   the folders to forget and tap **Forget**. A device folder is listed by its own name while
   VSCodroid still has access to it, and otherwise by the name of its copy. A folder that
   is open stays open, and it asks again the next time it is opened; so do the folders inside it,
-  unless they were trusted on their own. `~/projects/` itself is not listed, because it always opens
-  without asking.
+  unless they were trusted on their own. A folder inside a listed one is not listed itself, because
+  the outer folder's trust covers it; it is listed once that folder is forgotten. `~/projects/`
+  itself is not listed, because it always opens without asking.
 - It does not ask when you open a single file.
 
 ### Tabs

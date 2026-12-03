@@ -185,7 +185,7 @@
          terminal writes it. -->
     <string name="trusted_folders_title">Carpetas de confianza</string>
     <string name="trusted_folders_note">Olvidar una carpeta no la cierra; VSCodroid volverá a preguntar la próxima vez que la abras.</string>
-    <string name="trusted_folders_none">Todavía no has confiado en ninguna carpeta. ~/projects siempre se abre sin preguntar.</string>
+    <string name="trusted_folders_none">Todavía no has confiado en ninguna carpeta. ~/projects en sí siempre se abre sin preguntar.</string>
     <string name="trusted_folders_forget">Olvidar</string>
 
     <!-- Toolchain picker (first-run) -->

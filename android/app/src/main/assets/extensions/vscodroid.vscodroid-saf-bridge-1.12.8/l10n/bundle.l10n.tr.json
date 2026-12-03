@@ -32,7 +32,7 @@
   "Failed to load recent folders: {0}": "Son kullanılan klasörler yüklenemedi: {0}",
   "Failed to open About: {0}": "Hakkında açılamadı: {0}",
   "Failed to open Toolchains: {0}": "Araç zincirleri açılamadı: {0}",
-  "Failed to open Trusted Folders: {0}": "Güvenilen klasörler açılamadı: {0}",
+  "Failed to open Trusted Folders: {0}": "Güvenilen klasörler listesi açılamadı: {0}",
   "Failed to open browser: {0}": "Tarayıcı açılamadı: {0}",
   "Failed to open folder picker: {0}": "Klasör seçici açılamadı: {0}",
   "Freed {0} of cached data.": "{0} önbellek verisi temizlendi.",

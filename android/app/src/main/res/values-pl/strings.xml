@@ -554,10 +554,10 @@
          folder, told only while they are news. The opposite of saf_write_back_failed on
          purpose: all three are unchanged in the device folder, where the device holds them. -->
     <plurals name="saf_open_folders_unread">
-        <item quantity="one">%2$s: nie udało się odczytać jednego folderu, więc może wyglądać na pusty lub nieaktualny. Otwórz folder ponownie, aby spróbować jeszcze raz.</item>
-        <item quantity="few">%2$s: nie udało się odczytać %1$d folderów, więc mogą wyglądać na puste lub nieaktualne. Otwórz folder ponownie, aby spróbować jeszcze raz.</item>
-        <item quantity="many">%2$s: nie udało się odczytać %1$d folderów, więc mogą wyglądać na puste lub nieaktualne. Otwórz folder ponownie, aby spróbować jeszcze raz.</item>
-        <item quantity="other">%2$s: nie udało się odczytać %1$d folderu, więc może wyglądać na pusty lub nieaktualny. Otwórz folder ponownie, aby spróbować jeszcze raz.</item>
+        <item quantity="one">%2$s: nie udało się odczytać jednego folderu, więc może tu wyglądać na pusty lub nieaktualny. Otwórz folder ponownie, aby spróbować jeszcze raz.</item>
+        <item quantity="few">%2$s: nie udało się odczytać %1$d folderów, więc mogą tu wyglądać na puste lub nieaktualne. Otwórz folder ponownie, aby spróbować jeszcze raz.</item>
+        <item quantity="many">%2$s: nie udało się odczytać %1$d folderów, więc mogą tu wyglądać na puste lub nieaktualne. Otwórz folder ponownie, aby spróbować jeszcze raz.</item>
+        <item quantity="other">%2$s: nie udało się odczytać %1$d folderu, więc może tu wyglądać na pusty lub nieaktualny. Otwórz folder ponownie, aby spróbować jeszcze raz.</item>
     </plurals>
     <plurals name="saf_open_files_too_large">
         <item quantity="one">%2$s: jeden plik większy niż 50 MiB nie został skopiowany do edytora. Pozostaje bez zmian w folderze na urządzeniu.</item>

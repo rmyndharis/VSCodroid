@@ -562,9 +562,10 @@ Three habits catch it, and they are cheap:
 
 **Assert at the far end of the wire.** Something downstream can usually already
 observe the value. `ProcessManagerTest` spawns `/bin/echo` and merges stderr
-into stdout, so the process prints its own arguments and `onServerOutput`
-receives them -- the command line was observable before anyone tried to assert
-on it. Look for the seam that exists before adding one.
+into stdout, so the process prints its own arguments and the output drain
+mirrors them into `server.log`, where the test reads them back. The command
+line was observable before anyone tried to assert on it. Look for the seam that
+exists before adding one.
 
 **Pick a fixture value the broken path cannot also produce.** This is what let
 both of them through. A 4 GB device derives a 512 MB ceiling, which is exactly
