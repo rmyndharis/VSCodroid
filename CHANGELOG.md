@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A delete that the device folder refused or that another write held up is tried again at the next open, up to three times.
 - Notices about deletes that did not reach the device folder now say the file may come back, since the next open tries again.
 - Changes in folders past the number VSCodroid can watch, deletions and renames included, reach the device folder at the next open, and the notice says so.
+- An editor that stops answering while its process runs is restarted after a minute instead of ten seconds, so a busy editor keeps its terminals.
 
 ## [1.12.0] - 2026-12-03
 
