@@ -469,6 +469,20 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
     @JvmField internal var deviceFolderDialog: AlertDialog? = null
 
     /**
+     * The watch of the projects directory for this screen's life, the check that follows what arrives
+     * there, and whether more arrived since that check began: main thread only, see [watchProjectsDirectory].
+     */
+    @JvmField internal var projectsWatch: android.os.FileObserver? = null
+    @JvmField internal var projectsCheck: kotlinx.coroutines.Job? = null
+    @JvmField internal var projectsChanged = false
+
+    /**
+     * The reload that check starts, marked so that a veto over work the editor cannot yet recover keeps the
+     * page with no dialog and the reload is tried again ([reloadWaits]); one answer per mark, as [appNavigation].
+     */
+    @JvmField internal val projectsReload = AppNavigationMark(APP_NAVIGATION_WINDOW_MS)
+
+    /**
      * Where the last open workspace and the key row's hidden state are
      * remembered, resolved once.
      *
@@ -1109,6 +1123,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // onNewIntent, which the platform delivers before onResume. See
         // receiveCallbackIntent.
         receiveCallbackIntent(intent)
+        watchProjectsDirectory()
 
         // Last, and the position is the whole of it. Everything above runs once
         // per launch and touches the filesystem on purpose; what comes after is
@@ -1456,6 +1471,8 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             latches.clear()
         }
         keyboardDismissal.release()
+        projectsWatch?.stopWatching()
+        projectsWatch = null
         val stopping = if (::safManager.isInitialized) safManager else null
         val logTag = tag
         if (stopping != null) {
@@ -3511,6 +3528,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         wv.webChromeClient = VSCodroidWebChromeClient(
             navigationIsOurs = ::navigationIsOurs,
             editorPort = { serverPort },
+            reloadWaits = ::reloadWaits,
         ) { allowMultiple ->
             // "*/*" rather than the input's accept types: the Upload command's
             // input declares none, and a filter derived from one could only ever
@@ -3665,6 +3683,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
 
     private fun navigationIsOurs(): Boolean =
         appNavigation.consume(SystemClock.elapsedRealtime())
+
+    private fun reloadWaits(): Boolean =
+        projectsReload.consume(SystemClock.elapsedRealtime())
 
     /**
      * The remembered workspace, when reopening it is still the right thing.

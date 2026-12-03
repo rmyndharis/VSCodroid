@@ -11,9 +11,11 @@
  * all of that is behaviour. The curtain has to exist as soon as the listener
  * returns, before any timer, because the workbench's shutdown runs inside the
  * same dispatch and the first frame painted after it must already be covered.
- * A leave the workbench vetoes has to end up with no curtain, whichever of the
- * two listeners runs first and whichever way it cancels, because the page the
- * user is then asked about is the one they have to be able to see. And nothing
+ * A leave the workbench vetoes has to end up with no curtain, before the next
+ * frame paints, whichever of the two listeners runs first and whichever way it
+ * cancels, because the page the user is then asked about is the one they have
+ * to be able to see. The script also notes when a key was last pressed in an
+ * editor, which the app's own reload waits on. And nothing
  * may be left standing: a navigation that never commits, one the app hands to
  * another app or refuses (the page is told, `vscodroid-navigation-declined`), a
  * page restored from the back-forward cache, a second leave after a first that
@@ -34,9 +36,14 @@
  * curtain is lowered fails the stale timer case; dropping the guard fails the
  * one that runs the script twice; a fixed dark colour for a page that has none
  * fails the two colourless cases; dropping the `vscodroid-navigation-declined`
- * listener fails the case that declines and the one that counts listeners; and
+ * listener fails the case that declines and the one that counts listeners;
  * lowering the curtain on it without clearing the timer fails the case that
- * declines.
+ * declines; dropping the frame check fails the case that reads the veto at the
+ * frame, and dropping its `curtain === leaving` guard fails the replacement
+ * frame case and the older veto callback case; a selector other than
+ * `.monaco-editor` fails the case that notes a key in an editor, dropping the
+ * target guard fails the case for a key outside one, and a key listener in the
+ * bubbling phase fails its phase case.
  *
  * Extraction is deliberately strict. If the raw string moves or changes shape
  * this fails saying so, rather than quietly checking an empty string.
@@ -92,6 +99,7 @@ function page({ rootColor = '#1e1e1e', bodyColor = '', body = true, install = 1 
     let now = 0;
     let nextId = 1;
     let timers = [];
+    let frames = [];
     const listeners = [];
     const onRoot = [];
 
@@ -126,13 +134,30 @@ function page({ rootColor = '#1e1e1e', bodyColor = '', body = true, install = 1 
             return id;
         },
         clearTimeout: (id) => { timers = timers.filter((t) => t.id !== id); },
+        requestAnimationFrame: (fn) => { frames.push(fn); return frames.length; },
+        performance: { now: () => now },
     });
     for (let i = 0; i < install; i += 1) vm.runInContext(SCRIPT, context);
 
     return {
         listeners,
         onRoot,
+        win,
         timerCount: () => timers.length,
+        /**
+         * The next frame's callbacks, run before it paints and ahead of any timer
+         * still due, the order a page resuming from the leave-page dialog showed.
+         */
+        frame() {
+            const due = frames;
+            frames = [];
+            due.forEach((fn) => fn(now));
+        },
+        /** A key pressed with focus on `target`, at the clock's current time. */
+        key(target, at = now) {
+            now = at;
+            listeners.filter((l) => l.type === 'keydown').forEach((l) => l.fn({ type: 'keydown', target }));
+        },
         /** Runs every timer due within `ms`, in order, and leaves the clock there. */
         advance(ms) {
             const target = now + ms;
@@ -230,6 +255,62 @@ add('a veto that only calls preventDefault lowers it', () => {
     p.leave({ workbench: { preventDefault: true } });
     p.advance(0);
     assert.strictEqual(p.onRoot.length, 0, 'a leave cancelled through preventDefault left the curtain');
+});
+
+add('a veto is read before the next frame paints, ahead of the timer', () => {
+    for (const before of [false, true]) {
+        const p = page();
+        p.leave({ workbench: { preventDefault: true, returnValue: 'unsaved' }, before });
+        p.frame();
+        assert.strictEqual(p.onRoot.length, 0,
+            `the frame after a vetoed leave painted the curtain (workbench listener ${before ? 'first' : 'last'})`);
+        p.advance(0);
+        assert.strictEqual(p.onRoot.length, 0);
+        assert.strictEqual(p.timerCount(), 0, 'the five second timer outlived the vetoed leave');
+    }
+});
+
+add('a leave nobody cancels keeps the curtain through the next frame', () => {
+    const p = page();
+    p.leave();
+    p.frame();
+    assert.strictEqual(p.onRoot.length, 1, 'the next frame took the curtain off a leave that is happening');
+    p.advance(0);
+    assert.strictEqual(p.onRoot.length, 1);
+});
+
+add('the frame after a vetoed leave keeps the curtain of the leave that replaced it', () => {
+    const p = page();
+    p.leave({ workbench: { preventDefault: true } });
+    p.leave();
+    const replacement = p.onRoot[0];
+    p.frame();
+    assert.deepStrictEqual(p.onRoot, [replacement], 'the older leave\'s frame check lowered the newer curtain');
+});
+
+add('a key pressed in an editor is noted on the page\'s clock', () => {
+    const p = page();
+    const inEditor = { closest: (selector) => (selector === '.monaco-editor' ? {} : null) };
+    p.key(inEditor, 1234);
+    assert.strictEqual(p.win.__vscodroidEditorKeyAt, 1234);
+    p.key(inEditor, 5678);
+    assert.strictEqual(p.win.__vscodroidEditorKeyAt, 5678, 'a later key did not move the note');
+});
+
+add('a key pressed outside an editor is not noted', () => {
+    const p = page();
+    p.key({ closest: () => null }, 100);
+    p.key({}, 200);
+    p.key(null, 300);
+    assert.strictEqual(p.win.__vscodroidEditorKeyAt, undefined,
+        'a key in the terminal, a box or nowhere held the reload back as editor typing does');
+});
+
+add('the key listener is in the capture phase', () => {
+    const p = page();
+    const key = p.listeners.find((l) => l.type === 'keydown');
+    assert.ok(key && key.capture === true,
+        'a key the editor handles and stops would not be noted in the bubbling phase');
 });
 
 add('a navigation that never commits gets the page back after five seconds', () => {
@@ -347,7 +428,7 @@ add('a document with no body and no root colour is left alone', () => {
 add('running the script twice installs one listener of each kind', () => {
     const p = page({ install: 2 });
     const kinds = p.listeners.map((l) => l.type).sort();
-    assert.deepStrictEqual(kinds, ['beforeunload', 'pageshow', 'vscodroid-navigation-declined']);
+    assert.deepStrictEqual(kinds, ['beforeunload', 'keydown', 'pageshow', 'vscodroid-navigation-declined']);
     p.leave();
     assert.strictEqual(p.onRoot.length, 1);
 });

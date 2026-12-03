@@ -766,9 +766,12 @@ blank until the new page came. `injectLeaveCurtain` raises a full-window element
 background colour, the root's, from its own `beforeunload` listener, so the frame after the
 shutdown is the curtain whichever listener runs first; on the shipped build it runs ahead of the
 workbench's, 44 ms before `modern-ui` comes off. A leave the workbench vetoes (`vetoBeforeUnload`
-cancels the event with `preventDefault` and `returnValue`) lowers it in the next task, and
-`pageshow` lowers it for a page restored from the back-forward cache. A page with no background
-colour of its own gets no curtain, since a guessed dark one is a flash under a light theme.
+cancels the event with `preventDefault` and `returnValue`) lowers it before the next frame paints,
+and in the next task for a page that paints none, and `pageshow` lowers it for a page restored from
+the back-forward cache. A page with no background colour of its own gets no curtain, since a guessed
+dark one is a flash under a light theme. The script also notes when a key was last pressed in an
+editor (`window.__vscodroidEditorKeyAt`), which the reload for a folder that arrives in the projects
+directory waits on (`MainActivity.editorTypedWithin`).
 
 `beforeunload` also fires for a navigation that then never replaces the page. A link to `mailto:` or
 another scheme goes to another app, and a path on the editor's own origin that is not the workbench
@@ -787,7 +790,12 @@ by the plain colour on API 33, on API 36 with no hardware keyboard and on API 37
 the dismantled one. So it was for a reload started from outside the page (`Page.reload`, standing
 in for the app's own reload after a long time in the background) on API 36. With a veto the page
 behind the dialog was the intact one on API 33, and nothing was left on the root after "Stay on
-this page". `scripts/test-leave-curtain.js` runs the script against a stub page, and
+this page". Lowered only in the next task, the curtain was still on the root when a frame was
+painted after "Stay on this page" on API 29, and after two of five of the app's own refused
+reloads; lowered before the frame paints, it was gone from the first frame after each of eight
+refused reloads and after "Stay on this page" (read by a frame callback registered after the
+script's).
+`scripts/test-leave-curtain.js` runs the script against a stub page, and
 `LeaveCurtainWiringTest` holds it, and the three things in the shipped bundle it depends on, to
 the sources.
 

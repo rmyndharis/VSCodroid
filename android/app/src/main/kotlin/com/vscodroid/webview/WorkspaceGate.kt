@@ -159,6 +159,14 @@ class WorkspaceGate internal constructor(
         )
     }
 
+    /**
+     * Whether the page at [url], which opens [target], would be asked about if it loaded now: the rule of
+     * [hold], with nothing held or raised. A page that is open does not go through [hold] again when a folder
+     * arrives in the projects directory, so the screen asks this then, and reloads the page when it is true.
+     * Reads the disk: off the main thread. Never throws.
+     */
+    internal fun asksAbout(url: String, target: WorkbenchSelection): Boolean = questionFor(url, target) != null
+
     private fun displayName(path: String): String = try {
         nameOf(path)
     } catch (_: Exception) {

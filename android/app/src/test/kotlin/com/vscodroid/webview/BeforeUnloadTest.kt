@@ -16,10 +16,11 @@ import org.junit.jupiter.api.Test
  * Who gets to answer "are you sure you want to leave this page".
  *
  * Reaching this callback at all is the workbench refusing to shut down: the
- * WebView raises it only for a `beforeunload` the page cancelled, and the only
- * thing that cancels it here is a veto over a modified file whose backup has not
- * been written yet, or a save still in flight. So the answer decides whether
- * that work survives.
+ * WebView raises it only for a `beforeunload` the page cancelled, and what
+ * cancels it here is a veto over a modified file whose backup has not been
+ * written yet, or a save still in flight (or a modifier key the workbench saw go
+ * down and not come up, under its browser default for `window.confirmBeforeClose`).
+ * So the answer decides whether that work survives.
  *
  * Two directions, and a fix that gets one of them right is worse than none. For
  * a navigation this app started, the user has already chosen through the app's
@@ -27,6 +28,9 @@ import org.junit.jupiter.api.Test
  * `window.open` drew "Changes you made may not be saved" over a navigation that
  * was working. For anything else the dialog is the only place the choice is
  * offered, and answering it for them loses the edits with nothing on screen.
+ * A third answer belongs to the reload the app starts when a folder arrives in
+ * the projects directory: nobody chose it, so it keeps the page and is tried
+ * again, and no dialog asks about a reload nobody asked for.
  */
 class BeforeUnloadTest {
 
@@ -77,6 +81,32 @@ class BeforeUnloadTest {
         )
         verify(exactly = 0) { result.confirm() }
         verify(exactly = 0) { result.cancel() }
+    }
+
+    @Test
+    fun `a reload the app started on its own keeps the page, with no dialog`() {
+        val result = mockk<JsResult>(relaxed = true)
+
+        val handled = VSCodroidWebChromeClient({ false }, reloadWaits = { true }) { true }
+            .onJsBeforeUnload(null, "http://127.0.0.1:13337/", "", result)
+
+        assertTrue(handled, "the platform's dialog asks about a reload nobody asked for, without saying why")
+        verify(exactly = 1) { result.cancel() }
+        verify(exactly = 0) { result.confirm() }
+    }
+
+    @Test
+    fun `a navigation this app started is let through while a reload waits, and leaves its mark`() {
+        val result = mockk<JsResult>(relaxed = true)
+        var asked = 0
+
+        val handled = VSCodroidWebChromeClient({ true }, reloadWaits = { asked++; true }) { true }
+            .onJsBeforeUnload(null, "http://127.0.0.1:13337/", "", result)
+
+        assertTrue(handled)
+        verify(exactly = 1) { result.confirm() }
+        verify(exactly = 0) { result.cancel() }
+        assertTrue(asked == 0) { "the waiting reload's mark was spent on a navigation the person chose" }
     }
 
     @Test

@@ -2611,11 +2611,17 @@ internal fun MainActivity.injectCaretDrag() {
  *
  * A veto is the one case where leaving is not certain. The workbench cancels
  * the event (`vetoBeforeUnload`) when it holds work it has no backup of, and
- * the platform then asks the user. The check runs in the next task, after every
- * listener has had its turn, and lowers the curtain for a cancelled event, so
- * the page the user is asked about is the intact one: measured, with the
- * dialog's "Stay on this page" the page is intact and no element is left on the
- * root. `beforeunload` also fires for a navigation that then never replaces
+ * the platform then asks the user. The check runs before the next frame paints,
+ * and again in the next task for a page that paints none, after every listener
+ * has had its turn, and lowers the curtain for a cancelled event, so the page
+ * the user is asked about is the intact one: measured, with the dialog's "Stay
+ * on this page" the page is intact and no element is left on the root. The next
+ * task alone came too late: a page that resumes after the dialog, or after the
+ * app keeps it with no dialog, can paint a frame first, and on an API 29
+ * emulator one frame of plain colour followed "Stay on this page" and two in
+ * five of the app's own refused reloads.
+ *
+ * `beforeunload` also fires for a navigation that then never replaces
  * the page: a link to `mailto:` or another scheme goes to another app, and the
  * client refuses a path on this origin that is not the workbench. The workbench
  * itself is untouched by those (its opener wraps the assignment in
@@ -2633,6 +2639,12 @@ internal fun MainActivity.injectCaretDrag() {
  * `assets/server.js` adds runs, and a guess would be a dark flash under a light
  * theme. Taps are not let through, because what is behind it is no longer a
  * workbench that can answer them.
+ *
+ * It also notes when a key was last pressed in an editor
+ * (`window.__vscodroidEditorKeyAt`, on the page's clock). An edit is backed up
+ * about a second after its key, and until then the workbench vetoes leaving, so
+ * the app's reload for a folder that arrives in the projects directory waits for
+ * a pause in that typing (`MainActivity.editorTypedWithin`).
  *
  * `LeaveCurtainWiringTest` holds the script to where it is installed, and
  * `scripts/test-leave-curtain.js` runs it.
@@ -2667,16 +2679,29 @@ internal fun MainActivity.injectLeaveCurtain() {
                 document.documentElement.appendChild(curtain);
                 var leaving = curtain;
                 // Whether the workbench vetoed is known only once its own listener
-                // has run, which may be after this one, so it is asked a task later.
-                setTimeout(function() {
+                // has run, which may be after this one. The next frame asks before
+                // it paints, so a vetoed leave never shows the curtain; the next
+                // task asks for a page that paints no frame.
+                function lowerIfVetoed() {
                     if (curtain === leaving && (e.defaultPrevented || e.returnValue)) lower();
-                }, 0);
+                }
+                requestAnimationFrame(lowerIfVetoed);
+                setTimeout(lowerIfVetoed, 0);
                 failsafe = setTimeout(lower, 5000);
             }, true);
             window.addEventListener('pageshow', lower);
             // The app took the navigation that fired beforeunload for itself, to
             // another app or to a refusal, so nothing is coming to replace this page.
             window.addEventListener('vscodroid-navigation-declined', lower);
+            // When a key was last pressed in an editor. Its edit is backed up a
+            // second later and the workbench vetoes leaving until then, so the
+            // app's own reload waits for a pause rather than be refused.
+            window.addEventListener('keydown', function(e) {
+                var target = e.target;
+                if (target && target.closest && target.closest('.monaco-editor')) {
+                    window.__vscodroidEditorKeyAt = performance.now();
+                }
+            }, true);
         })();
         """.trimIndent(),
         null

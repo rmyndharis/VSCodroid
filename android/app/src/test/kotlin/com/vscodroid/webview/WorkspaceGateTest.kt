@@ -312,6 +312,33 @@ class WorkspaceGateTest {
     }
 
     @Test
+    fun `a page that is open would be asked about once a folder nobody trusted arrives in what it opens`() {
+        val home = dir(base, "files/home").also { trust.trust(it.path) }
+        link(File(home, "projects"), projects)
+        val trusted = dir(projects, "trusted").also { trust.trust(it.path) }
+        val workspace = untitledWorkspace("Untitled-2", projects)
+        val queries = listOf(folderQuery(projects), folderQuery(home), "workspace=${workspace.path}", folderQuery(trusted))
+        fun asked() = queries.map { gate.asksAbout("http://127.0.0.1:$PORT/?$it", WorkspaceGate.targetOf(it)!!) }
+
+        assertEquals(listOf(false, false, false, false), asked(), "nothing has arrived yet")
+        File(projects, "notes.txt").writeText("x")
+        dir(projects, ".vscode")
+        assertEquals(listOf(false, false, false, false), asked(), "a file, or the directory's own settings, is not a folder that opens with it")
+
+        val clone = dir(projects, "clone")
+        assertEquals(
+            listOf(true, true, true, false), asked(),
+            "a clone opens with the projects directory, the home directory and a workspace listing it, never with a trusted folder beside it",
+        )
+        trust.trust(clone.path)
+        link(File(projects, "outlink"), dir(base, "elsewhere"))
+        assertEquals(listOf(true, true, true, false), asked(), "a link put there counts as the folder it leads to")
+
+        assertNull(gate.question(), "asking whether a page would be asked about held a question")
+        assertEquals(0, host.raised)
+    }
+
+    @Test
     fun `a question names at most its share of folders, a yes trusts those, and the load asks about the rest`() {
         val all = (1..MAX_QUESTION_FOLDERS + 5).map { dir(projects, "repo-%02d".format(it)) }
 

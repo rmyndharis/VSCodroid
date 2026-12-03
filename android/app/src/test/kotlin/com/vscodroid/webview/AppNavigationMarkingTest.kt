@@ -76,7 +76,10 @@ class AppNavigationMarkingTest {
     @Test
     fun `explicit page replacements mark themselves first`() {
         val sites = sitesLoading(mainActivityFiles(), NAVIGATION)
-            .filterNot { (declaration, _) -> declaration.endsWith("fun handleResumeFromBackground(") }
+            .filterNot { (declaration, _) ->
+                declaration.endsWith("fun handleResumeFromBackground(") ||
+                    declaration.endsWith("fun MainActivity.reloadIfOpenPageAsks(")
+            }
 
         // The control for the case itself. A scan that matches nothing passes
         // every assertion below it, which is the one way a derived list is weaker
@@ -109,6 +112,22 @@ class AppNavigationMarkingTest {
         val body = SourceScan.body(mainActivity(), "private fun handleResumeFromBackground(")
         assertTrue(body.contains("webView?.reload()"))
         assertFalse(body.contains("markAppNavigation()"))
+    }
+
+    /**
+     * The reload for a folder that arrived in the projects directory is automatic too, and never answers a
+     * veto with a yes. It marks itself as a reload that waits, before it starts, so that a veto keeps the
+     * page with no dialog (BeforeUnloadTest holds the client's side of that).
+     */
+    @Test
+    fun `the reload for a folder that arrived waits out a veto instead of answering it`() {
+        val body = SourceScan.body(mainActivity(), "private suspend fun MainActivity.reloadIfOpenPageAsks(")
+        val waits = body.indexOf("projectsReload.mark(")
+        val reload = body.indexOf("webView?.reload()")
+        assertFalse(body.contains("markAppNavigation()")) {
+            "the reload for a folder that arrived answers the editor's veto with a yes, which throws away work it cannot yet recover"
+        }
+        assertTrue(waits in 0 until reload) { "the reload is not marked as one that waits before it starts: $body" }
     }
 
     /**
@@ -214,6 +233,11 @@ class AppNavigationMarkingTest {
             "initBridge no longer constructs the chrome client with navigationIsOurs, so nothing " +
                 "can tell an app navigation from a page one and the split collapses to " +
                 "whichever answer the constructor now defaults to",
+        )
+        assertTrue(
+            SourceScan.body(source, "private fun initBridge(").contains("reloadWaits = ::reloadWaits"),
+            "initBridge constructs the chrome client without reloadWaits, so a veto of the reload for a folder " +
+                "that arrived raises the platform's dialog on every try",
         )
     }
 }

@@ -228,9 +228,12 @@ nothing about the folder, so it asks again the next time.
   it holds a folder you have not trusted, or a link to one, and names them; **Trust and open**
   trusts each of them. So does `~`, your home folder, whose `projects` link leads there. One
   question names at most 20 folders, and it asks about the rest once you trust those.
-- A folder that arrives in `~/projects/` while `~/projects/` is the open folder is asked about the
-  next time `~/projects/` opens, and until then the window's extensions can read it. After you clone
-  a repository you have not checked, run **Developer: Reload Window** before you open its files.
+- A folder that arrives in `~/projects/` while it is open, such as a repository you clone in the
+  terminal or a folder you make in the Explorer, makes the editor reload and ask about it. So does
+  one that arrives while `~`, or a workspace that lists `~/projects/`, is open. While you are typing
+  in an editor, the reload waits until you pause for two seconds; after a minute of typing without
+  a pause it asks whether to leave the page, and if you stay it asks about the folder the next
+  time the editor loads.
 - A device folder is asked about right after you pick it, before anything is copied, so Cancel
   leaves no copy of it and leaves the editor as it was.
 - A `.code-workspace` file asks about the folders it opens as well: the question names the ones you

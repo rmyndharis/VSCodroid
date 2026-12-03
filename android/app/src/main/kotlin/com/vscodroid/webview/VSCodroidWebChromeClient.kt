@@ -23,12 +23,15 @@ internal fun consoleSourceIsEditor(sourceId: String?, port: Int): Boolean {
 /**
  * @param editorPort the port the editor is served on, or 0 while there is none. Only a message from a script
  *   of that origin is written at a shipping level, see [onConsoleMessage].
+ * @param reloadWaits whether the navigation being vetoed is a reload the app started on its own that waits
+ *   for the work instead, see [onJsBeforeUnload]. Asked only when [navigationIsOurs] is false.
  * @param openFileChooser starts the device file picker and reports whether it
  *   actually got dispatched. `allowMultiple` carries what the page asked for.
  */
 class VSCodroidWebChromeClient(
     private val navigationIsOurs: () -> Boolean,
     private val editorPort: () -> Int = { 0 },
+    private val reloadWaits: () -> Boolean = { false },
     private val openFileChooser: (allowMultiple: Boolean) -> Boolean,
 ) : WebChromeClient() {
 
@@ -69,7 +72,12 @@ class VSCodroidWebChromeClient(
      * saying there is work it cannot yet recover, and answering `confirm()` for
      * everything threw exactly that away, silently. Backups are scheduled about
      * a second after a keystroke and page timers are throttled while the app is
-     * in the background, so the window is not always a second wide.
+     * in the background, so the window is not always a second wide. The
+     * workbench vetoes once more under `window.confirmBeforeClose`, whose
+     * browser default asks while a modifier key it saw go down has not come up
+     * (`veto.confirmBeforeClose`): measured with a Ctrl+Shift sent over remote
+     * debugging and never released. The key row releases every modifier it
+     * latched, so its chords do not leave one down.
      *
      * The split is by who asked. A navigation this app performs, opening a
      * folder or reloading on the way back from the background, has already been
@@ -83,6 +91,14 @@ class VSCodroidWebChromeClient(
      * Returning false is what leaves that dialog standing; the platform then
      * answers the result itself, so the page is never left hanging on an
      * unanswered confirm.
+     *
+     * A reload the app starts on its own, because a folder nobody trusted
+     * arrived in what the open page shows ([reloadWaits]), is neither: nobody
+     * chose it, so the work is not thrown away, and the dialog would ask about
+     * a reload nobody asked for without naming why. Its veto is answered
+     * `cancel()`, which keeps the page as it is, and the app tries the reload
+     * again once the work has had time to reach a backup; its last try leaves
+     * the dialog to the person.
      */
     override fun onJsBeforeUnload(
         view: WebView?,
@@ -90,12 +106,17 @@ class VSCodroidWebChromeClient(
         message: String?,
         result: android.webkit.JsResult?,
     ): Boolean {
-        if (!navigationIsOurs()) {
-            Logger.i(tag, "The editor has unsaved work and something asked to leave the page")
-            return false
+        if (navigationIsOurs()) {
+            result?.confirm()
+            return true
         }
-        result?.confirm()
-        return true
+        if (reloadWaits()) {
+            Logger.i(tag, "The editor has unsaved work; the reload for a folder that arrived waits for it")
+            result?.cancel()
+            return true
+        }
+        Logger.i(tag, "The editor has unsaved work and something asked to leave the page")
+        return false
     }
 
     override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {

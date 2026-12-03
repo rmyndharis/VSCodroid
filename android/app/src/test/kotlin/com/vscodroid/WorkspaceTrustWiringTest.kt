@@ -150,6 +150,55 @@ class WorkspaceTrustWiringTest {
     }
 
     @Test
+    fun `a folder that arrives in the projects directory reloads a page that would now be asked about`() {
+        assertTrue("watchProjectsDirectory()" in code("override fun onCreate(")) {
+            "the screen never watches the projects directory, so a clone made while the directory is open opens unasked"
+        }
+        val destroy = squash(code("override fun onDestroy("))
+        assertTrue("projectsWatch?.stopWatching()" in destroy) { "the watch outlives the screen: $destroy" }
+
+        val watch = squash(code("internal fun MainActivity.watchProjectsDirectory("))
+        assertTrue("FileObserver(watched, FileObserver.CREATE or FileObserver.MOVED_TO)" in watch) {
+            "the watch misses a folder made, cloned, linked or moved into the projects directory: $watch"
+        }
+        assertTrue("listOfNotNull(dir, dir.parentFile)" in watch && "projectsDirectoryChanged()" in watch) {
+            "the watch does not follow a projects directory made again, or tells nobody what arrived: $watch"
+        }
+
+        val check = squash(code("private suspend fun MainActivity.reloadIfOpenPageAsks("))
+        val held = check.indexOf("workspaceGate.isHeldDocument(page)")
+        val asks = check.indexOf("workspaceGate.asksAbout(page, target)")
+        val reload = check.indexOf("webView?.reload()")
+        assertTrue(held in 0 until asks && asks < reload) {
+            "the page is reloaded without the gate's rule, or the gate's own bare page is reloaded: $check"
+        }
+        assertTrue("withContext(Dispatchers.IO) { workspaceGate.asksAbout(page, target) }" in check) {
+            "the gate's rule follows links on the main thread: $check"
+        }
+        // Typing in an editor puts the reload off: its edit is not backed up yet, and a refusal stops the page
+        // and leaves its terminals unrecorded.
+        val typing = check.indexOf("if (waits && editorTypedWithin(PROJECTS_IDLE_MS))")
+        assertTrue(asks in 0 until typing && typing < reload) {
+            "the reload does not wait for typing in an editor to pause, or asks about typing before the gate's rule: $check"
+        }
+        val query = code("private suspend fun MainActivity.editorTypedWithin(")
+        val curtain = code("internal fun MainActivity.injectLeaveCurtain(")
+        assertTrue(
+            "var at = window.__vscodroidEditorKeyAt;" in query &&
+                "window.__vscodroidEditorKeyAt = performance.now();" in curtain,
+        ) {
+            "the page notes the last key under one name and the app reads another, so the reload never waits: $query"
+        }
+
+        // Tried again while the page would still ask, each try waiting out a veto but the last, which is
+        // the person's: the platform's dialog.
+        val loop = squash(code("internal fun MainActivity.projectsDirectoryChanged("))
+        assertTrue("reloadIfOpenPageAsks(waits = tries > 0)" in loop && "while (projectsChanged || left > 0)" in loop) {
+            "a refused reload is not tried again, or every try waits and the person is never asked: $loop"
+        }
+    }
+
+    @Test
     fun `the seed is a launch repair that runs after the projects directory exists`() {
         val splash = SourceScan.read("src/main/kotlin/com/vscodroid/SplashActivity.kt")
         val repairs = SourceScan.withoutComments(splash)
