@@ -468,3 +468,9 @@
 0054 suggest while a keyboard composes|out/vs/code/browser/workbench/workbench.js|this._typedWhileComposing && this._composesTypedLetters()
 # Wildcard 127.0.0.1 ports removed from webWorkerExtensionHostIframe.html connect-src.
 0055 webworker iframe connect-src|out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html|connect-src 'self' https: wss: http://localhost:* ws://localhost:*;
+# A folder joining an open workspace in place is checked with the app first, and the page reloads once per set.
+0056 added folder trust asked|out/vs/code/browser/workbench/workbench.js|workspaceFoldersTrusted
+0056 reload once per folder set|out/vs/code/browser/workbench/workbench.js|vscodroid.folderTrustReload
+# Untitled workspaces are kept in the directory the app names, and one an earlier version kept in the page moves there.
+0057 untitled workspaces on the remote|out/vs/code/browser/workbench/workbench.js|vscodroidUntitledWorkspacesHome
+0057 earlier untitled workspace moved|out/vs/code/browser/workbench/workbench.js|Could not move an untitled workspace of an earlier version

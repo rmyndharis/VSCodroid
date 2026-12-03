@@ -47,6 +47,7 @@ class WorkspaceGateTest {
     private lateinit var base: File
     private lateinit var projects: File
     private lateinit var copies: File
+    private lateinit var untitled: File
     private lateinit var prefs: InMemoryPreferences
     private lateinit var trust: WorkspaceTrust
     private lateinit var host: RecordingHost
@@ -74,8 +75,9 @@ class WorkspaceGateTest {
         base = temp.canonicalFile
         projects = File(base, "files/projects").also { check(it.mkdirs()) }
         copies = File(base, "files/saf-mirrors").also { check(it.mkdirs()) }
+        untitled = File(base, "files/untitled-workspaces").also { check(it.mkdirs()) }
         prefs = InMemoryPreferences()
-        trust = WorkspaceTrust(prefs, { projects.path }, { copies.path })
+        trust = WorkspaceTrust(prefs, { projects.path }, { copies.path }, { untitled.path })
         host = RecordingHost()
         gate = WorkspaceGate(trust, { File(it).name }, host)
         pages.clear()
@@ -234,6 +236,122 @@ class WorkspaceGateTest {
         assertBarePage(serve("workspace=${file.path}"), "a workspace file in a folder not trusted")
         trust.trust(site.path)
         assertNull(serve("workspace=${file.path}"), "and under the folder that is trusted")
+    }
+
+    @Test
+    fun `a workspace asks about the folders it opens that nobody trusted, and a yes trusts each of them`() {
+        val site = dir(projects, "site")
+        val outside = dir(projects, "ws-a")
+        dir(site, "inside")
+        trust.trust(site.path)
+        val file = File(site, "all.code-workspace")
+        file.writeText("""{ "folders": [ { "path": "../ws-a" }, { "path": "inside" }, ], // comment
+            }""")
+
+        assertBarePage(serve("workspace=${file.path}&tkn=T"), "a trusted workspace file that opens a folder nobody trusted")
+        val question = gate.question()!!
+        assertTrue(question.workspace && question.readable)
+        assertEquals(listOf("ws-a"), question.members, "the question names the member nobody trusted, and only it")
+        assertEquals(listOf(trust.keyOf(outside.path)), question.untrusted)
+        assertFalse(gate.answeredMeanwhile(question))
+
+        gate.answer(question.key, true)
+
+        assertTrue(trust.isTrusted(outside.path), "a yes did not trust the member it named")
+        assertEquals(1, host.loaded.size)
+        assertNull(serve("workspace=${file.path}&tkn=T"), "the workspace was asked about again after a yes")
+    }
+
+    @Test
+    fun `a workspace whose file and folders are all trusted goes through`() {
+        val site = dir(projects, "site")
+        dir(site, "a")
+        dir(site, "b")
+        trust.trust(site.path)
+        val file = File(site, "two.code-workspace").also { it.writeText("""{"folders": [{"path": "a"}, {"path": "b"}]}""") }
+        assertNull(serve("workspace=${file.path}"))
+        assertEquals(0, host.raised)
+    }
+
+    @Test
+    fun `a workspace file that cannot be read is held, and a yes to it opens nothing`() {
+        val site = dir(projects, "site")
+        trust.trust(site.path)
+        val file = File(site, "broken.code-workspace").also { it.writeText("{ \"folders\": [ ") }
+
+        assertBarePage(serve("workspace=${file.path}&tkn=T"), "a workspace whose folders cannot be read")
+        val question = gate.question()!!
+        assertFalse(question.readable)
+        assertFalse(gate.answeredMeanwhile(question), "a file that cannot be read was taken as answered")
+
+        gate.answer(question.key, true)
+
+        assertEquals(0, host.loaded.size, "a workspace nobody could check was loaded")
+        assertEquals(1, host.emptied)
+    }
+
+    /** A workspace file where the workbench keeps its untitled ones, listing [folders] the way it writes them. */
+    private fun untitledWorkspace(name: String, vararg folders: File) =
+        File(untitled, "$name.code-workspace").also { file ->
+            file.writeText(folders.joinToString(",", "{\"folders\": [", "]}") { "{\"path\": \"${it.path}\"}" })
+        }
+
+    @Test
+    fun `an untitled workspace whose folders are trusted goes through`() {
+        val a = dir(projects, "ws-a")
+        val b = dir(projects, "ws-b")
+        trust.trust(a.path)
+        trust.trust(b.path)
+        assertNull(serve("workspace=${untitledWorkspace("Untitled-1", a, b).path}&tkn=T"), "the workbench's own file was asked about")
+        assertEquals(0, host.raised)
+    }
+
+    @Test
+    fun `an untitled workspace asks only about the folders it opens, and a yes trusts only them`() {
+        val a = dir(projects, "ws-a")
+        val b = dir(projects, "ws-b")
+        trust.trust(a.path)
+        val file = untitledWorkspace("Untitled-1", a, b)
+
+        assertBarePage(serve("workspace=${file.path}&tkn=T"), "an untitled workspace that opens a folder nobody trusted")
+        val question = gate.question()!!
+        assertTrue(question.workspace && question.readable)
+        assertEquals(listOf("ws-b"), question.members)
+        assertEquals(listOf(trust.keyOf(b.path)), question.untrusted, "a yes would record the workbench's own file")
+
+        gate.answer(question.key, true)
+
+        assertEquals(listOf(trust.keyOf(a.path), trust.keyOf(b.path)).sorted(), trust.trustedKeys())
+        assertEquals(1, host.loaded.size)
+    }
+
+    @Test
+    fun `an untitled workspace that opens no folder goes through`() {
+        // What removing the one folder of a window leaves: the workbench enters a workspace with none.
+        assertNull(serve("workspace=${untitledWorkspace("Untitled-1").path}&tkn=T"))
+        assertEquals(0, host.raised)
+    }
+
+    @Test
+    fun `only a file directly in the untitled workspaces directory is the workbench's own`() {
+        val a = dir(projects, "ws-a")
+        trust.trust(a.path)
+        val nested = File(dir(untitled, "nested"), "Untitled-2.code-workspace").also {
+            it.writeText("{\"folders\": [{\"path\": \"${a.path}\"}]}")
+        }
+        assertBarePage(serve("workspace=${nested.path}&tkn=T"), "a workspace file below the directory")
+        assertBarePage(serve("workspace=${dir(untitled, "Untitled-3.code-workspace").path}&tkn=T"), "a directory with the suffix")
+        assertBarePage(serve("workspace=${File(untitled, "Untitled-4.code-workspace").path}&tkn=T"), "a file that is not there")
+    }
+
+    @Test
+    fun `a question is answered meanwhile by the keys it carries`() {
+        val site = dir(projects, "site")
+        serve(folderQuery(site, "&tkn=T"))
+        val question = gate.question()!!
+        assertFalse(gate.answeredMeanwhile(question))
+        trust.trust(site.path)
+        assertTrue(gate.answeredMeanwhile(question))
     }
 
     @Test

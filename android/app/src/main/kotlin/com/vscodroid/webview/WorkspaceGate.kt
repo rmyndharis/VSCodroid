@@ -6,12 +6,22 @@ import com.vscodroid.workbenchSelection
 /**
  * A folder waiting for the person's answer. [url] is the address the workbench asked for, token
  * and all: kept in memory for the load that follows a yes, never logged.
+ *
+ * [key] names the question: the address's own folder or workspace file. [untrusted] is every key a yes
+ * records, worked out off the main thread: the target when it is not trusted, and for a workspace each
+ * member folder that is not. [members] are the names of those members, for the question to say what the
+ * workspace opens. A workspace file that cannot be read ([readable] false) cannot be checked and is not
+ * offered: the only answer is no.
  */
 internal class WorkspaceQuestion(
     val key: String,
     val path: String,
     val name: String,
     val url: String,
+    val untrusted: List<String> = listOf(key),
+    val members: List<String> = emptyList(),
+    val workspace: Boolean = false,
+    val readable: Boolean = true,
 )
 
 /**
@@ -24,7 +34,8 @@ internal class WorkspaceQuestion(
  * workbench never starts and never receives the connection token. A hook on the page's start would race
  * the first scripts of the page it is meant to stop.
  *
- * The decision is a function of the address and the record ([WorkspaceTrust]), so a request that is
+ * The decision is a function of the address, the record ([WorkspaceTrust]) and, for a workspace, the
+ * folders its file lists ([workspaceMemberPaths]), so a request that is
  * seen twice, as a redirect or a reload is, gets the same answer both times, and the one question is
  * kept: a second request for the same folder changes nothing on screen, except that the question then
  * carries the newest address (a restart of the server has replaced the token meanwhile).
@@ -44,6 +55,7 @@ class WorkspaceGate internal constructor(
     private val trust: WorkspaceTrust,
     private val nameOf: (String) -> String,
     private val host: Host,
+    private val membersOf: (String) -> List<String>? = ::workspaceMemberPaths,
 ) {
     /** What the screen does for the gate. */
     internal interface Host {
@@ -70,7 +82,8 @@ class WorkspaceGate internal constructor(
      * Never throws: this runs on the interceptor's thread, where a throw takes the app down.
      */
     internal fun hold(url: String, target: WorkbenchSelection?): Boolean {
-        if (target == null || trust.isTrusted(target.value)) {
+        val question = target?.let { questionFor(url, it) }
+        if (question == null) {
             // A request that goes through is a document that is not the bare page, which is also the
             // load that follows a yes. A question still waiting belonged to the page it replaced.
             val stale = synchronized(lock) {
@@ -80,18 +93,64 @@ class WorkspaceGate internal constructor(
             if (stale) host.raise()
             return false
         }
-        val name = try {
-            nameOf(target.value)
-        } catch (_: Exception) {
-            target.value
-        }
-        val question = WorkspaceQuestion(trust.keyOf(target.value), target.value, name, url)
         synchronized(lock) {
             held = url.substringBefore('#')
             pending = question
         }
         host.raise()
         return true
+    }
+
+    /**
+     * The question opening [target] needs, or null when it needs none.
+     *
+     * A folder needs one when it is not trusted. A workspace needs one when its file (unless it is an
+     * untitled workspace's, [WorkspaceTrust.isUntitledWorkspaceFile]) or any folder it opens is not
+     * trusted: the workbench starts every member with the page, so answering for the file
+     * alone would let a folder nobody was asked about run its configuration. A workspace file that cannot
+     * be read needs one whatever the record says, and that question has no yes. Works out every key here,
+     * on the interceptor's thread, so that neither the screen nor the answer follows a link on the main
+     * thread.
+     */
+    private fun questionFor(url: String, target: WorkbenchSelection): WorkspaceQuestion? {
+        val key = trust.keyOf(target.value)
+        val workspace = target.kind == "workspace"
+        val untrusted = mutableListOf<String>()
+        // An untitled workspace's file is the workbench's own; the folders it opens are still asked about.
+        if (!trust.isTrustedKey(key) && !trust.isUntitledWorkspaceFile(key)) untrusted += key
+        var memberNames = emptyList<String>()
+        var readable = true
+        if (workspace) {
+            val members = try {
+                membersOf(target.value)
+            } catch (_: Exception) {
+                null
+            }
+            if (members == null) {
+                readable = false
+            } else {
+                val waiting = members.map { it to trust.keyOf(it) }.filterNot { trust.isTrustedKey(it.second) }
+                untrusted += waiting.map { it.second }
+                memberNames = waiting.map { displayName(it.first) }
+            }
+        }
+        if (readable && untrusted.isEmpty()) return null
+        return WorkspaceQuestion(
+            key = key,
+            path = target.value,
+            name = displayName(target.value),
+            url = url,
+            untrusted = untrusted.distinct(),
+            members = memberNames.distinct(),
+            workspace = workspace,
+            readable = readable,
+        )
+    }
+
+    private fun displayName(path: String): String = try {
+        nameOf(path)
+    } catch (_: Exception) {
+        path
     }
 
     /**
@@ -107,7 +166,8 @@ class WorkspaceGate internal constructor(
     /**
      * The answer to the question about [key]: ignored when that is not the question waiting (an answer
      * from a dialog that another question has replaced, or a second tap). A yes is recorded before the
-     * load it permits.
+     * load it permits, for the target and every member the question named, by the keys worked out when it
+     * was asked. A yes to a workspace that could not be read is a no: nothing was offered to say yes to.
      */
     internal fun answer(key: String, trusted: Boolean) {
         val question = synchronized(lock) {
@@ -116,13 +176,17 @@ class WorkspaceGate internal constructor(
                 held = null
             }
         } ?: return
-        if (trusted) {
-            if (!trust.isTrusted(question.path)) trust.trust(question.path)
+        if (trusted && question.readable) {
+            question.untrusted.forEach { if (!trust.isTrustedKey(it)) trust.trustKey(it) }
             host.load(question.url)
         } else {
             host.openEmptyWindow()
         }
     }
+
+    /** Whether everything [question] asks about is trusted meanwhile, by the keys it carries: no disk. */
+    internal fun answeredMeanwhile(question: WorkspaceQuestion): Boolean =
+        question.readable && question.untrusted.all(trust::isTrustedKey)
 
     /** The question and the bare page are no longer the screen's: an error page replaced them, or the screen is leaving. */
     internal fun drop() {

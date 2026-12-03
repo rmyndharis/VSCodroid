@@ -69,6 +69,7 @@ import com.vscodroid.setup.FirstRunSetup
 import com.vscodroid.setup.ToolchainManager
 import com.vscodroid.storage.SafStorageManager
 import com.vscodroid.storage.SafSyncEngine
+import com.vscodroid.storage.requireStored
 import com.vscodroid.util.Logger
 import com.vscodroid.util.MainThreadWatch
 import com.vscodroid.util.ServerLog
@@ -669,7 +670,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         /**
          * Opened as a descriptor rather than a stream, so that when the provider hands back a
          * regular file its length can be read and cut: the platform's providers open mode "w"
-         * without truncating, and a provider may ignore the "t" of "wt". A pipe has neither.
+         * without truncating, and a provider may ignore the "t" of "wt". A pipe has neither. The
+         * descriptor is also what can say that the bytes did not reach storage, which the close
+         * of a ParcelFileDescriptor keeps to itself.
          */
         override fun openDestination(destination: Uri, mode: String): OpenDocument? {
             val pfd = contentResolver.openFileDescriptor(destination, mode) ?: return null
@@ -683,6 +686,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 ParcelFileDescriptor.AutoCloseOutputStream(pfd),
                 length = if (isFile) ({ Os.fstat(fd).st_size }) else null,
                 truncate = if (isFile) ({ size: Long -> Os.ftruncate(fd, size) }) else null,
+                sync = { requireStored(fd) },
             )
         }
 
@@ -3042,8 +3046,13 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 // `MainThreadWatch` is what notices when it is not. The preferences
                 // file itself is already loaded by now: `setupExtraKeyRow` reads it
                 // in `onCreate`.
-                if (workspaceWasClosed()) null else rememberedWorkspaceFolder()
+                val found = if (workspaceWasClosed()) null else rememberedWorkspaceFolder()
                     ?: FirstRunSetup(this@MainActivity).ensureProjectsDir()
+                // Resolved here, after the directory exists: navigateToFolder below asks whether the folder
+                // is trusted on the main thread, before any request has reached the gate that otherwise
+                // resolves this key first.
+                workspaceTrust.projectsKey()
+                found
             }
             // Asked again rather than carried across the hop. The URL outranks
             // the remembered folder before the suspension and has to go on
@@ -3221,6 +3230,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             onOpenFolderPicker = { runOnUiThread { openFolderPicker() } },
             onOpenRecentFolder = { uri -> runOnUiThread { openRecentSafFolder(uri) } },
             onShowAbout = { runOnUiThread { showAboutDialog() } },
+            onManageTrustedFolders = { runOnUiThread { showTrustedFoldersDialog() } },
             // The preference is the record and is flipped here, on the bridge
             // thread, which runs one call at a time, so two quick toggles each read
             // the other's write; apply() updates the in-memory copy before it
@@ -3309,6 +3319,8 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             // Asked on the bridge thread, off the one the record is written on: a read of the
             // preferences, which is safe there.
             mirrorIsTrusted = { workspaceTrust.isTrusted(it.path) },
+            // The same, for a folder the page is about to add to an open workspace (patch 0056).
+            folderIsTrusted = { workspaceTrust.isTrusted(it) },
         )
         androidBridge = bridge
         wv.addJavascriptInterface(bridge, "AndroidBridge")

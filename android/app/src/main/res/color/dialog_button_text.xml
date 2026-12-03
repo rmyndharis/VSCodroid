@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A dialog button's text: dimmed while the button is disabled, as Material dims a text button. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:alpha="0.38" android:color="@color/colorDialogButtonText" android:state_enabled="false" />
+    <item android:color="@color/colorDialogButtonText" />
+</selector>

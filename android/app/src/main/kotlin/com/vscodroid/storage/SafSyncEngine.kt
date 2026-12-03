@@ -937,6 +937,12 @@ class SafSyncEngine(internal val context: Context) {
     internal var createKeptSave: (kept: File, create: () -> SeekableByteChannel) -> SeekableByteChannel = { _, create -> create() }
 
     /**
+     * How a write-back asks whether its bytes reached the device ([syncWrittenDocument]); a `var` so the
+     * suite, whose provider streams are not files, can make that fail as a full disk does.
+     */
+    internal var syncDocument: (OutputStream) -> Unit = ::syncWrittenDocument
+
+    /**
      * Told when a write-back has given up on [File]: once per file and failure ([announceLost]),
      * and folded by the manager into one notice for a burst of them. Does nothing until
      * something wires it up, and [MainActivity] is what does.

@@ -7,20 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-03
+
 ### Added
 
 - Bundled OpenSSH `scp` and `sftp` alongside `ssh` and `ssh-keygen`, configured to use `~/.ssh/config` and resolve the bundled `ssh` binary through `PATH`.
 - A notice says what opening a device folder left out of the editor: folders it could not read, files over 50 MiB and items with names the editor cannot use.
 - A notice says when a device folder has more subfolders than VSCodroid can watch, and when it could not make up changes it missed.
+- A workspace file is asked about together with the folders it opens, and a folder added to an open workspace is asked about before it opens.
 - Ask before opening a folder the app has not trusted: Trust and open remembers it, and Cancel opens the empty window.
 - A device folder is asked about right after it is picked, before anything is copied.
 - Folders already in use are trusted on the first launch after the update, so nothing you had open asks.
+- **VSCodroid: Manage Trusted Folders** lists the folders you trusted and forgets the ones you pick.
 
 ### Changed
 
 - Color picker now opens on swatch click or tap by default (`editor.colorDecoratorsActivatedOn: "click"`) instead of on hover, and uses a compact layout on narrow or short viewports.
 - Toolchain launcher shortcut publication now uses the platform `ShortcutManager`, `ShortcutInfo`, and `Icon` APIs directly, removing AndroidX compat `BitmapFactory.decodeStream` calls flagged by Play Console.
 - `.venv` is left out of device folder sync like `venv`; one an earlier version copied there stays untouched.
+- An untitled workspace, which Add Folder to Workspace makes of a folder window, is kept in app storage, and one from an earlier version moves there when it opens.
 - Webviews read only the open folder, not the whole projects folder, until the editor reports its workspace.
 - A `.bashrc` you edited is no longer replaced; a half-written one still is, with a notice naming the saved copy.
 - Sideloaded toolchain installs stay on the app's own release when a check of it times out or fails, and refuse a signed manifest that names another release.
@@ -38,7 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A frame in a webview can no longer load a workspace file as a page.
 - A server that stops answering is ended and restarted.
 - Cross-port `127.0.0.1` subframe redirects to `localhost` now preserve URL fragments, and the Antigravity relay rewrites its own `Origin` and `Referer` headers, restoring Antigravity panel authentication.
-- Several saves that miss the device folder are told in one counted notice, and each is retried.
+- Several saves that miss the device folder are told in one counted notice, and each one the provider refused or failed is retried.
+- A device folder save or a download that a full disk cut short is reported as failed instead of done, and the save is retried.
 - A folder deleted in the Explorer is deleted in the device folder too, under the checks files get.
 - After a burst of changes it could not follow, VSCodroid compares the whole copy with the device folder and sends what it missed.
 - A device folder listed by a workspace file kept elsewhere is watched and synced.
@@ -1735,7 +1741,8 @@ This release represents the cumulative work across milestones M0 through M5, bri
 - Health check polling for server readiness
 - Android intent handling for "Open with VSCodroid"
 
-[Unreleased]: https://github.com/rmyndharis/VSCodroid/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/rmyndharis/VSCodroid/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/rmyndharis/VSCodroid/compare/v1.10.0...v1.10.1
 [1.10.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.9.0...v1.10.0

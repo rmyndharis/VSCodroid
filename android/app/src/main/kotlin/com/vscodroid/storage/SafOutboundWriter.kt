@@ -4,11 +4,17 @@ import android.net.Uri
 import android.os.FileObserver
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import com.vscodroid.util.Logger
 import java.io.File
+import java.io.FileDescriptor
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.io.OutputStream
 import java.io.PushbackInputStream
 import java.nio.channels.Channels
 import java.nio.file.Files
@@ -731,12 +737,60 @@ internal fun SafSyncEngine.deferWriteBack(
 
 
 /**
+ * Throws when the file system behind [fd] answers that bytes written through it did not reach
+ * storage: EIO, ENOSPC or EDQUOT from `fsync`.
+ *
+ * A document on shared storage is a FUSE file whose writes the kernel caches. On a full disk the
+ * cache takes them and the file system then refuses them, and only `fsync` and `close` are told;
+ * `ParcelFileDescriptor.close` drops what it is told, so a write that lost part of its bytes was
+ * reported as delivered. Any other answer leaves the write as unknown as it was: a pipe or socket
+ * answers EINVAL, and so does a provider's proxy file whose callback has no `onFsync`.
+ */
+internal fun requireStored(fd: FileDescriptor) {
+    try {
+        Os.fsync(fd)
+    } catch (e: ErrnoException) {
+        if (e.errno == OsConstants.EIO || e.errno == OsConstants.ENOSPC || e.errno == OsConstants.EDQUOT) {
+            throw IOException("the document did not reach storage", e)
+        }
+    }
+}
+
+/**
+ * [requireStored] for the stream a write-back wrote through, with the document emptied when it
+ * throws.
+ *
+ * Emptied because the kernel keeps the size of the write it lost: the provider went on reporting
+ * the whole length while the document's stream ended where the bytes stopped, so every later try
+ * read the document as an edit that could not be copied aside, and the save was held for good. An
+ * empty document is what the next try takes as this app's own write cut short
+ * ([deviceIsTruncatedMirror]). The open asked the provider to drop what the document held and this
+ * write had replaced its start, so nothing that could still be read whole is lost; the save itself
+ * is in the mirror.
+ */
+internal fun syncWrittenDocument(output: OutputStream) {
+    val fd = (output as? FileOutputStream)?.fd ?: return
+    try {
+        requireStored(fd)
+    } catch (failure: IOException) {
+        try {
+            Os.ftruncate(fd, 0)
+        } catch (e: ErrnoException) {
+            failure.addSuppressed(e)
+        }
+        throw failure
+    }
+}
+
+
+/**
  * The copy itself, with the document already claimed by the caller.
  *
  * A write that fails for a reason that can pass (the journal cannot be written, the provider
- * refuses the stream twice) is held for [retryHeldBack] as well as announced, so that a file
- * the person does not save again still reaches the device once the provider works; the journal
- * line stands meanwhile, as it always did. A revoked grant is announced and not held: nothing
+ * refuses the stream twice, the bytes do not reach storage: [syncWrittenDocument]) is held for
+ * [retryHeldBack] as well as announced, so that a file the person does not save again still
+ * reaches the device once the provider works; the journal line stands meanwhile, as it always
+ * did. A revoked grant is announced and not held: nothing
  * about it improves until the person grants the folder again, which opens it again.
  * [priorWait] is what [deferWriteBack] says it is.
  */
@@ -794,6 +848,7 @@ internal fun SafSyncEngine.writeLocalToSafHoldingDocument(
                         ?.use { output ->
                             outputOpened = true
                             DigestInputStream(source.input, digest).copyTo(output, COPY_BUFFER_SIZE)
+                                .also { syncDocument(output) }
                         }
                     count to source.attributes
                 }

@@ -2,10 +2,15 @@ package com.vscodroid
 
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import com.vscodroid.util.Logger
 import com.vscodroid.webview.QuestionAction
+import com.vscodroid.webview.WorkspaceQuestion
 import com.vscodroid.webview.questionAction
 import com.vscodroid.webview.questionName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Puts the question about the folder the gate is holding on screen, if there is one and the screen
@@ -28,7 +33,9 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
     when (
         questionAction(
             question = waiting,
-            trusted = waiting != null && workspaceTrust.isTrusted(waiting.path),
+            // By the keys the gate worked out off the main thread: following the links again here is a
+            // read of the disk on the thread that draws.
+            trusted = waiting != null && workspaceGate.answeredMeanwhile(waiting),
             canShow = canShow,
             shownKey = workspaceDialogKey.takeIf { workspaceDialog?.isShowing == true },
             otherDialogUp = deviceFolderDialog?.isShowing == true,
@@ -47,14 +54,34 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
     dismissWorkspaceDialog()
     val key = question.key
     workspaceDialogKey = key
-    workspaceDialog = showWithReachableButtons(
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.workspace_trust_title, question.name))
-            .setMessage(getString(R.string.workspace_trust_message))
-            .setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(key, true) }
-            .setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(key, false) }
-            .setOnCancelListener { workspaceGate.answer(key, false) }
-    )
+    val builder = AlertDialog.Builder(this)
+        .setTitle(
+            getString(
+                if (question.workspace) R.string.workspace_trust_title_workspace else R.string.workspace_trust_title,
+                question.name,
+            )
+        )
+        .setMessage(workspaceQuestionMessage(question))
+        .setNegativeButton(android.R.string.cancel) { _, _ -> workspaceGate.answer(key, false) }
+        .setOnCancelListener { workspaceGate.answer(key, false) }
+    // A workspace whose file cannot be read cannot be checked, so it is not offered.
+    if (question.readable) {
+        builder.setPositiveButton(R.string.workspace_trust_open) { _, _ -> workspaceGate.answer(key, true) }
+    }
+    workspaceDialog = showWithReachableButtons(builder)
+}
+
+/**
+ * What the question about [question] says: why opening it can run code, and for a workspace the
+ * folders it opens that nobody has trusted yet, named, since a yes covers them too. A workspace file
+ * that cannot be read says that instead.
+ */
+private fun MainActivity.workspaceQuestionMessage(question: WorkspaceQuestion): String {
+    if (!question.readable) return getString(R.string.workspace_trust_unreadable)
+    val why = getString(R.string.workspace_trust_message)
+    if (question.members.isEmpty()) return why
+    val names = question.members.joinToString(", ") { questionName(it, it) }
+    return why + "\n\n" + getString(R.string.workspace_trust_members, questionName(names, names))
 }
 
 /**
@@ -81,8 +108,12 @@ internal fun MainActivity.askAboutDeviceFolder(copy: String, name: String, open:
             .setTitle(getString(R.string.workspace_trust_title, questionName(name, name)))
             .setMessage(getString(R.string.workspace_trust_message))
             .setPositiveButton(R.string.workspace_trust_open) { _, _ ->
-                workspaceTrust.trust(copy)
-                open()
+                // Recorded before the open, which the gate checks again, and off the main thread:
+                // recording follows the copy's links, a read of the disk.
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) { workspaceTrust.trust(copy) }
+                    open()
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
     )

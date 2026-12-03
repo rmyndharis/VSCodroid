@@ -265,8 +265,8 @@ android {
         applicationId = "com.vscodroid"
         minSdk = 29
         targetSdk = 36
-        versionCode = 23            // moves every release; read build.gradle.kts, never this block
-        versionName = "1.11.0"     // both are persisted by markSetupComplete() and either one
+        versionCode = 24            // moves every release; read build.gradle.kts, never this block
+        versionName = "1.12.0"     // both are persisted by markSetupComplete() and either one
                                    // changing re-runs the whole of first-run extraction
 
         ndk {
@@ -1743,6 +1743,8 @@ flowchart TD
   P --> P53["0053 suggest: an open list follows the letters of a composition"]
   P --> P54["0054 suggest: a word typed while a keyboard composes opens the list"]
   P --> P55["0055 worker iframe: restrict connect-src off wildcard 127.0.0.1 ports"]
+  P --> P56["0056 ask the app before a folder joins an open workspace in place"]
+  P --> P57["0057 untitled workspaces kept on the remote, where the app can read them"]
 ```
 
 Five of these are load-bearing in ways their titles understate:

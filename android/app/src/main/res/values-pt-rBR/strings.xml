@@ -144,6 +144,9 @@
          the editor and linter configuration among them. `%1$s` is the folder's own name, which
          the folder chooses, so it stands alone in the title and nothing is built around it. The
          buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title_workspace">Abrir o espaço de trabalho %1$s?</string>
+    <string name="workspace_trust_members">Ele também abre estas pastas, que ainda não foram consideradas confiáveis: %1$s</string>
+    <string name="workspace_trust_unreadable">Não é possível ler este arquivo de espaço de trabalho, então as pastas que ele abre não podem ser verificadas. Corrija o arquivo e abra-o novamente.</string>
     <string name="workspace_trust_title">Abrir a pasta %1$s?</string>
     <string name="workspace_trust_message">Abrir uma pasta pode executar código dos arquivos dentro dela, como a configuração do editor e do linter. Abra apenas pastas de fontes em que você confia.</string>
     <string name="workspace_trust_open">Confiar e abrir</string>
@@ -176,6 +179,14 @@
          because the copyleft binaries in this app require the licence itself to
          be handed over, not only named. -->
     <string name="licenses_full_texts">Textos das licenças</string>
+    <!-- Manage Trusted Folders: the folders the person told the app to trust, each with a box to
+         check, and Forget takes the checked ones back. The note is shown under the list, because a
+         dialog cannot hold a message and a list at once. `~/projects` is a path, written as the
+         terminal writes it. -->
+    <string name="trusted_folders_title">Pastas confiáveis</string>
+    <string name="trusted_folders_note">Esquecer uma pasta não a fecha; o VSCodroid pergunta de novo na próxima vez que você a abrir.</string>
+    <string name="trusted_folders_none">Você ainda não confiou em nenhuma pasta. A própria ~/projects sempre abre sem perguntar.</string>
+    <string name="trusted_folders_forget">Esquecer</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">Em que você programa?</string>

@@ -202,6 +202,44 @@ class WorkspaceTrustTest {
         assertFalse(trust.isTrusted(""))
     }
 
+    // ---- untitled workspaces ------------------------------------------------------------------------
+
+    private fun untitledRecord(untitled: File) = WorkspaceTrust(prefs, { projects.path }, { copies.path }, { untitled.path })
+
+    @Test
+    fun `an untitled workspace's file is trusted by its place, and nothing under or beside it`() {
+        val untitled = dir(base, "files/untitled-workspaces")
+        val record = untitledRecord(untitled)
+        val file = File(untitled, "Untitled-1.code-workspace").also { it.writeText("{\"folders\": []}") }
+        assertTrue(record.isTrusted(file.path), "the workbench's own file")
+        assertFalse(record.isTrusted(untitled.path), "the directory itself")
+        assertFalse(record.isTrusted(dir(untitled, "folder").path), "a folder in it")
+        val nested = File(dir(untitled, "deeper"), "Untitled-2.code-workspace").also { it.writeText("{}") }
+        assertFalse(record.isTrusted(nested.path), "a workspace file below it")
+        assertFalse(record.isTrusted(dir(untitled, "Untitled-3.code-workspace").path), "a directory with the suffix")
+        assertFalse(record.isTrusted(File(untitled, "Untitled-4.code-workspace").path), "a file that is not there")
+        assertEquals(emptyList<String>(), prefs.writes, "a place is never stored, so nothing inherits it")
+        assertFalse(trust.isTrusted(file.path), "a record that names no such directory trusts nothing there")
+    }
+
+    @Test
+    fun `a link in the untitled workspaces directory is judged by where it leads`() {
+        val untitled = dir(base, "files/untitled-workspaces")
+        val elsewhere = File(dir(base, "downloads"), "other.code-workspace").also { it.writeText("{}") }
+        val planted = File(untitled, "Untitled-1.code-workspace")
+        link(planted, elsewhere)
+        assertFalse(untitledRecord(untitled).isTrusted(planted.path))
+    }
+
+    @Test
+    fun `an untitled workspaces directory that is a link trusts nothing`() {
+        val elsewhere = dir(base, "downloads")
+        File(elsewhere, "Untitled-1.code-workspace").writeText("{}")
+        val untitled = File(base, "files/untitled-workspaces")
+        link(untitled, elsewhere)
+        assertFalse(untitledRecord(untitled).isTrusted(File(untitled, "Untitled-1.code-workspace").path))
+    }
+
     // ---- what a trust covers --------------------------------------------------------------------
 
     @Test
@@ -310,6 +348,37 @@ class WorkspaceTrustTest {
         prefs.edit().putString(MainActivity.KEY_LAST_FOLDER, File(copies, "by-name/0123456789ab/Work").path).apply()
         trust.seedOnce()
         assertTrue(trust.isTrusted(copy.path))
+    }
+
+    @Test
+    fun `a workspace that was in use passes its folders on, from the projects directory or as the one open last`() {
+        val elsewhere = dir(base, "files/elsewhere")
+        val other = dir(base, "files/other")
+        File(projects, "all.code-workspace").writeText("""{"folders": [{"path": "../elsewhere"}]}""")
+        val last = File(dir(base, "files/home"), "last.code-workspace").apply {
+            writeText("""{"folders": [{"uri": "file://${other.path}"}]}""")
+        }
+        prefs.edit().putString(MainActivity.KEY_LAST_FOLDER, last.path).apply()
+
+        trust.seedOnce()
+
+        assertTrue(trust.isTrusted(elsewhere.path), "an update asks about a folder a workspace under projects opened")
+        assertTrue(trust.isTrusted(other.path), "an update asks about a folder the workspace open last opened")
+        assertTrue(trust.isTrusted(last.path))
+        assertFalse(trust.isTrusted(dir(base, "files/never-listed").path))
+    }
+
+    @Test
+    fun `a key is trusted and recorded as its path is`() {
+        val site = dir(projects, "site")
+        val key = trust.keyOf(site.path)
+        assertFalse(trust.isTrustedKey(key))
+        trust.trustKey(key)
+        assertTrue(trust.isTrusted(site.path))
+        assertTrue(trust.isTrustedKey(trust.keyOf(File(site, "sub").path)), "a trust by key does not cover what is under it")
+        assertTrue(trust.isTrustedKey(trust.keyOf(projects.path)), "the projects directory is trusted by its key too")
+        trust.trustKey(trust.keyOf(projects.path))
+        assertFalse(trust.isTrusted(dir(projects, "later").path), "the projects directory was stored through its key")
     }
 
     @Test

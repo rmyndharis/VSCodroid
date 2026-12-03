@@ -42,7 +42,8 @@ AndroidBridge(
     context, security, clipboard,          // required
     onBackPressed, onMinimize,             // required callbacks
     onOpenFolderPicker = {}, onOpenRecentFolder = {},
-    onShowAbout = {}, onToggleExtraKeyRow = { false },
+    onShowAbout = {}, onManageTrustedFolders = {},
+    onToggleExtraKeyRow = { false },
     safManager = null,                     // defaulted
     onDownloadNamed = { _, _ -> }, onDownloadChunk = { _, _ -> false },
     onDownloadComplete = { _, _ -> },
@@ -212,13 +213,13 @@ workbench page, so anything running in that page's own realm can call them direc
 extension cannot: it runs in the web extension host, which does not see objects added by
 `addJavascriptInterface`. Extensions reach the bridge over the BroadcastChannel relay
 that `MainActivity.injectBridgeRelay` opens, and that relay dispatches a hand-written
-list of **17** command names. Grep `d.cmd ===` in `MainActivity.kt` for the current set:
+list of **18** command names. Grep `d.cmd ===` in `MainActivityPageScripts.kt` for the current set:
 
 > `clearCaches`, `generateBugReport`, `generateSshKey`, `getRecentFolders`,
 > `getSshPublicKey`, `getStorageBreakdown`, `getUiScale`, `listSafMirrors`,
-> `listSshKeys`, `openExternalUrl`, `openFolderPicker`, `openRecentFolder`,
-> `openToolchainSettings`, `reclaimSafMirror`, `setUiScale`, `showAboutDialog`,
-> `toggleExtraKeyRow`
+> `listSshKeys`, `manageTrustedFolders`, `openExternalUrl`, `openFolderPicker`,
+> `openRecentFolder`, `openToolchainSettings`, `reclaimSafMirror`, `setUiScale`,
+> `showAboutDialog`, `toggleExtraKeyRow`
 
 Two of them reach no bridge method. `getUiScale` and `setUiScale` are answered by the
 page itself, since the UI scale is the page's own viewport kept in its localStorage:
@@ -436,6 +437,14 @@ fun claimWorkspacePaths(authToken: String, pathsJson: String): Boolean
 // Claims absolute workspace and filesystem paths before they become usable.
 // A claimed device-folder copy cannot be removed until the app process restarts.
 // False rejects malformed input, a stale session, or a copy being removed or gone.
+
+@JavascriptInterface
+fun workspaceFoldersTrusted(authToken: String, pathsJson: String): Boolean
+// Whether every absolute path in the list is a folder the person has trusted, asked by
+// patch 0056 before folders join an open workspace in place. False reloads the page, and
+// the load asks; in a page entering another workspace, whose load follows and asks, false
+// keeps the folders out instead. Malformed input, a relative path and a stale session all
+// answer false.
 
 @JavascriptInterface
 fun publishWorkspaceRoots(authToken: String, pageGeneration: Long, pathsJson: String): Boolean
@@ -776,6 +785,17 @@ fun showAboutDialog(authToken: String)
 // Shows the native About dialog with version info, licenses, and links
 ```
 
+#### Trusted Folders
+
+```kotlin
+@JavascriptInterface
+fun manageTrustedFolders(authToken: String)
+// Shows the native list of folders the person trusted (WorkspaceTrust), to forget
+// any of them; a forgotten folder is asked about again the next time it is opened.
+// Changes nothing on its own. Reachable over the relay as `manageTrustedFolders`;
+// the bundled saf-bridge extension sends it from VSCodroid: Manage Trusted Folders.
+```
+
 #### Full Screen
 
 ```kotlin
@@ -1088,7 +1108,7 @@ flowchart TD
   T --> T3["ms-python.python"]
   T --> T4["dbaeumer.vscode-eslint"]
   T --> T5["bradlc.vscode-tailwindcss"]
-  O --> O1["vscodroid.vscodroid-saf-bridge (the 14 VSCodroid: commands)"]
+  O --> O1["vscodroid.vscodroid-saf-bridge (the 15 VSCodroid: commands)"]
   O --> O2["vscodroid.vscodroid-welcome (Get Started walkthrough)"]
   O --> O3["vscodroid.vscodroid-process-monitor"]
   O --> O4["vscodroid.vscodroid-serve-network (LAN address of a dev server on this device)"]

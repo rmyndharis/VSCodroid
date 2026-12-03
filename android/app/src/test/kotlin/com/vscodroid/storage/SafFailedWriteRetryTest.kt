@@ -119,6 +119,39 @@ class SafFailedWriteRetryTest : SafInitialSyncTestBase() {
     }
 
     @Test
+    fun `a save whose bytes did not reach storage is held, and sent once they can`() {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+        // What a full disk does: the provider took the bytes, the file system refused them, the sync alone
+        // says so, and the document is left empty.
+        engine.syncDocument = {
+            (it as ByteArrayOutputStream).reset()
+            throw IOException("the document did not reach storage")
+        }
+
+        save(engine, "notes.md", "EDIT")
+
+        assertEquals(listOf("notes.md"), lost, "a save whose bytes were lost was not announced")
+        assertEquals(SafSyncEngine.HELD_BACK_RETRY_FIRST_MS, held(engine, "notes.md")?.wait, "a save whose bytes were lost was not held")
+        assertTrue(journal.isFile, "the journal no longer says the device never got the edit")
+        assertNull(
+            engine.deviceSeen[File(mirror, "notes.md").absolutePath]?.sha256,
+            "the bytes that were lost are recorded as what the device holds",
+        )
+
+        engine.syncDocument = {}
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+        assertTrue(retry(engine), "a save whose bytes were lost was never tried again")
+
+        assertEquals("EDIT", sent("doc-uri:doc:notes.md"), "the save never reached the device")
+        assertEquals(listOf("notes.md"), lost, "the try that worked announced the file again")
+        assertFalse(journal.isFile, "the journal still distrusts a document the retry has just written")
+        assertEquals(
+            emptyList<String>(), mirror.list()!!.filter { ".device-" in it },
+            "the document this app emptied was kept aside as another app's edit",
+        )
+    }
+
+    @Test
     fun `a save that keeps failing is tried at doubling waits and told of once`() {
         val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
         refuseWrites()

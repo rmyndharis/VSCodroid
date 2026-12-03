@@ -144,6 +144,9 @@
          the editor and linter configuration among them. `%1$s` is the folder's own name, which
          the folder chooses, so it stands alone in the title and nothing is built around it. The
          buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title_workspace">¿Abrir el área de trabajo %1$s?</string>
+    <string name="workspace_trust_members">También abre estas carpetas, en las que aún no ha confiado: %1$s</string>
+    <string name="workspace_trust_unreadable">No se puede leer este archivo de área de trabajo, así que no se pueden comprobar las carpetas que abre. Corrija el archivo y vuelva a abrirlo.</string>
     <string name="workspace_trust_title">¿Abrir la carpeta %1$s?</string>
     <string name="workspace_trust_message">Abrir una carpeta puede ejecutar código de los archivos que contiene, como la configuración del editor y del linter. Abre solo carpetas de fuentes de confianza.</string>
     <string name="workspace_trust_open">Confiar y abrir</string>
@@ -176,6 +179,14 @@
          because the copyleft binaries in this app require the licence itself to
          be handed over, not only named. -->
     <string name="licenses_full_texts">Textos de las licencias</string>
+    <!-- Manage Trusted Folders: the folders the person told the app to trust, each with a box to
+         check, and Forget takes the checked ones back. The note is shown under the list, because a
+         dialog cannot hold a message and a list at once. `~/projects` is a path, written as the
+         terminal writes it. -->
+    <string name="trusted_folders_title">Carpetas de confianza</string>
+    <string name="trusted_folders_note">Olvidar una carpeta no la cierra; VSCodroid volverá a preguntar la próxima vez que la abras.</string>
+    <string name="trusted_folders_none">Todavía no has confiado en ninguna carpeta. ~/projects siempre se abre sin preguntar.</string>
+    <string name="trusted_folders_forget">Olvidar</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">¿Qué lenguajes usas?</string>

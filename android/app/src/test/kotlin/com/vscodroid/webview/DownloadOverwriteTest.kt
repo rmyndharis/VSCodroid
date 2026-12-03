@@ -68,6 +68,9 @@ class DownloadOverwriteTest {
     /** Set to make cutting a document to length fail. */
     private var cutFails = false
 
+    /** Set to make the file system answer that the written bytes did not reach storage, as a full disk does. */
+    private var syncFails = false
+
     /** Cleared to make the provider refuse to open documents for reading. */
     private var reads = true
 
@@ -196,6 +199,7 @@ class DownloadOverwriteTest {
                     if (cutFails) throw IOException("this document cannot be cut")
                     doc.content = doc.content.copyOf(size.toInt())
                 },
+                sync = { if (syncFails) throw IOException("the document did not reach storage") },
             )
         }
 
@@ -667,6 +671,26 @@ class DownloadOverwriteTest {
         assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported,
             "a document holding the download followed by the old file's tail is not a save")
         assertTrue(store.containsKey(target), "and the user's file is not removed for it")
+    }
+
+    @Test
+    fun `a download whose bytes did not reach storage is not reported saved`() {
+        syncFails = true
+        val replaced = existingDocument("OLD LINE ONE\n")
+
+        save(replaced, "NEW\n")
+
+        assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported,
+            "a save over a document whose bytes were lost was reported as done")
+        assertTrue(store.containsKey(replaced), "and the user's file is not removed for it")
+
+        reported.clear()
+        val created = newDocument()
+        save(created, "NEW\n")
+
+        assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported,
+            "a new document whose bytes were lost was reported as done")
+        assertEquals(null, contentOf(created), "a new document holding part of a download wears the name of a finished one")
     }
 
     @Test

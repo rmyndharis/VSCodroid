@@ -102,6 +102,10 @@ const INITIAL_THEME_MARKER = 'vscodroid-initial-theme';
 // adds them.
 const CONFIGURATION_DEFAULTS_MARKER = 'vscodroid-configuration-defaults';
 
+// What says the page already knows where untitled workspaces go; see the block
+// that adds it.
+const UNTITLED_WORKSPACES_MARKER = 'vscodroid-untitled-workspaces';
+
 // The object the app gives the page to post the colour it paints itself with,
 // PAGE_COLOR_OBJECT in VSCodroidWebView.kt; see the block that adds the script.
 const PAGE_COLOR_OBJECT = 'vscodroidPageColor';
@@ -582,6 +586,30 @@ if (!fs.existsSync(rehEntryPoint)) {
     } catch (e) {
         log('error', `Could not add the first-layout defaults: ${e.message}`);
         log('error', 'The editor still works; the Chat bar shows until the welcome extension closes it.');
+    }
+
+    // Keep untitled workspaces where the app can read them.
+    //
+    // A window that gains a second folder, or loses its only one, moves into an
+    // untitled workspace the workbench writes itself. Upstream keeps that file in
+    // the page's IndexedDB, where the app cannot read which folders it opens, so
+    // the app could only refuse it. Patch 0057 keeps it in the directory named
+    // here, on the server's disk, when the page is given one. The path is the
+    // install's own and does not move (the app declares no installLocation).
+    try {
+        const dir = process.env.VSCODROID_UNTITLED_WORKSPACES || '';
+        if (!path.isAbsolute(dir)) {
+            throw new Error('VSCODROID_UNTITLED_WORKSPACES is missing or not an absolute path');
+        }
+        const added = extendWorkbenchPage(workbenchHtmlPath, UNTITLED_WORKSPACES_MARKER, [
+            `\t\t\t\t\tsettings.vscodroidUntitledWorkspacesHome = ${JSON.stringify(dir)};`,
+        ]);
+        if (added) {
+            log('info', 'Untitled workspace directory given to the workbench page');
+        }
+    } catch (e) {
+        log('error', `Could not give the page the untitled workspace directory: ${e.message}`);
+        log('error', 'The editor still works; a window that gains a second folder opens empty.');
     }
 
     // Start every page load on the theme it is about to show.

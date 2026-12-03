@@ -310,6 +310,8 @@ object Environment {
             // server.js pins the sign-in callback intent to it. packageName and
             // not a literal, because a debug build carries the `.debug` suffix.
             "VSCODROID_PACKAGE" to context.packageName,
+            // server.js hands it to the page as the place for untitled workspaces.
+            "VSCODROID_UNTITLED_WORKSPACES" to getUntitledWorkspacesDir(context),
         )
 
         // The variable requests reads, and what makes a CA the device owner
@@ -754,6 +756,16 @@ object Environment {
         } catch (e: Exception) {
             "unknown"
         }
+
+    /**
+     * Where the workbench keeps a workspace it has no file for (Add Folder to Workspace in a folder
+     * window makes one). Upstream keeps it in the page's IndexedDB, out of the app's reach, and the app
+     * reads a workspace's folders from its file before the page that opens them loads. The server is
+     * told through `VSCODROID_UNTITLED_WORKSPACES`, and `WorkspaceTrust` trusts a workspace file directly
+     * in it by its place: the workbench wrote it, and its folders are still asked about.
+     */
+    fun getUntitledWorkspacesDir(context: Context): String =
+        "${context.filesDir}/untitled-workspaces"
 
     // -- SAF (Storage Access Framework) --
 

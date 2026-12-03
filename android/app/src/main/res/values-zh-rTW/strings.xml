@@ -144,6 +144,9 @@
          the editor and linter configuration among them. `%1$s` is the folder's own name, which
          the folder chooses, so it stands alone in the title and nothing is built around it. The
          buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title_workspace">要開啟工作區 %1$s 嗎？</string>
+    <string name="workspace_trust_members">它還會開啟下列尚未信任的資料夾：%1$s</string>
+    <string name="workspace_trust_unreadable">無法讀取此工作區檔案，因此無法檢查它開啟的資料夾。請修正該檔案後再開啟。</string>
     <string name="workspace_trust_title">要開啟資料夾 %1$s 嗎？</string>
     <string name="workspace_trust_message">開啟資料夾可能會執行其中檔案的程式碼，例如編輯器和 linter 的設定。請只開啟來自可信來源的資料夾。</string>
     <string name="workspace_trust_open">信任並開啟</string>
@@ -176,6 +179,14 @@
          because the copyleft binaries in this app require the licence itself to
          be handed over, not only named. -->
     <string name="licenses_full_texts">授權全文</string>
+    <!-- Manage Trusted Folders: the folders the person told the app to trust, each with a box to
+         check, and Forget takes the checked ones back. The note is shown under the list, because a
+         dialog cannot hold a message and a list at once. `~/projects` is a path, written as the
+         terminal writes it. -->
+    <string name="trusted_folders_title">受信任的資料夾</string>
+    <string name="trusted_folders_note">取消信任不會關閉資料夾；下次開啟時，VSCodroid 會再次詢問。</string>
+    <string name="trusted_folders_none">你還沒有信任任何資料夾。~/projects 本身一律不需詢問即可開啟。</string>
+    <string name="trusted_folders_forget">取消信任</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">你用什麼語言開發？</string>

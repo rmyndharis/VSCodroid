@@ -144,6 +144,9 @@
          the editor and linter configuration among them. `%1$s` is the folder's own name, which
          the folder chooses, so it stands alone in the title and nothing is built around it. The
          buttons are this one and the platform's own Cancel. -->
+    <string name="workspace_trust_title_workspace">Otevřít pracovní prostor %1$s?</string>
+    <string name="workspace_trust_members">Otevře také tyto složky, kterým jste zatím nedůvěřovali: %1$s</string>
+    <string name="workspace_trust_unreadable">Soubor pracovního prostoru nelze přečíst, takže složky, které otevírá, nelze zkontrolovat. Opravte soubor a otevřete ho znovu.</string>
     <string name="workspace_trust_title">Otevřít složku %1$s?</string>
     <string name="workspace_trust_message">Otevření složky může spustit kód ze souborů v ní, například konfiguraci editoru a linteru. Otevírejte jen složky z důvěryhodných zdrojů.</string>
     <string name="workspace_trust_open">Důvěřovat a otevřít</string>
@@ -176,6 +179,14 @@
          because the copyleft binaries in this app require the licence itself to
          be handed over, not only named. -->
     <string name="licenses_full_texts">Texty licencí</string>
+    <!-- Manage Trusted Folders: the folders the person told the app to trust, each with a box to
+         check, and Forget takes the checked ones back. The note is shown under the list, because a
+         dialog cannot hold a message and a list at once. `~/projects` is a path, written as the
+         terminal writes it. -->
+    <string name="trusted_folders_title">Důvěryhodné složky</string>
+    <string name="trusted_folders_note">Zapomenutím se složka nezavře; VSCodroid se znovu zeptá, až ji příště otevřete.</string>
+    <string name="trusted_folders_none">Zatím jste žádnou složku neoznačili jako důvěryhodnou. Samotná složka ~/projects se vždy otevře bez dotazu.</string>
+    <string name="trusted_folders_forget">Zapomenout</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">V čem programujete?</string>

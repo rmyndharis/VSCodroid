@@ -27,16 +27,18 @@ import java.nio.file.Files
  *    under it would inherit the trust, and the folders that arrive there later (a repository cloned
  *    in the terminal) are exactly the ones to ask about;
  *  - what an earlier release already had in use, put in once by [seedOnce];
- *  - a folder under one that is trusted (inheritance).
+ *  - a folder under one that is trusted (inheritance);
+ *  - the file of an untitled workspace ([isUntitledWorkspaceFile]), never the folders it opens.
  *
  * A trust is kept per canonical path ([keyOf]), in the preferences file the rest of the workspace
  * state shares, which a backup leaves out, so a restore onto another phone starts asking again. It is
- * never taken back inside the app: clearing the app's data does.
+ * taken back by [forget], which Manage Trusted Folders calls, or by clearing the app's data.
  */
 internal class WorkspaceTrust(
     private val prefs: SharedPreferences,
     private val projectsRoot: () -> String,
     private val mirrorsRoot: () -> String,
+    private val untitledRoot: () -> String? = { null },
 ) {
     private val lock = Any()
 
@@ -76,29 +78,76 @@ internal class WorkspaceTrust(
         }
     }
 
-    /** Whether opening [path] needs no question. Never throws: a failure to tell asks. */
+    /**
+     * Whether [path] itself needs no question: it is trusted, or it is an untitled workspace's file
+     * ([isUntitledWorkspaceFile]). The folders a workspace file opens are the gate's to check. Never
+     * throws: a failure to tell asks.
+     */
     fun isTrusted(path: String): Boolean = try {
         val key = keyOf(path)
-        key == keyOf(projectsRoot()) || covered(key)
+        isTrustedKey(key) || isUntitledWorkspaceFile(key)
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * [isTrusted] for a path whose [keyOf] is already [key], without resolving it again: the gate works
+     * the keys out on the interceptor's thread, and the screen asks again on the main thread, where
+     * following links is a read of the disk. Never throws: a failure to tell asks.
+     */
+    fun isTrustedKey(key: String): Boolean = try {
+        key == projectsKey() || covered(key)
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Whether [key] is an untitled workspace: a workspace file directly in the directory the workbench
+     * keeps them in ([Environment.getUntitledWorkspacesDir]). The workbench wrote that file in the app's
+     * own storage, so the gate asks about the folders it opens and not about the file. Only a regular
+     * file counts, and only in that directory as it is written: a link put in its place, or one inside
+     * it, leads elsewhere, and what it leads to is asked about. Never stored, so nothing inherits it.
+     * Reads the disk, on the main thread too when [isTrusted] asks at a folder load (see `MainThreadWatch`).
+     */
+    fun isUntitledWorkspaceFile(key: String): Boolean = try {
+        val root = untitledRoot()?.let(::File)
+        root != null && key.endsWith(WORKSPACE_FILE_SUFFIX) && !Files.isSymbolicLink(root.toPath()) &&
+            parentOf(key) == ownSpelling(root.canonicalPath) && File(key).isFile
     } catch (_: Exception) {
         false
     }
 
     /** Remembers [path], and everything under it. */
-    fun trust(path: String) {
-        val key = keyOf(path)
+    fun trust(path: String) = trustKey(keyOf(path))
+
+    /** [trust] for a path whose [keyOf] is already [key]. */
+    fun trustKey(key: String) {
         // Not the projects root: see the class comment.
-        if (key == keyOf(projectsRoot())) return
+        if (key == projectsKey()) return
         synchronized(lock) {
             prefs.edit { putStringSet(KEY_TRUSTED, stored() + key) }
         }
     }
 
     /**
+     * The key of the projects directory, resolved once: the directory is the app's own and does not
+     * move while the process lives, and resolving it is a read of the disk that [isTrustedKey] must not
+     * make on the main thread. Its first caller is off that thread: the gate on the interceptor's
+     * thread, the device folder picker on an I/O thread, or, on a cold start, where `navigateToFolder`
+     * asks on the main thread before any request has reached the gate, the I/O step of
+     * `MainActivity.loadVSCode` that finds the folder to open.
+     */
+    @Volatile
+    private var projectsKeyCache: String? = null
+
+    internal fun projectsKey(): String = projectsKeyCache ?: keyOf(projectsRoot()).also { projectsKeyCache = it }
+
+    /**
      * Puts in what an earlier release already had in use, once, so that an update asks about nothing
      * the person was working in: the folders directly under the projects directory (and workspace
      * files there, which have no folder that would pass the trust down to them), every copy of a
-     * device folder, and the folder that was open last.
+     * device folder, and the folder that was open last; and the folders that each workspace file among
+     * them opens ([workspaceMemberPaths]).
      *
      * Run from the launch repairs of the splash screen, which come before any editor and before
      * anything the person can make: lazily, at the first question, a repository cloned in the
@@ -116,17 +165,22 @@ internal class WorkspaceTrust(
         // A link among them is left out: it leads somewhere this directory does not own, a whole
         // storage volume or a folder of downloads for one, and trusting what it leads to would trust
         // everything under that. It asks, once, when it is opened.
+        // A workspace file opens its members, and the question about it now covers them, so a workspace that
+        // was in use passes its members on too: otherwise the first open after the update would ask about
+        // folders the person was working in.
+        fun withMembers(path: String) {
+            found += keyOf(path)
+            if (path.endsWith(WORKSPACE_FILE_SUFFIX)) workspaceMemberPaths(path)?.forEach { found += keyOf(it) }
+        }
         File(projectsRoot()).listFiles()?.filterNot(::isLink)?.forEach { child ->
             if (child.isDirectory || (child.name.endsWith(WORKSPACE_FILE_SUFFIX) && child.isFile)) {
-                found += keyOf(child.path)
+                withMembers(child.path)
             }
         }
         File(mirrorsRoot()).listFiles()?.filterNot(::isLink)?.forEach { copy ->
             if (SafStorageManager.isMirrorDirectoryName(copy.name) && copy.isDirectory) found += keyOf(copy.path)
         }
-        prefs.getString(MainActivity.KEY_LAST_FOLDER, null)?.takeIf { it.startsWith('/') }?.let {
-            found += keyOf(it)
-        }
+        prefs.getString(MainActivity.KEY_LAST_FOLDER, null)?.takeIf { it.startsWith('/') }?.let(::withMembers)
         // The folder open last is very often the projects directory itself.
         found -= keyOf(projectsRoot())
         prefs.edit(commit = true) {
@@ -165,6 +219,23 @@ internal class WorkspaceTrust(
     private fun ownSpelling(path: String): String =
         dataDirectorySpellings(path).firstOrNull { it.startsWith("/data/user/") } ?: path
 
+    /**
+     * The keys of the folders trusted on their own, sorted: what [trust] and [seedOnce] stored. The
+     * projects directory is never among them, since it is trusted without being stored.
+     */
+    fun trustedKeys(): List<String> = stored().sorted()
+
+    /**
+     * Takes back the trust of [keys], spelled as [trustedKeys] answers them and never resolved again: a
+     * key names what was trusted, wherever its path leads now. A folder under one of them asks again
+     * unless another trusted folder still holds it, and the projects directory stays trusted.
+     */
+    fun forget(keys: Collection<String>) {
+        synchronized(lock) {
+            prefs.edit { putStringSet(KEY_TRUSTED, stored() - keys.toSet()) }
+        }
+    }
+
     companion object {
         private const val TAG = "WorkspaceTrust"
 
@@ -180,6 +251,7 @@ internal class WorkspaceTrust(
                 app.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
                 { Environment.getProjectsDir(app) },
                 { Environment.getSafMirrorsDir(app) },
+                { Environment.getUntitledWorkspacesDir(app) },
             )
         }
     }

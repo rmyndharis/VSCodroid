@@ -12,6 +12,7 @@ import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -26,7 +27,8 @@ import java.io.File
  * `openSafFolder` claims the copy, takes the persistent grant, copies the folder and starts its watcher as
  * its first acts, none of which can be taken back by a refusal, so the question has to come before it.
  * The two functions that do the work are stand-ins that write down what they were asked, and the one under
- * test, `handleSafFolderSelected`, runs for real over a real record of trusted folders.
+ * test, `chooseSafFolder` (the work `handleSafFolderSelected` launches), runs for real over a real record of
+ * trusted folders.
  */
 class SafFolderQuestionTest {
 
@@ -70,7 +72,7 @@ class SafFolderQuestionTest {
 
     @Test
     fun `a device folder that is not trusted is asked about before anything of it is opened`() {
-        activity.handleSafFolderSelected(uri)
+        runBlocking { activity.chooseSafFolder(uri) }
 
         assertEquals(emptyList<Boolean>(), opened, "the copy was claimed, granted and synced before the question")
         assertEquals(1, asked.size)
@@ -87,7 +89,7 @@ class SafFolderQuestionTest {
     fun `a device folder that was trusted opens at once`() {
         trust.trust(copy.path)
 
-        activity.handleSafFolderSelected(uri)
+        runBlocking { activity.chooseSafFolder(uri) }
 
         assertEquals(listOf(true), opened)
         assertEquals(0, asked.size, "a folder the person said yes to was asked about again")
@@ -99,7 +101,7 @@ class SafFolderQuestionTest {
         assertNotNull(copy.list())
         trust.seedOnce()
 
-        activity.handleSafFolderSelected(uri)
+        runBlocking { activity.chooseSafFolder(uri) }
 
         assertEquals(listOf(true), opened)
         assertEquals(0, asked.size, "an update asked about a device folder the person was already working in")
@@ -107,8 +109,8 @@ class SafFolderQuestionTest {
 
     @Test
     fun `a device folder that is picked again after a no is asked about again`() {
-        activity.handleSafFolderSelected(uri)
-        activity.handleSafFolderSelected(uri)
+        runBlocking { activity.chooseSafFolder(uri) }
+        runBlocking { activity.chooseSafFolder(uri) }
 
         assertEquals(2, asked.size, "a no is not remembered")
         assertEquals(emptyList<Boolean>(), opened)

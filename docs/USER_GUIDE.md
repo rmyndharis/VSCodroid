@@ -115,11 +115,12 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   it there. In either kind of folder, an open that finds that version reported
   as over 50 MiB keeps saves of the file inside VSCodroid until an open finds it
   smaller.
-  A save or a new file that the device folder refuses, or that cannot be sent
-  because the device folder is offline, stays inside VSCodroid with a notice and
-  is tried again the same way, and goes through without a second notice once the
-  device folder takes it. When several files fail together, one notice names the
-  first and counts the others.
+  A save or a new file that the device folder refuses, that runs out of room on
+  the device part way through, or that cannot be sent because the device folder
+  is offline, stays inside VSCodroid with a notice and is tried again the same
+  way, and goes through without a second notice once the device folder takes it.
+  When several files fail together, one notice names the first and counts the
+  others.
   When a file and a folder share a name, one on the device and one in the editor,
   for example after you delete a folder in the Explorer that the device folder
   kept because it holds files you never had here, and make a file of the same
@@ -226,10 +227,21 @@ nothing about the folder, so it asks again the next time.
   folder elsewhere.
 - A device folder is asked about right after you pick it, before anything is copied, so Cancel
   leaves no copy of it and leaves the editor as it was.
+- A `.code-workspace` file asks about the folders it opens as well: the question names the ones you
+  have not trusted yet, and **Trust and open** trusts the file and each of them. A workspace file
+  that VSCodroid cannot read is not opened, because what it opens cannot be checked.
+- A folder you add to a workspace that is already open (Add Folder to Workspace, an extension, or
+  an edit of the workspace file) is asked about too: if you have not trusted it, the editor reloads
+  and asks before the folder opens.
 - A trusted folder still runs its own configuration: the question is whether to open the folder at
-  all. VSCodroid does not offer a way to take a trust back; clearing the app's data does.
-- It does not ask when you add a folder to the open workspace, about the folders a
-  `.code-workspace` file lists (the file is judged by where it is), or when you open a single file.
+  all.
+- To take a trust back, run **VSCodroid: Manage Trusted Folders** from the Command Palette, check
+  the folders to forget and tap **Forget**. A device folder is listed by its own name while
+  VSCodroid still has access to it, and otherwise by the name of its copy. A folder that
+  is open stays open, and it asks again the next time it is opened; so do the folders inside it,
+  unless they were trusted on their own. `~/projects/` itself is not listed, because it always opens
+  without asking.
+- It does not ask when you open a single file.
 
 ### Tabs
 
@@ -469,7 +481,7 @@ git --version     # Git 2.x
 bash --version    # Bash 5.3.x
 tmux -V           # tmux 3.x
 make --version    # GNU Make 4.4.x
-ssh -V            # OpenSSH 10.x (ssh, ssh-keygen; scp and sftp from the next release)
+ssh -V            # OpenSSH 10.x (ssh, ssh-keygen, scp, sftp)
 rg --version      # ripgrep (powers VS Code search)
 ```
 
@@ -855,7 +867,7 @@ Host myserver
     User deploy
 ```
 
-In the terminal, `ssh`, `scp`, and `sftp` (the last two from the next release) read this
+In the terminal, `ssh`, `scp`, and `sftp` read this
 file because each is a shell function that adds `-F ~/.ssh/config`. The bundled OpenSSH
 looks for `~` in a place that does not exist on Android, so without those functions it
 would miss the config, the default key and `known_hosts`, and print `Failed to add the
@@ -880,7 +892,7 @@ For key authentication, generate a key as described above and append the output 
 `cat ~/.ssh/id_ed25519.pub` to `~/.ssh/authorized_keys` on the server. The first connection
 saves the server's host key in `~/.ssh/known_hosts`, and later ones check it.
 
-From the next release, `scp` and `sftp` are bundled for copying files and transferring directories:
+`scp` and `sftp` are bundled for copying files and transferring directories:
 
 ```bash
 scp file myserver:/path/on/server/
@@ -1810,7 +1822,7 @@ When opening a device folder brings in a newer copy of a file you already have a
 
 ### Saving a Download Over an Existing File
 
-A download saved over a file that already exists is copied in two steps, and Android offers no way to replace a document in one. If the storage fails in the middle of the second step, for example a memory card is removed or a cloud drive reports an error, that file can be left partly overwritten. Download to a new name when the destination is removable or on a cloud drive.
+A download saved over a file that already exists is copied in two steps, and Android offers no way to replace a document in one. If the storage fails in the middle of the second step, for example a memory card is removed or a cloud drive reports an error, that file can be left partly overwritten. A copy that runs out of room is reported as failed. Download to a new name when the destination is removable or on a cloud drive.
 
 ### Storage
 

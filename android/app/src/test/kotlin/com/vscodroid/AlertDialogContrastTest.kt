@@ -105,6 +105,18 @@ class AlertDialogContrastTest {
         }
 
         val buttonStyle = styleItems("src/main/res/values/themes.xml", "Widget.VSCodroid.Button.Dialog")
-        assertEquals("@color/colorDialogButtonText", buttonStyle["android:textColor"])
+        assertEquals("@color/dialog_button_text", buttonStyle["android:textColor"])
+
+        // The button's colour list keeps that colour, and a disabled button (Forget with nothing
+        // ticked) is dimmed, not drawn as if it could be pressed.
+        val states = parseXml("src/main/res/color/dialog_button_text.xml").getElementsByTagName("item")
+        val items = (0 until states.length).map { states.item(it) as Element }
+        val last = items.last()
+        assertEquals("@color/colorDialogButtonText", last.getAttribute("android:color"))
+        assertEquals("", last.getAttribute("android:state_enabled"), "the default entry must come last")
+        val disabled = items.single { it.getAttribute("android:state_enabled") == "false" }
+        assertEquals("@color/colorDialogButtonText", disabled.getAttribute("android:color"))
+        val alpha = disabled.getAttribute("android:alpha").toDouble()
+        assertTrue(alpha < 0.5) { "a disabled button must be dimmed, alpha $alpha" }
     }
 }

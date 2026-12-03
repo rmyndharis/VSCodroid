@@ -603,6 +603,8 @@ class AndroidBridge(
     private val onOpenFolderPicker: () -> Unit = {},
     private val onOpenRecentFolder: (Uri) -> Unit = {},
     private val onShowAbout: () -> Unit = {},
+    /** Shows the list of trusted folders, where the person can forget any of them. */
+    private val onManageTrustedFolders: () -> Unit = {},
     /** Flips and persists whether the Extra Key Row is hidden, answering the new state. */
     private val onToggleExtraKeyRow: () -> Boolean = { false },
     /** Records and applies whether the status and navigation bars are hidden. */
@@ -646,6 +648,12 @@ class AndroidBridge(
      * leave no claim on it behind: the screen makes that claim itself once the answer is yes.
      */
     private val mirrorIsTrusted: (File) -> Boolean = { true },
+    /**
+     * Whether the person has trusted the folder at a path, for [workspaceFoldersTrusted]. Asked on the
+     * bridge thread, where following the path's links is allowed. False until it is wired: a folder
+     * nobody can vouch for is asked about.
+     */
+    private val folderIsTrusted: (String) -> Boolean = { false },
 ) {
     private val tag = "AndroidBridge"
 
@@ -1032,6 +1040,33 @@ class AndroidBridge(
                 path
             }
             manager.claimWorkspacePaths(paths)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Whether every folder in [pathsJson], a JSON list of absolute paths, may be added to the open
+     * workspace without asking.
+     *
+     * A folder added to a workspace that is already open (Add Folder to Workspace, an extension, an
+     * edit of the workspace file) never reaches the request the app holds: the workbench applies it in
+     * place. Patch 0056 asks here first and, on false, reloads the page instead, so that the load asks
+     * about the folder the way it asks about any other. False for anything that is not a list of
+     * absolute paths, so a malformed question is asked about too.
+     */
+    @JavascriptInterface
+    fun workspaceFoldersTrusted(authToken: String, pathsJson: String): Boolean {
+        if (!security.validateToken(authToken)) return false
+        if (pathsJson.length > 262144) return false
+        return try {
+            val array = JSONArray(pathsJson)
+            val paths = (0 until array.length()).map { index ->
+                val path = array.opt(index) as? String ?: return false
+                if (!path.startsWith('/')) return false
+                path
+            }
+            paths.all(folderIsTrusted)
         } catch (_: Exception) {
             false
         }
@@ -1459,6 +1494,18 @@ class AndroidBridge(
     fun showAboutDialog(authToken: String) {
         if (!security.validateToken(authToken)) return
         onShowAbout()
+    }
+
+    // -- Trusted folders --
+
+    /**
+     * Shows the folders the person trusted, natively, to forget any of them. Changes nothing on its
+     * own: only the person's pick in that dialog does, and forgetting only ever asks more often.
+     */
+    @JavascriptInterface
+    fun manageTrustedFolders(authToken: String) {
+        if (!security.validateToken(authToken)) return
+        onManageTrustedFolders()
     }
 
     // -- Full screen --
