@@ -1753,6 +1753,7 @@ flowchart TD
   P --> P55["0055 worker iframe: restrict connect-src off wildcard 127.0.0.1 ports"]
   P --> P56["0056 ask the app before a folder joins an open workspace in place"]
   P --> P57["0057 untitled workspaces kept on the remote, where the app can read them"]
+  P --> P61["0061 file watcher: deleted paths coalesced in linear time"]
 ```
 
 Five of these are load-bearing in ways their titles understate:
