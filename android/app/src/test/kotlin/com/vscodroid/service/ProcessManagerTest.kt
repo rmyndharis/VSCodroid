@@ -4934,12 +4934,15 @@ private class StubServer(initialStatus: Int?, initialBody: String = "") {
             while (running) {
                 try {
                     socket.accept().use { client ->
+                        // Read once, so that a test changing [status] after [beforeAnswer] has
+                        // run cannot turn an answer already decided into a status line of null.
+                        val answer = status
                         // A null status is a port this holds but does not serve on:
                         // the connection is accepted and dropped without a reply, so
                         // the probe's `responseCode` throws and readiness is refused.
                         // Holding the port is the point -- releasing it and trusting
                         // that nothing else binds it is a race the CI runner lost.
-                        if (status == null) {
+                        if (answer == null) {
                             onDropped?.invoke()
                             return@use
                         }
@@ -4972,7 +4975,7 @@ private class StubServer(initialStatus: Int?, initialBody: String = "") {
                                 }
                             }
                             bytes(
-                                (rawResponse ?: ("HTTP/1.1 $status Stub\r\n" +
+                                (rawResponse ?: ("HTTP/1.1 $answer Stub\r\n" +
                                     "Content-Length: ${payload.size}\r\n" +
                                     "Connection: close\r\n\r\n")).toByteArray(), headerDelayMs,
                             )
