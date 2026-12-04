@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Notices about deletes that did not reach the device folder now say the file may come back, since the next open tries again.
 - Changes in folders past the number VSCodroid can watch, deletions and renames included, reach the device folder at the next open, and the notice says so.
 - An editor that stops answering while its process runs is restarted after a minute instead of ten seconds, so a busy editor keeps its terminals.
+- Creating and deleting thousands of files directly in an open folder no longer keeps the editor from answering for seconds.
 
 ## [1.12.0] - 2026-12-03
 

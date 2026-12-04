@@ -475,3 +475,6 @@
 # Untitled workspaces are kept in the directory the app names, and one an earlier version kept in the page moves there.
 0057 untitled workspaces on the remote|out/vs/code/browser/workbench/workbench.js|vscodroidUntitledWorkspacesHome
 0057 earlier untitled workspace moved|out/vs/code/browser/workbench/workbench.js|Could not move an untitled workspace of an earlier version
+# A delete is dropped by looking up each folder above its path, in the editor server (watchers without recursion) and in the file watcher process.
+0061 linear delete coalescing|out/server-main.js|this.isInDeletedFolder(
+0061 linear delete coalescing in the file watcher|out/vs/platform/files/node/watcher/watcherMain.js|this.isInDeletedFolder(
