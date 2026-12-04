@@ -171,6 +171,11 @@ class ProcessManager internal constructor(
     private companion object {
         // Old service cleanup must finish before its replacement can adopt the same child.
         val startLock = Any()
+
+        // A start that gives up a survivor and a stop that lands meanwhile reap the same editor. The
+        // last look at the note and its removal are one step under this, so only one of them takes
+        // it and signals. Held for that step alone: a stop must not wait out another reap's SIGTERM.
+        val noteLock = Any()
     }
     private var stopGeneration = 0L
 
@@ -1154,8 +1159,10 @@ class ProcessManager internal constructor(
         } catch (e: Exception) {
             null
         }
-        if (capturedNote != null && runCatching { note.readText() }.getOrNull() != capturedNote) return false
-        note.delete()
+        synchronized(noteLock) {
+            if (capturedNote != null && runCatching { note.readText() }.getOrNull() != capturedNote) return false
+            note.delete()
+        }
         if (cmdline == null) {
             Logger.i(tag, "Editor server $pid is already gone; nothing to reap ($reason)")
             return false
