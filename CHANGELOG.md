@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An empty folder deleted or renamed while the watcher missed events no longer comes back at the next open.
 - A folder kept on the device because it holds only what the open never read, such as a lone `.git`, is now reported.
 - A folder whose name starts with two dots, such as `..data`, is renamed on the device like any other.
+- A file or folder deleted in VSCodroid no longer comes back from the device folder at the next open when the app stopped before the delete was sent.
+- A file or folder deleted while watcher events were lost is deleted on the device at the next open when the catch-up that found it was cut short.
+- A file deleted while a device folder was opening is deleted on the device at the next open of its folder instead of being copied back.
+- A delete that the device folder refused or that another write held up is tried again at the next open, up to three times.
+- Notices about deletes that did not reach the device folder now say the file may come back, since the next open tries again.
+- The notice for a device folder with more folders than VSCodroid can watch now also says that files deleted in the deeper ones come back at the next open.
 
 ## [1.12.0] - 2026-12-03
 
