@@ -682,6 +682,22 @@ function loadPatchedExtensionHostConnection(temporary, patch0004, nextPipePath) 
 		},
 	};
 
+	// Reads nothing: the client bytes here are not protocol frames, so the real reader
+	// fires no message either. The goodbye frame it listens for is covered with the
+	// real reader by patch 0004's extensionHostConnection.test.ts.
+	class ProtocolReader {
+		constructor(socket) {
+			this._messages = new Emitter();
+			this.onMessage = this._messages.event;
+			this._listener = socket.onData((chunk) => this.acceptChunk(chunk));
+		}
+		acceptChunk() {}
+		dispose() {
+			this._listener.dispose();
+			this._messages.dispose();
+		}
+	}
+
 	const decorator = () => {};
 	const dependencies = {
 		child_process: { fork() { throw new Error('unexpected fork'); } },
@@ -704,7 +720,11 @@ function loadPatchedExtensionHostConnection(temporary, patch0004, nextPipePath) 
 		'../../base/common/platform.js': { isWindows: false },
 		'../../base/node/workerAsChildProcess.js': { forkOrWorker },
 		'../../base/common/processes.js': { removeDangerousEnvVariables() {} },
-		'../../base/parts/ipc/common/ipc.net.js': { ProtocolConstants: { ReconnectionShortGraceTime: 300000 } },
+		'../../base/parts/ipc/common/ipc.net.js': {
+			ProtocolConstants: { ReconnectionShortGraceTime: 300000 },
+			ProtocolMessageType: { Disconnect: 5 },
+			ProtocolReader,
+		},
 		'../../base/parts/ipc/node/ipc.net.js': {
 			createRandomIPCHandle: nextPipePath,
 			NodeSocket: FakeClientSocket,
