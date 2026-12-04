@@ -300,15 +300,18 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         // deletion instead. Asked first, because what this loop sets aside itself raises
         // the same events for the path it is on. The document is left as the device
         // holds it, unread, with no stamp, as a copy an open could not place: only its
-        // bytes may let the delete through, compared by [keepsDeviceDocument] with the
-        // previous record's digest, and with none the device keeps it and says so. The row is kept, so the
+        // bytes may let the delete through, compared by [keepsDeviceDocument] with the copy
+        // a pending removal carried ([feedPendingDeletes]), the one this engine read or wrote
+        // last, or else with the previous record's digest, and with neither the device keeps
+        // it and says so. The row is kept, so the
         // next open, after a process that ended before the replay, still has the digest to compare with the
         // removal the recording wrote down ([feedPendingDeletes]).
         if (changes != null && !localPath.exists() && !isLink(localPath) && changes.removed(localPath)) {
             if (!doc.isDirectory) {
                 val line = previousLineFor?.get(escapeRecordPath(doc.relativePath))
-                val length = line?.split('\t')?.getOrNull(2)?.toLongOrNull() ?: 0
-                deviceSeen[localPath.absolutePath] = DeviceState(null, line?.let { previousRecord?.get(it) }, length)
+                val (digest, length) = changes.copyRemovedEarlier(localPath)
+                    ?: (line?.let { previousRecord?.get(it) } to (line?.split('\t')?.getOrNull(2)?.toLongOrNull() ?: 0L))
+                deviceSeen[localPath.absolutePath] = DeviceState(null, digest, length)
                 line?.let { recorded += it }
                 filesDone++
                 onProgress(filesDone, totalFiles)

@@ -182,6 +182,50 @@ class SafPendingDeleteJournalTest {
     }
 
     @Test
+    fun `a file removal carries the device's copy this engine last read, and a folder keeps its identity`() {
+        engine.deviceSeen[inMirror("read.txt").absolutePath] = DeviceState(now to 1L, digest, 1)
+        engine.deviceSeen[inMirror("stamped.txt").absolutePath] = DeviceState(now to 1L)
+        note("read.txt")
+        note("stamped.txt")
+        note("never.txt")
+        note("d", isDirectory = true, key = "(dev=0,ino=0)")
+        val encoded = java.util.Base64.getEncoder().encodeToString(digest)
+        for ((name, key) in listOf("short.txt" to "AAAA:1", "garbled.txt" to "not base64:1", "unsized.txt" to encoded)) {
+            journal.appendText("\nA\t${inMirror(name).absolutePath}\tF\t$now\t0\t$key\t.")
+        }
+
+        for (name in listOf("short.txt", "garbled.txt", "unsized.txt")) {
+            assertNull(pending().getValue(inMirror(name).absolutePath).deviceCopy(), "$name was read as a copy of the device's")
+        }
+        assertEquals(
+            digest.toList() to 1L,
+            pending().getValue(inMirror("read.txt").absolutePath).deviceCopy()?.let { it.first.toList() to it.second },
+            "the device's copy was not written down with the removal",
+        )
+        assertNull(pending().getValue(inMirror("stamped.txt").absolutePath).deviceCopy(), "a copy with no digest was written down as one")
+        assertNull(pending().getValue(inMirror("never.txt").absolutePath).deviceCopy())
+        assertEquals("(dev=0,ino=0)", pending().getValue(inMirror("d").absolutePath).key, "a folder's identity was replaced")
+    }
+
+    @Test
+    fun `a file removal carrying the device's copy is offered with no row, hands the open that copy, and is dated like any`() {
+        for (name in listOf("new.txt", "later.txt")) {
+            engine.deviceSeen[inMirror(name).absolutePath] = DeviceState(now to 1L, digest, 1)
+            note(name)
+        }
+
+        val changes = feed(listOf(doc("new.txt"), doc("later.txt", lastModified = now + 1)), rows())
+
+        assertTrue(changes.removed(inMirror("new.txt")), "a removal carrying the device's copy was let go for want of a row")
+        assertEquals(
+            digest.toList() to 1L, changes.copyRemovedEarlier(inMirror("new.txt"))?.let { it.first.toList() to it.second },
+            "the open was not handed the copy the removal carried",
+        )
+        assertFalse(changes.removed(inMirror("later.txt")), "a document written after the removal was offered")
+        assertNull(pending()[inMirror("later.txt").absolutePath])
+    }
+
+    @Test
     fun `a document dated after the removal is let go, one dated then or undated is offered`() {
         note("later.txt")
         note("same.txt")

@@ -8,6 +8,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.util.Base64
 import com.vscodroid.storage.SafSyncEngine.ChangesDuringOpen
 import com.vscodroid.storage.SafSyncEngine.Companion.DELETES_PENDING_FILE
 import com.vscodroid.storage.SafSyncEngine.Companion.DELETE_JOURNAL_COMPACT_BYTES
@@ -26,7 +27,9 @@ import com.vscodroid.storage.SafSyncEngine.Companion.unescapeRecordPath
 
 /**
  * A removal of [path] seen at [seenAt] ([SafSyncEngine.wallClock]) that the device folder may not have, with the
- * identity of the directory removed ([key], its file key as text) and how many opens have offered it ([tries]).
+ * identity of what was removed ([key]) and how many opens have offered it ([tries]). A directory's identity is its
+ * file key as text; a file's is the copy the device held as this engine last read or wrote it ([deviceCopy]), or
+ * null where the engine held no digest of it.
  */
 internal data class PendingDelete(
     val path: String,
@@ -37,6 +40,22 @@ internal data class PendingDelete(
 )
 
 internal fun SafSyncEngine.deleteJournal(): File = File(context.filesDir, DELETES_PENDING_FILE)
+
+/**
+ * The device's copy a file's removal carries in [PendingDelete.key] ([noteDeletePending]): its SHA-256 and length, or
+ * null where the key holds none this build can read. A folder's key, a file key such as `(dev=fd00,ino=12)`, never
+ * reads as one.
+ */
+internal fun PendingDelete.deviceCopy(): Pair<ByteArray, Long>? {
+    val text = key ?: return null
+    val digest = try {
+        Base64.getDecoder().decode(text.substringBefore(':'))
+    } catch (e: IllegalArgumentException) {
+        return null
+    }
+    val length = text.substringAfter(':', "").toLongOrNull() ?: return null
+    return if (digest.size == 32) digest to length else null
+}
 
 /** The append stream of the journal, for the path it was opened on, and the bytes in that file; guarded by [deleteJournalLock]. */
 private var appender: FileOutputStream? = null
@@ -57,11 +76,17 @@ private val deleteJournalRewriteLock = Any()
 /**
  * Writes that the person removed [file] from its mirror, before anything is sent ([PendingDelete]). [key] is a
  * directory's identity ([SafSyncEngine.directoryKeyOf]), which tells a folder removed from one renamed when an open
- * reads the line ([feedPendingDeletes]). One write to a stream kept open, and never a rewrite of the journal, because
- * the watcher's thread does this for every removal it hears and a slow one lets the kernel's queue of events overflow.
+ * reads the line ([feedPendingDeletes]). A file goes with the copy the device held as this engine last read or wrote
+ * it ([SafSyncEngine.deviceSeen]), so an open after a death still has bytes to compare where the record has no row
+ * for that copy, as for a file new in an open that died, or only an older one. One write to a stream kept open, and
+ * never a rewrite of the journal, because the watcher's thread does this for every removal it hears and a slow one
+ * lets the kernel's queue of events overflow.
  */
 internal fun SafSyncEngine.noteDeletePending(file: File, isDirectory: Boolean, key: Any?) {
-    appendDeleteLine(addLine(PendingDelete(file.absolutePath, isDirectory, wallClock(), 0, key?.toString())))
+    val identity = if (isDirectory) key?.toString() else deviceSeen[file.absolutePath]?.let { seen ->
+        seen.sha256?.let { Base64.getEncoder().encodeToString(it) + ":" + seen.length }
+    }
+    appendDeleteLine(addLine(PendingDelete(file.absolutePath, isDirectory, wallClock(), 0, identity)))
 }
 
 /**
@@ -214,7 +239,8 @@ internal fun SafSyncEngine.clearDeletesUnder(mirrorRoot: File, which: (PendingDe
 /**
  * Hands the open the removals pending under [mirrorDir] that still stand ([ChangesDuringOpen.removedEarlier]), so
  * phase 2 leaves each document on the device unread, as a removal recorded while the open runs, and the replay sends
- * its delete through the same checks of the device's bytes as any.
+ * its delete through the same checks of the device's bytes as any: against the copy a file's line carried, which is
+ * at least as new as the one the record's row names, or else against the row's.
  *
  * What the journal says is checked against what the open now sees, and a line that no longer holds is let go:
  * - something stands at the path again, which the person put there or the open will;
@@ -222,8 +248,9 @@ internal fun SafSyncEngine.clearDeletesUnder(mirrorRoot: File, which: (PendingDe
  *   own work took from the mirror; one the listing did not reach is left as it is, for an open that reads it;
  * - the document there is of the other kind;
  * - no record could be read, so nothing vouches for any copy the removal took;
- * - a file whose record row has no digest, which leaves nothing to show the device's copy is the one removed, or a
- *   document dated after the removal, written since by another app or by a save landing late;
+ * - a file for which neither its line nor the record's row holds a digest of the device's copy, which leaves nothing
+ *   to show the device's copy is the one removed, or a document dated after the removal, written since by another app
+ *   or by a save landing late;
  * - a folder with no identity, or whose identity is still in the mirror at another name, which is a rename that did
  *   not reach the device (kept as two folders, as before: deleting the device's one would lose what the mirror never
  *   held of it);
@@ -266,7 +293,8 @@ internal fun SafSyncEngine.feedPendingDeletes(
             doc == null -> if (listingComplete) false else null
             doc.isDirectory != entry.isDirectory -> false
             record() == null -> false
-            !entry.isDirectory -> lineFor()?.get(escapeRecordPath(relative))?.let { record()?.get(it) } != null &&
+            !entry.isDirectory -> (entry.deviceCopy() != null ||
+                lineFor()?.get(escapeRecordPath(relative))?.let { record()?.get(it) } != null) &&
                 (doc.lastModified == 0L || doc.lastModified <= entry.seenAt)
             else -> entry.key != null && entry.key !in keysInMirror
         }
@@ -276,7 +304,10 @@ internal fun SafSyncEngine.feedPendingDeletes(
             null -> Unit
         }
     }
-    changes.removedEarlier(offered.map { File(it.path) to it.isDirectory }, openEventClock())
+    changes.removedEarlier(
+        offered.map { File(it.path) to it.isDirectory }, openEventClock(),
+        offered.mapNotNull { entry -> entry.deviceCopy()?.let { entry.path to it } }.toMap(),
+    )
     if (offered.isNotEmpty() || dropped.isNotEmpty()) {
         Logger.i(tag, "Pending deletes in ${mirrorDir.name}: ${offered.size} sent again, ${dropped.size} let go")
     }

@@ -406,6 +406,77 @@ open class SafPendingDeleteTest {
         noNotices()
     }
 
+    /**
+     * The first engine opens the folder, recording; once the open has fetched the device's [text] into [path] the
+     * person deletes the copy, and the process dies before the open ends. The journal is left as the death left it:
+     * the rest of the open ran only to free the folder, which a dead process holds no more.
+     */
+    private fun deletedAfterFetchThenDied(path: String, text: String) {
+        val deleted = CountDownLatch(1)
+        val death = CountDownLatch(1)
+        val opening = thread {
+            runCatching {
+                runBlocking {
+                    first.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ ->
+                        val copy = File(mirror, path)
+                        if (deleted.count > 0 && copy.isFile && copy.readText() == text && copy.delete()) {
+                            fire(FileObserver.DELETE, path)
+                            deleted.countDown()
+                            death.await()
+                            throw IllegalStateException("the process is gone")
+                        }
+                    }
+                }
+            }
+        }
+        val journalAtDeath = try {
+            assertTrue(deleted.await(10, TimeUnit.SECONDS), "precondition: the open never fetched $path")
+            assertEquals(setOf(path), pending(), "the removal was not written down as it was heard")
+            first.deleteJournal().readBytes()
+        } finally {
+            death.countDown()
+            opening.join(10_000)
+        }
+        first.deleteJournal().writeBytes(journalAtDeath)
+    }
+
+    @Test
+    fun `a file new on the device, deleted after the open fetched it, is deleted on the device though the process died during the open`() {
+        device.addFile("a.txt", "A")
+        device.addFile("c.txt", "C")
+        runBlocking { first.initialSync(device.treeUri, mirror) { _, _ -> } }
+        // New since that open, so no row of the record vouches for it: the open that dies is the first to read it.
+        device.addFile("b.txt", "B")
+
+        deletedAfterFetchThenDied("b.txt", "B")
+        nextOpen()
+
+        assertFalse(device.exists("b.txt"), "the new file deleted while the folder opened was left on the device")
+        assertFalse(File(mirror, "b.txt").exists(), "the next open copied the deleted file back")
+        assertEquals("C", device.text("c.txt"))
+        assertEquals(emptySet<String>(), pending())
+        noNotices()
+    }
+
+    @Test
+    fun `a file another app changed since the last open, deleted after the open fetched it, is deleted on the device though the process died during the open`() {
+        device.addFile("a.txt", "A")
+        device.addFile("b.txt", "B")
+        device.addFile("c.txt", "C")
+        runBlocking { first.initialSync(device.treeUri, mirror) { _, _ -> } }
+        // The record's row holds the digest of the version before; the open that dies fetches this one.
+        device.editElsewhere("b.txt", "B as another app wrote it")
+
+        deletedAfterFetchThenDied("b.txt", "B as another app wrote it")
+        nextOpen()
+
+        assertFalse(device.exists("b.txt"), "the version the person deleted was left on the device")
+        assertFalse(File(mirror, "b.txt").exists(), "the next open copied the deleted file back")
+        assertEquals("C", device.text("c.txt"))
+        assertEquals(emptySet<String>(), pending())
+        noNotices()
+    }
+
     @Test
     fun `an open that died as it set the editor's version of a file aside deletes nothing at the next open`() {
         device.addFile("a.txt", "A")

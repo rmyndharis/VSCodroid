@@ -1450,6 +1450,9 @@ class SafSyncEngine(internal val context: Context) {
         /** The removals pending from before the open ([removedEarlier]), replayed ahead of [events]. Guarded by this. */
         private val earlier = ArrayList<Recorded>()
 
+        /** The device's copy each file in [earlier] carried, its digest and length by path. Guarded by this. */
+        private val earlierCopies = HashMap<String, Pair<ByteArray, Long>>()
+
         /** The paths the open is taking from their names itself ([expectOwnMove]). Guarded by this. */
         private val ownMoves = HashSet<String>()
 
@@ -1559,20 +1562,28 @@ class SafSyncEngine(internal val context: Context) {
         /**
          * The removals [feedPendingDeletes] found pending from before the open, each a file with whether it is a
          * directory: recorded as deletes that came first, so phase 2 leaves each document unread and the replay sends
-         * its delete.
+         * its delete. [copies] holds, by path, the device's copy a file's line carried ([copyRemovedEarlier]).
          */
-        fun removedEarlier(removals: List<Pair<File, Boolean>>, at: Long) {
+        fun removedEarlier(
+            removals: List<Pair<File, Boolean>>,
+            at: Long,
+            copies: Map<String, Pair<ByteArray, Long>> = emptyMap(),
+        ) {
             if (removals.isEmpty()) return
             synchronized(this) {
                 for ((file, isDirectory) in removals) {
                     earlier += Recorded(FileObserver.DELETE or (if (isDirectory) IN_ISDIR else 0), file, null, at)
                 }
+                earlierCopies.putAll(copies)
             }
             for ((file, isDirectory) in removals) {
                 removedPaths.add(file.absolutePath)
                 if (isDirectory) removedDirectories.add(file.absolutePath)
             }
         }
+
+        /** The digest and length of the device's copy the pending removal of [file] carried ([removedEarlier]), or null. */
+        fun copyRemovedEarlier(file: File): Pair<ByteArray, Long>? = synchronized(this) { earlierCopies[file.absolutePath] }
 
         private fun isAtOrBelow(path: File, dir: File) = path == dir || path.path.startsWith(dir.path + File.separator)
 
