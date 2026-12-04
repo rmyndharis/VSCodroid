@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A folder an open could not create on the device no longer takes files the device had deleted back with it when it is created later.
+- A folder renamed and then deleted in the Explorer is deleted on the device too, and so is a file deleted while its folder's rename lands.
+- A folder renamed while the watcher missed half of the move is renamed on the device with its history, such as `.git`, instead of being made again without it.
+- A folder made at a renamed folder's old name (`mv repo repo.bak; mkdir repo`) stays apart from the renamed one on the device.
+- Nested folder renames and swapped names that the watcher missed reach the device in an order it can carry out.
+- A folder deleted right after a folder in it moved out (`mv p/a q; rm -r p`) is deleted on the device instead of being kept.
+- An empty folder deleted or renamed while the watcher missed events no longer comes back at the next open.
+- A folder kept on the device because it holds only what the open never read, such as a lone `.git`, is now reported.
+- A folder whose name starts with two dots, such as `..data`, is renamed on the device like any other.
+
 ## [1.12.0] - 2026-12-03
 
 ### Added
