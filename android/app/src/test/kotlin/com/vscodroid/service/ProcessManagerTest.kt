@@ -3075,6 +3075,27 @@ class AdoptionTest {
     }
 
     @Test
+    @Timeout(60)
+    fun `reaps that reach one recorded editor at once signal it once`() {
+        // A start that gives up a survivor and a stop that lands meanwhile both reap it. The one that
+        // takes the note ends the editor; one that read the note before it went must not signal it too.
+        val holder = serving(200)
+        repeat(50) { round ->
+            recordEditorServer(4242, holder.port)
+            val signalled = Collections.synchronizedList(mutableListOf<Int>())
+            manager.killRecordedProcess = { signalled += it }
+            val captured = File(tempDir, "server/editor-server.pid").readText()
+            val gate = java.util.concurrent.CyclicBarrier(8)
+            val reapers = List(8) {
+                thread { gate.await(); manager.reapRecordedEditorServer("a reap that met another", captured) }
+            }
+            reapers.forEach { it.join(10_000) }
+
+            assertEquals(listOf(4242), signalled.toList(), "round $round")
+        }
+    }
+
+    @Test
     fun `a terminated private backend leaves no socket entry on the next start`() {
         val holder = serving(200)
         recordEditorServer(4242, holder.port)
