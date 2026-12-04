@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">Otworzyć folder %1$s?</string>
     <string name="workspace_trust_message">Otwarcie folderu może uruchomić kod z plików w nim zawartych, na przykład konfigurację edytora i lintera. Otwieraj tylko foldery z zaufanych źródeł.</string>
     <string name="workspace_trust_open">Zaufaj i otwórz</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">W ~/projects pojawił się folder, któremu jeszcze nie zaufano. Edytor zostanie ponownie załadowany, aby o niego zapytać, gdy tylko nic nie będzie temu przeszkadzać, na przykład niezapisane zmiany. Aby pytanie pojawiło się od razu, zapisz zmiany lub załaduj okno ponownie.</string>
     <string name="tls_blocked_hostname">Zablokowano %1$s: certyfikat wystawiono dla innej nazwy hosta.</string>
     <string name="tls_blocked_date">Zablokowano %1$s: certyfikat wygasł lub jeszcze nie obowiązuje.</string>
     <string name="tls_blocked_invalid">Zablokowano %1$s: nie udało się zweryfikować certyfikatu.</string>

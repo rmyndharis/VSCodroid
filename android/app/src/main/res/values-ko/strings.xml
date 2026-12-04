@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">%1$s 폴더를 열까요?</string>
     <string name="workspace_trust_message">폴더를 열면 편집기와 린터 설정처럼 폴더 안 파일의 코드가 실행될 수 있습니다. 신뢰할 수 있는 출처의 폴더만 여세요.</string>
     <string name="workspace_trust_open">신뢰하고 열기</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">아직 신뢰하지 않은 폴더가 ~/projects에 추가되었습니다. 저장하지 않은 변경 사항처럼 방해하는 것이 없어지는 대로 편집기를 다시 로드하여 이 폴더에 대해 묻습니다. 지금 확인하려면 변경 사항을 저장하거나 창을 다시 로드하세요.</string>
     <string name="tls_blocked_hostname">%1$s 차단됨: 인증서가 다른 호스트 이름으로 발급되었습니다.</string>
     <string name="tls_blocked_date">%1$s 차단됨: 인증서가 만료되었거나 아직 유효하지 않습니다.</string>
     <string name="tls_blocked_invalid">%1$s 차단됨: 인증서를 검증할 수 없습니다.</string>

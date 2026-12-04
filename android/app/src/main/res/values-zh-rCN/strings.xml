@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">要打开文件夹 %1$s 吗？</string>
     <string name="workspace_trust_message">打开文件夹可能会运行其中文件的代码，例如编辑器和 linter 的配置。请只打开来自可信来源的文件夹。</string>
     <string name="workspace_trust_open">信任并打开</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">~/projects 中出现了一个尚未信任的文件夹。一旦没有未保存的更改等阻碍，编辑器就会重新加载并询问该文件夹。若要立即询问，请保存更改或重新加载窗口。</string>
     <string name="tls_blocked_hostname">已阻止 %1$s：其证书签发给了另一个主机名。</string>
     <string name="tls_blocked_date">已阻止 %1$s：其证书已过期或尚未生效。</string>
     <string name="tls_blocked_invalid">已阻止 %1$s：无法验证其证书。</string>

@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changes in folders past the number VSCodroid can watch, deletions and renames included, reach the device folder at the next open, and the notice says so.
 - An editor that stops answering while its process runs is restarted after a minute instead of ten seconds, so a busy editor keeps its terminals.
 - Creating and deleting thousands of files directly in an open folder no longer keeps the editor from answering for seconds.
+- A folder that arrives in `~/projects` while the editor cannot reload, such as with unsaved changes, is asked about once it can, with a notice saying why, instead of a leave-page dialog after a minute.
+- A reload the editor refused no longer stops it from saving the terminal layout, or takes running tasks out of reconnection.
+- Reloading the editor ends the previous extension host at once instead of five minutes later, also when the page reloads again while it is still connecting.
+- After the editor page crashes, the previous session's extension host and file watcher end when the page comes back instead of five minutes later.
 
 ## [1.12.0] - 2026-12-03
 

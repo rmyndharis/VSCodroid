@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">要開啟資料夾 %1$s 嗎？</string>
     <string name="workspace_trust_message">開啟資料夾可能會執行其中檔案的程式碼，例如編輯器和 linter 的設定。請只開啟來自可信來源的資料夾。</string>
     <string name="workspace_trust_open">信任並開啟</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">~/projects 中出現了一個尚未信任的資料夾。一旦沒有未儲存的變更等阻礙，編輯器就會重新載入並詢問該資料夾。若要立即詢問，請儲存變更或重新載入視窗。</string>
     <string name="tls_blocked_hostname">已封鎖 %1$s：憑證是簽發給另一個主機名稱。</string>
     <string name="tls_blocked_date">已封鎖 %1$s：憑證已過期或尚未生效。</string>
     <string name="tls_blocked_invalid">已封鎖 %1$s：無法驗證其憑證。</string>

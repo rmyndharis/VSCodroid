@@ -1753,6 +1753,9 @@ flowchart TD
   P --> P55["0055 worker iframe: restrict connect-src off wildcard 127.0.0.1 ports"]
   P --> P56["0056 ask the app before a folder joins an open workspace in place"]
   P --> P57["0057 untitled workspaces kept on the remote, where the app can read them"]
+  P --> P58["0058 the remote extension host told to terminate when the page shuts down"]
+  P --> P59["0059 shutdown state taken back when a web unload is vetoed"]
+  P --> P60["0060 connections disposed once a newer one of their kind supersedes them"]
   P --> P61["0061 file watcher: deleted paths coalesced in linear time"]
 ```
 

@@ -505,10 +505,11 @@ else
 fi
 
 step "Tests the patches add"
-# Patches 0024 and 0037 add tests to upstream's own suites, and until this step nothing ran them: core-ci
-# type-checks and bundles, the Copilot compile and the package task run nothing, and upstream's node runner
-# (test/unit/node/index.js) leaves out every `browser` directory, which is where both files are. They need no
-# Electron and no browser. core-ci transpiles them with the rest of the tree to out-build, but a plain import
+# Patches 0004, 0024, 0037, 0056, 0057, 0058, 0059 and 0060 add tests to upstream's own suites, and until this step nothing
+# ran them: core-ci type-checks and bundles, the Copilot compile and the package task run nothing, and upstream's
+# node runner (test/unit/node/index.js), which nothing here runs either, leaves out every `browser` directory,
+# which is where most of them are.
+# They need no Electron and no browser. core-ci transpiles them with the rest of the tree to out-build, but a plain import
 # of that cannot load the editor's browser layer in Node (it imports stylesheets), so each file is bundled
 # from src/ with the tree's own esbuild and run under its mocha, with a page of stand-ins for what the
 # editor's modules ask for when they load. Before core-ci, so that a failing test costs seconds and not the
@@ -518,8 +519,11 @@ step "Tests the patches add"
 #
 # A file that loads and registers nothing is no pass: every test the patches add must have run and passed, by
 # title, as well as the rest of each file. The cases that run are upstream's whole cursor suite (all of it
-# exercises the CompositionOperation that 0024 rewrote), the suites 0037, 0056 and 0057 add, and upstream's
-# watcher suite, where 0061 adds two.
+# exercises the CompositionOperation that 0024 rewrote), the suites 0037, 0056 and 0057 add, the server suites
+# 0004 adds, upstream's extension service suite, where 0058 adds one, the remote extension host and remote agent
+# service suites 0058 adds, upstream's terminal service suite, where 0059 adds two, the lifecycle and task
+# service suites 0059 adds, the management connection suite 0060 adds, and upstream's watcher suite, where 0061
+# adds two.
 t0=$SECONDS
 mkdir -p "$WORK/patch-tests"
 node - "$SRC" "$WORK/patch-tests" <<'JS'
@@ -537,7 +541,10 @@ const scratch = path.resolve(process.argv[3]);
 // What each file has to show: every title listed ran and passed, so a file that loads and registers nothing is
 // no pass. 0024 adds the five of cursor.test.ts; 0037 adds the suite of configurationStartup.test.ts, where 0056
 // adds two; 0056 adds the suite of androidFolderTrust.test.ts; 0057 adds the suite of androidUntitledWorkspaces.test.ts;
-// 0061 adds two to watcher.test.ts.
+// 0058 adds one to extensionService.test.ts and the two suites of remoteExtensionHost.test.ts; 0004 adds the suites
+// of extensionHostConnection.test.ts and remoteExtensionHostAgentServer.test.ts, where 0060 adds four and three;
+// 0059 adds two to terminalService.test.ts and the suites of lifecycleService.test.ts and taskService.test.ts;
+// 0060 adds the suite of remoteExtensionManagement.test.ts; 0061 adds two to watcher.test.ts.
 const FILES = [
     {
         file: 'src/vs/editor/test/browser/controller/cursor.test.ts',
@@ -597,6 +604,85 @@ const FILES = [
             'event coalescer: twenty thousand deletes at once take well under a second',
         ],
     },
+    {
+        file: 'src/vs/workbench/services/extensions/test/browser/extensionService.test.ts',
+        titles: [
+            'shutdown sends the remote extension host its Terminate before it awaits the remote connection',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/services/extensions/test/common/remoteExtensionHost.test.ts',
+        titles: [
+            'a page that disconnects before its remote extension host is initialized still sends the Terminate and the goodbye',
+            'a page that disconnects while the server starts the connection it asked for says goodbye and does not ask again',
+            'a page that disconnects before its remote extension host connection is asked for closes the socket it opened',
+            'a reconnection attempt that is given up on leaves the connection it was restoring alone',
+            'a page that leaves while its management connection is being made says goodbye and does not ask again',
+        ],
+    },
+    {
+        file: 'src/vs/server/test/node/extensionHostConnection.test.ts',
+        titles: [
+            'a message the client sent right before its end reaches the host before the pipe comes down',
+            'a reconnection that replaces an open client socket does not start the grace for that socket',
+            'a client that says goodbye before the extension host has dialled is not waited for',
+            'a client that leaves without a goodbye before the extension host has dialled is given its grace',
+            'a goodbye sent while the extension host is attached is left to the host',
+            'a goodbye in the first bytes of a reconnection the extension host is attached for is left to the host',
+            'a goodbye in the first bytes of a reconnection before the extension host has dialled is heard',
+            'a client that leaves after a newer connection has been made is not waited for',
+            'a client that is away when a newer connection is made is not waited for any longer',
+            'a client whose end came before its connection was made is given its grace at once',
+            'a client that comes back on a socket whose end has already come is given its grace at once',
+        ],
+    },
+    {
+        file: 'src/vs/server/test/node/remoteExtensionHostAgentServer.test.ts',
+        titles: [
+            'a client that asks for an extension host and stays is given one',
+            'a client whose goodbye comes with its request for an extension host is given none',
+            'a client whose goodbye comes with its request to come back ends the extension host it was coming back to',
+            'a client that comes back and says goodbye before it asks for a connection ends the extension host its token names',
+            'a client that comes back and says goodbye before it asks for a connection ends the management connection its token names',
+            'a goodbye from a client that has not authenticated yet ends nothing',
+            'a new extension host connection supersedes the extension host connections made before it',
+            'an extension host connection that comes back supersedes nothing',
+            'a new management connection supersedes the management connections made before it',
+        ],
+    },
+    {
+        file: 'src/vs/server/test/node/remoteExtensionManagement.test.ts',
+        titles: [
+            'a connection whose socket closes after a newer connection has been made is disposed at once',
+            'a connection that is away when a newer connection is made is disposed at once',
+            'a connection whose client has ended when a newer connection is made is disposed at once',
+            'a connection whose client ends after a newer connection has been made is disposed at once',
+            'a connection that nothing supersedes leaves the socket of a client that ended to NodeSocket',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/services/lifecycle/test/browser/lifecycleService.test.ts',
+        titles: [
+            'a vetoed unload is announced to the listeners of the veto',
+            'an unload nobody vetoes is not announced as one',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/contrib/terminal/test/browser/terminalService.test.ts',
+        titles: [
+            'a vetoed shutdown lets the terminal layout be recorded again',
+            'the terminal layout is not recorded once the page leaves past its veto',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/contrib/tasks/test/browser/taskService.test.ts',
+        titles: [
+            'a task started after a vetoed shutdown is kept for reconnection',
+            'a task event of a shutdown that goes ahead still takes the task out of reconnection',
+            'a task whose terminal closes as the page leaves past its veto is taken out of reconnection',
+            'a shutdown after a vetoed one takes the task out of reconnection again',
+        ],
+    },
 ];
 
 function fail(message) {
@@ -625,6 +711,7 @@ globalThis.HTMLElement = class HTMLElement { };
 globalThis.customElements = { get: () => undefined, define() { } };
 globalThis.matchMedia = () => ({ matches: false, addEventListener() { } });
 globalThis.addEventListener = () => { };
+globalThis.removeEventListener = () => { };
 
 // The globals test/unit/node/index.js sets for the code under test.
 globalThis._VSCODE_PRODUCT_JSON = require(path.join(root, 'product.json'));
@@ -632,6 +719,18 @@ globalThis._VSCODE_PACKAGE_JSON = require(path.join(root, 'package.json'));
 globalThis._VSCODE_FILE_ROOT = pathToFileURL(path.join(root, 'out')).href;
 
 fs.mkdirSync(scratch, { recursive: true });
+
+// Packages the agent server's imports reach and no test here calls: cookie and @vscode/proxy-agent are read as their
+// modules load, the others only where a feature runs. Bundled, some of them bring a native module esbuild has no
+// loader for, and which of them do depends on what npm installed.
+const UNUSED_PACKAGES = [
+    '@microsoft/1ds-core-js', '@microsoft/1ds-post-js', '@microsoft/mxc-sdk', '@vscode/deviceid',
+    '@vscode/proxy-agent', '@vscode/ripgrep-universal', '@vscode/windows-process-tree', '@vscode/windows-registry',
+    'cookie', 'http-proxy-agent', 'https-proxy-agent', 'kerberos', 'ws', 'yauzl', 'yazl',
+];
+const unusedPackage = path.join(scratch, 'unused-package.js');
+fs.writeFileSync(unusedPackage, 'module.exports = {};\n');
+
 const mocha = new Mocha({ ui: 'tdd', timeout: 20000 });
 for (const { file } of FILES) {
     const source = path.join(root, file);
@@ -646,6 +745,14 @@ for (const { file } of FILES) {
         format: 'cjs',
         outfile,
         tsconfig: path.join(root, 'src/tsconfig.json'),
+        // The extension service suite reaches the editor part's stylesheet, whose url() names .svg files; nothing
+        // here draws, so they load as nothing.
+        loader: { '.svg': 'empty' },
+        // The agent server makes its require function from import.meta.url as it loads, which a CommonJS bundle
+        // leaves empty.
+        define: { 'import.meta.url': '__importMetaUrl' },
+        banner: { js: 'var __importMetaUrl = require("url").pathToFileURL(__filename).href;' },
+        alias: Object.fromEntries(UNUSED_PACKAGES.map((name) => [name, unusedPackage])),
         logLevel: 'error',
     });
     mocha.addFile(outfile);

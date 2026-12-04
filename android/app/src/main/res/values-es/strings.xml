@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">¿Abrir la carpeta %1$s?</string>
     <string name="workspace_trust_message">Abrir una carpeta puede ejecutar código de los archivos que contiene, como la configuración del editor y del linter. Abre solo carpetas de fuentes de confianza.</string>
     <string name="workspace_trust_open">Confiar y abrir</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">Ha llegado a ~/projects una carpeta en la que aún no has confiado. El editor se volverá a cargar para preguntar por ella en cuanto nada lo impida, como cambios sin guardar. Para que se pregunte ahora, guarda los cambios o vuelve a cargar la ventana.</string>
     <string name="tls_blocked_hostname">Se bloqueó %1$s: su certificado se emitió para otro host.</string>
     <string name="tls_blocked_date">Se bloqueó %1$s: su certificado venció o aún no es válido.</string>
     <string name="tls_blocked_invalid">Se bloqueó %1$s: no se pudo validar su certificado.</string>

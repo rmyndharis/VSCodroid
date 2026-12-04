@@ -1,0 +1,583 @@
+Send the remote extension host its Terminate when the page shuts down
+
+A browser runs the shutdown join without awaiting it, and a page that
+unloads never resumes from an await in it. The join for a remote
+connection awaited the management connection's drain before it stopped
+the extension hosts, so on the web the remote extension host heard of
+the shutdown only from the disposal of the workbench that follows. That
+Terminate went out behind everything the disposal queued, as one large
+WebSocket message, and the page was gone before the browser had sent
+it: measured on an API 36 emulator, the server read the first 26,747
+compressed bytes of a message of about 327 KB, then the socket's end
+with no Close frame. The host the page left lived out its reconnection
+grace, five minutes here (patch 0004), beside the one the next page
+started.
+
+The join now sends each remote extension host its Terminate right after
+the management connection's Disconnect and before its first await, as
+a small write of its own, and awaits both drains together. Where the
+join is awaited nothing else changes: the host's drain runs beside the
+management connection's instead of after it, and the stop that follows
+finds the hosts disconnected already. Patch 0004 makes the server hand
+a Terminate that arrives together with the socket's end to the host
+before the pipe comes down. A small write still waits behind whatever
+the page is sending on that socket when it unloads, such as the
+initialization data of a host that has just started, and the browser
+drops it with the rest: patch 0060 makes the server dispose that host
+when the next page makes its own.
+
+A page that shut down while its remote extension host was still
+starting sent nothing at all: RemoteExtensionHost kept the protocol, and
+with it the means to send the Terminate and the Disconnect, only from
+the host's Initialized. It now keeps it from the moment the connection
+is up, so a stop or restart of the extension hosts in that window tells
+the host as well. Until the host resumes the connection, the server
+holds whatever the page writes behind a Pause, and a page that leaves
+does not live to see the Resume; sendDisconnect therefore resumes the
+writer itself, as nothing is sent after a Disconnect. On every other
+connection the writer is not paused there and the resume changes
+nothing. Patch 0004 makes the server hear the Disconnect while no host
+is attached.
+
+A page that shut down while the connection itself was still being made
+had no protocol to send anything on, and the server, which may already
+have been starting the host it was asked for, kept it for the grace.
+The extension host connection and the management connection now take a
+cancellation token: RemoteExtensionHost cancels its own in disconnect,
+and the management connection's end cancels its own until the
+connection is made. A handshake given up on that way says goodbye once
+it has asked for its connection, closes its socket in any case, the
+step that prepares the auth message included, and is not tried again:
+the retry loop throws a cancellation error rather than counting a
+failed attempt or a permanent failure. A reconnection attempt that runs
+out of time is left as it was, so a slow network does not end a
+connection the page still wants. Patch 0004 makes the server hear the
+goodbye during the handshake.
+
+diff --git a/src/vs/base/parts/ipc/common/ipc.net.ts b/src/vs/base/parts/ipc/common/ipc.net.ts
+index 50e9fc33..476da2d8 100644
+--- a/src/vs/base/parts/ipc/common/ipc.net.ts
++++ b/src/vs/base/parts/ipc/common/ipc.net.ts
+@@ -923,6 +923,9 @@ export class PersistentProtocol implements IMessagePassingProtocol {
+ 			this._didSendDisconnect = true;
+ 			const msg = new ProtocolMessage(ProtocolMessageType.Disconnect, 0, 0, getEmptyBuffer());
+ 			this._socketWriter.write(msg);
++			// Nothing follows the goodbye, so it does not wait for a Resume: a server pauses a client while it hands
++			// the connection to an extension host, and a page that leaves before that host resumes it is gone first.
++			this._socketWriter.resume();
+ 			this._socketWriter.flush();
+ 		}
+ 	}
+diff --git a/src/vs/platform/remote/common/remoteAgentConnection.ts b/src/vs/platform/remote/common/remoteAgentConnection.ts
+index af7d4c29..76c5a0f8 100644
+--- a/src/vs/platform/remote/common/remoteAgentConnection.ts
++++ b/src/vs/platform/remote/common/remoteAgentConnection.ts
+@@ -6,7 +6,7 @@
+ import { CancelablePromise, createCancelablePromise, ProcessTimeRunOnceScheduler, promiseWithResolvers } from '../../../base/common/async.js';
+ import { VSBuffer } from '../../../base/common/buffer.js';
+ import { CancellationToken, CancellationTokenSource } from '../../../base/common/cancellation.js';
+-import { isCancellationError, onUnexpectedError } from '../../../base/common/errors.js';
++import { CancellationError, isCancellationError, onUnexpectedError } from '../../../base/common/errors.js';
+ import { Emitter } from '../../../base/common/event.js';
+ import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+ import { RemoteAuthorities } from '../../../base/common/network.js';
+@@ -253,16 +253,17 @@ async function connectToRemoteExtensionHostAgent<T extends RemoteConnection>(opt
+ 	}
+ 
+ 	options.logService.trace(`${logPrefix} 3/6. sending AuthRequest control message.`);
+-	const message = await raceWithTimeoutCancellation(options.signService.createNewMessage(generateUuid()), timeoutCancellationToken);
++	// Inside the try, so a handshake given up on while this is prepared closes its socket too.
++	try {
++		const message = await raceWithTimeoutCancellation(options.signService.createNewMessage(generateUuid()), timeoutCancellationToken);
+ 
+-	const authRequest: AuthRequest = {
+-		type: 'auth',
+-		auth: options.connectionToken || '00000000000000000000',
+-		data: message.data
+-	};
+-	protocol.sendControl(VSBuffer.fromString(JSON.stringify(authRequest)));
++		const authRequest: AuthRequest = {
++			type: 'auth',
++			auth: options.connectionToken || '00000000000000000000',
++			data: message.data
++		};
++		protocol.sendControl(VSBuffer.fromString(JSON.stringify(authRequest)));
+ 
+-	try {
+ 		const msg = await readOneControlMessage<HandshakeMessage>(protocol, combineTimeoutCancellation(timeoutCancellationToken, createTimeoutCancellation(10000)));
+ 
+ 		if (msg.type !== 'sign' || typeof msg.data !== 'string') {
+@@ -321,6 +322,16 @@ async function connectToRemoteExtensionHostAgentAndReadOneMessage<T>(options: IS
+ 	const logPrefix = connectLogPrefix(options, connectionType);
+ 	const { protocol, ownsProtocol } = await connectToRemoteExtensionHostAgent(options, connectionType, args, timeoutCancellationToken);
+ 	const result = new PromiseWithTimeout<{ protocol: PersistentProtocol; firstMessage: T }>(timeoutCancellationToken);
++	if (ownsProtocol) {
++		// Runs as the result settles. Settled because the handshake was given up on, the server may already be starting
++		// the connection asked for, and it keeps that for a client that never comes back unless it is told goodbye.
++		result.registerDisposable(toDisposable(() => {
++			if (timeoutCancellationToken.isCancellationRequested) {
++				protocol.sendDisconnect();
++				safeDisposeProtocolAndSocket(protocol);
++			}
++		}));
++	}
+ 	result.registerDisposable(protocol.onControlMessage(raw => {
+ 		const msg: T = JSON.parse(raw.toString());
+ 		const error = getErrorFromMessage(msg);
+@@ -411,30 +422,32 @@ export interface IAddressProvider<T extends RemoteConnection = RemoteConnection>
+ 	getAddress(): Promise<IAddress<T>>;
+ }
+ 
+-export async function connectRemoteAgentManagement(options: IConnectionOptions, remoteAuthority: string, clientId: string): Promise<ManagementPersistentConnection> {
++export async function connectRemoteAgentManagement(options: IConnectionOptions, remoteAuthority: string, clientId: string, cancellationToken = CancellationToken.None): Promise<ManagementPersistentConnection> {
+ 	return createInitialConnection(
+ 		options,
+ 		async (simpleOptions) => {
+-			const { protocol } = await doConnectRemoteAgentManagement(simpleOptions, CancellationToken.None);
++			const { protocol } = await doConnectRemoteAgentManagement(simpleOptions, cancellationToken);
+ 			return new ManagementPersistentConnection(options, remoteAuthority, clientId, simpleOptions.reconnectionToken, protocol);
+-		}
++		},
++		cancellationToken
+ 	);
+ }
+ 
+-export async function connectRemoteAgentExtensionHost(options: IConnectionOptions, startArguments: IRemoteExtensionHostStartParams): Promise<ExtensionHostPersistentConnection> {
++export async function connectRemoteAgentExtensionHost(options: IConnectionOptions, startArguments: IRemoteExtensionHostStartParams, cancellationToken = CancellationToken.None): Promise<ExtensionHostPersistentConnection> {
+ 	return createInitialConnection(
+ 		options,
+ 		async (simpleOptions) => {
+-			const { protocol, debugPort } = await doConnectRemoteAgentExtensionHost(simpleOptions, startArguments, CancellationToken.None);
++			const { protocol, debugPort } = await doConnectRemoteAgentExtensionHost(simpleOptions, startArguments, cancellationToken);
+ 			return new ExtensionHostPersistentConnection(options, startArguments, simpleOptions.reconnectionToken, protocol, debugPort);
+-		}
++		},
++		cancellationToken
+ 	);
+ }
+ 
+ /**
+  * Will attempt to connect 5 times. If it fails 5 consecutive times, it will give up.
+  */
+-async function createInitialConnection<T extends PersistentConnection, O extends RemoteConnection>(options: IConnectionOptions<O>, connectionFactory: (simpleOptions: ISimpleConnectionOptions<O>) => Promise<T>): Promise<T> {
++async function createInitialConnection<T extends PersistentConnection, O extends RemoteConnection>(options: IConnectionOptions<O>, connectionFactory: (simpleOptions: ISimpleConnectionOptions<O>) => Promise<T>, cancellationToken = CancellationToken.None): Promise<T> {
+ 	const MAX_ATTEMPTS = 5;
+ 
+ 	for (let attempt = 1; ; attempt++) {
+@@ -444,6 +457,10 @@ async function createInitialConnection<T extends PersistentConnection, O extends
+ 			const result = await connectionFactory(simpleOptions);
+ 			return result;
+ 		} catch (err) {
++			if (cancellationToken.isCancellationRequested) {
++				// Given up on by the caller: not an attempt that failed, and not a permanent failure either.
++				throw new CancellationError();
++			}
+ 			if (attempt < MAX_ATTEMPTS) {
+ 				options.logService.error(`[remote-connection][attempt ${attempt}] An error occurred in initial connection! Will retry... Error:`);
+ 				options.logService.error(err);
+diff --git a/src/vs/workbench/services/extensions/common/abstractExtensionService.ts b/src/vs/workbench/services/extensions/common/abstractExtensionService.ts
+index 514873c2..90db157c 100644
+--- a/src/vs/workbench/services/extensions/common/abstractExtensionService.ts
++++ b/src/vs/workbench/services/extensions/common/abstractExtensionService.ts
+@@ -214,7 +214,7 @@ export abstract class AbstractExtensionService extends Disposable implements IEx
+ 					// Otherwise, the local extension host might terminate the underlying tunnel before the
+ 					// management connection has a chance to send its disconnection message.
+ 					try {
+-						await this._remoteAgentService.endConnection();
++						await Promise.all([this._remoteAgentService.endConnection(), this._terminateRemoteExtensionHostsNow()]);
+ 						await this._doStopExtensionHosts();
+ 						this._remoteAgentService.getConnection()?.dispose();
+ 					} catch {
+@@ -238,6 +238,20 @@ export abstract class AbstractExtensionService extends Disposable implements IEx
+ 		return this._extensionHostManagers.getByKind(kind);
+ 	}
+ 
++	/**
++	 * Sends each remote extension host its Terminate at once, as a small write of its own.
++	 *
++	 * A browser runs the shutdown join without awaiting it, and a page that unloads never resumes from an await
++	 * in it. The remote host then heard of the shutdown only from the workbench's disposal, whose Terminate went
++	 * out behind everything the disposal queued: one large WebSocket message, which the page was gone before the
++	 * browser had sent in full. The host the page left lived out its reconnection grace beside the one the next
++	 * page started. Where the join is awaited, it awaits the hosts' drain beside the management connection's, as
++	 * the stop after it did before; that stop then finds the hosts disconnected already.
++	 */
++	private _terminateRemoteExtensionHostsNow(): Promise<void[]> {
++		return Promise.all(this._getExtensionHostManagers(ExtensionHostKind.Remote).map(manager => manager.disconnect()));
++	}
++
+ 	//#region deltaExtensions
+ 
+ 	private async _handleDeltaExtensions(item: DeltaExtensionsQueueItem): Promise<void> {
+diff --git a/src/vs/workbench/services/extensions/common/remoteExtensionHost.ts b/src/vs/workbench/services/extensions/common/remoteExtensionHost.ts
+index cc716aa4..a25f0833 100644
+--- a/src/vs/workbench/services/extensions/common/remoteExtensionHost.ts
++++ b/src/vs/workbench/services/extensions/common/remoteExtensionHost.ts
+@@ -4,6 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { VSBuffer } from '../../../../base/common/buffer.js';
++import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+ import { Emitter, Event } from '../../../../base/common/event.js';
+ import { Disposable } from '../../../../base/common/lifecycle.js';
+ import { Schemas } from '../../../../base/common/network.js';
+@@ -58,6 +59,7 @@ export class RemoteExtensionHost extends Disposable implements IExtensionHost {
+ 	private _hasLostConnection: boolean;
+ 	private _terminating: boolean;
+ 	private _hasDisconnected = false;
++	private readonly _connecting = new CancellationTokenSource();
+ 	private readonly _isExtensionDevHost: boolean;
+ 
+ 	constructor(
+@@ -125,9 +127,12 @@ export class RemoteExtensionHost extends Disposable implements IExtensionHost {
+ 				startParams.break = false;
+ 			}
+ 
+-			return connectRemoteAgentExtensionHost(options, startParams).then(result => {
++			return connectRemoteAgentExtensionHost(options, startParams, this._connecting.token).then(result => {
+ 				this._register(result);
+ 				const { protocol, debugPort, reconnectionToken } = result;
++				// Held from here, not from Initialized: a page that leaves while the extension host is still starting
++				// has to tell it so, or the server keeps that host for the whole reconnection grace.
++				this._protocol = protocol;
+ 				const isExtensionDevelopmentDebug = typeof debugPort === 'number';
+ 				if (debugOk && this._environmentService.isExtensionDevelopment && this._environmentService.debugExtensionHost.debugId && debugPort) {
+ 					this._extensionHostDebugService.attachSession(this._environmentService.debugExtensionHost.debugId, debugPort, this._initDataProvider.remoteAuthority);
+@@ -170,7 +175,6 @@ export class RemoteExtensionHost extends Disposable implements IExtensionHost {
+ 							disposable.dispose();
+ 
+ 							// release this promise
+-							this._protocol = protocol;
+ 							resolve(protocol);
+ 
+ 							return;
+@@ -271,6 +275,9 @@ export class RemoteExtensionHost extends Disposable implements IExtensionHost {
+ 	}
+ 
+ 	async disconnect() {
++		// A page that leaves while the connection is still being made has nothing to send the goodbye on yet: the
++		// connection says it as it is given up on.
++		this._connecting.cancel();
+ 		if (this._protocol && !this._hasDisconnected) {
+ 			this._protocol.send(createMessageOfType(MessageType.Terminate));
+ 			this._protocol.sendDisconnect();
+diff --git a/src/vs/workbench/services/extensions/test/browser/extensionService.test.ts b/src/vs/workbench/services/extensions/test/browser/extensionService.test.ts
+index 86c11e9e..2cf94f4f 100644
+--- a/src/vs/workbench/services/extensions/test/browser/extensionService.test.ts
++++ b/src/vs/workbench/services/extensions/test/browser/extensionService.test.ts
+@@ -43,7 +43,7 @@ import { ExtensionRunningLocationTracker } from '../../common/extensionRunningLo
+ import { ActivationKind, IExtensionHost, IExtensionService, IWillActivateEvent } from '../../common/extensions.js';
+ import { ExtensionsProposedApi } from '../../common/extensionsProposedApi.js';
+ import { ILifecycleService } from '../../../lifecycle/common/lifecycle.js';
+-import { IRemoteAgentService } from '../../../remote/common/remoteAgentService.js';
++import { IRemoteAgentConnection, IRemoteAgentService } from '../../../remote/common/remoteAgentService.js';
+ import { IUserDataProfileService } from '../../../userDataProfile/common/userDataProfile.js';
+ import { WorkspaceTrustEnablementService } from '../../../workspaces/common/workspaceTrust.js';
+ import { TestEnvironmentService, TestLifecycleService, TestRemoteAgentService, TestRemoteExtensionsScannerService, TestWebExtensionsScannerService, TestWorkbenchExtensionEnablementService, TestWorkbenchExtensionManagementService } from '../../../../test/browser/workbenchTestServices.js';
+@@ -192,6 +192,7 @@ suite('ExtensionService', () => {
+ 		private _extHostId = 0;
+ 		public readonly order: string[] = [];
+ 		public readonly activationEvents: { event: string; activationKind: ActivationKind; kind: ExtensionHostKind }[] = [];
++		public readonly disconnects: ExtensionHostKind[] = [];
+ 		public remoteExtHostIsReady = true;
+ 		public localExtHostIsReady = true;
+ 		protected _pickExtensionHostKind(extensionId: ExtensionIdentifier, extensionKinds: ExtensionKind[], isInstalledLocally: boolean, isInstalledRemotely: boolean, preference: ExtensionRunningPreference): ExtensionHostKind | null {
+@@ -210,6 +211,7 @@ suite('ExtensionService', () => {
+ 				override kind = extHostKind;
+ 				override get isReady() { return extHostKind === ExtensionHostKind.Remote ? extService.remoteExtHostIsReady : extService.localExtHostIsReady; }
+ 				override disconnect() {
++					extService.disconnects.push(extHostKind);
+ 					return Promise.resolve();
+ 				}
+ 				override start(): Promise<void> {
+@@ -295,6 +297,20 @@ suite('ExtensionService', () => {
+ 		assert.deepStrictEqual(extService.order, (['create 1', 'create 2', 'create 3', 'dispose 3', 'dispose 2', 'dispose 1']));
+ 	});
+ 
++	test('shutdown sends the remote extension host its Terminate before it awaits the remote connection', () => {
++		const remoteAgentService = instantiationService.get(IRemoteAgentService);
++		let endings = 0;
++		remoteAgentService.getConnection = () => ({}) as IRemoteAgentConnection;
++		// In a page that unloads, nothing after an await in the shutdown join runs.
++		remoteAgentService.endConnection = () => {
++			endings++;
++			return new Promise<void>(() => { });
++		};
++		(instantiationService.get(ILifecycleService) as TestLifecycleService).fireShutdown();
++		assert.strictEqual(endings, 1, 'the join for a remote connection ran');
++		assert.deepStrictEqual(extService.disconnects, [ExtensionHostKind.Remote]);
++	});
++
+ 	test('Extension host not disposed when vetoed (sync)', async () => {
+ 
+ 		disposables.add(extService.onWillStop(e => e.veto(true, 'test 1')));
+diff --git a/src/vs/workbench/services/extensions/test/common/remoteExtensionHost.test.ts b/src/vs/workbench/services/extensions/test/common/remoteExtensionHost.test.ts
+new file mode 100644
+index 00000000..d603e25d
+--- /dev/null
++++ b/src/vs/workbench/services/extensions/test/common/remoteExtensionHost.test.ts
+@@ -0,0 +1,231 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { timeout } from '../../../../../base/common/async.js';
++import { VSBuffer } from '../../../../../base/common/buffer.js';
++import { CancellationTokenSource } from '../../../../../base/common/cancellation.js';
++import { isCancellationError } from '../../../../../base/common/errors.js';
++import { Emitter, Event } from '../../../../../base/common/event.js';
++import { ISocket, PersistentProtocol } from '../../../../../base/parts/ipc/common/ipc.net.js';
++import { IProductService } from '../../../../../platform/product/common/productService.js';
++import { ExtensionHostPersistentConnection } from '../../../../../platform/remote/common/remoteAgentConnection.js';
++import { IRemoteAuthorityResolverService, WebSocketRemoteConnection } from '../../../../../platform/remote/common/remoteAuthorityResolver.js';
++import { IRemoteSocketFactoryService } from '../../../../../platform/remote/common/remoteSocketFactoryService.js';
++import { NullLogService } from '../../../../../platform/log/common/log.js';
++import { ISignService } from '../../../../../platform/sign/common/sign.js';
++import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
++import { AbstractRemoteAgentService } from '../../../remote/common/abstractRemoteAgentService.js';
++import { MessageType, isMessageOfType } from '../../common/extensionHostProtocol.js';
++import { RemoteRunningLocation } from '../../common/extensionRunningLocation.js';
++import { IRemoteExtensionHostInitData, RemoteExtensionHost } from '../../common/remoteExtensionHost.js';
++
++/** Two ends of a connection, each handing the other what it writes on a later turn, as a socket does. */
++function socketPair() {
++	const data = [new Emitter<VSBuffer>(), new Emitter<VSBuffer>()];
++	const disposed = [false, false];
++	const end = (mine: number): ISocket => ({
++		onData: data[mine].event,
++		onClose: Event.None,
++		onEnd: Event.None,
++		write: buffer => { setTimeout(() => data[1 - mine].fire(buffer)); },
++		end: () => { },
++		drain: () => Promise.resolve(),
++		traceSocketEvent: () => { },
++		dispose: () => { disposed[mine] = true; },
++	});
++	return { client: end(0), server: end(1), clientDisposed: () => disposed[0] };
++}
++
++const signService: Partial<ISignService> = { createNewMessage: async () => ({ id: '1', data: 'data' }), validate: async () => true, sign: async () => 'signed' };
++
++/**
++ * The server's half of the handshake, noting the page's Terminate and goodbye. It answers a request for a
++ * connection with the Pause it sends before it hands an extension host connection over, and then the page writes
++ * nothing more until the extension host, which this server never starts, resumes it. A server that does not
++ * answer is one that is still starting the connection asked for.
++ */
++function serverFor(socket: ISocket, answers: boolean) {
++	const server = new PersistentProtocol({ socket });
++	const received: string[] = [];
++	server.onMessage(msg => received.push(isMessageOfType(msg, MessageType.Terminate) ? 'Terminate' : 'other'));
++	server.onDidDispose(() => received.push('goodbye'));
++	let asked!: () => void;
++	const askedForConnection = new Promise<void>(resolve => asked = resolve);
++	server.onControlMessage(raw => {
++		const msg = JSON.parse(raw.toString());
++		if (msg.type === 'auth') {
++			server.sendControl(VSBuffer.fromString(JSON.stringify({ type: 'sign', data: 'data', signedData: 'signed' })));
++		} else if (msg.type === 'connectionType') {
++			asked();
++			if (answers) {
++				server.sendPause();
++				server.sendControl(VSBuffer.fromString(JSON.stringify({})));
++			}
++		}
++	});
++	return { server, received, askedForConnection };
++}
++
++const resolveTo = { resolveAuthority: async () => ({ authority: { connectTo: new WebSocketRemoteConnection('127.0.0.1', 1), connectionToken: 'token' } }) } as unknown as IRemoteAuthorityResolverService;
++
++suite('RemoteExtensionHost', () => {
++
++	/** A remote extension host connecting through `socket`, counting the sockets it asks for. */
++	function hostFor(socket: ISocket, sign: Partial<ISignService> = signService) {
++		const connects: number[] = [];
++		let connected!: () => void;
++		const handshake = new Promise<void>(resolve => connected = resolve);
++		const host = new RemoteExtensionHost(
++			new RemoteRunningLocation(),
++			{ remoteAuthority: 'test', getInitData: () => new Promise<IRemoteExtensionHostInitData>(() => { }) },
++			{ connect: async () => { connects.push(1); return socket; } } as unknown as IRemoteSocketFactoryService,
++			null!,
++			{ debugExtensionHost: {}, isExtensionDevelopment: false } as IWorkbenchEnvironmentService,
++			null!,
++			new class extends NullLogService {
++				override trace(message: string) {
++					if (message.includes('handshake finished')) {
++						connected();
++					}
++				}
++			},
++			null!,
++			null!,
++			resolveTo,
++			null!,
++			{ commit: 'commit' } as IProductService,
++			sign as ISignService,
++			null!,
++		);
++		return { host, handshake, connects };
++	}
++
++	test('a page that disconnects before its remote extension host is initialized still sends the Terminate and the goodbye', async () => {
++		const sockets = socketPair();
++		const { server, received } = serverFor(sockets.server, true);
++		const { host, handshake } = hostFor(sockets.client);
++		try {
++			host.start().catch(() => { });
++			await handshake;
++			// Past the handshake the page waits for its extension host's Ready, which never comes here.
++			await timeout(0);
++			await host.disconnect();
++			await Promise.race([Event.toPromise(server.onDidDispose), timeout(2000)]);
++			assert.deepStrictEqual(received, ['Terminate', 'goodbye']);
++		} finally {
++			host.dispose();
++			server.dispose();
++		}
++	});
++
++	test('a page that disconnects while the server starts the connection it asked for says goodbye and does not ask again', async () => {
++		const sockets = socketPair();
++		const { server, received, askedForConnection } = serverFor(sockets.server, false);
++		const { host, connects } = hostFor(sockets.client);
++		try {
++			const started = host.start().then(() => undefined, error => error);
++			await askedForConnection;
++			await host.disconnect();
++			await Promise.race([Event.toPromise(server.onDidDispose), timeout(2000)]);
++			assert.deepStrictEqual(received, ['goodbye']);
++			const error = await Promise.race([started, timeout(2000).then(() => 'still connecting')]);
++			assert.ok(isCancellationError(error), String(error));
++			assert.ok(sockets.clientDisposed(), 'the socket was left open');
++			assert.deepStrictEqual(connects, [1]);
++		} finally {
++			host.dispose();
++			server.dispose();
++		}
++	});
++
++	test('a page that disconnects before its remote extension host connection is asked for closes the socket it opened', async () => {
++		const sockets = socketPair();
++		const { server, received } = serverFor(sockets.server, true);
++		// The page is still preparing what it authenticates with, so the server has been asked for nothing yet.
++		const { host, connects } = hostFor(sockets.client, { ...signService, createNewMessage: () => new Promise(() => { }) });
++		try {
++			const started = host.start().then(() => undefined, error => error);
++			while (!connects.length) {
++				await timeout(1);
++			}
++			await timeout(0);
++			await host.disconnect();
++			const error = await Promise.race([started, timeout(2000).then(() => 'still connecting')]);
++			assert.ok(isCancellationError(error), String(error));
++			assert.ok(sockets.clientDisposed(), 'the socket was left open');
++			assert.deepStrictEqual(connects, [1]);
++			assert.deepStrictEqual(received, []);
++		} finally {
++			host.dispose();
++			server.dispose();
++		}
++	});
++
++	test('a reconnection attempt that is given up on leaves the connection it was restoring alone', async () => {
++		const sockets = socketPair();
++		const { server, received, askedForConnection } = serverFor(sockets.server, false);
++		const remoteSocketFactoryService = { connect: async () => sockets.client } as unknown as IRemoteSocketFactoryService;
++		const connectTo = new WebSocketRemoteConnection('127.0.0.1', 1);
++		// The connection while its socket is down: the protocol it restores was made on another socket.
++		const protocol = new PersistentProtocol({ socket: socketPair().client });
++		const connection = new ExtensionHostPersistentConnection({
++			commit: 'commit', quality: undefined, addressProvider: { getAddress: async () => ({ connectTo, connectionToken: 'token' }) },
++			remoteSocketFactoryService, signService: signService as ISignService, logService: new NullLogService(), ipcLogger: null,
++		}, { language: 'en' }, 'reconnection token', protocol, undefined);
++		const attempt = new CancellationTokenSource();
++		try {
++			// What the reconnecting loop does, with its time limit in the test's hands.
++			const reconnecting = connection['_reconnect']({
++				commit: 'commit', quality: undefined, connectTo, connectionToken: 'token', reconnectionToken: 'reconnection token', reconnectionProtocol: protocol,
++				remoteSocketFactoryService, signService: signService as ISignService, logService: new NullLogService(),
++			}, attempt.token).then(() => 'reconnected', error => error);
++			await askedForConnection;
++			attempt.cancel();
++			assert.notStrictEqual(await reconnecting, 'reconnected');
++			await timeout(10);
++			assert.deepStrictEqual(received, []);
++			assert.ok(!sockets.clientDisposed(), 'the socket of the attempt was closed');
++		} finally {
++			connection.dispose();
++			protocol.dispose();
++			server.dispose();
++		}
++	});
++});
++
++suite('RemoteAgentService', () => {
++
++	class TestRemoteAgentService extends AbstractRemoteAgentService { }
++
++	test('a page that leaves while its management connection is being made says goodbye and does not ask again', async () => {
++		const sockets = socketPair();
++		const { server, received, askedForConnection } = serverFor(sockets.server, false);
++		const connects: number[] = [];
++		const service = new TestRemoteAgentService(
++			{ connect: async () => { connects.push(1); return sockets.client; } } as unknown as IRemoteSocketFactoryService,
++			null!,
++			{ remoteAuthority: 'test' } as IWorkbenchEnvironmentService,
++			{ commit: 'commit' } as IProductService,
++			resolveTo,
++			signService as ISignService,
++			new NullLogService(),
++		);
++		try {
++			const made = service.getConnection()!.getChannel('channel').call('command').then(() => 'connected', error => error);
++			await askedForConnection;
++			await service.endConnection();
++			await Promise.race([Event.toPromise(server.onDidDispose), timeout(2000)]);
++			assert.deepStrictEqual(received, ['goodbye']);
++			const error = await Promise.race([made, timeout(2000).then(() => 'still connecting')]);
++			assert.ok(isCancellationError(error), String(error));
++			assert.ok(sockets.clientDisposed(), 'the socket was left open');
++			assert.deepStrictEqual(connects, [1]);
++		} finally {
++			service.dispose();
++			server.dispose();
++		}
++	});
++});
+diff --git a/src/vs/workbench/services/remote/common/abstractRemoteAgentService.ts b/src/vs/workbench/services/remote/common/abstractRemoteAgentService.ts
+index c9071cc3..bae624b7 100644
+--- a/src/vs/workbench/services/remote/common/abstractRemoteAgentService.ts
++++ b/src/vs/workbench/services/remote/common/abstractRemoteAgentService.ts
+@@ -3,6 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
++import { CancellationTokenSource } from '../../../../base/common/cancellation.js';
+ import { Disposable } from '../../../../base/common/lifecycle.js';
+ import { IChannel, IServerChannel, getDelayedChannel, IPCLogger } from '../../../../base/parts/ipc/common/ipc.js';
+ import { Client } from '../../../../base/parts/ipc/common/ipc.net.js';
+@@ -173,7 +174,10 @@ class RemoteAgentConnection extends Disposable implements IRemoteAgentConnection
+ 		this._connection = null;
+ 	}
+ 
+-	end: () => Promise<void> = () => Promise.resolve();
++	private readonly _connecting = new CancellationTokenSource();
++
++	// Until the connection is made, a page that leaves gives up on making it, and the goodbye is said as it does.
++	end: () => Promise<void> = async () => this._connecting.cancel();
+ 
+ 	getChannel<T extends IChannel>(channelName: string): T {
+ 		return <T>getDelayedChannel(this._getOrCreateConnection().then(c => c.getChannel(channelName)));
+@@ -240,7 +244,7 @@ class RemoteAgentConnection extends Disposable implements IRemoteAgentConnection
+ 		let connection: ManagementPersistentConnection;
+ 		const start = Date.now();
+ 		try {
+-			connection = this._register(await connectRemoteAgentManagement(options, this.remoteAuthority, `renderer`));
++			connection = this._register(await connectRemoteAgentManagement(options, this.remoteAuthority, `renderer`, this._connecting.token));
+ 			this._managementConnection = connection;
+ 		} finally {
+ 			this._initialConnectionMs = Date.now() - start;

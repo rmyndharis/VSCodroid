@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">Ouvrir le dossier %1$s ?</string>
     <string name="workspace_trust_message">L\'ouverture d\'un dossier peut exécuter du code issu des fichiers qu\'il contient, comme la configuration de l\'éditeur et du linter. N\'ouvrez que des dossiers provenant de sources de confiance.</string>
     <string name="workspace_trust_open">Faire confiance et ouvrir</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">Un dossier auquel vous n\'avez pas encore fait confiance est arrivé dans ~/projects. L\'éditeur se recharge pour vous poser la question dès que rien ne l\'en empêche, par exemple des modifications non enregistrées. Pour que la question soit posée maintenant, enregistrez vos modifications ou rechargez la fenêtre.</string>
     <string name="tls_blocked_hostname">Blocage de %1$s : certificat émis pour un autre nom d\'hôte.</string>
     <string name="tls_blocked_date">Blocage de %1$s : certificat expiré ou pas encore valide.</string>
     <string name="tls_blocked_invalid">Blocage de %1$s : certificat impossible à valider.</string>

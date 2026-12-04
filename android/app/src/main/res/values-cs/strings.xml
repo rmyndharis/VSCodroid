@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">Otevřít složku %1$s?</string>
     <string name="workspace_trust_message">Otevření složky může spustit kód ze souborů v ní, například konfiguraci editoru a linteru. Otevírejte jen složky z důvěryhodných zdrojů.</string>
     <string name="workspace_trust_open">Důvěřovat a otevřít</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">Do ~/projects přibyla složka, které jste zatím nedůvěřovali. Editor se znovu načte a zeptá se na ni, jakmile mu v tom nic nebrání, například neuložené změny. Chcete-li dotaz hned, uložte změny nebo znovu načtěte okno.</string>
     <string name="tls_blocked_hostname">Blokováno: %1$s. Certifikát patří jinému názvu hostitele.</string>
     <string name="tls_blocked_date">Blokováno: %1$s. Certifikát vypršel nebo ještě neplatí.</string>
     <string name="tls_blocked_invalid">Blokováno: %1$s. Certifikát se nepodařilo ověřit.</string>
