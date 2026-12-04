@@ -518,7 +518,7 @@ step "Tests the patches add"
 #
 # A file that loads and registers nothing is no pass: every test the patches add must have run and passed, by
 # title, as well as the rest of each file. The cases that run are upstream's whole cursor suite (all of it
-# exercises the CompositionOperation that 0024 rewrote) and the suites 0037, 0056 and 0057 add.
+# exercises the CompositionOperation that 0024 rewrote) and the suites 0037, 0056, 0057 and 0062 add.
 t0=$SECONDS
 mkdir -p "$WORK/patch-tests"
 node - "$SRC" "$WORK/patch-tests" <<'JS'
@@ -535,7 +535,8 @@ const scratch = path.resolve(process.argv[3]);
 
 // What each file has to show: every title listed ran and passed, so a file that loads and registers nothing is
 // no pass. 0024 adds the five of cursor.test.ts; 0037 adds the suite of configurationStartup.test.ts, where 0056
-// adds two; 0056 adds the suite of androidFolderTrust.test.ts; 0057 adds the suite of androidUntitledWorkspaces.test.ts.
+// adds two; 0056 adds the suite of androidFolderTrust.test.ts; 0057 adds the suite of androidUntitledWorkspaces.test.ts;
+// 0062 adds the suite of agentTitleBarStatusTap.test.ts.
 const FILES = [
     {
         file: 'src/vs/editor/test/browser/controller/cursor.test.ts',
@@ -586,6 +587,15 @@ const FILES = [
             'without a home of its own an untitled workspace stays where upstream keeps it',
             'a failure on the way keeps the old workspace',
             'a moved workspace whose old file cannot be deleted opens the new file',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/contrib/chat/test/browser/agentSessions/agentTitleBarStatusTap.test.ts',
+        titles: [
+            'a tap that no control inside took is a click on the element tapped',
+            'a tap that a control inside took is not clicked again',
+            'a tap on something that is not an element clicks nothing',
+            'a click still runs the item',
         ],
     },
 ];
