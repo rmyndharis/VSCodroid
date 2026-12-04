@@ -579,6 +579,102 @@ open class SafPendingDeleteTest {
         assertEquals(emptySet<String>(), pending())
     }
 
+    @Test
+    fun `a removal of a file the device never had is let go by the rescan, and every other is kept`() {
+        device.addFile("a.txt", "A")
+        device.addFile("b.txt", "B")
+        device.addFile("rowonly.txt", "R")
+        watching(holding = false)
+        // Nothing is sent while the rescan looks: what is on its way stays on its way.
+        first.session.holdTaking()
+        // Written down as the watcher writes a removal it hears, with the event that would have sent it dropped by the
+        // full queue: files made and deleted while events were lost, as a build or a test run makes them by the thousand.
+        fun heardAndDropped(path: String, isDirectory: Boolean = false) =
+            first.noteDeletePending(File(mirror, path), isDirectory, if (isDirectory) "(dev=0,ino=0)" else null)
+        fun queued(path: String, type: SyncType) = assertTrue(
+            awaitTrue { first.session.underway().any { it.type == type && it.localPath == File(mirror, path).path } },
+            "precondition: no $type of $path was queued",
+        )
+        // A file being sent as the rescan looks.
+        File(mirror, "sending.txt").writeText("S")
+        fire(FileObserver.CREATE, "sending.txt")
+        queued("sending.txt", SyncType.CREATE)
+        assertEquals(File(mirror, "sending.txt").path, first.session.take(draining = true)?.localPath)
+        assertTrue(File(mirror, "sending.txt").delete())
+        heardAndDropped("sending.txt")
+        heardAndDropped("burst-1.txt")
+        // One whose upload is still queued, which finds nothing to send when it runs.
+        File(mirror, "burst-2.txt").writeText("2")
+        fire(FileObserver.CREATE, "burst-2.txt")
+        queued("burst-2.txt", SyncType.CREATE)
+        assertTrue(File(mirror, "burst-2.txt").delete())
+        heardAndDropped("burst-2.txt")
+        // A file the device holds, by its row and by the document the open listed.
+        assertTrue(File(mirror, "b.txt").delete())
+        heardAndDropped("b.txt")
+        // A file the device holds by its row alone, as one in a folder an open could not list.
+        assertTrue(File(mirror, "rowonly.txt").delete())
+        synchronized(first.docIdCache) { first.docIdCache.remove("rowonly.txt") }
+        heardAndDropped("rowonly.txt")
+        // A file the write-back has made on the device, whose row is not written yet.
+        first.cacheDocId(device.treeUri, "made.txt", "doc:made")
+        heardAndDropped("made.txt")
+        // A file whose delivery waits for its row.
+        first.deliveredDuringSync[File(mirror, "receipt.txt").absolutePath] = "receipt"
+        heardAndDropped("receipt.txt")
+        // A file whose delete is on its way.
+        File(mirror, "queued.txt").writeText("Q")
+        assertTrue(File(mirror, "queued.txt").delete())
+        fire(FileObserver.DELETE, "queued.txt")
+        queued("queued.txt", SyncType.DELETE)
+        // A path that holds a file again.
+        File(mirror, "again.txt").writeText("again")
+        heardAndDropped("again.txt")
+        // A folder, which an open whose listing was cut short may still find on the device.
+        heardAndDropped("gone-dir", isDirectory = true)
+        // Another folder's.
+        val other = File(root, "ba9876543210/x.txt")
+        first.noteDeletePending(other, false, null)
+
+        first.reconcileAfterOverflow(mirror, device.treeUri, first.session)
+        first.session.finished()
+
+        assertEquals(
+            setOf(
+                "b.txt", "rowonly.txt", "made.txt", "receipt.txt", "sending.txt", "queued.txt", "again.txt", "gone-dir",
+                other.toRelativeString(mirror),
+            ),
+            pending(),
+        )
+    }
+
+    @Test
+    fun `a removal the rescan finds under a folder renamed while events were lost stays written down`() {
+        device.addFile("dir/sub/a.txt", "A")
+        device.addFile("dir/keep.txt", "K")
+        watching()
+
+        // Its row and the document the open listed still name it under the old name until the rename runs.
+        assertTrue(File(mirror, "dir").renameTo(File(mirror, "moved")))
+        assertTrue(File(mirror, "moved/sub/a.txt").delete())
+        first.reconcileAfterOverflow(mirror, device.treeUri, first.session)
+
+        assertEquals(setOf("moved/sub/a.txt"), pending())
+    }
+
+    @Test
+    fun `a rescan lets go of no removal while the cache speaks for another folder`() {
+        device.addFile("a.txt", "A")
+        watching()
+        first.noteDeletePending(File(mirror, "burst.txt"), false, null)
+
+        // As the open of another folder does before the watch of this one is stopped.
+        first.resetCache(mockk())
+        first.reconcileAfterOverflow(mirror, device.treeUri, first.session)
+
+        assertEquals(setOf("burst.txt"), pending())
+    }
+
     /** Ends the first engine's watching as a stop does first, at the moment a watch of the folder [name] starts. */
     private fun closeWhenWatched(name: String) {
         first.directoryWatchFactory = { dir, _ ->

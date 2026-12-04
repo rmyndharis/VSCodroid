@@ -515,6 +515,9 @@ internal class WatchSession(
     /** [pending] and the job being sent, first; see [SafSyncEngine.renameQueuedOver]. */
     fun underway(): List<SyncJob> = synchronized(queue) { listOfNotNull(inFlight) + queue.toList() + heldForReplay.orEmpty() }
 
+    /** The job being sent, if one is, and [pending], read together. */
+    fun beingSentAndPending(): Pair<SyncJob?, List<SyncJob>> = synchronized(queue) { inFlight to pending() }
+
     /** One-shot inode checks for directory names already followed after provider creation or rename. */
     val normalizedDirectories = ConcurrentHashMap<String, Pair<String, Any>>()
 

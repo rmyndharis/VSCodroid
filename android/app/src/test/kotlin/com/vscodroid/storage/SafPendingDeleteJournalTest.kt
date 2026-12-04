@@ -13,6 +13,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * The journal of pending deletes and what an open makes of it ([feedPendingDeletes]): a removal is offered to the
@@ -306,6 +309,69 @@ class SafPendingDeleteJournalTest {
             "the journal grew to ${journal.length()} bytes with one removal pending",
         )
         assertEquals(setOf(inMirror("kept.txt").absolutePath), pending().keys)
+    }
+
+    @Test
+    fun `a removal is written down without rewriting the journal, however long it has grown`() {
+        // Finished lines well past the size at which the journal is rewritten without them.
+        journal.writeText(buildString { repeat(20_000) { append("\nA\t/m/churn/$it.txt\tF\t5\t0\t\t.\nR\t/m/churn/$it.txt\t.") } })
+        val before = journal.length()
+
+        note("a.txt")
+
+        assertTrue(journal.length() > before, "noting a removal rewrote the journal (${journal.length()} of $before bytes)")
+        assertEquals(setOf(inMirror("a.txt").absolutePath), pending().keys)
+    }
+
+    @Test
+    fun `a removal is written down at once while the journal is rewritten, and the rewrite keeps it`() {
+        note("kept.txt")
+        val other = File(root, "ba9876543210/x.txt")
+        engine.noteDeletePending(other, false, null)
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val rewrite = thread {
+            engine.clearDeletesUnder(other.parentFile) {
+                reading.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                true
+            }
+        }
+        assertTrue(reading.await(5, TimeUnit.SECONDS), "precondition: the rewrite never read the journal")
+
+        val noting = thread { note("during.txt") }
+        noting.join(2_000)
+        val waited = noting.isAlive
+        release.countDown()
+        rewrite.join(5_000)
+        noting.join(5_000)
+
+        assertFalse(waited, "a removal waited for the journal to be rewritten")
+        assertEquals(setOf("kept.txt", "during.txt").map { inMirror(it).absolutePath }.toSet(), pending().keys)
+    }
+
+    @Test
+    fun `two rewrites of the journal at once keep what each of them did`() {
+        note("a.txt")
+        val other = File(root, "ba9876543210/x.txt")
+        engine.noteDeletePending(other, false, null)
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val first = thread {
+            engine.clearDeletesUnder(mirror) {
+                reading.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                true
+            }
+        }
+        assertTrue(reading.await(5, TimeUnit.SECONDS), "precondition: the first rewrite never read the journal")
+        val second = thread { engine.clearDeletesUnder(other.parentFile) }
+        second.join(500)
+        release.countDown()
+        first.join(5_000)
+        second.join(5_000)
+
+        assertTrue(pending().isEmpty(), "one rewrite undid the other: ${pending().keys}")
     }
 
     @Test

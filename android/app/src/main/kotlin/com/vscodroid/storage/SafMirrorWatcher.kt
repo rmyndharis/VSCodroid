@@ -833,6 +833,23 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
     }
     if (ended()) throw RescanEnded()
 
+    // A removal of a file the device never had, written down as the watcher heard it, whose event the full queue then
+    // dropped: what a build or a test run makes and deletes by the thousand while events are lost. No delete was
+    // queued to clear its line, so the journal kept every one until the next open let them go. Let go here on what
+    // that open would go by: no row, no document this engine made or found there, no delivery waiting for its row,
+    // nothing at the path, and no job that can still change the device there. A queued upload of the path is not one,
+    // as it finds nothing to send. A folder's line is kept: a folder in one an open could not list is in no cache.
+    val recorded = known.mapTo(HashSet()) { unescapeRecordPath(it.substringBefore('\t')) }.apply { addAll(missingFiles) }
+    val (beingSent, waiting) = owner.beingSentAndPending()
+    val acting = (listOfNotNull(beingSent) + waiting.filter { it.type == SyncType.DELETE || it.type == SyncType.RENAME })
+        .flatMapTo(HashSet()) { listOfNotNull(it.localPath, it.previousPath) }
+    clearDeletesUnder(rootDir) { entry ->
+        val relative = entry.path.removePrefix(rootDir.absolutePath + File.separator)
+        !entry.isDirectory && relative !in recorded && entry.path !in acting && deliveredDuringSync[entry.path] == null &&
+            synchronized(docIdCache) { cacheTree == safTreeUri && docIdCache[relative] == null } &&
+            Files.notExists(File(entry.path).toPath(), LinkOption.NOFOLLOW_LINKS)
+    }
+
     // What is new or changed: no cap, and no byte read. The walk keeps only the entries the record does not vouch
     // for, so what it holds is the changed set and not the folder.
     var looked = 0

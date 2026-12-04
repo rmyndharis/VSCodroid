@@ -5,6 +5,7 @@ import com.vscodroid.util.Logger
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import com.vscodroid.storage.SafSyncEngine.ChangesDuringOpen
@@ -37,21 +38,31 @@ internal data class PendingDelete(
 
 internal fun SafSyncEngine.deleteJournal(): File = File(context.filesDir, DELETES_PENDING_FILE)
 
-/** The append stream of the journal, for the path it was opened on; guarded by [deleteJournalLock]. */
+/** The append stream of the journal, for the path it was opened on, and the bytes in that file; guarded by [deleteJournalLock]. */
 private var appender: FileOutputStream? = null
 private var appenderPath: String? = null
+private var journalBytes = 0L
 
-/** The size past which the next line written rewrites the journal without its finished lines; guarded by [deleteJournalLock]. */
+/** The size past which a cleared removal rewrites the journal without its finished lines; guarded by [deleteJournalLock]. */
 private var compactAbove = DELETE_JOURNAL_COMPACT_BYTES
+
+/**
+ * Held by whatever replaces the journal ([rewriteDeleteJournal]) or reads all of it, for the whole of the read, and
+ * by nothing that only adds a line. A rewrite read and wrote the journal under [deleteJournalLock], on the watcher's
+ * thread too: a burst of removals made the journal long, each rewrite held that thread for longer (0.7 s for 1.7 MB on
+ * an emulator), and the kernel's queue of events, which overflows in silence, filled behind it.
+ */
+private val deleteJournalRewriteLock = Any()
 
 /**
  * Writes that the person removed [file] from its mirror, before anything is sent ([PendingDelete]). [key] is a
  * directory's identity ([SafSyncEngine.directoryKeyOf]), which tells a folder removed from one renamed when an open
- * reads the line ([feedPendingDeletes]). One write to a stream kept open, because the watcher's thread does this for
- * every removal it hears and a slow one lets the kernel's queue of events overflow.
+ * reads the line ([feedPendingDeletes]). One write to a stream kept open, and never a rewrite of the journal, because
+ * the watcher's thread does this for every removal it hears and a slow one lets the kernel's queue of events overflow.
  */
-internal fun SafSyncEngine.noteDeletePending(file: File, isDirectory: Boolean, key: Any?) =
+internal fun SafSyncEngine.noteDeletePending(file: File, isDirectory: Boolean, key: Any?) {
     appendDeleteLine(addLine(PendingDelete(file.absolutePath, isDirectory, wallClock(), 0, key?.toString())))
+}
 
 /**
  * [noteDeletePending] for a removal the watcher or a recording heard, [event] on [file] under [mirrorRoot]: a delete
@@ -65,8 +76,18 @@ internal fun SafSyncEngine.noteIfRemoval(event: Int, file: File, mirrorRoot: Fil
     noteDeletePending(file, isDirectory, if (isDirectory) key() else null)
 }
 
-/** Writes that the removal of [path] is done with: sent, declined, or no longer wanted. */
-internal fun SafSyncEngine.clearDeletePending(path: String) = appendDeleteLine("R\t${escapeRecordPath(path)}\t.")
+/**
+ * Writes that the removal of [path] is done with: sent, declined, or no longer wanted. Past [compactAbove] the journal
+ * is then rewritten without its finished lines, on this thread, which is the write-back's and never the watcher's.
+ */
+internal fun SafSyncEngine.clearDeletePending(path: String) {
+    if (!appendDeleteLine("R\t${escapeRecordPath(path)}\t.")) return
+    try {
+        rewriteDeleteJournal { it.values }
+    } catch (e: Exception) {
+        Logger.w(tag, "Could not rewrite the pending-delete journal: ${e.message}")
+    }
+}
 
 /**
  * One line, each written after a line break of its own and ended with a field holding a dot, so a line a death cut
@@ -77,7 +98,8 @@ private fun addLine(entry: PendingDelete): String = listOf(
     entry.tries.toString(), entry.key?.let(::escapeRecordPath) ?: "", ".",
 ).joinToString("\t")
 
-private fun SafSyncEngine.appendDeleteLine(line: String) = synchronized(deleteJournalLock) {
+/** Adds [line] to the journal, and answers whether the journal has grown past [compactAbove]. */
+private fun SafSyncEngine.appendDeleteLine(line: String): Boolean = synchronized(deleteJournalLock) {
     try {
         val journal = deleteJournal()
         val out = appender?.takeIf { appenderPath == journal.path && journal.isFile } ?: run {
@@ -85,13 +107,17 @@ private fun SafSyncEngine.appendDeleteLine(line: String) = synchronized(deleteJo
             FileOutputStream(journal, true).also {
                 appender = it
                 appenderPath = journal.path
+                journalBytes = journal.length()
             }
         }
-        out.write("\n$line".toByteArray(Charsets.UTF_8))
-        if (journal.length() > compactAbove) rewriteDeleteJournal(readDeleteJournal().values)
+        val bytes = "\n$line".toByteArray(Charsets.UTF_8)
+        out.write(bytes)
+        journalBytes += bytes.size
+        journalBytes > compactAbove
     } catch (e: Exception) {
         closeAppender()
         Logger.w(tag, "Could not write the pending-delete journal: ${e.message}")
+        false
     }
 }
 
@@ -102,21 +128,24 @@ private fun closeAppender() {
 }
 
 /**
- * The pending removals, in the order last written, the last line for a path deciding it. Caller holds
- * [deleteJournalLock].
+ * The pending removals in the first [upTo] bytes of the journal, in the order last written, the last line for a path
+ * deciding it. Caller holds [deleteJournalLock] or [deleteJournalRewriteLock].
  */
-internal fun SafSyncEngine.readDeleteJournal(): LinkedHashMap<String, PendingDelete> {
+internal fun SafSyncEngine.readDeleteJournal(upTo: Long = Long.MAX_VALUE): LinkedHashMap<String, PendingDelete> {
     val entries = LinkedHashMap<String, PendingDelete>()
     val journal = deleteJournal()
     if (!journal.isFile) return entries
-    journal.forEachLine(Charsets.UTF_8) { line ->
+    val text = RandomAccessFile(journal, "r").use { file ->
+        ByteArray(minOf(upTo, file.length()).toInt()).also { file.readFully(it) }.toString(Charsets.UTF_8)
+    }
+    for (line in text.split('\n')) {
         val fields = line.split('\t')
-        if (fields.last() != ".") return@forEachLine
+        if (fields.last() != ".") continue
         if (fields[0] == "R" && fields.size == 3) {
             entries.remove(unescapeRecordPath(fields[1]))
         } else if (fields[0] == "A" && fields.size == 7 && (fields[2] == "F" || fields[2] == "D")) {
-            val seenAt = fields[3].toLongOrNull() ?: return@forEachLine
-            val tries = fields[4].toIntOrNull() ?: return@forEachLine
+            val seenAt = fields[3].toLongOrNull() ?: continue
+            val tries = fields[4].toIntOrNull() ?: continue
             val path = unescapeRecordPath(fields[1])
             entries.remove(path)
             entries[path] = PendingDelete(
@@ -128,38 +157,54 @@ internal fun SafSyncEngine.readDeleteJournal(): LinkedHashMap<String, PendingDel
 }
 
 /**
- * Replaces the journal with [entries] in one step, or leaves it as it was, as [SafSyncEngine.rewriteJournal] does
- * for the upload journal. Caller holds [deleteJournalLock].
+ * Replaces the journal with what [change] keeps of the removals it held when the rewrite began, in one step, as
+ * [SafSyncEngine.rewriteJournal] does for the upload journal, or leaves it as it is where [change] answers null.
+ *
+ * Read and written under [deleteJournalRewriteLock] alone, so a removal heard meanwhile is written down at once:
+ * [deleteJournalLock] is taken to measure the journal first, and at the end to put what was written since after what
+ * [change] kept, where a later line for a path decides it, and to swap the files.
  */
-private fun SafSyncEngine.rewriteDeleteJournal(entries: Collection<PendingDelete>) {
-    closeAppender()
-    val journal = deleteJournal()
-    if (entries.isEmpty()) {
-        journal.delete()
-        compactAbove = DELETE_JOURNAL_COMPACT_BYTES
-        return
+private fun SafSyncEngine.rewriteDeleteJournal(change: (LinkedHashMap<String, PendingDelete>) -> Collection<PendingDelete>?) {
+    synchronized(deleteJournalRewriteLock) {
+        val journal = deleteJournal()
+        val start = synchronized(deleteJournalLock) { journal.length() }
+        val kept = change(readDeleteJournal(start)) ?: return
+        val tmp = File(journal.parentFile, journal.name + PARTIAL_SUFFIX)
+        tmp.writeText(kept.joinToString("") { "\n" + addLine(it) }, Charsets.UTF_8)
+        synchronized(deleteJournalLock) {
+            val end = journal.length()
+            if (end > start) {
+                val since = ByteArray((end - start).toInt())
+                RandomAccessFile(journal, "r").use {
+                    it.seek(start)
+                    it.readFully(since)
+                }
+                FileOutputStream(tmp, true).use { it.write(since) }
+            }
+            closeAppender()
+            if (tmp.length() == 0L) {
+                tmp.delete()
+                journal.delete()
+            } else if (!tmp.renameTo(journal)) {
+                tmp.delete()
+                throw IOException("Could not replace the pending-delete journal")
+            }
+            // Twice what is still pending, so a journal of many removals not yet sent is not rewritten at every line.
+            compactAbove = maxOf(DELETE_JOURNAL_COMPACT_BYTES, 2 * journal.length())
+        }
     }
-    val tmp = File(journal.parentFile, journal.name + PARTIAL_SUFFIX)
-    tmp.writeText(entries.joinToString("") { "\n" + addLine(it) }, Charsets.UTF_8)
-    if (!tmp.renameTo(journal)) {
-        tmp.delete()
-        throw IOException("Could not replace the pending-delete journal")
-    }
-    // Twice what is still pending, so a journal of many removals not yet sent is not rewritten at every line.
-    compactAbove = maxOf(DELETE_JOURNAL_COMPACT_BYTES, 2 * journal.length())
 }
 
 /**
- * Drops every pending removal under [mirrorRoot], for when the mirror itself is going away: the path is the one the
- * same folder gets again when it is granted again, and a removal kept from before would be offered to a copy that
- * never had it ([SafSyncEngine.clearUploadsUnder] gives the whole of that reasoning).
+ * Drops the pending removals under [mirrorRoot] that [which] picks. All of them when the mirror itself is going away:
+ * the path is the one the same folder gets again when it is granted again, and a removal kept from before would be
+ * offered to a copy that never had it ([SafSyncEngine.clearUploadsUnder] gives the whole of that reasoning).
  */
-internal fun SafSyncEngine.clearDeletesUnder(mirrorRoot: File) = synchronized(deleteJournalLock) {
+internal fun SafSyncEngine.clearDeletesUnder(mirrorRoot: File, which: (PendingDelete) -> Boolean = { true }) {
+    val prefix = mirrorRoot.absolutePath + File.separator
     try {
-        val prefix = mirrorRoot.absolutePath + File.separator
-        val entries = readDeleteJournal()
-        if (entries.keys.any { it.startsWith(prefix) }) {
-            rewriteDeleteJournal(entries.values.filterNot { it.path.startsWith(prefix) })
+        rewriteDeleteJournal { entries ->
+            entries.values.filterNot { it.path.startsWith(prefix) && which(it) }.takeIf { it.size < entries.size }
         }
     } catch (e: Exception) {
         Logger.w(tag, "Could not clear the pending deletes under ${mirrorRoot.name}: ${e.message}")
@@ -197,13 +242,13 @@ internal fun SafSyncEngine.feedPendingDeletes(
     changes: ChangesDuringOpen,
 ) {
     val prefix = mirrorDir.absolutePath + File.separator
-    val read = synchronized(deleteJournalLock) {
-        try {
-            readDeleteJournal().values.filter { it.path.startsWith(prefix) }
-        } catch (e: Exception) {
-            Logger.w(tag, "Could not read the pending-delete journal: ${e.message}")
-            return
-        }
+    val read = try {
+        synchronized(deleteJournalRewriteLock) {
+            readDeleteJournal(synchronized(deleteJournalLock) { deleteJournal().length() })
+        }.values.filter { it.path.startsWith(prefix) }
+    } catch (e: Exception) {
+        Logger.w(tag, "Could not read the pending-delete journal: ${e.message}")
+        return
     }
     if (read.isEmpty()) return
     val listed = documents.associateBy { it.relativePath }
@@ -235,9 +280,8 @@ internal fun SafSyncEngine.feedPendingDeletes(
     if (offered.isNotEmpty() || dropped.isNotEmpty()) {
         Logger.i(tag, "Pending deletes in ${mirrorDir.name}: ${offered.size} sent again, ${dropped.size} let go")
     }
-    synchronized(deleteJournalLock) {
-        try {
-            val now = readDeleteJournal()
+    try {
+        rewriteDeleteJournal { now ->
             var changed = false
             for (entry in offered) if (now[entry.path] == entry) {
                 now[entry.path] = entry.copy(tries = entry.tries + 1)
@@ -247,9 +291,9 @@ internal fun SafSyncEngine.feedPendingDeletes(
                 now.remove(entry.path)
                 changed = true
             }
-            if (changed) rewriteDeleteJournal(now.values)
-        } catch (e: Exception) {
-            Logger.w(tag, "Could not write the pending-delete journal back: ${e.message}")
+            now.values.takeIf { changed }
         }
+    } catch (e: Exception) {
+        Logger.w(tag, "Could not write the pending-delete journal back: ${e.message}")
     }
 }
