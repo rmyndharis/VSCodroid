@@ -186,15 +186,20 @@ internal fun SafSyncEngine.expireVanished(session: WatchSession, all: Boolean = 
     val now = monotonicClock()
     // Nothing waits in either list on almost every turn of the loop, and each of these is one short lock.
     dropVanished(expired = true) { it.owner === session && (all || now - it.atMillis > RENAME_PAIR_WINDOW_MS) }
-    val mine = synchronized(vanishedLock) {
-        val own = unclaimedDepartures.filter { it.owner === session }
-        unclaimedDepartures.removeAll(own)
-        own
-    }
+    // Each stays in the list while the mirror is read for it, and is taken only after, in the step that keeps it as
+    // moved: the second half of its rename, handled meanwhile, still claims it ([departureNeverHeard]), and one it
+    // claimed is not acted on here. Taken first, the folder was in no list while the mirror was read, and an arrival
+    // then was made again from the mirror beside the device's own.
+    val mine = synchronized(vanishedLock) { unclaimedDepartures.filter { it.owner === session } }
     for (entry in mine) {
-        val tree = entry.treeUri ?: continue
+        val tree = entry.treeUri
         val folder = File(entry.localPath)
         val key = entry.directoryKey
+        val moved = tree != null && key != null && departureCheck { movedWithFiles(root, entry.relativePath, key) }
+        val taken = synchronized(vanishedLock) {
+            unclaimedDepartures.removeAll { it === entry }.also { if (it && moved) movedDepartures += entry }
+        }
+        if (!taken || tree == null) continue
         when {
             // The window is judged when each half is handled, so a rename whose second half waited behind a backlog of
             // events, or behind a slow provider's lookups, looks unclaimed. Sent as a delete, the folder would go from
@@ -202,10 +207,7 @@ internal fun SafSyncEngine.expireVanished(session: WatchSession, all: Boolean = 
             // so it is kept for the second half or a rescan to claim. An identity that cannot be read proves nothing
             // either way, so it is told of and left, as a refused delete is.
             key == null -> announceDeleteRefused(folder)
-            movedWithFiles(root, entry.relativePath, key) -> {
-                synchronized(vanishedLock) { movedDepartures += entry }
-                Logger.i(tag, "${folder.name} left its name but is still in the mirror, so it was moved: not deleted")
-            }
+            moved -> Logger.i(tag, "${folder.name} left its name but is still in the mirror, so it was moved: not deleted")
             else -> handleMirrorEvent(
                 FileObserver.DELETE or IN_ISDIR, folder, root, tree, session, departedKey = key,
             )
@@ -1008,25 +1010,36 @@ private fun SafSyncEngine.holdsRecordedFiles(old: String, arrival: File, rows: L
  * full as it came, which is what starts a rescan: a folder watched at a name it has left ([leftItsPath]), with
  * [arrival]'s identity. Its watches end here, before the arrival's start: they share the kernel's, and stopped by the
  * rescan's prune after the arrival's had started, they took that along, and nothing in the folder was heard again.
- * Or a departure that was heard and that the loop kept as moved when its window closed before this half was handled
- * ([movedDepartures]), which made the folder again from the mirror beside the device's own. Answers its path under
+ * Or a departure that was heard and whose window closed before this half was handled, at any point of the loop's work
+ * on it up to keeping it as moved ([movedDepartures]): read as a folder made, the arrival made the folder again from
+ * the mirror beside the device's own. Answers its path under
  * [rootDir] and its identity only where [holdsRecordedFiles] proves the rename, since the kernel gives a removed
  * folder's number to the next one made.
  */
-private fun SafSyncEngine.departureNeverHeard(arrival: File, rootDir: File, owner: WatchSession): Pair<String, Any>? {
+private fun SafSyncEngine.departureNeverHeard(arrival: File, rootDir: File, owner: WatchSession, now: Long): Pair<String, Any>? {
     val key = directoryKeyOf(arrival) ?: return null
     val left = watchedDirectoryKeys.filter { (path, it) ->
         it == key && path != arrival.absolutePath && leftItsPath(File(path), key)
     }.keys
     left.forEach { unwatchTreeImpl(File(it), owner) }
-    val moved = synchronized(vanishedLock) { movedDepartures.filter { it.owner === owner && it.directoryKey == key } }
+    // A heard departure whose window had closed by [now], wherever the loop has it: not yet taken up, waiting to be
+    // sent as a delete or being read for whether it moved ([expireVanished]), or kept as moved. One still inside its
+    // window is the ordinary claim's, judged at the same [now] ([claimVanishedDirectory]).
+    val moved = synchronized(vanishedLock) {
+        (vanishedDirectories.filter { now - it.atMillis > RENAME_PAIR_WINDOW_MS } + unclaimedDepartures + movedDepartures)
+            .filter { it.owner === owner && it.directoryKey == key }
+    }
     if (left.isEmpty() && moved.isEmpty()) return null
     val lines = readSyncedRecord(File(rootDir.path + SYNCED_RECORD_SUFFIX))
     if (lines?.firstOrNull() != RECORD_HEADER) return null
     val rows = recordRows(lines.drop(1).map { splitRecordLine(it).first })
     val old = (moved.map { it.relativePath } + left.mapNotNull { insideOf(rootDir, File(it)) })
         .firstOrNull { holdsRecordedFiles(it, arrival, rows) } ?: return null
-    synchronized(vanishedLock) { movedDepartures.removeAll { it.owner === owner && it.relativePath == old } }
+    synchronized(vanishedLock) {
+        for (list in listOf(vanishedDirectories, unclaimedDepartures, movedDepartures)) {
+            list.removeAll { it.owner === owner && it.relativePath == old }
+        }
+    }
     return old to key
 }
 
@@ -1132,9 +1145,13 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
         departedKey ?: watchedDirectoryKeys[localFile.absolutePath]
     } else null
 
+    // Read once, before the claim below, so a departure is judged at one moment by both [departureNeverHeard] and the
+    // ordinary claim: read between them, a window that closed in between left the folder to neither.
+    val now = monotonicClock()
+
     // The departure this arrival claims, handled first where it never reached the watcher; see [departureNeverHeard].
     if (isDirectory && !replayed && expectedMove == null && (event and FileObserver.ALL_EVENTS) == FileObserver.MOVED_TO) {
-        departureNeverHeard(localFile, rootDir, target)?.let { (old, key) ->
+        departureNeverHeard(localFile, rootDir, target, now)?.let { (old, key) ->
             handleMirrorEventImpl(
                 FileObserver.MOVED_FROM or IN_ISDIR, File(rootDir, old), rootDir, safTreeUri, target, departedKey = key,
             )
@@ -1210,8 +1227,6 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
         refuseUnreadDocument(localFile, relativePath)
         return
     }
-
-    val now = monotonicClock()
 
     // A directory that moved away is one half of a rename, and the device holds the
     // only complete copy of it. Android does not expose inotify's cookie, so the

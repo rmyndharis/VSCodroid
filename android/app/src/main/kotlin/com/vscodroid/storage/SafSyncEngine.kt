@@ -963,6 +963,12 @@ class SafSyncEngine(internal val context: Context) {
     internal var replaceName: (dest: File, rename: () -> Unit) -> Unit = { _, rename -> rename() }
 
     /**
+     * How [expireVanished] reads whether a departure whose window closed is still in the mirror at another name; a
+     * `var` so the suite can put the arrival that claims the folder in the moment that takes.
+     */
+    internal var departureCheck: (check: () -> Boolean) -> Boolean = { it() }
+
+    /**
      * The pause between two copies of a save [keepHeldSave] keeps; a `var` so the suite can write into the
      * held file there.
      */

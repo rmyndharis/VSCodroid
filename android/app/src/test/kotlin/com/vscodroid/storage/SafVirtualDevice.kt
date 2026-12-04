@@ -65,6 +65,9 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
     /** While true every query fails, as a provider that is offline answers. */
     @Volatile var offline = false
 
+    /** While true `renameDocument` renames nothing and answers null, as a provider that refuses a rename does. */
+    @Volatile var refuseRenames = false
+
     /**
      * Runs once a listing of the children of a parent id has been read and before it is answered, outside the device's
      * lock: what a provider answers when the folder changes while it lists.
@@ -297,7 +300,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
         every { DocumentsContract.renameDocument(any(), any(), any()) } answers {
             val docUri = secondArg<Uri>()
             val docId = docUri.toString().removePrefix("doc-uri:")
-            synchronized(lock) {
+            if (refuseRenames) null else synchronized(lock) {
                 val node = nodes[docId]
                 when {
                     !pathIds -> {
