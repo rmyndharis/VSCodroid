@@ -519,9 +519,9 @@ step "Tests the patches add"
 #
 # A file that loads and registers nothing is no pass: every test the patches add must have run and passed, by
 # title, as well as the rest of each file. The cases that run are upstream's whole cursor suite (all of it
-# exercises the CompositionOperation that 0024 rewrote), the suites 0037, 0056 and 0057 add, the server suites
-# 0004 adds, upstream's extension service suite, where 0058 adds one, the remote extension host and remote agent
-# service suites 0058 adds, upstream's terminal service suite, where 0059 adds two, the lifecycle and task
+# exercises the CompositionOperation that 0024 rewrote), the suites 0037, 0056, 0057 and 0062 add, the server
+# suites 0004 adds, upstream's extension service suite, where 0058 adds one, the remote extension host and remote
+# agent service suites 0058 adds, upstream's terminal service suite, where 0059 adds two, the lifecycle and task
 # service suites 0059 adds, the management connection suite 0060 adds, and upstream's watcher suite, where 0061
 # adds two.
 t0=$SECONDS
@@ -544,7 +544,8 @@ const scratch = path.resolve(process.argv[3]);
 // 0058 adds one to extensionService.test.ts and the two suites of remoteExtensionHost.test.ts; 0004 adds the suites
 // of extensionHostConnection.test.ts and remoteExtensionHostAgentServer.test.ts, where 0060 adds four and three;
 // 0059 adds two to terminalService.test.ts and the suites of lifecycleService.test.ts and taskService.test.ts;
-// 0060 adds the suite of remoteExtensionManagement.test.ts; 0061 adds two to watcher.test.ts.
+// 0060 adds the suite of remoteExtensionManagement.test.ts; 0061 adds two to watcher.test.ts; 0062 adds the suite
+// of agentTitleBarStatusTap.test.ts.
 const FILES = [
     {
         file: 'src/vs/editor/test/browser/controller/cursor.test.ts',
@@ -681,6 +682,15 @@ const FILES = [
             'a task event of a shutdown that goes ahead still takes the task out of reconnection',
             'a task whose terminal closes as the page leaves past its veto is taken out of reconnection',
             'a shutdown after a vetoed one takes the task out of reconnection again',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/contrib/chat/test/browser/agentSessions/agentTitleBarStatusTap.test.ts',
+        titles: [
+            'a tap that no control inside took is a click on the element tapped',
+            'a tap that a control inside took is not clicked again',
+            'a tap on something that is not an element clicks nothing',
+            'a click still runs the item',
         ],
     },
 ];
