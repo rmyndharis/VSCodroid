@@ -283,6 +283,14 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         return
     }
 
+    // Removals that did not reach the device before the process ended or the folder closed, which phase 2 then
+    // leaves on the device for the replay to delete, as one recorded while this open runs.
+    if (changes != null) {
+        feedPendingDeletes(
+            mirrorDir, documents, enumerationComplete, skippedDirs, { previousRecord }, { previousLineFor }, changes,
+        )
+    }
+
     // Phase 2: Create directories and copy files
     for (doc in documents) {
         val localPath = File(mirrorDir, doc.relativePath)
@@ -293,12 +301,15 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         // the same events for the path it is on. The document is left as the device
         // holds it, unread, with no stamp, as a copy an open could not place: only its
         // bytes may let the delete through, compared by [keepsDeviceDocument] with the
-        // previous record's digest, and with none the device keeps it and says so.
+        // previous record's digest, and with none the device keeps it and says so. The row is kept, so the
+        // next open, after a process that ended before the replay, still has the digest to compare with the
+        // removal the recording wrote down ([feedPendingDeletes]).
         if (changes != null && !localPath.exists() && !isLink(localPath) && changes.removed(localPath)) {
             if (!doc.isDirectory) {
                 val line = previousLineFor?.get(escapeRecordPath(doc.relativePath))
                 val length = line?.split('\t')?.getOrNull(2)?.toLongOrNull() ?: 0
                 deviceSeen[localPath.absolutePath] = DeviceState(null, line?.let { previousRecord?.get(it) }, length)
+                line?.let { recorded += it }
                 filesDone++
                 onProgress(filesDone, totalFiles)
             }
@@ -332,6 +343,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         if (doc.isDirectory) {
             clearKindConflict(doc, localPath, mirrorDir, { previousRecord }) { unplaced += it }
             localPath.mkdirs()
+            // Before anything is put in it: a folder the device gained since the last open is new to the mirror,
+            // and none of the watches this open began with covers it.
+            changes?.let { watchMadeDuringOpen(it, localPath, mirrorDir) }
         } else {
             clearKindConflict(doc, localPath, mirrorDir, { previousRecord }) { unplaced += it }
             // First, so it covers every arm below: each one either arms `unfetched`,
@@ -1178,9 +1192,13 @@ internal fun SafSyncEngine.setAsideDivergedMirror(
 
     var time = entry.attributes.lastModifiedTime().toMillis()
     var preserved = destination.sibling(localCopyName(localPath.name, time))
-    while (!moveToFreeName(destination, localPath, destination.leaf, preserved)) {
-        time++
-        preserved = destination.sibling(localCopyName(localPath.name, time))
+    // The device holds a document at this name, so the departure is told as the open's own: written down as the
+    // person's, a process that ended before the device's copy took the name had the next open delete that copy.
+    asOwnMove(localPath) {
+        while (!moveToFreeName(destination, localPath, destination.leaf, preserved)) {
+            time++
+            preserved = destination.sibling(localCopyName(localPath.name, time))
+        }
     }
     notePreservedLocalCopy(File(localPath.parentFile, preserved.toString()))
     Logger.i(

@@ -68,6 +68,12 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
     /** While true `renameDocument` renames nothing and answers null, as a provider that refuses a rename does. */
     @Volatile var refuseRenames = false
 
+    /** While true `deleteDocument` deletes nothing and answers false, as a provider that refuses the delete does. */
+    @Volatile var refuseDeletes = false
+
+    /** The names of the documents `deleteDocument` refuses as [refuseDeletes] does, whatever folder holds them. */
+    @Volatile var refusedNames: Set<String> = emptySet()
+
     /**
      * Runs once a listing of the children of a parent id has been read and before it is answered, outside the device's
      * lock: what a provider answers when the folder changes while it lists.
@@ -200,6 +206,11 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
         node.lastModified += 5_000L
     }
 
+    /** Removes the document at [path] and what it holds, as a delete that already landed or another app does. */
+    fun removeElsewhere(path: String) = synchronized(lock) {
+        removeTree(checkNotNull(find(path)) { "no document at $path" }.id)
+    }
+
     /** How many times the children of [path] were listed. */
     fun listingsOf(path: String): Int {
         val id = checkNotNull(find(path)) { "no document at $path" }.id
@@ -292,7 +303,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             val docId = secondArg<Uri>().toString().removePrefix("doc-uri:")
             synchronized(lock) {
                 deleteCalls += docId
-                val existed = nodes.containsKey(docId)
+                val existed = nodes[docId].let { it != null && !refuseDeletes && it.name !in refusedNames }
                 if (existed) removeTree(docId)
                 existed
             }

@@ -851,28 +851,50 @@ class SafUnfetchedDocumentTest {
     }
 
     /**
-     * A directory delete the closing folder's drain sends after a reopen, its queue having
-     * outlived the stop behind a slow provider. The reopen could not read what the directory
-     * holds. The queued delete belongs to the earlier generation, so it is declined before
-     * consulting the reopened folder's memory and announced as a changed device copy.
+     * A directory delete the closing folder's drain had queued when the folder was opened again, its queue having
+     * outlived the stop behind a slow provider, by an open that could not read what the directory holds. The drain the
+     * reopen overtook lets the delete go, and the reopen sends it again from the journal of pending deletes. Its replay
+     * cannot read the file under the directory to compare it with what the editor had, so the directory is kept and
+     * told of as a changed device copy, not as content the editor never had: the person had it open and deleted it.
      */
     @Test
     fun `a directory delete sent after a reopen that could not read what it holds is declined`() {
         val kept = mutableListOf<Triple<String, Boolean, Boolean>>()
         engine.onKeptOnDevice = { file, isDirectory, changed -> kept.add(Triple(file.name, isDirectory, changed)) }
+        val deleteNotices = mutableListOf<String>()
+        engine.onDeleteBusy = { deleteNotices += "busy: ${it.name}" }
+        engine.onDeleteRefused = { deleteNotices += "refused: ${it.name}" }
+        engine.directoryWatchFactory = { _, _ ->
+            object : OpenWatch {
+                override fun start() = Unit
+                override fun stop() = Unit
+            }
+        }
         deviceTree(docsHoldingNotes)
         runBlocking { engine.initialSync(treeUri, mirror) { _, _ -> } }
-        File(mirror, "docs").deleteRecursively()
-        engine.handleMirrorEvent(FileObserver.DELETE or isDirFlag, File(mirror, "docs"), mirror, treeUri)
+        val docs = File(mirror, "docs")
+        val identity = SafSyncEngine.directoryKeyOf(docs)
+        docs.deleteRecursively()
+        // Heard as the watcher hears it: written to the journal of pending deletes, then queued.
+        engine.noteIfRemoval(FileObserver.DELETE or isDirFlag, docs, mirror) { identity }
+        engine.handleMirrorEvent(FileObserver.DELETE or isDirFlag, docs, mirror, treeUri)
         every { resolver.openInputStream(any()) } throws IOException("the provider refused the read")
-        runBlocking { engine.initialSync(treeUri, mirror) { _, _ -> } }
+        runBlocking { engine.initialSync(treeUri, mirror, recordChanges = true) { _, _ -> } }
+        val changes = checkNotNull(engine.takeChangesDuringOpen(mirror)) { "the open kept no record of its changes" }
 
+        engine.runWriteBackLoop { false }
+        assertEquals(
+            emptyList<Triple<String, Boolean, Boolean>>(), kept,
+            "the drain the reopen overtook told of a delete the reopen sends",
+        )
+        assertEquals(emptyList<String>(), deleteNotices, "the drain the reopen overtook told of a delete the reopen sends")
+        engine.replayChangesDuringOpen(changes, mirror, treeUri)
         engine.runWriteBackLoop { false }
 
         verify(exactly = 0) { DocumentsContract.deleteDocument(any(), any()) }
         assertEquals(
             listOf(Triple("docs", true, true)), kept,
-            "the stale delete must not describe the reopened generation's unread state as its own",
+            "the delete sent again was told of as content the editor never had",
         )
     }
 

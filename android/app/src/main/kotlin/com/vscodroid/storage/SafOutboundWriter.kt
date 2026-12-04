@@ -1150,6 +1150,7 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
             // by then, which nothing here can tell from the document the event named.
             var replacedLocally = false
             var busyRefusal = false
+            var reopened = false
             val refused = when {
                 job.safDocUri == null ->
                     job.safTreeUri != null &&
@@ -1185,11 +1186,24 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                     } finally {
                         releaseProviderMutation(mutation)
                     }
+                    // Not run: the folder was opened again, and that open offers the removal again from the
+                    // journal, or the mirror's turn did not come in time, which is told as a busy provider is.
+                    // Said as a document the device kept because it changed, it sent the person to compare a
+                    // file nobody had changed.
                     if (handled == null) {
-                        keepUnread(File(job.localPath), job.relativePath, job.isDirectory, changed = true)
+                        if (withCurrentMemory(access) { true } == null) reopened = true else busyRefusal = true
                     }
                     handled == false
                 }
+            }
+            // The journal line goes once the removal is done with, sent or declined. One the device could not take
+            // yet stays for the next open to offer again.
+            if (!busyRefusal && !reopened && !refused) {
+                clearDeletePending(queued.localPath)
+                if (job.localPath != queued.localPath) clearDeletePending(job.localPath)
+            }
+            if (reopened) {
+                Logger.i(tag, "Not deleting ${job.relativePath} now: the folder was opened again, which sends it")
             }
             if (replacedLocally) return
             if (busyRefusal) {
@@ -1332,6 +1346,9 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                         val relocated = moved != null && job.safSourceParentUri != null
                         val storedUri = renamed ?: moved?.takeIf { relocated }
                         if (storedUri != null) {
+                            // The departure the watcher wrote down is a rename the device has now, and the old name
+                            // may be given to another folder there.
+                            job.previousPath?.let { clearDeletePending(it) }
                             // A save held for a document under the old name goes to the new one with the rest:
                             // the replay finds the document there by name and asks [keepsDeviceEdit] again, so
                             // the URI the hold captured, which a provider whose ids are paths hands to whatever

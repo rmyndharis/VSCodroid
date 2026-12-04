@@ -739,8 +739,9 @@ internal fun SafSyncEngine.removeRecordedCopy(mirrorDir: File, relativePath: Str
                 )) return@use false
             val preserved = selected.sibling(removalCaptureName())
             requireCurrentParent(selected, file, mirrorDir)
-            // Capture the entry before proving its bytes, so a replacement at its old name survives.
-            selected.parent.move(selected.leaf, selected.parent, preserved)
+            // Capture the entry before proving its bytes, so a replacement at its old name survives. Told to an
+            // open's recording as its own, which the journal of pending deletes must not take for the person's.
+            asOwnMove(file) { selected.parent.move(selected.leaf, selected.parent, preserved) }
             taken = true
             var removed = false
             // Whether what was taken is shown not to be the recorded copy. A failure before

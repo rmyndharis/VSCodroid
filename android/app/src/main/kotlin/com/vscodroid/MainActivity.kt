@@ -1069,8 +1069,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
 
         // The other way a deletion ends with the device still holding the file,
         // and the one the app did not choose: the provider said no. Worth its own
-        // sentence because the file comes back on the next open, so silence here
-        // reads as the editor undoing a deletion by itself.
+        // sentence because the file may come back on a later open (the next opens
+        // try the delete again, a few times), so silence here reads as the editor
+        // undoing a deletion by itself.
         safManager.onDeleteRefused { refused ->
             val message = appContext.getString(R.string.saf_delete_refused, refused.name)
             toMainThread.post {
@@ -1080,7 +1081,8 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
 
         // The same outcome when nothing refused: another write to the same storage held the
         // delete past its wait. Its own sentence, because the refusal's sends the user to the
-        // file manager for a file that deleting again after the next open removes.
+        // file manager, while here the next open tries the delete again and deleting it again
+        // in the editor works.
         safManager.onDeleteBusy { busy ->
             val message = appContext.getString(R.string.saf_delete_busy, busy.name)
             toMainThread.post {
