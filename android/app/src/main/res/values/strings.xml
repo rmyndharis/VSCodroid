@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">Open folder %1$s?</string>
     <string name="workspace_trust_message">Opening a folder can run code from the files inside it, such as editor and linter configuration. Open only folders from sources you trust.</string>
     <string name="workspace_trust_open">Trust and open</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">A folder that has not been trusted yet arrived in ~/projects. The editor reloads to ask about it as soon as nothing holds it back, such as unsaved changes. To be asked now, save your changes or reload the window.</string>
     <string name="tls_blocked_hostname">Blocked %1$s: its certificate is issued for a different host name.</string>
     <string name="tls_blocked_date">Blocked %1$s: its certificate is expired or not yet valid.</string>
     <string name="tls_blocked_invalid">Blocked %1$s: its certificate could not be validated.</string>

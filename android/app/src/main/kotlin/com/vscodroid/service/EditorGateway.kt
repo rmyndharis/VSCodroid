@@ -392,7 +392,11 @@ internal class EditorGateway(
                     var writeProgress = progress()
                     while (buffer.hasRemaining()) {
                         checkOpen()
-                        if (client.write(buffer) > 0) {
+                        // A client that is gone ends only this direction. What it sent just before it went,
+                        // the last messages of a page that unloads among them, may still be waiting in this
+                        // relay, and the request pump delivers it before it finds the client gone too.
+                        val written = try { client.write(buffer) } catch (_: IOException) { return }
+                        if (written > 0) {
                             writeProgress = progress()
                         } else {
                             if (System.nanoTime() - writeProgress >= IDLE_NANOS) {

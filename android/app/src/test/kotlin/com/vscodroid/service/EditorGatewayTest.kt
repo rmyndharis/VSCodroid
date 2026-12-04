@@ -55,6 +55,9 @@ class EditorGatewayTest {
     private val closing = AtomicBoolean()
     private var previousHandler: Thread.UncaughtExceptionHandler? = null
     private var connected: ((EditorBackend) -> Unit)? = null
+    // The send buffer of the relay's socket to the backend, for a case that needs the relay held on
+    // a backend write after a few kilobytes; the system's size when null.
+    private var backendSendBuffer: Int? = null
 
     @BeforeEach
     fun nativeBoundary() {
@@ -67,6 +70,7 @@ class EditorGatewayTest {
         every { connectEditorBackend(any()) } answers {
             val channel = openUnixClientChannel()
             resources.add(channel)
+            backendSendBuffer?.let { channel.setOption(java.net.StandardSocketOptions.SO_SNDBUF, it) }
             channel.connect(UnixDomainSocketAddress.of(firstArg<File>().toPath()))
             channel.configureBlocking(false)
             val input = Selector.open().also { resources.add(it) }
@@ -594,6 +598,69 @@ class EditorGatewayTest {
             assertTrue(elapsed in 118..130, "the blocked write ended after " + elapsed + " seconds")
             assertTrue(received.get() > 200, "the reverse direction did not remain active")
         }
+    }
+
+    @Test
+    fun whatAClientSentJustBeforeItWasResetStillReachesTheBackend() {
+        // A page that unloads sends its last messages, an extension host's Terminate and a goodbye,
+        // and its socket is then closed with replies still unread, which the kernel turns into a
+        // reset. Both pumps wake to it. The reply pump, failing to write, closed the connection, and
+        // what the page had sent last, already with the relay, never reached the server: the
+        // extension host lived out its reconnection grace beside the one the next page started. The
+        // backend here reads nothing until the client is gone, so the request pump is held on a
+        // write when the reset comes, as a busy server holds it.
+        backendSendBuffer = 4096
+        val (path, server) = backend("last-words")
+        val accepted = CompletableFuture<SocketChannel>()
+        val reset = CountDownLatch(1)
+        val ended = CountDownLatch(1)
+        val received = java.io.ByteArrayOutputStream()
+        worker {
+            val connection = server.accept()
+            resources.add(connection)
+            accepted.complete(connection)
+            // Replies the client never reads, so the reply pump is waiting to write at the reset.
+            val buffer = ByteBuffer.allocate(64 * 1024)
+            try {
+                while (true) {
+                    buffer.clear()
+                    while (buffer.hasRemaining()) connection.write(buffer)
+                }
+            } catch (_: IOException) {
+                // The relay closed its end.
+            }
+        }
+        worker {
+            val connection = accepted.get(3, TimeUnit.SECONDS)
+            assertTrue(reset.await(10, TimeUnit.SECONDS), "the client never went")
+            Thread.sleep(500) // long enough for both pumps to have woken to the reset
+            try {
+                connection.socketInput().copyTo(received)
+            } catch (_: IOException) {
+                // A Unix stream closed with unread input resets its peer once the data is read.
+            } finally {
+                ended.countDown()
+            }
+        }
+        val port = gateway.bind(0)
+        gateway.selectBackend(path, "last-words-run")
+        val request = ByteArray(48 * 1024) { 'r'.code.toByte() }
+        val last = "the last words".toByteArray()
+        Socket().use { client ->
+            resources.add(client)
+            client.receiveBufferSize = 1024
+            client.connect(InetSocketAddress("127.0.0.1", port))
+            client.getOutputStream().write(request)
+            client.getOutputStream().write(last)
+            Thread.sleep(300) // long enough for the last words to reach the relay's end of the connection
+            client.setSoLinger(true, 0)
+        }
+        reset.countDown()
+
+        assertTrue(ended.await(10, TimeUnit.SECONDS), "the backend never saw the connection end")
+        val bytes = received.toByteArray()
+        assertEquals(request.size + last.size, bytes.size, "the backend did not get all the client sent")
+        assertArrayEquals(last, bytes.copyOfRange(bytes.size - last.size, bytes.size), "the last words were lost")
     }
 
     /**

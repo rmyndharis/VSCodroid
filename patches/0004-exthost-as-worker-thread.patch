@@ -79,8 +79,9 @@ is already closed, and the failed dial terminates it instead of looping, because
 A client that never comes back. _scheduleDisconnectTimeout is what disposes the
 host, and it is now the ONLY thing that can: the host no longer terminates itself
 when its socket closes, so nothing else would reap an orphan. It is armed from
-_clientDisconnected, reached from the listeners _watchClient puts on the client's
-socket the moment it is stored, in the constructor and in acceptReconnection.
+_clientDisconnected, reached from the close listener _watchClient puts on the
+client's socket the moment it is stored, in the constructor and in
+acceptReconnection.
 They used to be attached in _pipeSockets, which runs only once the host has
 dialled the pipe, and the host's boot is seconds on a phone: a client that
 dropped inside that window, a renderer crash or a folder switch right after a
@@ -92,6 +93,53 @@ every such drop.
 Two clients on one reconnection token. acceptReconnection puts the older one
 through the same teardown an observed disconnect gets, then waits for the host's
 re-dial. Last one wins, one at a time, which is upstream's semantic as well.
+
+A page that unloads. The workbench sends the remote host a Terminate when it
+shuts down, and the host exits on it. Two things kept it from arriving, one on
+each side. The page's half is patch 0058: the Terminate went out behind the
+disposal of the whole workbench, as one large WebSocket message the page was gone
+before the browser had sent. This side's half is here: the client's end took the
+pipe down at once, while the frames read with it were still being inflated, so a
+Terminate that arrived together with the end was dropped. The end now only ends
+this side, and the close takes the pipe down: WebSocketNodeSocket fires it once
+its read queue has drained, so the Terminate reaches the host first, and ending
+this side makes the close follow at once rather than after the 30s
+socketEndTimeoutMs a half-closed socket is given. Before both halves, the host a
+page left lived out the 300s grace beside the one the next page started: a second
+set of extensions and language servers for five minutes after every reload.
+
+A page that leaves while its host is starting. The goodbye a page sends when it
+is done with its host, a Terminate and then a Disconnect frame, now goes out
+from the moment the connection is up rather than from the host's Initialized,
+and past the server's Pause (both patch 0058). Before the host has dialled the
+pipe there was nobody to hear it: this side read nothing from the client in that
+window, so a page that left there looked like a dropped connection and its host
+was kept for the whole grace. _watchClient therefore reads the client while no
+host is attached, disposes the connection on the Disconnect, logging "The client
+has disconnected for good before the extension host connected.", and leaves
+every other frame alone; _pipeSockets hands the reading to the host as it dials.
+Once the host is attached the goodbye goes down the pipe, and a host that has no
+init data yet exits on the Terminate. A client that leaves without a goodbye
+keeps its grace: that is what a dropped connection that will come back looks
+like, until a newer extension host connection shows that its page has gone
+(patch 0060).
+
+A page that leaves while a connection is still being made. The page now says
+goodbye when it gives up on a handshake it started, for an extension host and
+for its management connection (patch 0058), and a page that leaves in the
+middle of a reconnection says it on the new socket. The agent server lost that
+goodbye in two places. It looks for a free debug port before it hands an
+extension host connection over, and the handshake keeps reading meanwhile: a
+Disconnect read there reached no listener, and the server went on to start a
+host, or to hand the old one a socket, for a client that had gone. It now notes
+the goodbye, closes the socket, and ends the host a returning client named. A
+client that has authenticated and says goodbye before it asks for a connection
+is one that left in the middle of a reconnection: the extension host or
+management connection its token names is now ended there, and the handshake
+closed. A goodbye before authentication proves nothing and is ignored, so a
+page that leaves before its reconnection has authenticated, or between two
+attempts while it has no socket at all, still leaves its host to the grace, or
+to the next page's connection (patch 0060).
 
 One residual, not introduced here and not closed here:
 
@@ -114,25 +162,51 @@ logged "The client has reconnected", and the host was the same one, the server's
 pid and all three of its worker thread ids unchanged, still unchanged six and a
 half minutes later. The grace the teardown prints is 300000ms, the short one.
 
-One line in that log reads alarmingly and is not: acceptReconnection puts the
-stale socket through _clientDisconnected, so "will wait 300000ms for a
-reconnection before disposing" is printed two milliseconds AFTER "The client has
-reconnected". The clearTimeout on the next statement cancels it, which is what
-those six and a half minutes confirm. Worth moving the log line the next time
-this file is edited, since it is the first thing a reader chasing a disposal
-would find.
+One line in that log read alarmingly and was not: acceptReconnection puts the
+stale socket through _clientDisconnected, which printed "will wait 300000ms for a
+reconnection before disposing" two milliseconds AFTER "The client has
+reconnected", for a timeout the next statement cleared, as those six and a half
+minutes confirm. acceptReconnection now tells _clientDisconnected the socket was
+replaced, and no grace is armed for it.
 
 Past the threshold, 330s in the background: MainActivity forced the reload, the
 old connection was disposed gracefully, host <1> exited with code 0, and <2> was
 launched two seconds later under fresh connection ids. No "Unknown reconnection
 token" page, and the old host's language server and file watcher went with it.
 
-Not measured yet: a client dropped before the host's first dial. That path is
-the one change since the runs above, and the grace it now schedules should end
-in "The client did not reconnect in time" and a host exit 300s later.
+A client dropped while its host was starting, measured on an API 36 emulator
+with a page reloaded again as soon as its extension host connection opened: the
+client went 0.6s after the server launched the host, which never got its init
+data, and the server logged "will wait 300000ms for a reconnection before
+disposing", then "The client did not reconnect in time" 300s later and the
+host's exit. The grace held, as it has to for a client that will come back.
+That page would not, and said so to no one; the goodbye above is what now tells
+the two apart.
 
+diff --git a/src/vs/base/parts/ipc/common/ipc.net.ts b/src/vs/base/parts/ipc/common/ipc.net.ts
+index 8dd6b35a..50e9fc33 100644
+--- a/src/vs/base/parts/ipc/common/ipc.net.ts
++++ b/src/vs/base/parts/ipc/common/ipc.net.ts
+@@ -260,7 +260,7 @@ export class ChunkStream {
+ 	}
+ }
+ 
+-const enum ProtocolMessageType {
++export const enum ProtocolMessageType {
+ 	None = 0,
+ 	Regular = 1,
+ 	Control = 2,
+@@ -330,7 +330,7 @@ class ProtocolMessage {
+ 	}
+ }
+ 
+-class ProtocolReader extends Disposable {
++export class ProtocolReader extends Disposable {
+ 
+ 	private readonly _socket: ISocket;
+ 	private _isDisposed: boolean;
 diff --git a/src/vs/server/node/extensionHostConnection.ts b/src/vs/server/node/extensionHostConnection.ts
-index 06d614be..42fd0d16 100644
+index 06d614be..ed4e5e1f 100644
 --- a/src/vs/server/node/extensionHostConnection.ts
 +++ b/src/vs/server/node/extensionHostConnection.ts
 @@ -7,11 +7,13 @@ import * as cp from 'child_process';
@@ -146,11 +220,11 @@ index 06d614be..42fd0d16 100644
  import { IProcessEnvironment, isWindows } from '../../base/common/platform.js';
 +import { forkOrWorker } from '../../base/node/workerAsChildProcess.js';
  import { removeDangerousEnvVariables } from '../../base/common/processes.js';
-+import { ProtocolConstants } from '../../base/parts/ipc/common/ipc.net.js';
++import { ProtocolConstants, ProtocolMessageType, ProtocolReader } from '../../base/parts/ipc/common/ipc.net.js';
  import { createRandomIPCHandle, NodeSocket, WebSocketNodeSocket } from '../../base/parts/ipc/node/ipc.net.js';
  import { IConfigurationService } from '../../platform/configuration/common/configuration.js';
  import { ILogService } from '../../platform/log/common/log.js';
-@@ -115,6 +117,23 @@ export class ExtensionHostConnection extends Disposable {
+@@ -115,6 +117,24 @@ export class ExtensionHostConnection extends Disposable {
  	private _remoteAddress: string;
  	private _extensionHostProcess: cp.ChildProcess | null;
  	private _connectionData: ConnectionData | null;
@@ -170,11 +244,12 @@ index 06d614be..42fd0d16 100644
 +	private readonly _extHostPipeStore = this._register(new DisposableStore());
 +	private _pipeStore: DisposableStore | null;
 +	private _clientStore: DisposableStore | null;
++	private _clientReader: ProtocolReader | null;
 +	private _disconnectTimeout: Timeout | null;
  
  	constructor(
  		private readonly _reconnectionToken: string,
-@@ -127,14 +146,24 @@ export class ExtensionHostConnection extends Disposable {
+@@ -127,14 +147,25 @@ export class ExtensionHostConnection extends Disposable {
  		@IConfigurationService private readonly _configurationService: IConfigurationService
  	) {
  		super();
@@ -192,6 +267,7 @@ index 06d614be..42fd0d16 100644
 +		this._extHostSocket = null;
 +		this._pipeStore = null;
 +		this._clientStore = null;
++		this._clientReader = null;
 +		this._disconnectTimeout = null;
  		if (!this._canSendSocket && socket instanceof WebSocketNodeSocket) {
  			socket.setRecordInflateBytes(false);
@@ -200,13 +276,16 @@ index 06d614be..42fd0d16 100644
  
  		this._log(`New connection established.`);
  	}
-@@ -156,26 +185,52 @@ export class ExtensionHostConnection extends Disposable {
+@@ -156,26 +187,55 @@ export class ExtensionHostConnection extends Disposable {
  		this._logService.error(`${this._logPrefix}${_str}`);
  	}
  
 -	private async _pipeSockets(extHostSocket: net.Socket, connectionData: ConnectionData): Promise<void> {
 +	private _pipeSockets(extHostSocket: net.Socket, connectionData: ConnectionData): void {
 +		this._extHostPipeStore.clear();
++		// The host reads the client from here on, a goodbye included.
++		this._clientReader?.dispose();
++		this._clientReader = null;
  
  		const disposables = new DisposableStore();
 -		disposables.add(connectionData.socket);
@@ -267,7 +346,7 @@ index 06d614be..42fd0d16 100644
  
  		disposables.add(connectionData.socket.onData((e) => extHostSocket.write(e.buffer)));
  		disposables.add(Event.fromNodeEventEmitter<Buffer>(extHostSocket, 'data')((e) => {
-@@ -185,22 +240,156 @@ export class ExtensionHostConnection extends Disposable {
+@@ -185,22 +245,190 @@ export class ExtensionHostConnection extends Disposable {
  		if (connectionData.initialDataChunk.byteLength > 0) {
  			extHostSocket.write(connectionData.initialDataChunk.buffer);
  		}
@@ -329,20 +408,52 @@ index 06d614be..42fd0d16 100644
 +	 * terminates itself the worker lived until the server exited, one more per
 +	 * occurrence. _clientDisconnected disposes this store before it replaces or
 +	 * drops the socket, so a stale socket's late close reaches nothing.
++	 *
++	 * The client's end only ends this side; its close is what takes the pipe down.
++	 * A browser client's frames are inflated on a queue, and the end can arrive
++	 * while the queue still holds the last messages the client sent, the Terminate
++	 * of a page that unloads among them. WebSocketNodeSocket fires its close only
++	 * once that queue has drained, so the pipe carries them to the host first.
++	 * Ending this side is what makes the close follow at once rather than after the
++	 * socketEndTimeoutMs a half-closed socket is given (NodeSocket), and loses
++	 * nothing: a client that ended sends nothing more, and NodeSocket writes
++	 * nothing after an end.
++	 *
++	 * While no host is attached this side also reads the client, listening for one
++	 * frame: the goodbye a page sends when it is done with this host, which it
++	 * does even before the host is initialized (RemoteExtensionHost). Nobody else
++	 * can hear it then, and a page that left while its host was starting looked
++	 * like a dropped connection, so the host was kept for the whole grace. Every
++	 * other frame is left alone: the server paused the client before handing the
++	 * connection over, so what the client wrote since (its Terminate, a
++	 * keep-alive) was held back and arrives just ahead of the goodbye, which does
++	 * not wait for the host to resume it.
 +	 */
 +	private _watchClient(connectionData: ConnectionData): void {
 +		const disposables = new DisposableStore();
 +		this._clientStore = disposables;
-+		const onClientGone = () => this._clientDisconnected();
-+		disposables.add(connectionData.socket.onEnd(onClientGone));
-+		disposables.add(connectionData.socket.onClose(onClientGone));
++		disposables.add(connectionData.socket.onEnd(() => connectionData.socket.end()));
++		disposables.add(connectionData.socket.onClose(() => this._clientDisconnected()));
++		if (!this._extHostSocket) {
++			const reader = this._clientReader = disposables.add(new ProtocolReader(connectionData.socket));
++			disposables.add(reader.onMessage(msg => {
++				if (msg.type === ProtocolMessageType.Disconnect) {
++					this._log(`The client has disconnected for good before the extension host connected.`);
++					this._cleanResources();
++				}
++			}));
++			reader.acceptChunk(connectionData.initialDataChunk);
++		}
 +	}
 +
 +	/**
 +	 * The client's socket closed. Take the pipe down so the host re-dials, and start
-+	 * the clock on whether it is coming back.
++	 * the clock on whether it is coming back, unless it already has: acceptReconnection
++	 * passes `replaced` for a socket a reconnection replaces, where arming the grace
++	 * only printed "will wait ... before disposing" right after "The client has
++	 * reconnected", for a timeout cleared on the next statement.
 +	 */
-+	private _clientDisconnected(): void {
++	private _clientDisconnected(replaced = false): void {
 +		if (this._disposed) {
 +			return;
 +		}
@@ -372,7 +483,9 @@ index 06d614be..42fd0d16 100644
 +			// and replays what was not acknowledged.
 +			extHostSocket.end();
 +		}
-+		this._scheduleDisconnectTimeout();
++		if (!replaced) {
++			this._scheduleDisconnectTimeout();
++		}
 +	}
 +
 +	/**
@@ -432,7 +545,7 @@ index 06d614be..42fd0d16 100644
  		if (!this._extensionHostProcess) {
  			return;
  		}
-@@ -218,13 +407,29 @@ export class ExtensionHostConnection extends Disposable {
+@@ -218,13 +446,29 @@ export class ExtensionHostConnection extends Disposable {
  		}
  		const connectionData = new ConnectionData(_socket, initialDataChunk);
  
@@ -447,15 +560,15 @@ index 06d614be..42fd0d16 100644
 +		// PersistentProtocol stream and cannot be spliced onto a different client
 +		// halfway through, so it has to close and re-dial either way.
 +		if (this._connectionData) {
-+			this._clientDisconnected();
- 		}
- 
--		this._sendSocketToExtensionHost(this._extensionHostProcess, connectionData);
++			this._clientDisconnected(true);
++		}
++
 +		if (this._disconnectTimeout) {
 +			clearTimeout(this._disconnectTimeout);
 +			this._disconnectTimeout = null;
-+		}
-+
+ 		}
+ 
+-		this._sendSocketToExtensionHost(this._extensionHostProcess, connectionData);
 +		// Covers the host that has not started up yet and the host that is between
 +		// pipe connections alike: in both, _extHostSocket is null and the socket is
 +		// picked up by _acceptExtHostPipe as soon as the host dials.
@@ -467,7 +580,7 @@ index 06d614be..42fd0d16 100644
  	}
  
  	private _cleanResources(): void {
-@@ -233,6 +438,30 @@ export class ExtensionHostConnection extends Disposable {
+@@ -233,6 +477,30 @@ export class ExtensionHostConnection extends Disposable {
  			return;
  		}
  		this._disposed = true;
@@ -498,7 +611,7 @@ index 06d614be..42fd0d16 100644
  		if (this._connectionData) {
  			this._connectionData.socket.end();
  			this._connectionData = null;
-@@ -287,7 +516,11 @@ export class ExtensionHostConnection extends Disposable {
+@@ -287,7 +555,11 @@ export class ExtensionHostConnection extends Disposable {
  			if (this._configurationService.getValue<boolean>('extensions.supportNodeGlobalNavigator')) {
  				args.push('--supportGlobalNavigator');
  			}
@@ -511,7 +624,7 @@ index 06d614be..42fd0d16 100644
  			const pid = this._extensionHostProcess.pid;
  			this._log(`<${pid}> Launched Extension Host Process.`);
  
-@@ -313,9 +546,13 @@ export class ExtensionHostConnection extends Disposable {
+@@ -313,9 +585,13 @@ export class ExtensionHostConnection extends Disposable {
  			});
  
  			if (extHostNamedPipeServer) {
@@ -527,6 +640,481 @@ index 06d614be..42fd0d16 100644
  				});
  			} else {
  				const messageListener = (msg: IExtHostReadyMessage) => {
+diff --git a/src/vs/server/node/remoteExtensionHostAgentServer.ts b/src/vs/server/node/remoteExtensionHostAgentServer.ts
+index 72273fb3..d97cf6a3 100644
+--- a/src/vs/server/node/remoteExtensionHostAgentServer.ts
++++ b/src/vs/server/node/remoteExtensionHostAgentServer.ts
+@@ -66,7 +66,7 @@ declare namespace vsda {
+ 	}
+ }
+ 
+-class RemoteExtensionHostAgentServer extends Disposable implements IServerAPI {
++export class RemoteExtensionHostAgentServer extends Disposable implements IServerAPI {
+ 
+ 	private readonly _extHostConnections: { [reconnectionToken: string]: ExtensionHostConnection };
+ 	private readonly _managementConnections: { [reconnectionToken: string]: ManagementConnection };
+@@ -290,9 +290,22 @@ class RemoteExtensionHostAgentServer extends Disposable implements IServerAPI {
+ 		const rejectWebSocketConnection = (msg: string) => {
+ 			state = State.Error;
+ 			listener.dispose();
++			goodbye.dispose();
+ 			this._rejectWebSocketConnection(logPrefix, protocol, msg);
+ 		};
+ 
++		// A client that says goodbye before it asks for a connection is not coming back, to this handshake or to the
++		// connection its token names. Before it has authenticated, a goodbye proves nothing.
++		const goodbye = protocol.onDidDispose(() => {
++			if (state === State.WaitingForConnectionType) {
++				this._logService.info(`${logPrefix} The client has disconnected for good before it asked for a connection.`);
++				this._extHostConnections[reconnectionToken]?.dispose();
++				this._managementConnections[reconnectionToken]?.protocol.acceptDisconnect();
++				protocol.dispose();
++				socket.dispose();
++			}
++		});
++
+ 		const listener = protocol.onControlMessage((raw) => {
+ 			if (state === State.WaitingForAuth) {
+ 				let msg1: HandshakeMessage;
+@@ -392,6 +405,7 @@ class RemoteExtensionHostAgentServer extends Disposable implements IServerAPI {
+ 
+ 				state = State.Done;
+ 				listener.dispose();
++				goodbye.dispose();
+ 				this._handleConnectionType(remoteAddress, logPrefix, protocol, socket, isReconnection, reconnectionToken, msg2);
+ 			}
+ 		});
+@@ -451,7 +465,19 @@ class RemoteExtensionHostAgentServer extends Disposable implements IServerAPI {
+ 
+ 			// This should become an extension host connection
+ 			const startParams0 = <IRemoteExtensionHostStartParams>msg.args || { language: 'en' };
++			// The handshake keeps reading while this waits, and a goodbye it reads would reach no one: the connection
++			// is not handed over yet.
++			let saidGoodbye = false;
++			const goodbye = protocol.onDidDispose(() => saidGoodbye = true);
+ 			const startParams = await this._updateWithFreeDebugPort(startParams0);
++			goodbye.dispose();
++			if (saidGoodbye) {
++				this._logService.info(`${logPrefix} The client has disconnected for good before its connection was handed over.`);
++				this._extHostConnections[reconnectionToken]?.dispose();
++				protocol.dispose();
++				socket.dispose();
++				return;
++			}
+ 
+ 			if (startParams.port) {
+ 				this._logService.trace(`${logPrefix} - startParams debug port ${startParams.port}`);
+diff --git a/src/vs/server/test/node/extensionHostConnection.test.ts b/src/vs/server/test/node/extensionHostConnection.test.ts
+new file mode 100644
+index 00000000..341aa71e
+--- /dev/null
++++ b/src/vs/server/test/node/extensionHostConnection.test.ts
+@@ -0,0 +1,237 @@
++/*---------------------------------------------------------------------------------------------
++*  Copyright (c) Microsoft Corporation. All rights reserved.
++*  Licensed under the MIT License. See License.txt in the project root for license information.
++*--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import * as net from 'net';
++import * as zlib from 'zlib';
++import { VSBuffer } from '../../../base/common/buffer.js';
++import { NodeSocket, WebSocketNodeSocket } from '../../../base/parts/ipc/node/ipc.net.js';
++import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
++import { NullLogService } from '../../../platform/log/common/log.js';
++import { ExtensionHostConnection } from '../../node/extensionHostConnection.js';
++import { IExtensionHostStatusService } from '../../node/extensionHostStatusService.js';
++import { IServerEnvironmentService } from '../../node/serverEnvironmentService.js';
++
++suite('ExtensionHostConnection on the pipe path', () => {
++
++	const sockets: net.Socket[] = [];
++	const servers: net.Server[] = [];
++
++	teardown(() => {
++		sockets.splice(0).forEach(socket => socket.destroy());
++		servers.splice(0).forEach(server => server.close());
++	});
++
++	/** A connected loopback pair, the accepted end first, half-open as the server's HTTP sockets are. */
++	async function socketPair(): Promise<[net.Socket, net.Socket]> {
++		const server = net.createServer({ allowHalfOpen: true });
++		servers.push(server);
++		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
++		const accepted = new Promise<net.Socket>(resolve => server.once('connection', resolve));
++		const dialled = net.connect((server.address() as net.AddressInfo).port, '127.0.0.1');
++		await new Promise<void>(resolve => dialled.once('connect', () => resolve()));
++		const pair: [net.Socket, net.Socket] = [await accepted, dialled];
++		sockets.push(...pair);
++		return pair;
++	}
++
++	/** One final binary frame as a browser sends it: masked, and compressed for permessage-deflate. */
++	function clientFrame(data: string | Buffer): Buffer {
++		const deflated = zlib.deflateRawSync(data, { finishFlush: zlib.constants.Z_SYNC_FLUSH });
++		const payload = deflated.subarray(0, deflated.length - 4);
++		assert.ok(payload.length < 126);
++		const mask = Buffer.from([0x11, 0x22, 0x33, 0x44]);
++		const masked = Buffer.from(payload.map((byte, i) => byte ^ mask[i % 4]));
++		return Buffer.concat([Buffer.from([0xC2, 0x80 | payload.length]), mask, masked]);
++	}
++
++	/** One frame as PersistentProtocol writes it: type, id, ack and body length in a 13-byte header, then the body. */
++	function protocolFrame(type: number, id: number, body = Buffer.alloc(0)): Buffer {
++		const header = Buffer.alloc(13);
++		header.writeUInt8(type, 0);
++		header.writeUInt32BE(id, 1);
++		header.writeUInt32BE(body.length, 9);
++		return Buffer.concat([header, body]);
++	}
++
++	// What a page writes when it is done with its extension host: the host's Terminate (a Regular message, type 1,
++	// whose body is 3) and the goodbye (Disconnect, type 5).
++	const goodbye = Buffer.concat([protocolFrame(1, 1, Buffer.from([3])), protocolFrame(5, 0)]);
++	const keepAlive = protocolFrame(9, 0);
++
++	/** A connection as the server makes one, noting what it decides about a client that leaves: 'disposed' or 'waiting'. */
++	function notedConnection(socket: NodeSocket | WebSocketNodeSocket) {
++		const lines: string[] = [];
++		const decisions: string[] = [];
++		const connection = new ExtensionHostConnection(
++			'token',
++			'test',
++			socket,
++			VSBuffer.alloc(0),
++			{ reconnectionGraceTime: 60_000 } as IServerEnvironmentService,
++			new class extends NullLogService {
++				override info(message: string) {
++					lines.push(message);
++					if (message.includes('will wait')) {
++						decisions.push('waiting');
++					}
++				}
++			},
++			{} as IExtensionHostStatusService,
++			{} as IConfigurationService,
++		);
++		connection.onClose(() => decisions.push('disposed'));
++		return { connection, lines, decisions };
++	}
++
++	async function until(done: () => boolean, ms = 5000): Promise<void> {
++		for (const end = Date.now() + ms; !done() && Date.now() < end;) {
++			await new Promise(resolve => setTimeout(resolve, 10));
++		}
++	}
++
++	function browserSocket(socket: net.Socket): WebSocketNodeSocket {
++		return new WebSocketNodeSocket(new NodeSocket(socket), true, null, false);
++	}
++
++	test('a message the client sent right before its end reaches the host before the pipe comes down', async () => {
++		const [server, client] = await socketPair();
++		const [pipe, host] = await socketPair();
++		const connection = new ExtensionHostConnection(
++			'token',
++			'test',
++			new WebSocketNodeSocket(new NodeSocket(server), true, null, false),
++			VSBuffer.alloc(0),
++			{ reconnectionGraceTime: 60_000 } as IServerEnvironmentService,
++			new NullLogService(),
++			{} as IExtensionHostStatusService,
++			{} as IConfigurationService,
++		);
++		let timer: ReturnType<typeof setTimeout> | undefined;
++		try {
++			connection['_acceptExtHostPipe'](pipe);
++			const received: Buffer[] = [];
++			host.on('data', chunk => received.push(chunk));
++			const pipeDown = new Promise<'down'>(resolve => host.once('end', () => resolve('down')));
++
++			// Both the frame and the end are waiting when the server next reads, so it reads them together,
++			// as it does when a page sends its Terminate and goes.
++			server.pause();
++			await new Promise<void>(resolve => client.end(clientFrame('Terminate'), () => resolve()));
++			await new Promise(resolve => setTimeout(resolve, 50));
++			server.resume();
++
++			const outcome = await Promise.race([pipeDown, new Promise<'up'>(resolve => timer = setTimeout(() => resolve('up'), 5000))]);
++			assert.strictEqual(outcome, 'down', 'the pipe was still up 5 s after the client ended');
++			assert.strictEqual(Buffer.concat(received).toString(), 'Terminate');
++		} finally {
++			clearTimeout(timer);
++			connection.dispose();
++		}
++	});
++
++	test('a reconnection that replaces an open client socket does not start the grace for that socket', async () => {
++		const [first] = await socketPair();
++		const [second] = await socketPair();
++		const lines: string[] = [];
++		const connection = new ExtensionHostConnection(
++			'token',
++			'test',
++			new NodeSocket(first),
++			VSBuffer.alloc(0),
++			{ reconnectionGraceTime: 60_000 } as IServerEnvironmentService,
++			new class extends NullLogService { override info(message: string) { lines.push(message); } },
++			{} as IExtensionHostStatusService,
++			{} as IConfigurationService,
++		);
++		try {
++			connection.acceptReconnection('test', new NodeSocket(second), VSBuffer.alloc(0));
++			assert.ok(lines.some(line => line.includes('The client has reconnected')), lines.join('\n'));
++			assert.ok(!lines.some(line => line.includes('will wait')), lines.join('\n'));
++		} finally {
++			connection.dispose();
++		}
++	});
++
++	test('a client that says goodbye before the extension host has dialled is not waited for', async () => {
++		const [server, client] = await socketPair();
++		const { connection, lines, decisions } = notedConnection(browserSocket(server));
++		try {
++			// The goodbye and the end together, as a page that unloads sends them.
++			client.end(clientFrame(goodbye));
++			await until(() => decisions.length > 0);
++			assert.deepStrictEqual(decisions, ['disposed'], lines.join('\n'));
++		} finally {
++			connection.dispose();
++		}
++	});
++
++	test('a client that leaves without a goodbye before the extension host has dialled is given its grace', async () => {
++		const [server, client] = await socketPair();
++		const { connection, lines, decisions } = notedConnection(browserSocket(server));
++		try {
++			client.end(clientFrame(keepAlive));
++			await until(() => decisions.length > 0);
++			assert.deepStrictEqual(decisions, ['waiting'], lines.join('\n'));
++		} finally {
++			connection.dispose();
++		}
++	});
++
++	test('a goodbye sent while the extension host is attached is left to the host', async () => {
++		const [server, client] = await socketPair();
++		const [pipe, host] = await socketPair();
++		const { connection, lines, decisions } = notedConnection(browserSocket(server));
++		try {
++			connection['_acceptExtHostPipe'](pipe);
++			const received: Buffer[] = [];
++			host.on('data', chunk => received.push(chunk));
++			client.write(clientFrame(goodbye));
++			await until(() => Buffer.concat(received).length >= goodbye.length);
++			assert.deepStrictEqual(Buffer.concat(received), goodbye);
++			await until(() => decisions.length > 0, 200);
++			assert.deepStrictEqual(decisions, [], lines.join('\n'));
++		} finally {
++			connection.dispose();
++		}
++	});
++
++	test('a goodbye in the first bytes of a reconnection the extension host is attached for is left to the host', async () => {
++		const [first, firstClient] = await socketPair();
++		const [second] = await socketPair();
++		const [pipe, host] = await socketPair();
++		const { connection, lines, decisions } = notedConnection(browserSocket(first));
++		try {
++			firstClient.end();
++			await until(() => decisions.length > 0);
++			// The host dials again while no client is attached, and the client comes back.
++			connection['_acceptExtHostPipe'](pipe);
++			const received: Buffer[] = [];
++			host.on('data', chunk => received.push(chunk));
++			connection.acceptReconnection('test', browserSocket(second), VSBuffer.wrap(goodbye));
++			await until(() => Buffer.concat(received).length >= goodbye.length);
++			assert.deepStrictEqual(Buffer.concat(received), goodbye);
++			await until(() => decisions.length > 1, 200);
++			assert.deepStrictEqual(decisions, ['waiting'], lines.join('\n'));
++		} finally {
++			connection.dispose();
++		}
++	});
++
++	test('a goodbye in the first bytes of a reconnection before the extension host has dialled is heard', async () => {
++		const [first, firstClient] = await socketPair();
++		const [second] = await socketPair();
++		const { connection, lines, decisions } = notedConnection(browserSocket(first));
++		try {
++			firstClient.end();
++			await until(() => decisions.length > 0);
++			connection.acceptReconnection('test', browserSocket(second), VSBuffer.wrap(goodbye));
++			await until(() => decisions.length > 1);
++			assert.deepStrictEqual(decisions, ['waiting', 'disposed'], lines.join('\n'));
++		} finally {
++			connection.dispose();
++		}
++	});
++});
+diff --git a/src/vs/server/test/node/remoteExtensionHostAgentServer.test.ts b/src/vs/server/test/node/remoteExtensionHostAgentServer.test.ts
+new file mode 100644
+index 00000000..12d4f575
+--- /dev/null
++++ b/src/vs/server/test/node/remoteExtensionHostAgentServer.test.ts
+@@ -0,0 +1,162 @@
++/*---------------------------------------------------------------------------------------------
++*  Copyright (c) Microsoft Corporation. All rights reserved.
++*  Licensed under the MIT License. See License.txt in the project root for license information.
++*--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import * as net from 'net';
++import { VSBuffer } from '../../../base/common/buffer.js';
++import { Event } from '../../../base/common/event.js';
++import { PersistentProtocol } from '../../../base/parts/ipc/common/ipc.net.js';
++import { NodeSocket } from '../../../base/parts/ipc/node/ipc.net.js';
++import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
++import { NullLogService } from '../../../platform/log/common/log.js';
++import { IProductService } from '../../../platform/product/common/productService.js';
++import { ConnectionType } from '../../../platform/remote/common/remoteAgentConnection.js';
++import { RemoteExtensionHostAgentServer } from '../../node/remoteExtensionHostAgentServer.js';
++import { MandatoryServerConnectionToken } from '../../node/serverConnectionToken.js';
++import { IServerEnvironmentService } from '../../node/serverEnvironmentService.js';
++import { IServerLifetimeService } from '../../node/serverLifetimeService.js';
++
++suite('RemoteExtensionHostAgentServer handshake', () => {
++
++	const sockets: net.Socket[] = [];
++	const servers: net.Server[] = [];
++	const protocols: PersistentProtocol[] = [];
++
++	teardown(() => {
++		protocols.splice(0).forEach(protocol => protocol.dispose());
++		sockets.splice(0).forEach(socket => socket.destroy());
++		servers.splice(0).forEach(server => server.close());
++	});
++
++	/** A connected loopback pair, the accepted end first. */
++	async function socketPair(): Promise<[net.Socket, net.Socket]> {
++		const server = net.createServer({ allowHalfOpen: true });
++		servers.push(server);
++		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
++		const accepted = new Promise<net.Socket>(resolve => server.once('connection', resolve));
++		const dialled = net.connect((server.address() as net.AddressInfo).port, '127.0.0.1');
++		await new Promise<void>(resolve => dialled.once('connect', () => resolve()));
++		const pair: [net.Socket, net.Socket] = [await accepted, dialled];
++		sockets.push(...pair);
++		return pair;
++	}
++
++	/** Whether the server closes the client's socket in time. The client never closes it itself here. */
++	function closesInTime(closed: Promise<void>): Promise<boolean> {
++		return Promise.race([closed.then(() => true), new Promise<boolean>(resolve => setTimeout(() => resolve(false), 2000))]);
++	}
++
++	/** A connection the server holds, noting what the server does with it. */
++	function connection(name: string, notes: string[]) {
++		return {
++			onClose: Event.None,
++			start: async () => { },
++			dispose: () => notes.push(`${name} ended`),
++			acceptReconnection: () => notes.push(`${name} came back`),
++			shortenReconnectionGraceTimeIfNecessary: () => { },
++			protocol: { acceptDisconnect: () => notes.push(`${name} ended`) },
++		};
++	}
++
++	/**
++	 * The server on one end of a loopback pair and a client's protocol on the other. `earlier` is a connection the
++	 * server already holds for the client's token, of the kind given.
++	 */
++	async function connect(notes: string[], earlier?: 'extension host' | 'management connection') {
++		const server = new RemoteExtensionHostAgentServer(
++			null!, // the socket server, given management connections only
++			new MandatoryServerConnectionToken('connection token'),
++			null,
++			false,
++			undefined,
++			{ reconnectionGraceTime: 60_000, args: {}, isBuilt: true } as unknown as IServerEnvironmentService,
++			{} as IProductService,
++			new NullLogService(),
++			{ createInstance: () => { notes.push('extension host started'); return connection('the new extension host', notes); } } as unknown as IInstantiationService,
++			{ active: () => ({ dispose() { } }) } as unknown as IServerLifetimeService,
++		);
++		if (earlier === 'extension host') {
++			server['_extHostConnections']['token'] = connection('the earlier extension host', notes) as never;
++		} else if (earlier === 'management connection') {
++			server['_managementConnections']['token'] = connection('the earlier management connection', notes) as never;
++		}
++		if (earlier) {
++			server['_allReconnectionTokens'].add('token');
++		}
++		const [accepted, dialled] = await socketPair();
++		server['_handleWebSocketConnection'](new NodeSocket(accepted), !!earlier, 'token');
++		const client = new PersistentProtocol({ socket: new NodeSocket(dialled) });
++		protocols.push(client);
++		const closed = new Promise<void>(resolve => dialled.once('close', () => resolve()));
++		return { server, client, closed };
++	}
++
++	function send(client: PersistentProtocol, message: object): void {
++		client.sendControl(VSBuffer.fromString(JSON.stringify(message)));
++	}
++
++	const auth = { type: 'auth', auth: 'connection token', data: 'data' };
++	const askForExtensionHost = { type: 'connectionType', signedData: 'signed', desiredConnectionType: ConnectionType.ExtensionHost, args: { language: 'en' } };
++
++	/** Authenticates as RemoteExtensionHost does, up to the server's sign request. */
++	async function authenticate(client: PersistentProtocol): Promise<void> {
++		const signRequest = Event.toPromise(client.onControlMessage);
++		send(client, auth);
++		client.flush();
++		await signRequest;
++	}
++
++	test('a client that asks for an extension host and stays is given one', async () => {
++		const notes: string[] = [];
++		const { client } = await connect(notes);
++		await authenticate(client);
++		const reply = Event.toPromise(client.onControlMessage);
++		send(client, askForExtensionHost);
++		client.flush();
++		await Promise.race([reply, new Promise(resolve => setTimeout(resolve, 2000))]);
++		assert.deepStrictEqual(notes, ['extension host started']);
++	});
++
++	test('a client whose goodbye comes with its request for an extension host is given none', async () => {
++		const notes: string[] = [];
++		const { client, closed } = await connect(notes);
++		await authenticate(client);
++		// The goodbye flushes the request with it, so the server reads both at once.
++		send(client, askForExtensionHost);
++		client.sendDisconnect();
++		assert.ok(await closesInTime(closed), 'the socket was left open');
++		assert.deepStrictEqual(notes, []);
++	});
++
++	test('a client whose goodbye comes with its request to come back ends the extension host it was coming back to', async () => {
++		const notes: string[] = [];
++		const { client, closed } = await connect(notes, 'extension host');
++		await authenticate(client);
++		send(client, askForExtensionHost);
++		client.sendDisconnect();
++		assert.ok(await closesInTime(closed), 'the socket was left open');
++		assert.deepStrictEqual(notes, ['the earlier extension host ended']);
++	});
++
++	for (const earlier of ['extension host', 'management connection'] as const) {
++		test(`a client that comes back and says goodbye before it asks for a connection ends the ${earlier} its token names`, async () => {
++			const notes: string[] = [];
++			const { client, closed } = await connect(notes, earlier);
++			await authenticate(client);
++			client.sendDisconnect();
++			assert.ok(await closesInTime(closed), 'the socket was left open');
++			assert.deepStrictEqual(notes, [`the earlier ${earlier} ended`]);
++		});
++	}
++
++	test('a goodbye from a client that has not authenticated yet ends nothing', async () => {
++		const notes: string[] = [];
++		const { client } = await connect(notes, 'extension host');
++		client.sendDisconnect();
++		// The server reads the goodbye before the authentication that follows it, and answers that.
++		await authenticate(client);
++		assert.deepStrictEqual(notes, []);
++	});
++});
 diff --git a/src/vs/workbench/api/node/extensionHostProcess.ts b/src/vs/workbench/api/node/extensionHostProcess.ts
 index 06a165e7..a150d974 100644
 --- a/src/vs/workbench/api/node/extensionHostProcess.ts

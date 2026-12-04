@@ -1,0 +1,476 @@
+Dispose connections that a newer one supersedes
+
+A page that unloads sends its remote extension host the Terminate and
+then its goodbye (patch 0058), and the host ends at once when they
+arrive. They do not always arrive. A browser writes the messages of a
+WebSocket one after another, and at unload it closes the socket
+without writing what it has not written yet, the rest of a large
+message included, nor anything queued behind it. Measured on an API 36
+emulator with eight busy processes, over 41 reloads: of the 42
+extension hosts the reloads left behind, 10 were kept for the whole
+five-minute grace (patch 0004). For nine of them the app's relay had
+forwarded every byte it read from the page's socket, and the server
+had received all of it: the handshake alone, or part of a large
+message, the 1.4 MB initialization data or a message of about 200 KB
+or 320 KB. The page had handed that message to the browser whole, with
+the Terminate and the goodbye in it or right behind it. Each host kept
+that way is a worker with every extension running in it.
+
+The server now takes a newer connection of the same kind as the end of
+the older ones. The app shows one page at a time, so when a page makes
+a new extension host connection or a new management connection, the
+ones made before it belong to a page that has gone. Each of them is
+marked as superseded: one whose client is away is disposed at once,
+and one whose client is still there is disposed as soon as the client
+leaves, instead of after the grace. A management connection whose
+client has ended its socket without a goodbye, as a page that crashed
+does, counts as away: nothing on the server ends that side, so the
+socket would close only when NodeSocket gives up on it 30 s later, and
+the file watcher of its session would live on until then. For the same
+reason, the end of a client that leaves after its connection was
+superseded ends the server's side as well, so the close follows at
+once. A reconnection supersedes nothing, and a connection is never
+superseded by one of the other kind, since a page makes its management
+connection before its extension host connection.
+
+An extension host connection now also reads its client's end off the
+socket when it starts watching it. A browser's frames are inflated on
+a queue, so the end of a client that asked for its connection and left
+right after was emitted while the server was still reading the
+request, before the connection existed, and the connection waited for
+NodeSocket's 30 s timeout before it started its grace. That was the
+tenth host of the measurement above, for a connection the page closed
+200 ms after it asked for it.
+
+Measured with the patch on the same emulator: over 40 reloads with
+eight busy processes, no extension host was kept for its grace, and
+the three that the next page superseded ended 5 to 8 s after their
+page left. After a renderer crash, the old management connection was
+disposed 1.5 s after the renderer died, when the new page connected,
+and the old extension host ended 0.8 s later; without the patch they
+lived 5.5 and 5 minutes, and the file watcher of the old session,
+gone here within 5 s, lived 5.5 minutes.
+
+With two pages on one server, which this app does not do, a page whose
+socket drops after the other page connected loses its connections at
+once instead of after the grace.
+
+diff --git a/src/vs/server/node/extensionHostConnection.ts b/src/vs/server/node/extensionHostConnection.ts
+index 05aa4302..b14e23e0 100644
+--- a/src/vs/server/node/extensionHostConnection.ts
++++ b/src/vs/server/node/extensionHostConnection.ts
+@@ -135,6 +135,7 @@ export class ExtensionHostConnection extends Disposable {
+ 	private _clientStore: DisposableStore | null;
+ 	private _clientReader: ProtocolReader | null;
+ 	private _disconnectTimeout: Timeout | null;
++	private _superseded = false;
+ 
+ 	constructor(
+ 		private readonly _reconnectionToken: string,
+@@ -323,6 +324,12 @@ export class ExtensionHostConnection extends Disposable {
+ 	 * connection over, so what the client wrote since (its Terminate, a
+ 	 * keep-alive) was held back and arrives just ahead of the goodbye, which does
+ 	 * not wait for the host to resume it.
++	 *
++	 * The client's end can also come before this runs, and it is emitted once. A
++	 * browser's frames are inflated on a queue, so the end of a client that sent
++	 * its request and left at once is emitted while the server is still reading
++	 * that request. It is read off the socket instead: unread, that client was
++	 * noticed only when NodeSocket gave up on the half-closed socket.
+ 	 */
+ 	private _watchClient(connectionData: ConnectionData): void {
+ 		const disposables = new DisposableStore();
+@@ -339,6 +346,10 @@ export class ExtensionHostConnection extends Disposable {
+ 			}));
+ 			reader.acceptChunk(connectionData.initialDataChunk);
+ 		}
++		const nodeSocket = connectionData.socket instanceof WebSocketNodeSocket ? connectionData.socket.socket : connectionData.socket;
++		if (nodeSocket.socket.readableEnded) {
++			connectionData.socket.end();
++		}
+ 	}
+ 
+ 	/**
+@@ -401,6 +412,11 @@ export class ExtensionHostConnection extends Disposable {
+ 		if (this._disconnectTimeout || this._disposed) {
+ 			return;
+ 		}
++		if (this._superseded) {
++			this._log(`The client has disconnected and a newer connection has been made, so the extension host will be disposed.`);
++			this._cleanResources();
++			return;
++		}
+ 		const graceTime = Math.min(ProtocolConstants.ReconnectionShortGraceTime, this._environmentService.reconnectionGraceTime);
+ 		this._log(`The client has disconnected, will wait ${graceTime}ms for a reconnection before disposing.`);
+ 		this._disconnectTimeout = setTimeout(() => {
+@@ -438,6 +454,23 @@ export class ExtensionHostConnection extends Disposable {
+ 		this._extensionHostProcess.send(msg);
+ 	}
+ 
++	/**
++	 * Called by the server when it makes a newer extension host connection. The
++	 * app shows one page at a time, so the client of this connection has moved on.
++	 * A page that unloads sends the host's Terminate and its goodbye, but they can
++	 * sit behind the rest of a large message, which the browser drops at unload:
++	 * the server then sees the socket end without either, and kept the host for
++	 * the whole grace. A client that is away is not waited for any longer, and one
++	 * that is still there is not waited for once it leaves.
++	 */
++	public supersede(): void {
++		this._superseded = true;
++		if (this._disconnectTimeout) {
++			this._log(`A newer connection has been made while the client is away, so the extension host will be disposed.`);
++			this._cleanResources();
++		}
++	}
++
+ 	public acceptReconnection(remoteAddress: string, _socket: NodeSocket | WebSocketNodeSocket, initialDataChunk: VSBuffer): void {
+ 		this._remoteAddress = remoteAddress;
+ 		this._log(`The client has reconnected.`);
+diff --git a/src/vs/server/node/remoteExtensionHostAgentServer.ts b/src/vs/server/node/remoteExtensionHostAgentServer.ts
+index 60d66ca9..b9c5842c 100644
+--- a/src/vs/server/node/remoteExtensionHostAgentServer.ts
++++ b/src/vs/server/node/remoteExtensionHostAgentServer.ts
+@@ -467,6 +467,10 @@ export class RemoteExtensionHostAgentServer extends Disposable implements IServe
+ 				}
+ 
+ 				protocol.sendControl(VSBuffer.fromString(JSON.stringify({ type: 'ok' })));
++				// The app shows one page at a time: the management connections made before this one have lost their page.
++				for (const key of Object.keys(this._managementConnections)) {
++					this._managementConnections[key].supersede();
++				}
+ 				const con = new ManagementConnection(this._logService, reconnectionToken, remoteAddress, protocol, this._reconnectionGraceTime, () => {
+ 					for (const key in this._managementConnections) {
+ 						if (key !== reconnectionToken && !this._managementConnections[key].isAwaitingDisposal) {
+@@ -537,6 +541,10 @@ export class RemoteExtensionHostAgentServer extends Disposable implements IServe
+ 				protocol.sendControl(VSBuffer.fromString(JSON.stringify(startParams.port ? { debugPort: startParams.port } : {})));
+ 				const dataChunk = protocol.readEntireBuffer();
+ 				protocol.dispose();
++				// The app shows one page at a time: the extension host connections made before this one have lost their page.
++				for (const key of Object.keys(this._extHostConnections)) {
++					this._extHostConnections[key].supersede();
++				}
+ 				const con = this._instantiationService.createInstance(ExtensionHostConnection, reconnectionToken, remoteAddress, socket, dataChunk);
+ 				this._extHostConnections[reconnectionToken] = con;
+ 				this._allReconnectionTokens.add(reconnectionToken);
+diff --git a/src/vs/server/node/remoteExtensionManagement.ts b/src/vs/server/node/remoteExtensionManagement.ts
+index 017d7478..a11b6bd1 100644
+--- a/src/vs/server/node/remoteExtensionManagement.ts
++++ b/src/vs/server/node/remoteExtensionManagement.ts
+@@ -4,6 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { PersistentProtocol, ISocket, ProtocolConstants } from '../../base/parts/ipc/common/ipc.net.js';
++import { NodeSocket, WebSocketNodeSocket } from '../../base/parts/ipc/node/ipc.net.js';
+ import { ILogService } from '../../platform/log/common/log.js';
+ import { Emitter, Event } from '../../base/common/event.js';
+ import { VSBuffer } from '../../base/common/buffer.js';
+@@ -47,6 +48,8 @@ export class ManagementConnection {
+ 	private _disconnectRunner1: ProcessTimeRunOnceScheduler;
+ 	private _disconnectRunner2: ProcessTimeRunOnceScheduler;
+ 	private readonly _socketCloseListener: IDisposable;
++	private _superseded = false;
++	private _supersededEndListener: IDisposable | undefined;
+ 
+ 	constructor(
+ 		private readonly _logService: ILogService,
+@@ -77,6 +80,11 @@ export class ManagementConnection {
+ 			this._cleanResources();
+ 		});
+ 		this._socketCloseListener = this.protocol.onSocketClose(() => {
++			if (this._superseded) {
++				this._log(`The client has disconnected and a newer connection has been made, so the connection will be disposed.`);
++				this._cleanResources();
++				return;
++			}
+ 			// Level triggered, because the edge has already passed. A renderer that
+ 			// crashes never disconnects gracefully and its dead socket is noticed
+ 			// tens of seconds later, by which time the replacement client has long
+@@ -108,6 +116,28 @@ export class ManagementConnection {
+ 		return this._disconnectRunner1.isScheduled() || this._disconnectRunner2.isScheduled();
+ 	}
+ 
++	/**
++	 * Called by the server when it makes a newer management connection. The app
++	 * shows one page at a time, so the client of this connection has moved on, and
++	 * the file watcher of its session goes with this connection. A client that is
++	 * away is not waited for, nor one that has ended its socket without a goodbye,
++	 * as a page that crashed does: nothing here ends this side, so that socket
++	 * would close only when NodeSocket gives up on it. One that is still there is
++	 * not waited for once it leaves: its end ends this side as well, so the close
++	 * follows at once.
++	 */
++	public supersede(): void {
++		this._superseded = true;
++		const socket = this.protocol.getSocket();
++		const nodeSocket = socket instanceof WebSocketNodeSocket ? socket.socket : socket;
++		if (this.isAwaitingDisposal || (nodeSocket instanceof NodeSocket && nodeSocket.socket.readableEnded)) {
++			this._log(`A newer connection has been made and the client is gone, so the connection will be disposed.`);
++			this._cleanResources();
++			return;
++		}
++		this._supersededEndListener = socket.onEnd(() => socket.end());
++	}
++
+ 	public shortenReconnectionGraceTimeIfNecessary(): void {
+ 		if (this._disconnectRunner2.isScheduled()) {
+ 			// we are disconnected and already running the short reconnection timer
+@@ -129,6 +159,7 @@ export class ManagementConnection {
+ 		this._disconnectRunner1.dispose();
+ 		this._disconnectRunner2.dispose();
+ 		this._socketCloseListener.dispose();
++		this._supersededEndListener?.dispose();
+ 		const socket = this.protocol.getSocket();
+ 		this.protocol.sendDisconnect();
+ 		this.protocol.dispose();
+diff --git a/src/vs/server/test/node/extensionHostConnection.test.ts b/src/vs/server/test/node/extensionHostConnection.test.ts
+index 341aa71e..5339e305 100644
+--- a/src/vs/server/test/node/extensionHostConnection.test.ts
++++ b/src/vs/server/test/node/extensionHostConnection.test.ts
+@@ -234,4 +234,67 @@ suite('ExtensionHostConnection on the pipe path', () => {
+ 			connection.dispose();
+ 		}
+ 	});
++
++	test('a client that leaves after a newer connection has been made is not waited for', async () => {
++		const [server, client] = await socketPair();
++		const { connection, lines, decisions } = notedConnection(browserSocket(server));
++		try {
++			connection.supersede();
++			await until(() => decisions.length > 0, 200);
++			assert.deepStrictEqual(decisions, [], 'a client that is still there was dropped');
++			client.end(clientFrame(keepAlive));
++			await until(() => decisions.length > 0);
++			assert.deepStrictEqual(decisions, ['disposed'], lines.join('\n'));
++		} finally {
++			connection.dispose();
++		}
++	});
++
++	test('a client that is away when a newer connection is made is not waited for any longer', async () => {
++		const [server, client] = await socketPair();
++		const { connection, lines, decisions } = notedConnection(browserSocket(server));
++		try {
++			client.end(clientFrame(keepAlive));
++			await until(() => decisions.length > 0);
++			connection.supersede();
++			assert.deepStrictEqual(decisions, ['waiting', 'disposed'], lines.join('\n'));
++		} finally {
++			connection.dispose();
++		}
++	});
++
++	test('a client whose end came before its connection was made is given its grace at once', async () => {
++		const [server, client] = await socketPair();
++		// The server reads the client from the upgrade on, so the end is emitted before the connection exists.
++		const socket = browserSocket(server);
++		const ended = new Promise<void>(resolve => server.once('end', () => resolve()));
++		client.end(clientFrame(keepAlive));
++		await ended;
++		const { connection, lines, decisions } = notedConnection(socket);
++		try {
++			await until(() => decisions.length > 0);
++			assert.deepStrictEqual(decisions, ['waiting'], lines.join('\n'));
++		} finally {
++			connection.dispose();
++		}
++	});
++
++	test('a client that comes back on a socket whose end has already come is given its grace at once', async () => {
++		const [first, firstClient] = await socketPair();
++		const [second, secondClient] = await socketPair();
++		const { connection, lines, decisions } = notedConnection(browserSocket(first));
++		try {
++			firstClient.end();
++			await until(() => decisions.length > 0);
++			const socket = browserSocket(second);
++			const ended = new Promise<void>(resolve => second.once('end', () => resolve()));
++			secondClient.end(clientFrame(keepAlive));
++			await ended;
++			connection.acceptReconnection('test', socket, VSBuffer.alloc(0));
++			await until(() => decisions.length > 1);
++			assert.deepStrictEqual(decisions, ['waiting', 'waiting'], lines.join('\n'));
++		} finally {
++			connection.dispose();
++		}
++	});
+ });
+diff --git a/src/vs/server/test/node/remoteExtensionHostAgentServer.test.ts b/src/vs/server/test/node/remoteExtensionHostAgentServer.test.ts
+index 12d4f575..369ac609 100644
+--- a/src/vs/server/test/node/remoteExtensionHostAgentServer.test.ts
++++ b/src/vs/server/test/node/remoteExtensionHostAgentServer.test.ts
+@@ -56,6 +56,7 @@ suite('RemoteExtensionHostAgentServer handshake', () => {
+ 			dispose: () => notes.push(`${name} ended`),
+ 			acceptReconnection: () => notes.push(`${name} came back`),
+ 			shortenReconnectionGraceTimeIfNecessary: () => { },
++			supersede: () => notes.push(`${name} superseded`),
+ 			protocol: { acceptDisconnect: () => notes.push(`${name} ended`) },
+ 		};
+ 	}
+@@ -66,7 +67,7 @@ suite('RemoteExtensionHostAgentServer handshake', () => {
+ 	 */
+ 	async function connect(notes: string[], earlier?: 'extension host' | 'management connection') {
+ 		const server = new RemoteExtensionHostAgentServer(
+-			null!, // the socket server, given management connections only
++			{ acceptConnection: () => { } } as never, // the socket server, given management connections only
+ 			new MandatoryServerConnectionToken('connection token'),
+ 			null,
+ 			false,
+@@ -99,6 +100,7 @@ suite('RemoteExtensionHostAgentServer handshake', () => {
+ 
+ 	const auth = { type: 'auth', auth: 'connection token', data: 'data' };
+ 	const askForExtensionHost = { type: 'connectionType', signedData: 'signed', desiredConnectionType: ConnectionType.ExtensionHost, args: { language: 'en' } };
++	const askForManagement = { type: 'connectionType', signedData: 'signed', desiredConnectionType: ConnectionType.Management };
+ 
+ 	/** Authenticates as RemoteExtensionHost does, up to the server's sign request. */
+ 	async function authenticate(client: PersistentProtocol): Promise<void> {
+@@ -151,6 +153,43 @@ suite('RemoteExtensionHostAgentServer handshake', () => {
+ 		});
+ 	}
+ 
++	/** Asks for a connection after authenticating, and waits for the server's answer. */
++	async function ask(client: PersistentProtocol, message: object): Promise<void> {
++		await authenticate(client);
++		const reply = Event.toPromise(client.onControlMessage);
++		send(client, message);
++		client.flush();
++		await Promise.race([reply, new Promise(resolve => setTimeout(resolve, 2000))]);
++	}
++
++	test('a new extension host connection supersedes the extension host connections made before it', async () => {
++		const notes: string[] = [];
++		const { server, client } = await connect(notes);
++		server['_extHostConnections']['other'] = connection('the other extension host', notes) as never;
++		server['_managementConnections']['other'] = connection('the other management connection', notes) as never;
++		await ask(client, askForExtensionHost);
++		assert.deepStrictEqual(notes, ['the other extension host superseded', 'extension host started']);
++	});
++
++	test('an extension host connection that comes back supersedes nothing', async () => {
++		const notes: string[] = [];
++		const { server, client } = await connect(notes, 'extension host');
++		server['_extHostConnections']['other'] = connection('the other extension host', notes) as never;
++		await ask(client, askForExtensionHost);
++		assert.deepStrictEqual(notes, ['the earlier extension host came back']);
++	});
++
++	test('a new management connection supersedes the management connections made before it', async () => {
++		const notes: string[] = [];
++		const { server, client } = await connect(notes);
++		server['_managementConnections']['other'] = connection('the other management connection', notes) as never;
++		server['_extHostConnections']['other'] = connection('the other extension host', notes) as never;
++		await ask(client, askForManagement);
++		assert.deepStrictEqual(notes, ['the other management connection superseded']);
++		// The connection the server made for the client, ended so that it leaves no timer behind.
++		server['_managementConnections']['token']?.protocol.acceptDisconnect();
++	});
++
+ 	test('a goodbye from a client that has not authenticated yet ends nothing', async () => {
+ 		const notes: string[] = [];
+ 		const { client } = await connect(notes, 'extension host');
+diff --git a/src/vs/server/test/node/remoteExtensionManagement.test.ts b/src/vs/server/test/node/remoteExtensionManagement.test.ts
+new file mode 100644
+index 00000000..d52905db
+--- /dev/null
++++ b/src/vs/server/test/node/remoteExtensionManagement.test.ts
+@@ -0,0 +1,100 @@
++/*---------------------------------------------------------------------------------------------
++*  Copyright (c) Microsoft Corporation. All rights reserved.
++*  Licensed under the MIT License. See License.txt in the project root for license information.
++*--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import * as net from 'net';
++import { PersistentProtocol } from '../../../base/parts/ipc/common/ipc.net.js';
++import { NodeSocket, WebSocketNodeSocket } from '../../../base/parts/ipc/node/ipc.net.js';
++import { NullLogService } from '../../../platform/log/common/log.js';
++import { ManagementConnection } from '../../node/remoteExtensionManagement.js';
++
++suite('ManagementConnection superseded by a newer one', () => {
++
++	const sockets: net.Socket[] = [];
++	const servers: net.Server[] = [];
++	const connections: ManagementConnection[] = [];
++
++	teardown(() => {
++		connections.splice(0).forEach(connection => connection['_cleanResources']());
++		sockets.splice(0).forEach(socket => socket.destroy());
++		servers.splice(0).forEach(server => server.close());
++	});
++
++	/** A connected loopback pair, the accepted end first, half-open as the server's HTTP sockets are. */
++	async function socketPair(): Promise<[net.Socket, net.Socket]> {
++		const server = net.createServer({ allowHalfOpen: true });
++		servers.push(server);
++		await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
++		const accepted = new Promise<net.Socket>(resolve => server.once('connection', resolve));
++		const dialled = net.connect((server.address() as net.AddressInfo).port, '127.0.0.1');
++		await new Promise<void>(resolve => dialled.once('connect', () => resolve()));
++		const pair: [net.Socket, net.Socket] = [await accepted, dialled];
++		sockets.push(...pair);
++		return pair;
++	}
++
++	/** A connection as the server makes one for a browser client, and whether it has been disposed. */
++	async function managementConnection() {
++		const [accepted, client] = await socketPair();
++		const protocol = new PersistentProtocol({ socket: new WebSocketNodeSocket(new NodeSocket(accepted), true, null, false) });
++		const connection = new ManagementConnection(new NullLogService(), 'token', 'test', protocol, 60_000);
++		connections.push(connection);
++		const state = { disposed: false };
++		connection.onClose(() => state.disposed = true);
++		return { connection, accepted, client, state };
++	}
++
++	async function until(done: () => boolean, ms = 5000): Promise<void> {
++		for (const end = Date.now() + ms; !done() && Date.now() < end;) {
++			await new Promise(resolve => setTimeout(resolve, 10));
++		}
++	}
++
++	test('a connection whose socket closes after a newer connection has been made is disposed at once', async () => {
++		const { connection, accepted, state } = await managementConnection();
++		connection.supersede();
++		assert.strictEqual(state.disposed, false, 'a client that is still there was dropped');
++		accepted.destroy();
++		await until(() => state.disposed);
++		assert.strictEqual(state.disposed, true, 'the connection was kept for its grace');
++	});
++
++	test('a connection that is away when a newer connection is made is disposed at once', async () => {
++		const { connection, accepted, state } = await managementConnection();
++		accepted.destroy();
++		await until(() => connection.isAwaitingDisposal);
++		connection.supersede();
++		assert.strictEqual(state.disposed, true, 'the connection was kept for its grace');
++	});
++
++	test('a connection whose client has ended when a newer connection is made is disposed at once', async () => {
++		const { connection, accepted, client, state } = await managementConnection();
++		const ended = new Promise<void>(resolve => accepted.once('end', () => resolve()));
++		client.end();
++		await ended;
++		connection.supersede();
++		assert.strictEqual(state.disposed, true, 'the connection was kept until its half-closed socket timed out');
++	});
++
++	test('a connection whose client ends after a newer connection has been made is disposed at once', async () => {
++		const { connection, accepted, client, state } = await managementConnection();
++		connection.supersede();
++		const ended = new Promise<void>(resolve => accepted.once('end', () => resolve()));
++		client.end();
++		await ended;
++		await until(() => state.disposed, 2000);
++		assert.strictEqual(state.disposed, true, 'the connection was kept until its half-closed socket timed out');
++	});
++
++	test('a connection that nothing supersedes leaves the socket of a client that ended to NodeSocket', async () => {
++		const { connection, accepted, client, state } = await managementConnection();
++		const ended = new Promise<void>(resolve => accepted.once('end', () => resolve()));
++		client.end();
++		await ended;
++		await new Promise(resolve => setTimeout(resolve, 200));
++		assert.strictEqual(accepted.writableEnded, false, 'the socket was ended though nothing superseded its connection');
++		assert.strictEqual(connection.isAwaitingDisposal || state.disposed, false, 'the client was given up on before its socket closed');
++	});
++});

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A folder that arrives in `~/projects` while the editor cannot reload, such as with unsaved changes, is asked about once it can, with a notice saying why, instead of a leave-page dialog after a minute.
+- A reload the editor refused no longer stops it from saving the terminal layout, or takes running tasks out of reconnection.
+- Reloading the editor ends the previous extension host at once instead of five minutes later, also when the page reloads again while it is still connecting.
+- After the editor page crashes, the previous session's extension host and file watcher end when the page comes back instead of five minutes later.
+
 ## [1.12.0] - 2026-12-03
 
 ### Added
