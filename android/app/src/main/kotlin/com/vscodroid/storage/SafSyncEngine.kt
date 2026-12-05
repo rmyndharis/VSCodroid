@@ -23,7 +23,11 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 
@@ -144,16 +148,64 @@ class SafSyncEngine(internal val context: Context) {
      */
     internal var directoryWatchFactory: (dir: File, deliver: (event: Int, name: String?) -> Unit) -> OpenWatch =
         { dir, deliver ->
+            val queue = eventQueue ?: synchronized(eventQueueLock) {
+                eventQueue ?: newEventQueue(eventProbeDir()).also { eventQueue = it }
+            }
             object : FileObserver(
                 dir,
                 FileObserver.MODIFY or FileObserver.CREATE or FileObserver.DELETE or
                     FileObserver.MOVED_FROM or FileObserver.MOVED_TO,
             ), OpenWatch {
-                override fun onEvent(event: Int, path: String?) = deliver(event, path)
+                override fun onEvent(event: Int, path: String?) {
+                    queue.delivered()
+                    deliver(event, path)
+                }
                 override fun start() = this.startWatching()
                 override fun stop() = this.stopWatching()
             }
         }
+
+    /**
+     * Measures the kernel's queue of file events, whose overflow [FileObserver] never reports ([EventQueueProbe]):
+     * made with this engine's first real watch, and so never in a suite that stands in for the watches, which sets
+     * one ([newEventQueue]) where it needs one.
+     */
+    @Volatile internal var eventQueue: EventQueueProbe? = null
+    private val eventQueueLock = Any()
+
+    internal fun newEventQueue(dir: File) =
+        EventQueueProbe(dir, { watched, deliver -> directoryWatchFactory(watched, deliver) }) { onEventsLost() }
+
+    /**
+     * This engine's folder of probes, under one for the process, whose earlier processes' folders go: no watch hears
+     * them any more.
+     */
+    private fun eventProbeDir(): File {
+        val parent = File(context.filesDir, EVENT_PROBE_DIR)
+        val own = "${android.os.Process.myPid()}-"
+        parent.listFiles()?.filterNot { it.name.startsWith(own) }?.forEach { it.deleteRecursively() }
+        return File(parent, own + probeFolders.incrementAndGet())
+    }
+
+    /**
+     * Called by [eventQueue] when the kernel may have dropped events: the folder being watched is rescanned, as after
+     * its own queue overflowed ([handleOverflow]). A recording reads [EventQueueProbe.epoch] instead when it ends
+     * ([lostEvents]). On the observer thread, so it waits for nothing.
+     */
+    internal fun onEventsLost() {
+        val owner = session
+        val root = owner.root
+        val tree = owner.tree
+        if (isWatching && root != null && tree != null) {
+            handleOverflow(root, tree, owner, reason = "the kernel's event queue may have overflowed")
+        } else {
+            Logger.w(tag, "The kernel's event queue may have overflowed while no watcher ran; a recording checks as it ends")
+        }
+    }
+
+    /** Whether events [changes] should have heard may have been lost: one it heard, or one seen since it began. */
+    internal fun lostEvents(changes: ChangesDuringOpen): Boolean =
+        changes.overflowed || eventQueue.let { it != null && it.epoch != changes.epochAtStart }
 
     /**
      * Maximum queued live observer callbacks per [WatchSession] before new callbacks escalate
@@ -612,10 +664,15 @@ class SafSyncEngine(internal val context: Context) {
             // since as a change made while the folder was closed; a removal, which the recording wrote to the journal
             // of pending deletes as it came, it offers again ([feedPendingDeletes]).
             dropPausedChanges(mirrorDir)
+            // What an earlier watch of this folder still had on its way, or lost, is written down before this open
+            // reads the journal.
+            settleEndedWatches(mirrorDir)
+            // And what a process that died while the folder was watched never wrote down.
+            settleLeftMarks(mirrorDir)
             // Kept where a stop or a shutdown arriving during the open finds it and ends its watches.
             if (recordChanges) changes = watchChangesDuringOpen(mirrorDir).also { recording ->
                 synchronized(lifecycleLock) {
-                    if (shutDown) recording.close() else changesDuringOpen[mirrorDir.absolutePath] = recording
+                    if (shutDown) endRecording(mirrorDir, recording) else changesDuringOpen[mirrorDir.absolutePath] = recording
                 }
             }
             recordingDuringSync.set(changes)
@@ -623,10 +680,7 @@ class SafSyncEngine(internal val context: Context) {
         } catch (failure: Throwable) {
             // A folder that did not open gets no watcher, so nothing would send what was recorded. A removal is in the
             // journal of pending deletes already, for the next open to offer.
-            changes?.let {
-                changesDuringOpen.remove(mirrorDir.absolutePath, it)
-                it.close()
-            }
+            changes?.let { if (changesDuringOpen.remove(mirrorDir.absolutePath, it)) endRecording(mirrorDir, it) }
             throw failure
         } finally {
             // Put back on every way out, a failure and an early return included, unless a record holding them was
@@ -705,7 +759,9 @@ class SafSyncEngine(internal val context: Context) {
             // asks whether it speaks for this one declined: a save in a folder renamed while the watcher was stopped,
             // and a move into a folder made then, went nowhere. Emptied for this folder, it is filled again by lookups.
             if (cacheTree != safUri) resetCache(safUri)
-            val opening = WatchSession(mirrorDir, mirrorGenerations[mirrorDir.absolutePath])
+            val opening = WatchSession(mirrorDir, mirrorGenerations[mirrorDir.absolutePath], safUri)
+            // The folder's mark, taken over with what was recorded, before the watches below are written into it.
+            opening.mark = changes?.mark
             session = opening
             isWatching = true
             // Before the first observer starts: what it queues waits behind what the open recorded.
@@ -715,7 +771,7 @@ class SafSyncEngine(internal val context: Context) {
                 watchTree(mirrorDir, mirrorDir, safUri, opening)
             } finally {
                 handingOver = null
-                changes?.close()
+                changes?.close()?.takeIf { it.isNotEmpty() }?.let { left -> endWatch(EndedWatch(mirrorDir, emptyMap(), left, null) { false }) }
             }
 
             // Background thread to process this session's write-back queue. Handed over
@@ -725,14 +781,23 @@ class SafSyncEngine(internal val context: Context) {
             val worker = thread(start = false, name = "saf-writeback", isDaemon = true) {
                 // Contained, and the loop runs whatever became of it: an exception that ended the thread here left
                 // the saves held behind the replay, and every save after them, in a queue nothing polled.
-                if (changes != null) try {
-                    if (!replayChangesDuringOpen(changes, mirrorDir, safUri, opening)) {
+                if (changes != null) {
+                    val watched = changes.watchedAtStart()
+                    try {
+                        if (!replayChangesDuringOpen(changes, mirrorDir, safUri, opening)) {
+                            onOpenChangesUnsent(mirrorDir, changes.afterSwitch)
+                        }
+                    } catch (t: Throwable) {
+                        Logger.w(tag, "Could not send what changed while ${mirrorDir.name} opened: ${t.javaClass.simpleName}")
+                        if (t is InterruptedException) Thread.currentThread().interrupt()
                         onOpenChangesUnsent(mirrorDir, changes.afterSwitch)
                     }
-                } catch (t: Throwable) {
-                    Logger.w(tag, "Could not send what changed while ${mirrorDir.name} opened: ${t.javaClass.simpleName}")
-                    if (t is InterruptedException) Thread.currentThread().interrupt()
-                    onOpenChangesUnsent(mirrorDir, changes.afterSwitch)
+                    // Events the recording lost: what the copy no longer holds is written down, which a document the cache
+                    // does not know after a switch that failed needs, and the folder is rescanned for the rest.
+                    if (lostEvents(changes)) {
+                        journalLostRemovals(mirrorDir, watched, opening.mark)
+                        handleOverflow(mirrorDir, safUri, opening, reason = "events lost while it was recorded")
+                    }
                 }
                 runWriteBackLoop(opening) { opening.running }
             }
@@ -774,19 +839,46 @@ class SafSyncEngine(internal val context: Context) {
             // reaches the one or the other. The recording used to start watches of its own once these had ended,
             // after a walk of the whole folder, and what a program did in that time reached neither. Turned under the
             // lock a watch is added under, so a folder the watcher takes up meanwhile is turned with the rest.
-            val recording = if (pausing && !shutDown && session.root != null) ChangesDuringOpen(afterSwitch = true) else null
+            val recording = if (pausing && !shutDown && session.root != null) {
+                ChangesDuringOpen(afterSwitch = true, epochAtStart = eventQueue?.epoch ?: 0L).also {
+                    // Events the watcher lost, whose rescan this stop may cut short: the recording answers for them.
+                    if (session.overflowed) it.markOverflow()
+                    it.mark = session.mark
+                }
+            } else null
+            val stopped = ArrayList<DirectoryObserver>()
+            var watchedAtStop: Map<Any, File> = emptyMap()
+            val epochAtStop = eventQueue?.epoch ?: 0L
             synchronized(watchersLock) {
                 if (recording != null) for ((dir, observer) in watchers) {
                     (watchedDirectoryKeys[dir.absolutePath] ?: directoryKeyOf(dir))?.let { observer.recordInto(recording, it) }
                 }
                 isWatching = false
+                session.keysAtStop = HashMap(watchedDirectoryKeys)
+                if (recording == null) {
+                    watchedAtStop = watchers.keys.mapNotNull { dir -> watchedDirectoryKeys[dir.absolutePath]?.let { it to dir } }.toMap()
+                }
                 // A watch the recording took is stopped by it: stopped here, it would end with the kernel's watch of
                 // the directory, which the two share.
-                watchers.values.forEach { if (!it.recorded) it.stopWatching() }
+                watchers.values.forEach {
+                    if (!it.recorded) {
+                        it.stopWatching()
+                        stopped += it
+                    }
+                }
                 watchers.clear()
                 watchedDirectoryKeys.clear()
             }
             val closing = session
+            // What the kernel still holds for the watches stopped here is written down as it arrives. A stop that records
+            // nothing, as a teardown's, answers for the events the watcher lost too: those its rescan may not have
+            // reached, and those the fence finds lost.
+            val mark = closing.mark.takeIf { recording == null }
+            closing.root?.takeIf { stopped.isNotEmpty() }?.let { root ->
+                endWatch(EndedWatch(root, watchedAtStop, stopped, mark) {
+                    recording == null && (closing.overflowed || eventQueue.let { it != null && it.epoch != epochAtStop })
+                })
+            } ?: mark?.delete()
             // Stop accepting new observer callbacks for this session and wait briefly for any
             // already-observed callbacks to finish queueing into closing.queue before switching
             // sessions or stopping the write-back worker. handleMirrorEvent/watchTree/unwatchTree
@@ -886,7 +978,7 @@ class SafSyncEngine(internal val context: Context) {
      * said the folder already open was unaffected. A start of any other folder, an open of this one, a stop and a
      * shutdown drop the recording; the next open of the folder reads what it held as changes made while it was closed,
      * and offers again each removal, which the recording wrote to the journal of pending deletes as it came
-     * ([feedPendingDeletes]).
+     * ([feedPendingDeletes]), and where events of the folder may have been lost, each the copy shows ([EndedWatch]).
      */
     fun pauseWatching() {
         synchronized(lifecycleLock) {
@@ -916,7 +1008,78 @@ class SafSyncEngine(internal val context: Context) {
         val dropped = synchronized(lifecycleLock) {
             pausedChanges?.takeIf { mirrorDir == null || it.first == mirrorDir.absolutePath }?.also { pausedChanges = null }
         }
-        dropped?.second?.close()
+        dropped?.let { (path, recording) -> endRecording(File(path), recording) }
+    }
+
+    /**
+     * Watches of [mirror] that stopped with no watcher of the folder to take what the kernel still holds for them: a
+     * recording's that no watcher takes over ([endRecording]), and the watcher's own at a stop that records nothing.
+     * [held] keeps their observers until every event the kernel queued before then has been delivered
+     * ([EventQueueProbe.fence]), so each removal among those events is still written down ([noteIfRemoval]); an
+     * observer the collector took would have dropped it. If events of the folder may have been lost ([lost]), what the
+     * copy no longer holds is written down then ([journalLostRemovals]), from the record and the directories watched
+     * ([watched]), and the next open sends it rather than copying it back. The folder's mark ([mark], [markWatch]) goes
+     * once that is done, and not before: a process that dies first leaves it for the next open.
+     */
+    internal class EndedWatch(
+        val mirror: File,
+        val watched: Map<Any, File>,
+        val held: List<Any>,
+        val mark: File?,
+        val lost: () -> Boolean,
+    ) {
+        /** Taken by whichever settles it: the fence's arrival, or an open of the folder that would not wait for it. */
+        val claimed = AtomicBoolean(false)
+        val settled = CountDownLatch(1)
+    }
+
+    internal val endedWatches = ConcurrentLinkedQueue<EndedWatch>()
+
+    /** Where a settle that writes the journal runs, off the observer thread the fence arrives on; a `var` for the suite. */
+    internal var lostEventsWork: (work: () -> Unit) -> Unit = { work -> thread(name = "saf-lost-events", isDaemon = true) { work() } }
+
+    /** How long an open waits for the fence of an earlier watch of its folder before it takes the events as lost. */
+    internal var fenceWaitMs = FENCE_WAIT_MS
+
+    /** Names this process in the marks its watches leave ([markWatch]); a `var` for the suite, whose engines stand for processes. */
+    internal var processToken = PROCESS_TOKEN
+
+    /** Ends [recording] of [mirror], which no watcher takes over; see [EndedWatch]. */
+    internal fun endRecording(mirror: File, recording: ChangesDuringOpen) {
+        val watched = recording.watchedAtStart()
+        endWatch(EndedWatch(mirror, watched, recording.close(), recording.mark) { lostEvents(recording) })
+    }
+
+    internal fun endWatch(ended: EndedWatch) {
+        endedWatches.add(ended)
+        val queue = eventQueue ?: return settleEnded(ended, assumeLost = false)
+        queue.fence { if (ended.lost()) lostEventsWork { settleEnded(ended, assumeLost = false) } else settleEnded(ended, assumeLost = false) }
+    }
+
+    private fun settleEnded(ended: EndedWatch, assumeLost: Boolean) {
+        if (!ended.claimed.compareAndSet(false, true)) return
+        try {
+            if (assumeLost || ended.lost()) journalLostRemovals(ended.mirror, ended.watched, ended.mark)
+        } catch (e: Exception) {
+            Logger.w(tag, "Could not write down what ${ended.mirror.name} may have lost: ${e.javaClass.simpleName}")
+        } finally {
+            ended.mark?.delete()
+            endedWatches.remove(ended)
+            ended.settled.countDown()
+            if (shutDown && endedWatches.isEmpty()) eventQueue?.stop()
+        }
+    }
+
+    /**
+     * Settles what an earlier recording of [mirrorDir] left before an open of it reads the journal of pending deletes:
+     * waits up to [fenceWaitMs] for the fence, and past that takes the folder's events as lost, which writes down no
+     * more than the next open checks before it sends anything ([feedPendingDeletes]).
+     */
+    internal fun settleEndedWatches(mirrorDir: File) {
+        for (ended in endedWatches.filter { it.mirror.absolutePath == mirrorDir.absolutePath }) {
+            if (!ended.settled.await(fenceWaitMs, TimeUnit.MILLISECONDS)) settleEnded(ended, assumeLost = true)
+            ended.settled.await(fenceWaitMs, TimeUnit.MILLISECONDS)
+        }
     }
 
     /**
@@ -934,6 +1097,8 @@ class SafSyncEngine(internal val context: Context) {
         synchronized(lifecycleLock) {
             shutDown = true
             stopWatching()
+            // The probe's watch goes once nothing waits for a fence ([settleEnded] stops it after the last).
+            if (endedWatches.isEmpty()) eventQueue?.stop()
         }
     }
 
@@ -1400,7 +1565,18 @@ class SafSyncEngine(internal val context: Context) {
          * filled the cache for it, so the replay asks the device what it holds.
          */
         val afterSwitch: Boolean = false,
+        /** [EventQueueProbe.epoch] when the recording began, against which a loss since is read ([lostEvents]). */
+        val epochAtStart: Long = 0L,
     ) {
+        /**
+         * The folder's mark that it is watched ([markWatch]), made once the open's record names what the device holds
+         * ([adoptMark]), which the watcher taking this over keeps, or its end takes away.
+         */
+        @Volatile var mark: File? = null
+
+        /** Makes the folder's mark with [make] unless the recording has closed: under [close]'s lock, so [endRecording] reads it. */
+        fun adoptMark(make: () -> File?) = synchronized(this) { if (!closed && mark == null) mark = make() }
+
         /**
          * The open's watch of each directory, by the directory's identity ([BasicFileAttributes.fileKey]). A watch
          * belongs to the directory and not to its name: filed by name, a folder renamed while the open ran was handed
@@ -1652,15 +1828,20 @@ class SafSyncEngine(internal val context: Context) {
 
         /**
          * Stops every watch not handed over: those of directories the watcher does not watch, which no observer of the
-         * watcher shares. What was recorded stays to be read.
+         * watcher shares. What was recorded stays to be read, and the watches stopped are returned: an event the kernel
+         * queued before a stop still reaches its observer while something holds it ([EndedWatch]).
          */
-        fun close() {
+        fun close(): List<OpenWatch> {
             val left = synchronized(this) {
                 closed = true
                 watches.values.toList().also { watches.clear() }
             }
             left.forEach { runCatching { it.stop() } }
+            return left
         }
+
+        /** The directories watched as the recording began and those it watched since, by identity, where each was then. */
+        fun watchedAtStart(): Map<Any, File> = synchronized(this) { HashMap(origins) }
 
         fun recorded(): List<Recorded> = synchronized(this) { earlier + events.values }
 
@@ -1716,11 +1897,14 @@ class SafSyncEngine(internal val context: Context) {
             if (path != null) {
                 val into = recording
                 if (into != null) into(event, path)
-                else if (isWatching) {
+                else {
                     val localFile = File(dir, path)
-                    // On disk before it is queued, read while the folder's identity is still filed under its name.
-                    noteIfRemoval(event, localFile, rootDir) { watchedDirectoryKeys[localFile.absolutePath] }
-                    dispatchObserverEvent(owner, rootDir, safTreeUri) {
+                    // On disk before it is queued, read while the folder's identity is still filed under its name; and
+                    // for a watch already stopped, whose events the kernel queued before the stop ([EndedWatch]).
+                    noteIfRemoval(event, localFile, rootDir) {
+                        watchedDirectoryKeys[localFile.absolutePath] ?: owner.keysAtStop[localFile.absolutePath]
+                    }
+                    if (isWatching) dispatchObserverEvent(owner, rootDir, safTreeUri) {
                         handleMirrorEvent(event, localFile, rootDir, safTreeUri, owner)
                     }
                 }
@@ -2502,10 +2686,27 @@ class SafSyncEngine(internal val context: Context) {
         /**
          * inotify's flag for "the kernel event queue overflowed and one or more events were dropped".
          *
-         * Delivered with a null path and outside [FileObserver.ALL_EVENTS], so observers must check
-         * for it before filtering on the path or masking the event type.
+         * The kernel queues it with watch descriptor -1, which names no observer, so [FileObserver]
+         * never delivers it: [EventQueueProbe] is how a loss is found. Observers still check for it
+         * before filtering on the path or masking the event type, for the suite, which stands in for
+         * the kernel and delivers it.
          */
         internal const val IN_Q_OVERFLOW = 0x4000
+
+        /** Under `filesDir`, the folder of each engine's [EventQueueProbe], named by process and engine. */
+        internal const val EVENT_PROBE_DIR = "saf-watch-probe"
+
+        /** Engines made in this process, which name their folders under [EVENT_PROBE_DIR]. */
+        private val probeFolders = AtomicInteger()
+
+        /** How long an open waits for an earlier watch of its folder to settle ([settleEndedWatches]). */
+        internal const val FENCE_WAIT_MS = 3_000L
+
+        /** Under `filesDir`, the marks of the device folders' copies being watched ([markWatch]). */
+        internal const val WATCH_MARK_DIR = "saf-watch-marks"
+
+        /** This process in the names of its marks: not its pid, which a later process can be given again. */
+        private val PROCESS_TOKEN = UUID.randomUUID().toString()
 
         /**
          * How long a directory that left the mirror stays claimable as a rename source.

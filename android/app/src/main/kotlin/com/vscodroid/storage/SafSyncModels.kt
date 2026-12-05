@@ -441,7 +441,18 @@ internal class WatchSession(
      */
     val root: File? = null,
     val generation: Any? = null,
+    /** The device folder [root] mirrors, which a rescan after lost events asks ([SafSyncEngine.onEventsLost]). */
+    val tree: Uri? = null,
 ) {
+    /** The watched directories' identities by path when the watcher stopped, for the events still on their way. */
+    @Volatile var keysAtStop: Map<String, Any> = emptyMap()
+
+    /**
+     * The folder's mark that it is watched ([markWatch]), which the watches it adds and the removals it sends are written
+     * into, and which its end hands on or takes away.
+     */
+    @Volatile var mark: File? = null
+
     val queue = ConcurrentLinkedQueue<SyncJob>()
 
     private val nextSeq = AtomicLong(0L)

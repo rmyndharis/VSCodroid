@@ -643,6 +643,7 @@ class SafStorageManager(context: Context) {
                     null
                 } else {
                     syncEngine.clearDeletesUnder(File(root, hash))
+                    syncEngine.dropWatchMarks(File(root, hash))
                     // The mark goes once the record is out of the way, so a record that could not be set aside keeps it.
                     setAside(root, name)?.also { File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX).delete() }
                 }
@@ -816,6 +817,7 @@ class SafStorageManager(context: Context) {
                 // Pending removals are cleared when the copy is set aside; these are what a process that ended
                 // between that rename and the clear left.
                 syncEngine.clearDeletesUnder(originalPath)
+                syncEngine.dropWatchMarks(originalPath)
             }
         }
         return true
@@ -939,6 +941,7 @@ class SafStorageManager(context: Context) {
                 // A removal not yet sent has no folder left to go to, and the path is the one a grant of the same
                 // folder gets again.
                 syncEngine.clearDeletesUnder(dir)
+                syncEngine.dropWatchMarks(dir)
                 syncEngine.renameUploadsUnder(dir, discarded)
                 // The mark holds nothing; deleted rather than set aside, since nothing sweeps it under that name. Not
                 // while its record stays, as the launch pass keeps it: deleted beside a record that could not be set

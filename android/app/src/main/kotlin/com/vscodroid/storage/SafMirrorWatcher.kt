@@ -89,6 +89,8 @@ internal fun SafSyncEngine.watchTreeImpl(dir: File, rootDir: File, safTreeUri: U
             it.adopted = handing?.handOver(keys[it.dir])
         }
     }
+    // What a process that dies now leaves its next open to infer from ([settleLeftMarks]).
+    appendMark(owner.mark, watchLines(rootDir, started.mapNotNull { o -> keys[o.dir]?.let { it to o.dir } }.toMap()))
 
     if (atLimit) {
         Logger.w(
@@ -264,7 +266,7 @@ internal fun SafSyncEngine.directoriesWith(root: File, keys: Set<Any>, keyOf: (A
  * so does one whose identity cannot be read, which has gone since the walk found it.
  */
 internal fun SafSyncEngine.watchChangesDuringOpenImpl(mirrorDir: File): ChangesDuringOpen {
-    val changes = ChangesDuringOpen()
+    val changes = ChangesDuringOpen(epochAtStart = eventQueue?.epoch ?: 0L)
     try {
         for (dir in watchableDirectories(mirrorDir, MAX_WATCHED_DIRECTORIES)) {
             val identity = directoryKeyOf(dir) ?: continue
@@ -311,7 +313,7 @@ private fun SafSyncEngine.openWatch(changes: ChangesDuringOpen, dir: File, ident
 
 
 internal fun SafSyncEngine.dropChangesDuringOpen() {
-    changesDuringOpen.keys.toList().forEach { changesDuringOpen.remove(it)?.close() }
+    changesDuringOpen.keys.toList().forEach { path -> changesDuringOpen.remove(path)?.let { endRecording(File(path), it) } }
 }
 
 
@@ -393,7 +395,7 @@ internal fun SafSyncEngine.replayChangesDuringOpenImpl(
 internal fun SafSyncEngine.replayRecorded(changes: ChangesDuringOpen, mirrorDir: File, safUri: Uri, owner: WatchSession): Boolean {
     changes.close()
     val events = changes.recorded()
-    if (events.isEmpty()) return !changes.overflowed
+    if (events.isEmpty()) return true
     // The rows with a digest, which every copy the open put in place, kept with its bytes
     // read, or sent itself carries; a row without one only names a file the open could
     // not place. Null where the record cannot be read: then nothing tells the open's own
@@ -541,7 +543,8 @@ internal fun SafSyncEngine.replayRecorded(changes: ChangesDuringOpen, mirrorDir:
             file.isFile && !isLink(file) && cachedDocId(safUri, file.toRelativeString(mirrorDir)) == null
     }.map { File(it).toRelativeString(mirrorDir) }.distinct().sorted()
     if (unsent.isNotEmpty()) onFilesKeptInApp(mirrorDir, unsent.size, unsent.first())
-    return !unasked && !changes.overflowed
+    // What the recording lost is not this replay's: the watcher writes it down and rescans ([lostEvents]).
+    return !unasked
 }
 
 // -- FileObserver --
@@ -585,9 +588,9 @@ internal fun SafSyncEngine.pruneStaleWatchers(owner: WatchSession) {
  * Makes up what the watcher missed after [handleOverflow], by comparing the mirror with the record of what the
  * device holds, and tells the person when it could not.
  *
- * The one live trigger is the observer queue being full: `FileObserver` never delivers the kernel's own overflow,
- * which carries watch descriptor -1 and has no observer to go to, so what the kernel dropped cannot be known and
- * only what this engine dropped can be made up. A rescan that was cut at [MAX_UPLOAD_ENTRIES] entries, and
+ * Two triggers: the observer queue being full, and the kernel's queue having dropped events. `FileObserver` never
+ * delivers the kernel's own overflow, which carries watch descriptor -1 and has no observer to go to, so that drop is
+ * found by measuring the queue ([EventQueueProbe], [onEventsLost]). A rescan that was cut at [MAX_UPLOAD_ENTRIES] entries, and
  * that never looked for a deletion, left a mirror past that size with files never sent and a file deleted in the
  * editor on the device for good, brought back at the next open.
  *
@@ -831,6 +834,15 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
         val key = traced(top)?.let { keysBefore[File(rootDir, it).absolutePath] }
         noteDeletePending(File(rootDir, top), isDirectory = true, key = key)
     }
+    // And, before anything is sent, whatever the folder's closing cuts short below: a removal of a document the cache
+    // does not know, as after a switch that failed emptied it, is one nothing above writes down, and the next open
+    // checks it. What goes out as a rename is not a removal.
+    journalLostRemovals(
+        rootDir,
+        keysBefore.filterKeys { path -> claimed.none { path == it || path.startsWith(it + File.separator) } }
+            .entries.associate { (path, key) -> key to File(path) },
+        owner.mark,
+    )
     if (ended()) throw RescanEnded()
 
     // A removal of a file the device never had, written down as the watcher heard it, whose event the full queue then

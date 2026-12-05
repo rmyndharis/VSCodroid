@@ -1196,9 +1196,11 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                     handled == false
                 }
             }
-            // The journal line goes once the removal is done with, sent or declined. One the device could not take
-            // yet stays for the next open to offer again.
-            if (!busyRefusal && !reopened && !refused) {
+            // The journal line goes once the removal is done with, sent or declined, and the folder's mark says so
+            // ([markDone]). One the device could not take yet stays for the next open to offer again.
+            if (!busyRefusal && !reopened && !refused &&
+                (replacedLocally || markDone(session, queued.localPath, job.localPath))
+            ) {
                 clearDeletePending(queued.localPath)
                 if (job.localPath != queued.localPath) clearDeletePending(job.localPath)
             }
@@ -1348,7 +1350,7 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                         if (storedUri != null) {
                             // The departure the watcher wrote down is a rename the device has now, and the old name
                             // may be given to another folder there.
-                            job.previousPath?.let { clearDeletePending(it) }
+                            job.previousPath?.let { if (markDone(session, it)) clearDeletePending(it) }
                             // A save held for a document under the old name goes to the new one with the rest:
                             // the replay finds the document there by name and asks [keepsDeviceEdit] again, so
                             // the URI the hold captured, which a provider whose ids are paths hands to whatever

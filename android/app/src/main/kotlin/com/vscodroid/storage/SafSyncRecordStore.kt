@@ -32,6 +32,7 @@ import com.vscodroid.storage.SafSyncEngine.Companion.sha256
 import com.vscodroid.storage.SafSyncEngine.Companion.readFully
 import com.vscodroid.storage.SafSyncEngine.Companion.isLink
 import com.vscodroid.storage.SafSyncEngine.Companion.isUnderSkippedDirectory
+import com.vscodroid.storage.SafSyncEngine.Companion.shouldWriteBack
 
 // Synced record, receipt persistence, and deletion reconciliation helpers for [SafSyncEngine].
 
@@ -445,6 +446,7 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
     onKept: (List<String>) -> Unit,
     receipts: Collection<String> = emptyList(),
     unlisted: Collection<String> = emptyList(),
+    onBaseline: (absent: List<String>) -> Unit = {},
 ): Int {
     if (recordUnreadable) {
         Logger.w(tag, "The record of ${mirrorDir.name} could not be read; leaving it and the mirror as they are")
@@ -474,7 +476,10 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
             val previous = if (usable) {
                 withReceipts(lines.drop(1), receipts).filterNot { it.substringBefore('\t') in settled }
             } else emptyList()
-            if (writeSyncedRecordImpl(record, previous + recorded + kept, unsorted = unread.isNotEmpty())) onWritten()
+            if (writeSyncedRecordImpl(record, previous + recorded + kept, unsorted = unread.isNotEmpty())) {
+                onWritten()
+                onBaseline(absentCopies(mirrorDir, previous + kept))
+            }
             if (kept.isNotEmpty()) onKept(kept)
         } else if (enumerationComplete && !record.exists() && mirrorDir.list()?.isEmpty() == true) {
             // The first open of a new folder: nothing on the device and nothing in the mirror. A
@@ -485,7 +490,13 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
             // in this mirror, so there is no deletion to tell it from. Only a mirror with nothing in
             // it: one that holds files is explained by an earlier open, and an empty answer from a
             // volume that is gone must not turn them all into files to send.
-            if (writeSyncedRecordImpl(record, emptyList())) onWritten()
+            if (writeSyncedRecordImpl(record, emptyList())) {
+                onWritten()
+                onBaseline(emptyList())
+            }
+        } else {
+            // Nothing written: the record as it stands is what this open leaves, and it removed no copy.
+            readSyncedRecord(record)?.takeIf { it.firstOrNull() == RECORD_HEADER }?.let { onBaseline(absentCopies(mirrorDir, it.drop(1))) }
         }
         return 0
     }
@@ -549,12 +560,29 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
     }
 
     val kept = keptRows(mirrorDir, documents, usable, unplaced, settled)
-    if (writeSyncedRecordImpl(record, recorded + carried + kept, sorted = true)) onWritten()
+    if (writeSyncedRecordImpl(record, recorded + carried + kept, sorted = true)) {
+        onWritten()
+        onBaseline(absentCopies(mirrorDir, carried + kept))
+    }
     // These files stay inside the app, neither sent nor removed, until each changes: this open could not
     // tell them from a document the device deleted. Said once, now, because the rows just written are what
     // make every later open stay quiet about them.
     if (kept.isNotEmpty()) onKept(kept)
     return removed
+}
+
+
+/**
+ * The paths of the [rows] whose copies are not in [mirrorDir], of the files the write-back sends: what the record
+ * names for another reason than a copy the person removed since, which a mark leaves out of what it infers
+ * ([SafSyncEngine.markWatch]). Asked of the rows this open did not place, so a copy it placed that is gone already
+ * is still the person's removal.
+ */
+internal fun absentCopies(mirrorDir: File, rows: List<String>): List<String> = rows.mapNotNull { row ->
+    unescapeRecordPath(row.substringBefore('\t')).takeIf { path ->
+        path.isNotEmpty() && shouldWriteBack(path, isDirectory = false) &&
+            !Files.exists(File(mirrorDir, path).toPath(), LinkOption.NOFOLLOW_LINKS)
+    }
 }
 
 
@@ -915,7 +943,10 @@ internal fun SafSyncEngine.recordDeliveredCopyImpl(localFile: File, mirrorRoot: 
     // This receipt is newer than any still waiting for the same file.
     deliveredDuringSync.remove(localFile.absolutePath)
     val (rows, taken) = withPendingReceipts(root, lines.drop(1).filterNot { it.substringBefore('\t') == path } + receipt)
-    if (writeSyncedRecordImpl(record, rows)) taken.forEach { (file, waiting) -> deliveredDuringSync.remove(file, waiting) }
+    if (writeSyncedRecordImpl(record, rows)) {
+        taken.forEach { (file, waiting) -> deliveredDuringSync.remove(file, waiting) }
+        markListed(root, taken.keys + localFile.absolutePath)
+    }
 }
 
 
@@ -1000,7 +1031,10 @@ internal fun SafSyncEngine.renameRecordRowsUnder(old: String, new: String) {
         record,
         rows.filterNot { under(it, to) && !keptThere(it) }.map { if (under(it, from)) to + it.removePrefix(from) else it },
     )
-    if (written) taken.forEach { (file, receipt) -> deliveredDuringSync.remove(file, receipt) }
+    if (written) {
+        taken.forEach { (file, receipt) -> deliveredDuringSync.remove(file, receipt) }
+        markListed(root, taken.keys + new)
+    }
 }
 
 

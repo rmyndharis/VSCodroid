@@ -1039,6 +1039,8 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         },
         receipts = receiptsBefore.values,
         unlisted = skippedDirs,
+        // From here on the record names what the device holds, so a copy gone from it later is the person's removal.
+        onBaseline = { absent -> changes?.run { adoptMark { markWatch(mirrorDir, watchedAtStart(), absent) } } },
     )
     if (recordWritten) {
         folded.forEach { (path, receipt) -> deliveredDuringSync.remove(path, receipt) }

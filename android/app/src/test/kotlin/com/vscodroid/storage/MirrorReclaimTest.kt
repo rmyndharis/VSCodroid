@@ -18,6 +18,7 @@ import io.mockk.verify
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -323,9 +324,16 @@ class MirrorReclaimTest {
 
     private fun notePendingDelete(file: File) = SafSyncEngine(context).noteDeletePending(file, isDirectory = false, key = null)
 
+    /** The copies a watch left a mark of ([SafSyncEngine.markWatch]), which the next open of each reads. */
+    private fun watchMarks(): Set<String> =
+        File(filesDir, SafSyncEngine.WATCH_MARK_DIR).list().orEmpty().mapTo(HashSet()) { it.substringBefore('.') }
+
+    private fun markWatched(copy: File) = assertNotNull(SafSyncEngine(context).markWatch(copy, emptyMap(), emptyList()))
+
     /**
      * A removal the person made in the copy and the device never had goes with the copy. A grant of the same folder
-     * gets the same path, and the open of that fresh copy would otherwise offer it to the device as the person's.
+     * gets the same path, and the open of that fresh copy would otherwise offer it to the device as the person's. So
+     * does the mark a watch of the copy left, which that open would read as its own folder's.
      */
     @Test
     fun `removing a copy clears the pending deletes under it`() {
@@ -334,10 +342,13 @@ class MirrorReclaimTest {
         val foreign = File(mirrorsDir, "999888777666/gone.md")
         notePendingDelete(mine)
         notePendingDelete(foreign)
+        markWatched(dir)
+        markWatched(foreign.parentFile)
 
         manager.reclaimMirror(dir.name, force = true)
 
         assertEquals(setOf(foreign.absolutePath), pendingDeletes(), "a removal outlived the copy it was made in")
+        assertEquals(setOf("999888777666"), watchMarks(), "a watch's mark outlived the copy, or another copy's went")
     }
 
     /** The same, when the process ended between setting the copy aside and clearing its removals. */
@@ -348,10 +359,13 @@ class MirrorReclaimTest {
         val foreign = File(mirrorsDir, "999888777666/gone.md")
         notePendingDelete(File(gone, "gone.kt"))
         notePendingDelete(foreign)
+        markWatched(gone)
+        markWatched(foreign.parentFile)
 
         assertEquals(1, sweep())
 
         assertEquals(setOf(foreign.absolutePath), pendingDeletes(), "a removal outlived the copy it was made in")
+        assertEquals(setOf("999888777666"), watchMarks(), "a watch's mark outlived the copy, or another copy's went")
     }
 
     /** A copy granted again in the meantime keeps its own removals: the sweep finishes only the copy before it. */
@@ -374,12 +388,15 @@ class MirrorReclaimTest {
         val foreign = File(mirrorsDir, "999888777666/gone.md")
         notePendingDelete(File(dir, "src/gone.kt"))
         notePendingDelete(foreign)
+        markWatched(dir)
+        markWatched(foreign.parentFile)
         assertTrue(dir.deleteRecursively())
 
         manager.reclaimRevokedMirrorsSync()
 
         assertFalse(record.exists(), "precondition: the orphan record was not set aside")
         assertEquals(setOf(foreign.absolutePath), pendingDeletes(), "a removal outlived the copy it was made in")
+        assertEquals(setOf("999888777666"), watchMarks(), "a watch's mark outlived the copy, or another copy's went")
     }
 
     /**

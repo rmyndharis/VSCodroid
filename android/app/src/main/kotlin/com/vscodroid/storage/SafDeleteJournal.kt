@@ -8,16 +8,24 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.StandardOpenOption
 import java.util.Base64
+import java.util.TreeSet
 import com.vscodroid.storage.SafSyncEngine.ChangesDuringOpen
 import com.vscodroid.storage.SafSyncEngine.Companion.DELETES_PENDING_FILE
 import com.vscodroid.storage.SafSyncEngine.Companion.DELETE_JOURNAL_COMPACT_BYTES
 import com.vscodroid.storage.SafSyncEngine.Companion.IN_ISDIR
 import com.vscodroid.storage.SafSyncEngine.Companion.MAX_DELETE_TRIES
 import com.vscodroid.storage.SafSyncEngine.Companion.PARTIAL_SUFFIX
+import com.vscodroid.storage.SafSyncEngine.Companion.RECORD_HEADER
+import com.vscodroid.storage.SafSyncEngine.Companion.SYNCED_RECORD_SUFFIX
+import com.vscodroid.storage.SafSyncEngine.Companion.WATCH_MARK_DIR
 import com.vscodroid.storage.SafSyncEngine.Companion.deleteJournalLock
+import com.vscodroid.storage.SafSyncEngine.Companion.directoryKeyOf
 import com.vscodroid.storage.SafSyncEngine.Companion.escapeRecordPath
 import com.vscodroid.storage.SafSyncEngine.Companion.shouldWriteBack
+import com.vscodroid.storage.SafSyncEngine.Companion.splitRecordLine
 import com.vscodroid.storage.SafSyncEngine.Companion.unescapeRecordPath
 
 // Pending-delete journal helpers for [SafSyncEngine]: the removals the person made in a mirror, kept on disk until
@@ -99,6 +107,205 @@ internal fun SafSyncEngine.noteIfRemoval(event: Int, file: File, mirrorRoot: Fil
     val isDirectory = (event and IN_ISDIR) != 0
     if (!shouldWriteBack(file.toRelativeString(mirrorRoot), isDirectory)) return
     noteDeletePending(file, isDirectory, if (isDirectory) key() else null)
+}
+
+/**
+ * Writes down the removals [mirror] may have lost while events of it were dropped ([EventQueueProbe]): each file the
+ * record names whose copy is gone from a directory still where it was watched, and the highest of the watched
+ * directories ([watched], each identity where it was) that are no longer there. Only from the folder's [mark] on, which
+ * an open makes once its record names what the device holds ([markWatch]), and less the paths the mark says the record
+ * names for another reason ([readMark]). Read without it, a removal already sent, a copy the open took away itself and
+ * a row an incomplete listing carried were all sent again, and a file another app had put back with the same bytes was
+ * deleted. A file's line carries no copy of its own, so the next open weighs the device's document against the record's
+ * row, the copy the device last had from this engine, and keeps a document changed since ([feedPendingDeletes]). A file
+ * in a directory that left its place is not written down: the directory may have been renamed, and its files sent as
+ * deletes would leave the device the folder's `.git`, which nothing writes back, without the files beside it. A
+ * directory found at another name is a rename, which the next open lets go. A path already pending keeps its line. An
+ * identity is compared as text, the form a mark keeps it in.
+ */
+internal fun SafSyncEngine.journalLostRemovals(mirror: File, watched: Map<Any, File>, mark: File?) {
+    val excluded = mark?.let { readMark(it, mirror) }?.second ?: run {
+        Logger.w(tag, "Not writing down what ${mirror.name} may have lost: nothing marks its record as complete")
+        return
+    }
+    writeLostRemovals(mirror, watched, excluded)
+}
+
+private fun SafSyncEngine.writeLostRemovals(mirror: File, watched: Map<Any, File>, excluded: Set<String>) {
+    try {
+        val lines = readSyncedRecord(File(mirror.path + SYNCED_RECORD_SUFFIX))
+        if (lines?.firstOrNull() != RECORD_HEADER) {
+            Logger.w(tag, "Cannot tell what ${mirror.name} lost while its events were dropped: no readable record")
+            return
+        }
+        val inPlace = HashSet<String>()
+        val departed = ArrayList<Pair<File, Any>>()
+        for ((identity, dir) in watched) {
+            if (directoryKeyOf(dir)?.toString() == identity.toString()) inPlace += dir.absolutePath else departed += dir to identity
+        }
+        val pending = synchronized(deleteJournalRewriteLock) {
+            readDeleteJournal(synchronized(deleteJournalLock) { deleteJournal().length() })
+        }.keys
+        var written = 0
+        for (line in lines.drop(1)) {
+            val relative = unescapeRecordPath(splitRecordLine(line).first.substringBefore('\t'))
+            val file = File(mirror, relative)
+            if (relative.isEmpty() || relative in excluded || file.parentFile?.absolutePath !in inPlace ||
+                file.absolutePath in pending || !shouldWriteBack(relative, isDirectory = false) ||
+                !Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+            ) continue
+            appendDeleteLine(addLine(PendingDelete(file.absolutePath, false, wallClock(), 0, null)))
+            written++
+        }
+        for ((dir, identity) in departed) {
+            val relative = dir.toRelativeString(mirror)
+            if (relative.isEmpty() || relative.startsWith("..") || relative in excluded || dir.absolutePath in pending ||
+                departed.any { (above, _) -> dir.path.startsWith(above.path + File.separator) } ||
+                !shouldWriteBack(relative, isDirectory = true)
+            ) continue
+            appendDeleteLine(addLine(PendingDelete(dir.absolutePath, true, wallClock(), 0, identity.toString())))
+            written++
+        }
+        if (written > 0) Logger.i(tag, "Wrote down $written removals ${mirror.name} may have lost with its events")
+    } catch (e: Exception) {
+        Logger.w(tag, "Could not write down what ${mirror.name} may have lost: ${e.javaClass.simpleName}")
+    }
+}
+
+private fun SafSyncEngine.watchMarks(): File = File(context.filesDir, WATCH_MARK_DIR)
+
+/**
+ * Leaves a mark on disk that [mirror] is watched, from the moment its record names what the device holds, and answers
+ * it, or null where it cannot be written. Named for this process ([SafSyncEngine.processToken]), it goes from the open
+ * to the watcher, through a switch and back, and the end of the last takes it away ([SafSyncEngine.EndedWatch]). One
+ * another process left says it died with events of the folder never written down: still in the kernel's queue, lost
+ * from it, or in a probe that had not come back ([settleLeftMarks]).
+ *
+ * Its lines, in the order things happened: `A` a row whose copy was already gone ([absent]), `W` a directory watched by
+ * identity ([watched], and each one the watcher adds), `D` a removal the device has dealt with ([markDone]), and `L` a
+ * path the record names again ([markListed]). The `A` lines go first: a death while the mark is written leaves it
+ * naming no directory to infer from, rather than a row it should have passed over.
+ */
+internal fun SafSyncEngine.markWatch(mirror: File, watched: Map<Any, File>, absent: List<String>): File? {
+    var made: File? = null
+    return try {
+        File.createTempFile("${mirror.name}.$processToken.", "", watchMarks().apply { mkdirs() }).also { mark ->
+            made = mark
+            mark.writeText((absent.map { "A\t${escapeRecordPath(it)}" } + watchLines(mirror, watched)).joinToString("") { "$it\n" })
+        }
+    } catch (e: IOException) {
+        made?.delete()
+        Logger.w(tag, "Could not mark ${mirror.name} as watched: ${e.javaClass.simpleName}")
+        null
+    }
+}
+
+/** The lines of a mark of [mirror] for the directories in [watched], by identity. */
+internal fun watchLines(mirror: File, watched: Map<Any, File>): List<String> =
+    watched.mapNotNull { (identity, dir) -> markPath(mirror, dir.absolutePath)?.let { "W\t$identity\t$it" } }
+
+/** [path] as a mark of [mirror] spells it, empty for the mirror itself, or null for a path outside it. */
+private fun markPath(mirror: File, path: String): String? {
+    val root = mirror.absolutePath
+    return when {
+        path == root -> ""
+        path.startsWith(root + File.separator) -> escapeRecordPath(path.removePrefix(root + File.separator))
+        else -> null
+    }
+}
+
+/**
+ * Adds [lines] to [mark], which is never made here: a mark the end of its watch took away has nothing left to tell,
+ * and made again it would outlive that watch. False where the write failed.
+ */
+internal fun SafSyncEngine.appendMark(mark: File?, lines: List<String>): Boolean {
+    if (mark == null || lines.isEmpty()) return true
+    return try {
+        Files.newOutputStream(mark.toPath(), StandardOpenOption.APPEND).use { out ->
+            out.write(lines.joinToString("") { "$it\n" }.toByteArray(Charsets.UTF_8))
+        }
+        true
+    } catch (_: NoSuchFileException) {
+        true
+    } catch (e: IOException) {
+        Logger.w(tag, "Could not add to the mark of a watched folder: ${e.javaClass.simpleName}")
+        false
+    }
+}
+
+/**
+ * Writes into the mark of the folder [session] watches that the removals of [paths] are done with, sent or declined.
+ * The record keeps a removed file's row until the next open, so without it a death before the mark went sent the
+ * removal again, and deleted a file another app had put back with the same bytes. False where it could not be written,
+ * and then the journal's line stays for the next open, which weighs it against the device as it stands then.
+ */
+internal fun SafSyncEngine.markDone(session: WatchSession, vararg paths: String): Boolean =
+    session.root?.let { root -> appendMark(session.mark, paths.mapNotNull { path -> markPath(root, path)?.takeIf { it.isNotEmpty() }?.let { "D\t$it" } }) } ?: true
+
+/** Writes into the mark of the watch of [mirrorRoot] that the record names [paths] again, and what is under each. */
+internal fun SafSyncEngine.markListed(mirrorRoot: String, paths: Collection<String>) {
+    val session = writeBackSession.get()?.takeIf { it.root?.absolutePath == mirrorRoot } ?: return
+    val root = session.root ?: return
+    appendMark(session.mark, paths.mapNotNull { path -> markPath(root, path)?.takeIf { it.isNotEmpty() }?.let { "L\t$it" } })
+}
+
+/**
+ * The directories [mark] names as watched, each identity where it was last and each path held by the last identity
+ * named there, and the paths it says the record names for another reason than a copy the person removed: a row whose
+ * copy was already gone, and a removal the device has dealt with, until the record names the path again. Null where
+ * the mark cannot be read. A last line a death cut off is left out.
+ */
+private fun readMark(mark: File, mirror: File): Pair<Map<Any, File>, Set<String>>? {
+    val text = try {
+        mark.readText()
+    } catch (e: IOException) {
+        return null
+    }
+    val byIdentity = HashMap<String, String>()
+    val byPath = HashMap<String, String>()
+    val excluded = TreeSet<String>()
+    for (line in text.split('\n').dropLast(1)) {
+        val fields = line.split('\t')
+        when {
+            fields[0] == "W" && fields.size == 3 -> {
+                val path = unescapeRecordPath(fields[2])
+                byIdentity.remove(fields[1])?.let(byPath::remove)
+                byPath.put(path, fields[1])?.let(byIdentity::remove)
+                byIdentity[fields[1]] = path
+                excluded.remove(path)
+            }
+            (fields[0] == "A" || fields[0] == "D") && fields.size == 2 -> excluded += unescapeRecordPath(fields[1])
+            fields[0] == "L" && fields.size == 2 -> {
+                val path = unescapeRecordPath(fields[1])
+                excluded.remove(path)
+                excluded.subSet("$path/", "${path}0").clear()
+            }
+        }
+    }
+    val watched = HashMap<Any, File>()
+    byIdentity.forEach { (identity, path) -> watched[identity] = File(mirror, path) }
+    return watched to excluded
+}
+
+/**
+ * Before an open of [mirror] reads the journal: each mark another process left of it ([markWatch]) is a process that
+ * died while the folder was watched, so whatever its events were, what the copy no longer holds is written down
+ * ([journalLostRemovals]) and the mark goes. A mark of this process belongs to a watch still running or settling,
+ * which takes it away itself.
+ */
+internal fun SafSyncEngine.settleLeftMarks(mirror: File) {
+    for (mark in watchMarks().listFiles { file -> file.name.startsWith("${mirror.name}.") }.orEmpty()) {
+        if (mark.name.removePrefix("${mirror.name}.").substringBefore('.') == processToken) continue
+        Logger.w(tag, "${mirror.name} was watched when the app's process ended; writing down what its copy no longer holds")
+        readMark(mark, mirror)?.let { (watched, excluded) -> writeLostRemovals(mirror, watched, excluded) }
+            ?: Logger.w(tag, "Could not read a mark of ${mirror.name}")
+        mark.delete()
+    }
+}
+
+/** Drops the marks of a [mirror] that is going away, which a copy made at its path again never had ([markWatch]). */
+internal fun SafSyncEngine.dropWatchMarks(mirror: File) {
+    watchMarks().listFiles { file -> file.name.startsWith("${mirror.name}.") }?.forEach { it.delete() }
 }
 
 /**
