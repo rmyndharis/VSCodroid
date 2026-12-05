@@ -17,6 +17,7 @@ import java.io.InterruptedIOException
 import java.io.OutputStream
 import java.nio.channels.SeekableByteChannel
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
@@ -760,6 +761,13 @@ class SafSyncEngine(internal val context: Context) {
             // and a move into a folder made then, went nowhere. Emptied for this folder, it is filled again by lookups.
             if (cacheTree != safUri) resetCache(safUri)
             val opening = WatchSession(mirrorDir, mirrorGenerations[mirrorDir.absolutePath], safUri)
+            // Before the session is published, which a loss the probe finds reaches at once ([onEventsLost]).
+            opening.rescanWaitsForReplay = changes != null
+            // Before the first observer starts, for what is heard before the rescan that sends what the open found renamed.
+            opening.owed = changes?.takeIf { it.renamedEarlierAny() || it.renamedUnheardAny() }?.let {
+                val renamed = it.openRenames()
+                OwedRenames(renamed.keys, renamed.values + it.carriedNames().values)
+            }
             // The folder's mark, taken over with what was recorded, before the watches below are written into it.
             opening.mark = changes?.mark
             session = opening
@@ -771,7 +779,7 @@ class SafSyncEngine(internal val context: Context) {
                 watchTree(mirrorDir, mirrorDir, safUri, opening)
             } finally {
                 handingOver = null
-                changes?.close()?.takeIf { it.isNotEmpty() }?.let { left -> endWatch(EndedWatch(mirrorDir, emptyMap(), left, null) { false }) }
+                changes?.close()?.takeIf { it.isNotEmpty() }?.let { left -> endWatch(EndedWatch(mirrorDir, left, null, false) { false }) }
             }
 
             // Background thread to process this session's write-back queue. Handed over
@@ -782,7 +790,14 @@ class SafSyncEngine(internal val context: Context) {
                 // Contained, and the loop runs whatever became of it: an exception that ended the thread here left
                 // the saves held behind the replay, and every save after them, in a queue nothing polled.
                 if (changes != null) {
+                    // Taken before the replay, which forgets them.
                     val watched = changes.watchedAtStart()
+                    val listed = changes.listedDirectories() + changes.carriedNames()
+                    val renamed = changes.openRenames()
+                    val aside = changes.movedAside()
+                    // Renames only the rescan sends: those from before the open, and those it found with no event heard,
+                    // which a directory past the watch cap never hears.
+                    val renamesToSend = changes.renamedEarlierAny() || changes.renamedUnheardAny()
                     try {
                         if (!replayChangesDuringOpen(changes, mirrorDir, safUri, opening)) {
                             onOpenChangesUnsent(mirrorDir, changes.afterSwitch)
@@ -792,11 +807,23 @@ class SafSyncEngine(internal val context: Context) {
                         if (t is InterruptedException) Thread.currentThread().interrupt()
                         onOpenChangesUnsent(mirrorDir, changes.afterSwitch)
                     }
+                    afterOpenReplay()
                     // Events the recording lost: what the copy no longer holds is written down, which a document the cache
-                    // does not know after a switch that failed needs, and the folder is rescanned for the rest.
-                    if (lostEvents(changes)) {
-                        journalLostRemovals(mirrorDir, watched, opening.mark)
+                    // does not know after a switch that failed needs, and the folder is rescanned for the rest. So is
+                    // it for a loss found since the session began, whose rescan waited for this. The rescan learns where
+                    // the open's folders were as it began, which for one that has left its place since the watcher,
+                    // started on them where they are, does not know: the one listed at a name as the open began over
+                    // one it made there.
+                    opening.keysAtOpen = (watched.entries.associate { (key, dir) -> dir.absolutePath to key } + listed)
+                        .filterKeys { it !in aside }
+                    val lost = lostEvents(changes)
+                    if (!lost && !opening.overflowed) opening.renamesAtOpen = renamed
+                    opening.rescanWaitsForReplay = false
+                    if (lost) journalLostRemovals(mirrorDir, opening.mark)
+                    if (lost || opening.overflowed) {
                         handleOverflow(mirrorDir, safUri, opening, reason = "events lost while it was recorded")
+                    } else if (renamesToSend) {
+                        opening.scheduleObserverOverflow(observerQueueCapacity) { reconcileAfterOverflow(mirrorDir, safUri, opening) }
                     }
                 }
                 runWriteBackLoop(opening) { opening.running }
@@ -843,11 +870,12 @@ class SafSyncEngine(internal val context: Context) {
                 ChangesDuringOpen(afterSwitch = true, epochAtStart = eventQueue?.epoch ?: 0L).also {
                     // Events the watcher lost, whose rescan this stop may cut short: the recording answers for them.
                     if (session.overflowed) it.markOverflow()
+                    // And what it could not watch, past the cap.
+                    it.capped = session.watchLimitAnnounced.get()
                     it.mark = session.mark
                 }
             } else null
             val stopped = ArrayList<DirectoryObserver>()
-            var watchedAtStop: Map<Any, File> = emptyMap()
             val epochAtStop = eventQueue?.epoch ?: 0L
             synchronized(watchersLock) {
                 if (recording != null) for ((dir, observer) in watchers) {
@@ -855,9 +883,6 @@ class SafSyncEngine(internal val context: Context) {
                 }
                 isWatching = false
                 session.keysAtStop = HashMap(watchedDirectoryKeys)
-                if (recording == null) {
-                    watchedAtStop = watchers.keys.mapNotNull { dir -> watchedDirectoryKeys[dir.absolutePath]?.let { it to dir } }.toMap()
-                }
                 // A watch the recording took is stopped by it: stopped here, it would end with the kernel's watch of
                 // the directory, which the two share.
                 watchers.values.forEach {
@@ -875,7 +900,7 @@ class SafSyncEngine(internal val context: Context) {
             // reached, and those the fence finds lost.
             val mark = closing.mark.takeIf { recording == null }
             closing.root?.takeIf { stopped.isNotEmpty() }?.let { root ->
-                endWatch(EndedWatch(root, watchedAtStop, stopped, mark) {
+                endWatch(EndedWatch(root, stopped, mark, recording == null && closing.watchLimitAnnounced.get()) {
                     recording == null && (closing.overflowed || eventQueue.let { it != null && it.epoch != epochAtStop })
                 })
             } ?: mark?.delete()
@@ -1016,16 +1041,17 @@ class SafSyncEngine(internal val context: Context) {
      * recording's that no watcher takes over ([endRecording]), and the watcher's own at a stop that records nothing.
      * [held] keeps their observers until every event the kernel queued before then has been delivered
      * ([EventQueueProbe.fence]), so each removal among those events is still written down ([noteIfRemoval]); an
-     * observer the collector took would have dropped it. If events of the folder may have been lost ([lost]), what the
-     * copy no longer holds is written down then ([journalLostRemovals]), from the record and the directories watched
-     * ([watched]), and the next open sends it rather than copying it back. The folder's mark ([mark], [markWatch]) goes
-     * once that is done, and not before: a process that dies first leaves it for the next open.
+     * observer the collector took would have dropped it. If events of the folder may have been lost ([lost]), or
+     * directories of it went unwatched past the cap ([capped]), what the copy no longer holds is written down then
+     * ([journalLostRemovals]), from the record and the folder's mark, and the next open sends it rather than copying it
+     * back. The mark ([mark], [markWatch]) goes once that is done, and not before: a process that dies first leaves it
+     * for the next open.
      */
     internal class EndedWatch(
         val mirror: File,
-        val watched: Map<Any, File>,
         val held: List<Any>,
         val mark: File?,
+        val capped: Boolean,
         val lost: () -> Boolean,
     ) {
         /** Taken by whichever settles it: the fence's arrival, or an open of the folder that would not wait for it. */
@@ -1034,6 +1060,12 @@ class SafSyncEngine(internal val context: Context) {
     }
 
     internal val endedWatches = ConcurrentLinkedQueue<EndedWatch>()
+
+    /** Runs on the write-back thread once what an open recorded has been sent, before its rescan may run; a `var` for the suite. */
+    internal var afterOpenReplay: () -> Unit = {}
+
+    /** Runs on an open's thread once it is done fetching and sending, before it writes its record; a `var` for the suite. */
+    internal var beforeOpenRecord: () -> Unit = {}
 
     /** Where a settle that writes the journal runs, off the observer thread the fence arrives on; a `var` for the suite. */
     internal var lostEventsWork: (work: () -> Unit) -> Unit = { work -> thread(name = "saf-lost-events", isDaemon = true) { work() } }
@@ -1046,20 +1078,22 @@ class SafSyncEngine(internal val context: Context) {
 
     /** Ends [recording] of [mirror], which no watcher takes over; see [EndedWatch]. */
     internal fun endRecording(mirror: File, recording: ChangesDuringOpen) {
-        val watched = recording.watchedAtStart()
-        endWatch(EndedWatch(mirror, watched, recording.close(), recording.mark) { lostEvents(recording) })
+        endWatch(EndedWatch(mirror, recording.close(), recording.mark, recording.capped) { lostEvents(recording) })
     }
 
     internal fun endWatch(ended: EndedWatch) {
         endedWatches.add(ended)
         val queue = eventQueue ?: return settleEnded(ended, assumeLost = false)
-        queue.fence { if (ended.lost()) lostEventsWork { settleEnded(ended, assumeLost = false) } else settleEnded(ended, assumeLost = false) }
+        queue.fence {
+            if (ended.capped || ended.lost()) lostEventsWork { settleEnded(ended, assumeLost = false) }
+            else settleEnded(ended, assumeLost = false)
+        }
     }
 
     private fun settleEnded(ended: EndedWatch, assumeLost: Boolean) {
         if (!ended.claimed.compareAndSet(false, true)) return
         try {
-            if (assumeLost || ended.lost()) journalLostRemovals(ended.mirror, ended.watched, ended.mark)
+            if (assumeLost || ended.capped || ended.lost()) journalLostRemovals(ended.mirror, ended.mark)
         } catch (e: Exception) {
             Logger.w(tag, "Could not write down what ${ended.mirror.name} may have lost: ${e.javaClass.simpleName}")
         } finally {
@@ -1211,13 +1245,18 @@ class SafSyncEngine(internal val context: Context) {
     internal inline fun <T> asOwnMove(file: File, move: () -> T): T {
         val recording = recordingDuringSync.get() ?: return move()
         recording.expectOwnMove(file)
+        // And in the open's mark, which would else take the name for one the person emptied.
+        markOwnMove(recording, file)
         return try {
-            move()
+            move().also { afterOwnMove() }
         } catch (e: Throwable) {
             recording.forgetOwnMove(file)
             throw e
         }
     }
+
+    /** Runs on an open's thread right after a move of its own ([asOwnMove]); a `var` for the suite. */
+    internal var afterOwnMove: () -> Unit = {}
 
     /** The session whose job [processWriteBack] is sending on this thread, whose queued renames a create leaves alone. */
     internal val writeBackSession = ThreadLocal<WatchSession?>()
@@ -1567,15 +1606,25 @@ class SafSyncEngine(internal val context: Context) {
         val afterSwitch: Boolean = false,
         /** [EventQueueProbe.epoch] when the recording began, against which a loss since is read ([lostEvents]). */
         val epochAtStart: Long = 0L,
+        /** The mirror an open records, whose moves of its own are marked ([markOwnMove]); null for a switch's recording. */
+        val root: File? = null,
     ) {
         /**
-         * The folder's mark that it is watched ([markWatch]), made once the open's record names what the device holds
-         * ([adoptMark]), which the watcher taking this over keeps, or its end takes away.
+         * The folder's mark that it is watched ([markWatch]), made as the open begins and anew once its record names what
+         * the device holds ([adoptMark]), which the watcher taking this over keeps, or its end takes away.
          */
         @Volatile var mark: File? = null
 
-        /** Makes the folder's mark with [make] unless the recording has closed: under [close]'s lock, so [endRecording] reads it. */
-        fun adoptMark(make: () -> File?) = synchronized(this) { if (!closed && mark == null) mark = make() }
+        /**
+         * Puts the mark [make] makes in place of the folder's, unless the recording has closed or none is made: under
+         * [close]'s lock, so [endRecording] reads the one that stands.
+         */
+        fun adoptMark(make: () -> File?) = synchronized(this) {
+            if (!closed) make()?.let { made ->
+                mark?.delete()
+                mark = made
+            }
+        }
 
         /**
          * The open's watch of each directory, by the directory's identity ([BasicFileAttributes.fileKey]). A watch
@@ -1635,9 +1684,23 @@ class SafSyncEngine(internal val context: Context) {
         /**
          * One recorded event on [file], with the identity of the directory it names where it is one the open watched,
          * and when it came, on the clock the watcher pairs a rename's halves by ([SafSyncEngine.openEventClock]).
-         * [own] is the departure of a move the open made itself ([expectOwnMove]).
+         * [own] is the departure of a move the open made itself ([expectOwnMove]). [movedFrom] is, for a directory that
+         * arrived, where it was as it left, heard within the pairing window, so that the two halves are a rename.
          */
-        data class Recorded(val event: Int, val file: File, val identity: Any?, val at: Long, val own: Boolean = false)
+        data class Recorded(
+            val event: Int,
+            val file: File,
+            val identity: Any?,
+            val at: Long,
+            val own: Boolean = false,
+            val movedFrom: File? = null,
+        ) {
+            /** The number of the departure of a directory this records, as [noteRecorded] wrote it down ([leftPath]). */
+            @Volatile var departure: Long? = null
+        }
+
+        /** When each directory that left by a move not the open's own was heard leaving; guarded by this. */
+        private val departedAt = HashMap<Any, Long>()
 
         /**
          * Says that the open is about to move [file] away from its name itself, so the departure the kernel reports
@@ -1658,6 +1721,174 @@ class SafSyncEngine(internal val context: Context) {
             origins[identity] = dir
         }
 
+        /**
+         * The names in each directory the open watches, listed once its watch had begun, and the directory's identity
+         * then, by its path ([listAtStart]). Nothing the open does takes a copy away before phase 2 reaches it, so one
+         * listed here and gone by then was taken away while the open ran, and the kernel told of it, heard or dropped.
+         * The names are kept until the open has written its record ([forgetListedNames]). Guarded by this.
+         */
+        private val listedAtStart = HashMap<String, Pair<Any, Set<String>>>()
+
+        fun listAtStart(dir: File, identity: Any) {
+            val names = dir.list() ?: return
+            synchronized(this) {
+                listedAtStart[dir.absolutePath] = identity to names.toHashSet()
+                startPaths[identity] = dir.absolutePath
+            }
+        }
+
+        /** Where each directory [listAtStart] listed was then, by identity; guarded by this. */
+        private val startPaths = HashMap<Any, String>()
+
+        /**
+         * Whether [file], which is not there, was taken away while the open ran: it was listed when its folder's
+         * watch had begun, or a folder above it was and has gone since.
+         */
+        fun goneDuringOpen(file: File, root: File): Boolean = synchronized(this) {
+            var entry = file
+            while (entry != root && nothingAt(entry)) {
+                val parent = entry.parentFile ?: return false
+                if (listedAtStart[parent.absolutePath]?.second?.contains(entry.name) == true) return true
+                entry = parent
+            }
+            false
+        }
+
+        /**
+         * Whether [file] was listed in the folder above it, which is still the folder listed there, or has gone from the
+         * mirror as [nowhere] says of its identity: a folder found elsewhere may have taken [file] along, as a rename.
+         */
+        fun listedRemoval(file: File, nowhere: (Any) -> Boolean): Boolean {
+            val parent = file.parentFile ?: return false
+            val (identity, names) = synchronized(this) { listedAtStart[parent.absolutePath] } ?: return false
+            return file.name in names && (directoryKeyOf(parent) == identity || nowhere(identity))
+        }
+
+        /** The identity [dir] had when the open listed it, or null for a directory it did not. */
+        fun identityListed(dir: File): Any? = synchronized(this) { listedAtStart[dir.absolutePath]?.first }
+
+        /** The directories the open listed, each with the identity it had then, by its path then. */
+        fun listedDirectories(): Map<String, Any> = synchronized(this) { listedAtStart.mapValues { it.value.first } }
+
+        /**
+         * The directories the open moved aside itself, by where they were, for a file the device holds at the name
+         * ([SafSyncEngine.clearKindConflict]): gone from their path with no event heard, they read as renamed, and the
+         * rescan sent the rename to the device's file.
+         */
+        private val movedAside = ConcurrentHashMap.newKeySet<String>()
+
+        fun noteMovedAside(dir: File) = movedAside.add(dir.absolutePath)
+
+        fun movedAside(): Set<String> = movedAside.toSet()
+
+        /** Lets go of the names listed once the open is done with them, and keeps each directory's identity. */
+        fun forgetListedNames() = synchronized(this) { listedAtStart.replaceAll { _, listed -> listed.first to emptySet() } }
+
+        /**
+         * The folders the open listed that are in the mirror under another name with no event that told of it, by
+         * where they are now ([SafSyncEngine.findRenamedDuringOpen]): the rescan sends the rename, which the replay has
+         * no event for, so what they hold is neither sent by phase 2b nor left to the replay.
+         */
+        private val renamedUnheard = ConcurrentHashMap.newKeySet<String>()
+
+        fun foundRenamed(arrival: File, from: File, identity: Any) {
+            synchronized(this) {
+                arrivedFrom.putIfAbsent(arrival.absolutePath, from)
+                verdicts[from.absolutePath] = identity
+            }
+            renamedUnheard.add(arrival.absolutePath)
+        }
+
+        /** Whether [file] is in a folder [foundRenamed] found. */
+        fun inUnheardRename(file: File): Boolean {
+            val path = file.absolutePath
+            return renamedUnheard.any { path.startsWith(it + File.separator) }
+        }
+
+        /** Where the record names the folders renamed before this open whose renames never reached the device ([renamedEarlier]). */
+        private val renamedBefore = ConcurrentHashMap.newKeySet<String>()
+
+        /**
+         * A folder renamed before this open whose rename never reached the device ([SafSyncEngine.renamesPending]), listed
+         * at [old], where the record names it, with its [identity], as if it had left that name while the open ran:
+         * phase 2 leaves what the device holds there on it, and phase 2b what the mirror holds there now, which was made
+         * there since, and the rescan once this open is replayed sends the rename ahead of both.
+         */
+        fun renamedEarlier(old: File, identity: Any) {
+            synchronized(this) {
+                renamedFolders.add(identity)
+                carriedFolders.add(identity)
+                origins[identity]?.let { at ->
+                    listedAtStart.forEach { (path, listed) -> if (isAtOrBelow(File(path), at)) carriedFolders.add(listed.first) }
+                }
+                startPaths[identity]?.let { renamedFrom.add(it to old.absolutePath) }
+                listedAtStart[old.absolutePath] = identity to emptySet()
+                // And in the open's mark as the folder the record names there ([markWatch]).
+                origins[identity] = old
+                verdicts[old.absolutePath] = identity
+            }
+            renamedBefore.add(old.absolutePath)
+        }
+
+        /**
+         * What [renamedEarlier] and [foundRenamed] gave, by where the record names it, and the directories heard deleted;
+         * guarded by this.
+         */
+        private val verdicts = LinkedHashMap<String, Any>()
+        private val deletedFolders = HashSet<Any>()
+
+        /**
+         * The folders [renamedEarlier] and [foundRenamed] gave, by where the record names each, with its identity, less
+         * any this open heard deleted or moved out since: the rescan takes the open's verdict for the rest, which a file
+         * changed since the open weighed it no longer proves.
+         */
+        fun openRenames(): Map<String, Any> = synchronized(this) {
+            verdicts.filterValues { it !in departedWith && it !in deletedFolders }
+        }
+
+        /** The folders [renamedEarlier] gave, and those with the directories under them as the open began; guarded by this. */
+        private val renamedFolders = HashSet<Any>()
+        private val carriedFolders = HashSet<Any>()
+
+        /** Where each folder [renamedEarlier] gave was as the open began, and where the record names it; guarded by this. */
+        private val renamedFrom = ArrayList<Pair<String, String>>()
+
+        /**
+         * Each directory listed as the open began in a folder [renamedEarlier] gave, by where the record names it, with its
+         * identity: the rescan finds from there one that this open moved out or renamed after the rename was found.
+         */
+        fun carriedNames(): Map<String, Any> = synchronized(this) {
+            val names = LinkedHashMap<String, Any>()
+            if (renamedFrom.isNotEmpty()) for ((identity, path) in startPaths) {
+                if (identity in renamedFolders) continue
+                val (at, old) = renamedFrom.filter { path.startsWith(it.first + File.separator) }.maxByOrNull { it.first.length }
+                    ?: continue
+                names[old + path.removePrefix(at)] = identity
+            }
+            names
+        }
+
+        /**
+         * Whether [file], or the folder of [identity], came with a folder renamed before this open ([renamedEarlier]): the
+         * rescan sends that rename and what has changed under it, and sent ahead of the rename, a file there made the
+         * folder anew on the device beside the one the rename moves.
+         */
+        fun carriedByEarlierRename(file: File, identity: Any?): Boolean = synchronized(this) {
+            identity != null && identity in carriedFolders ||
+                renamedFolders.any { folder -> directories[folder]?.let { isAtOrBelow(file, it) } == true }
+        }
+
+        /** Whether [file] is at or under a name [renamedEarlier] gave. */
+        fun underEarlierRename(file: File): Boolean {
+            val path = file.absolutePath
+            return renamedBefore.any { path == it || path.startsWith(it + File.separator) }
+        }
+
+        fun renamedEarlierAny(): Boolean = renamedBefore.isNotEmpty()
+
+        /** Whether [foundRenamed] found any folder. */
+        fun renamedUnheardAny(): Boolean = renamedUnheard.isNotEmpty()
+
         /** Whether [close] has run, after which [watchMade] starts nothing. Guarded by this. */
         private var closed = false
 
@@ -1668,11 +1899,18 @@ class SafSyncEngine(internal val context: Context) {
          * whether it started.
          */
         fun watchMade(dir: File, identity: Any, watch: OpenWatch): Boolean = synchronized(this) {
-            if (closed || identity in watches || watches.size >= MAX_WATCHED_DIRECTORIES) return false
+            if (closed || identity in watches) return false
+            if (watches.size >= MAX_WATCHED_DIRECTORIES) {
+                capped = true
+                return false
+            }
             watch(dir, identity, watch)
             watch.start()
             true
         }
+
+        /** Whether a directory of the folder went unwatched, past the watch cap, so its events are never heard. */
+        @Volatile var capped = false
 
         /**
          * One inotify [event] on the entry [name] of the watched directory [directory], an identity given to [watch],
@@ -1692,13 +1930,16 @@ class SafSyncEngine(internal val context: Context) {
             synchronized(this) {
                 if (directory in departedWith) return null
                 file = File(directories[directory] ?: return null, name)
+                val own = type == FileObserver.MOVED_FROM && ownMoves.remove(file.absolutePath)
                 var identity: Any? = null
+                var movedFrom: File? = null
                 if (isDirectory && removal) {
                     identity = directories.entries.firstOrNull { it.value == file && it.key !in departedWith }?.key
                     identity?.let { gone ->
+                        if (type == FileObserver.MOVED_FROM && !own) departedAt[gone] = at
                         val below = directories.filter { (key, dir) -> key !in departedWith && isAtOrBelow(dir, file) }.keys
                         // A directory deleted is forgotten: its watch has ended, and its identity can be given to the next.
-                        if (type == FileObserver.DELETE) below.forEach { directories.remove(it); origins.remove(it) }
+                        if (type == FileObserver.DELETE) below.forEach { forgetDirectory(it) }
                         else below.forEach { departedWith[it] = gone }
                     }
                 } else if (isDirectory && type == FileObserver.MOVED_TO) {
@@ -1707,10 +1948,11 @@ class SafSyncEngine(internal val context: Context) {
                     // Kept, its place answered for the next departure from this name, and its identity, which the
                     // kernel can give to the next folder made, would move whatever is recorded under the name.
                     directories.filter { (key, dir) -> key != identity && dir == file && key !in departedWith }.keys
-                        .forEach { directories.remove(it); origins.remove(it) }
+                        .forEach { forgetDirectory(it) }
                     directories[identity]?.let { from ->
                         arrivedDirectories.add(file.absolutePath)
                         origins[identity]?.let { arrivedFrom[file.absolutePath] = it }
+                        if (identity?.let(departedAt::remove)?.let { at - it <= RENAME_PAIR_WINDOW_MS } == true) movedFrom = from
                         val group = departedWith[identity]
                         directories.filter { (key, dir) -> departedWith[key] == group && isAtOrBelow(dir, from) }.keys.forEach {
                             directories[it] = File(file.path + directories.getValue(it).path.removePrefix(from.path))
@@ -1720,8 +1962,7 @@ class SafSyncEngine(internal val context: Context) {
                 }
                 val order = next++
                 if (!isDirectory && !removal) lastWrite.put(file.path, order)?.let { events.remove(it) }
-                val own = type == FileObserver.MOVED_FROM && ownMoves.remove(file.absolutePath)
-                recorded = Recorded(event, file, identity, at, own)
+                recorded = Recorded(event, file, identity, at, own, movedFrom)
                 events[order] = recorded
             }
             if (removal) {
@@ -1762,6 +2003,12 @@ class SafSyncEngine(internal val context: Context) {
         fun copyRemovedEarlier(file: File): Pair<ByteArray, Long>? = synchronized(this) { earlierCopies[file.absolutePath] }
 
         private fun isAtOrBelow(path: File, dir: File) = path == dir || path.path.startsWith(dir.path + File.separator)
+
+        private fun forgetDirectory(identity: Any) {
+            directories.remove(identity)
+            origins.remove(identity)
+            deletedFolders.add(identity)
+        }
 
         /**
          * Whether [file] was made, saved or moved in while the open ran, itself or with a folder above it. Such a
@@ -1843,6 +2090,27 @@ class SafSyncEngine(internal val context: Context) {
         /** The directories watched as the recording began and those it watched since, by identity, where each was then. */
         fun watchedAtStart(): Map<Any, File> = synchronized(this) { HashMap(origins) }
 
+        /** The folders the open removed itself, which its record no longer has ([SafSyncEngine.removeEmptiedFolders]). */
+        private val removedByOpen = ConcurrentHashMap.newKeySet<String>()
+
+        fun noteRemovedByOpen(dir: File) = removedByOpen.add(dir.absolutePath)
+
+        /**
+         * The directories for the open's mark ([markWatch]), by identity, where the first named at a path is the folder the
+         * record names there ([readMark]): those in a folder renamed before it ([carriedNames]), then those listed at each
+         * name as the open began, past the watch cap too, ahead of the rest of [watchedAtStart], such as one made there
+         * since. Less those the open removed.
+         */
+        fun markedDirectories(): Map<Any, File> = synchronized(this) {
+            val marked = LinkedHashMap<Any, File>()
+            carriedNames().forEach { (path, identity) -> marked[identity] = File(path) }
+            origins.forEach { (identity, dir) -> if (listedAtStart[dir.absolutePath]?.first == identity) marked.putIfAbsent(identity, dir) }
+            listedAtStart.forEach { (path, listed) -> marked.putIfAbsent(listed.first, File(path)) }
+            origins.forEach { (identity, dir) -> marked.putIfAbsent(identity, dir) }
+            marked.values.removeAll { it.absolutePath in removedByOpen }
+            marked
+        }
+
         fun recorded(): List<Recorded> = synchronized(this) { earlier + events.values }
 
         /**
@@ -1861,9 +2129,17 @@ class SafSyncEngine(internal val context: Context) {
                 arrivedFrom.clear()
                 earlier.clear()
                 ownMoves.clear()
+                listedAtStart.clear()
+                renamedFolders.clear()
+                carriedFolders.clear()
+                renamedFrom.clear()
+                startPaths.clear()
+                verdicts.clear()
+                deletedFolders.clear()
+                departedAt.clear()
             }
             for (set in listOf(removedPaths, removedDirectories, placedPaths, placedDirectories, arrivedDirectories,
-                leftToReplay, keptByOpen)) set.clear()
+                leftToReplay, keptByOpen, renamedUnheard, movedAside, renamedBefore, removedByOpen)) set.clear()
         }
     }
 
@@ -1901,11 +2177,11 @@ class SafSyncEngine(internal val context: Context) {
                     val localFile = File(dir, path)
                     // On disk before it is queued, read while the folder's identity is still filed under its name; and
                     // for a watch already stopped, whose events the kernel queued before the stop ([EndedWatch]).
-                    noteIfRemoval(event, localFile, rootDir) {
+                    val departure = noteIfRemoval(event, localFile, rootDir) {
                         watchedDirectoryKeys[localFile.absolutePath] ?: owner.keysAtStop[localFile.absolutePath]
                     }
                     if (isWatching) dispatchObserverEvent(owner, rootDir, safTreeUri) {
-                        handleMirrorEvent(event, localFile, rootDir, safTreeUri, owner)
+                        handleMirrorEvent(event, localFile, rootDir, safTreeUri, owner, observed = true, departure = departure)
                     }
                 }
             }
@@ -1937,9 +2213,7 @@ class SafSyncEngine(internal val context: Context) {
                     // Written down as it comes, for the open that may drop this recording. No open runs here; a name
                     // this app's own drain renames leaves one the device no longer lists, which that open lets go
                     // ([feedPendingDeletes]).
-                    changes.record(event, identity, name, openEventClock())?.let { recorded ->
-                        noteIfRemoval(recorded.event, recorded.file, rootDir) { recorded.identity }
-                    }
+                    changes.record(event, identity, name, openEventClock())?.let { noteRecorded(it, rootDir) }
                 }
             }
         }
@@ -2114,7 +2388,11 @@ class SafSyncEngine(internal val context: Context) {
         departedKey: Any? = null,
         replayed: Boolean = false,
         recordedAt: Long? = null,
-    ) = handleMirrorEventImpl(event, localFile, rootDir, safTreeUri, sourceSession, departedKey, replayed, recordedAt)
+        observed: Boolean = false,
+        departure: Long? = null,
+    ) = handleMirrorEventImpl(
+        event, localFile, rootDir, safTreeUri, sourceSession, departedKey, replayed, recordedAt, observed, departure,
+    )
 
     private fun providerHolds(treeUri: Uri, relativePath: String): Boolean? = providerHoldsImpl(treeUri, relativePath)
 
@@ -3368,6 +3646,16 @@ class SafSyncEngine(internal val context: Context) {
             File(parent, file.name).let { it.canonicalPath != it.absolutePath }
         } catch (e: Exception) {
             true
+        }
+
+        /**
+         * Whether nothing, not even a link, is at [file]. False for a path no file can have, as a damaged record's
+         * line holding NUL names, so the row is passed over rather than ending what reads it.
+         */
+        internal fun nothingAt(file: File): Boolean = try {
+            Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+        } catch (_: InvalidPathException) {
+            false
         }
 
         /**

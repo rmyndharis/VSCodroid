@@ -279,10 +279,9 @@
         <item quantity="other">Soubor %1$s a %2$d dalších souborů se nedostaly do složky v zařízení. Jediné kopie jsou uvnitř aplikace VSCodroid.</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again, and a file deleted in one is not seen either, so that open
-         copies it back from the device. -->
-    <string name="saf_watch_limit_reached">Složka %1$s obsahuje více podsložek, než kolik jich VSCodroid dokáže sledovat. Uložení v hlubších složkách se dostanou do složky v zařízení až po jejím dalším otevření a soubory v nich smazané se pak objeví znovu.</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">Složka %1$s obsahuje více podsložek, než kolik jich VSCodroid dokáže sledovat. Změny v hlubších složkách, včetně smazání, se dostanou do složky v zařízení až po jejím dalším otevření.</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->

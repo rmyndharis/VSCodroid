@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.provider.DocumentsContract
 import io.mockk.every
 import io.mockk.mockkStatic
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -54,6 +55,39 @@ class SafHeldFolderCreateTest : SafInitialSyncTestBase() {
         created.clear()
         clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
         assertTrue(engine.retryHeldBack(WatchSession(mirror)), "setup: the held folder was not tried again")
+    }
+
+    @Test
+    fun `a folder held to be made later waits for the next open after one that could not read its record at the end`() {
+        deviceTree(mapOf(
+            "root" to listOf(Child("keep.txt", contents = "k"), Child("dir", isDirectory = true)),
+            "doc:dir" to listOf(Child("notes.txt", contents = "first draft")),
+        ))
+        sync()
+        deviceTree(mapOf("root" to listOf(Child("keep.txt", contents = "k"))))
+        mirrorFile("dir/new.txt").writeText("made while the folder was closed")
+        afterReading("first draft") { throw IOException("the read failed") }
+        var refused = false
+        every { DocumentsContract.createDocument(any(), any(), any(), "dir") } answers {
+            refused = true
+            null
+        }
+        val engine = SafSyncEngine(context)
+        // The record reads as the open begins and not as it writes it.
+        engine.beforeOpenRecord = { assertTrue(record.setReadable(false)) }
+        try {
+            runBlocking { engine.initialSync(named("tree"), mirror) { _, _ -> } }
+        } finally {
+            record.setReadable(true)
+        }
+        assertTrue(refused, "setup: the folder was never refused")
+
+        acceptFolder("dir")
+        created.clear()
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+
+        assertFalse(engine.retryHeldBack(WatchSession(mirror)), "the folder held was made, putting back what the device deleted")
+        assertEquals(emptyList<String>(), names())
     }
 
     @Test

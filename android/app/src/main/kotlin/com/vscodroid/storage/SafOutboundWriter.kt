@@ -1349,8 +1349,16 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                         val storedUri = renamed ?: moved?.takeIf { relocated }
                         if (storedUri != null) {
                             // The departure the watcher wrote down is a rename the device has now, and the old name
-                            // may be given to another folder there.
-                            job.previousPath?.let { if (markDone(session, it)) clearDeletePending(it) }
+                            // may be given to another folder there. Not once a folder has left that name since, whose
+                            // line stands at it now, nor while a later rename of the name is still to be sent, which
+                            // may be numbered before this one: cleared, a folder renamed away, back and away again was
+                            // left under the name between by a death before the last rename ran.
+                            job.previousPath?.let { old ->
+                                val again = session.underway().any {
+                                    it !== queued && it.type == SyncType.RENAME && it.previousPath == old
+                                }
+                                if (!again) clearDeletePending(old, departure = job.departure) { markDone(session, old) }
+                            }
                             // A save held for a document under the old name goes to the new one with the rest:
                             // the replay finds the document there by name and asks [keepsDeviceEdit] again, so
                             // the URI the hold captured, which a provider whose ids are paths hands to whatever
@@ -1370,6 +1378,7 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                 job.previousPath?.let {
                                     renameDeviceMemoryUnder(File(it), actualFile)
                                 }
+                                job.mirrorRoot?.let { markHeld(it, actualMirror) }
                                 if (job.safTreeUri != null && job.mirrorRoot != null) {
                                     val actualPath = actualFile.relativeTo(job.mirrorRoot).path
                                     forgetCachedSubtree(job.safTreeUri, job.relativePath)

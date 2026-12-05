@@ -349,6 +349,25 @@ open class SafNestedRenameTest {
     }
 
     @Test
+    fun `a folder with history of its own whose folders swapped names while it was renamed takes the history along`() {
+        device.addFile("p/.git/config", "history of p")
+        foldersWithHistory("p/a", "p/b")
+        move("p", "q")
+        move("q/a", "q/tmp")
+        move("q/b", "q/a")
+        move("q/tmp", "q/b")
+
+        rescan()
+        drain()
+
+        assertEquals("history of p", device.text("q/.git/config"), "the history stayed under the folder's old name")
+        assertFolderAt("q/a", was = "p/b")
+        assertFolderAt("q/b", was = "p/a")
+        assertFalse(device.exists("p"), "the device kept the renamed folder where it was")
+        assertNothingLostOrDeleted()
+    }
+
+    @Test
     fun `two folders that swapped names inside a folder renamed while events were lost leave nothing at its old name`() {
         // No file of its own: nothing proves the outer rename, and its folders' renames carry what it held.
         foldersWithHistory("p/a", "p/b")

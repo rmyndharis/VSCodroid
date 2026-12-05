@@ -770,6 +770,88 @@ open class SafLostEventRecoveryTest {
 
         assertTrue(incomplete.isEmpty() && queued().isEmpty())
     }
+
+    @Test
+    fun `a row no path can be made of does not keep a rescan from finding a removal`() {
+        device.addFile("a.txt", "A")
+        device.addFile("b.txt", "B")
+        open()
+        val record = File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX)
+        val lines = record.readLines()
+        val bad = SafSyncEngine.recordLine("${SafSyncEngine.escapeRecordPath("a\u0000.txt")}\t1\t5", ByteArray(32))
+        record.writeText((listOf(lines.first(), bad) + lines.drop(1)).joinToString("\n"))
+        assertTrue(File(mirror, "b.txt").delete())
+
+        rescan()
+
+        assertEquals(listOf(SyncType.DELETE to "b.txt"), queued(), "a row no path can be made of ended the rescan (NUL)")
+        assertTrue(incomplete.isEmpty(), "told of an incomplete rescan")
+    }
+
+    @Test
+    fun `a rescan asked for before what the open recorded is sent waits for it`() {
+        device.addFile("a.txt", "A")
+        device.addFile("b.txt", "B")
+        open()
+        rescan()
+        assertTrue(File(mirror, "b.txt").delete())
+
+        engine.session.rescanWaitsForReplay = true
+        rescan()
+        assertEquals(emptyList<Pair<SyncType, String>>(), queued(), "the rescan ran before what the open recorded was sent")
+
+        engine.session.rescanWaitsForReplay = false
+        rescan()
+        assertEquals(listOf(SyncType.DELETE to "b.txt"), queued())
+    }
+
+    @Test
+    fun `a folder renamed while the folder opened is renamed on the device by the rescan that knows where the open found it`() {
+        device.addFile("dir/x.txt", "X")
+        device.addFile("dir/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        val key = checkNotNull(SafSyncEngine.directoryKeyOf(File(mirror, "dir")))
+        // Renamed before the watcher began, which starts on the folder where it is: only the open saw it at its old name.
+        assertTrue(File(mirror, "dir").renameTo(File(mirror, "moved")))
+        engine.session.keysAtOpen = mapOf(File(mirror, "dir").absolutePath to key)
+
+        rescan()
+        drain()
+
+        assertEquals("history", device.text("moved/.git/config"), "the folder lost what the open never read")
+        assertEquals("X", device.text("moved/x.txt"))
+        assertFalse(device.exists("dir"), "the device kept the folder under its old name")
+        assertTrue(device.deleteCalls.isEmpty(), "the rescan deleted what had only been moved")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+        assertEquals(null, engine.session.keysAtOpen, "the open's folders were kept for a later rescan")
+    }
+
+    @Test
+    fun `a folder whose rename is queued is not renamed again by a rescan that knows where the open found it`() {
+        device.addFile("dir/x.txt", "X")
+        device.addFile("dir/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        val key = checkNotNull(SafSyncEngine.directoryKeyOf(File(mirror, "dir")))
+        // Heard, and queued as the rename it is; the rescan comes before the queue is sent.
+        assertTrue(File(mirror, "dir").renameTo(File(mirror, "moved")))
+        engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "dir"), mirror, device.treeUri)
+        engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "moved"), mirror, device.treeUri)
+        assertEquals(listOf(SyncType.RENAME to "moved"), queued(), "precondition: the rename was not queued")
+        engine.session.keysAtOpen = mapOf(File(mirror, "dir").absolutePath to key)
+
+        rescan()
+        assertEquals(listOf(SyncType.RENAME to "moved"), queued(), "the rescan queued the rename again")
+        drain()
+
+        assertEquals("history", device.text("moved/.git/config"))
+        assertEquals(1, device.count("moved"), "the device holds the renamed folder twice")
+        assertFalse(device.exists("dir"))
+        assertTrue(device.deleteCalls.isEmpty())
+        assertTrue(kept.isEmpty() && incomplete.isEmpty())
+    }
 }
 
 /** The same cases on a provider whose document ids are paths, as external storage's are. */

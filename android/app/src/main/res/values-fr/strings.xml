@@ -278,10 +278,9 @@
         <item quantity="other">%1$s et %2$d autres fichiers ne sont pas arrivés dans le dossier de l\'appareil. Les seules copies se trouvent dans VSCodroid.</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again, and a file deleted in one is not seen either, so that open
-         copies it back from the device. -->
-    <string name="saf_watch_limit_reached">%1$s contient plus de dossiers que VSCodroid ne peut en surveiller. Les enregistrements dans les plus profonds n\'arrivent dans le dossier de l\'appareil que lorsque vous le rouvrez, et les fichiers qui y ont été supprimés réapparaissent alors.</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">%1$s contient plus de dossiers que VSCodroid ne peut en surveiller. Les modifications dans les plus profonds, suppressions comprises, n\'arrivent dans le dossier de l\'appareil que lorsque vous le rouvrez.</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->

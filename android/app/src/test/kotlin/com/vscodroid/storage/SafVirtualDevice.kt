@@ -68,6 +68,9 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
     /** While true `renameDocument` renames nothing and answers null, as a provider that refuses a rename does. */
     @Volatile var refuseRenames = false
 
+    /** Runs with the new name before a document is renamed, outside the device's lock. */
+    @Volatile var onRename: ((String) -> Unit)? = null
+
     /** While true `deleteDocument` deletes nothing and answers false, as a provider that refuses the delete does. */
     @Volatile var refuseDeletes = false
 
@@ -79,6 +82,9 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
      * lock: what a provider answers when the folder changes while it lists.
      */
     @Volatile var onListed: ((String) -> Unit)? = null
+
+    /** Runs with a document's id as it is opened for reading, outside the device's lock. */
+    @Volatile var onRead: ((String) -> Unit)? = null
 
     val rootId = "root"
     val treeUri: Uri
@@ -311,6 +317,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
         every { DocumentsContract.renameDocument(any(), any(), any()) } answers {
             val docUri = secondArg<Uri>()
             val docId = docUri.toString().removePrefix("doc-uri:")
+            onRename?.invoke(thirdArg())
             if (refuseRenames) null else synchronized(lock) {
                 val node = nodes[docId]
                 when {
@@ -365,6 +372,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             synchronized(lock) {
                 if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
             }
+            onRead?.invoke(docId)
             ByteArrayInputStream(synchronized(lock) { nodes[docId]?.bytes ?: ByteArray(0) })
         }
         every { resolver.openOutputStream(any(), any()) } answers {

@@ -279,10 +279,9 @@
         <item quantity="other">Не удалось сохранить %1$s и ещё %2$d файла в папку на устройстве. Единственные копии остаются внутри VSCodroid.</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again, and a file deleted in one is not seen either, so that open
-         copies it back from the device. -->
-    <string name="saf_watch_limit_reached">В папке %1$s больше вложенных папок, чем VSCodroid может отслеживать. Сохранения в более глубоких попадут в папку на устройстве только после повторного открытия, а удалённые в них файлы тогда появятся снова.</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">В папке %1$s больше вложенных папок, чем VSCodroid может отслеживать. Изменения в более глубоких, включая удаление файлов, попадут в папку на устройстве только после повторного открытия.</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->

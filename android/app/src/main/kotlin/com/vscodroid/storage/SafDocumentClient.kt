@@ -230,9 +230,11 @@ internal fun SafSyncEngine.uploadMirrorOnlyDocuments(
     // their own for the same reason, which phase 3 tells of.
     // A file that came with a folder renamed while the open ran is not among them: the watcher sends the folder
     // whole once it starts, the device holding no folder of either name, and said to stay in the app, it was sent.
+    // Nor one under a name a rename from before the open takes the device's folder away from, which the rescan sends.
+    fun renameSends(file: File) = recordingDuringSync.get()?.let { it.inUnheardRename(file) || it.underEarlierRename(file) } == true
     fun leftOut(original: File, relativePath: String) = relativePath !in recordedLines &&
         original.absolutePath !in unsent && madeAfter != null && original.lastModified() <= madeAfter &&
-        recordingDuringSync.get()?.renamedIn(original) != true
+        recordingDuringSync.get()?.renamedIn(original) != true && !renameSends(original)
     // Past the cap as well: a file left out there was neither told of nor kept out of the later create of a folder
     // this open could not make, which sent it.
     val walked = if (plan.truncated && madeAfter != null) {
@@ -240,6 +242,8 @@ internal fun SafSyncEngine.uploadMirrorOnlyDocuments(
     } else missing
     val olderThanRecord = walked.filter { (original, relativePath) -> leftOut(original, relativePath) }.map { it.second }
     val candidates = missing.filter { (original, relativePath) ->
+        // Sent ahead of the rename, a new folder's file went into the folder the rename was to move.
+        if (recordingDuringSync.get()?.underEarlierRename(original) == true) return@filter false
         val line = recordedLines[relativePath]
         if (original.absolutePath in unsent && (line == null || splitRecordLine(line).second == null)) return@filter true
         if (line == null) return@filter relativePath !in kept && !leftOut(original, relativePath) && !renamedInDuringOpen(original)
@@ -822,6 +826,7 @@ internal fun SafSyncEngine.createOneInSaf(
                 cacheDocId(treeUri, relPath, DocumentsContract.getDocumentId(docUri))
             }
         }
+        if (file.isDirectory) markHeld(mirrorRoot, file)
         CreatedDocument(docUri, file, delivered)
     } catch (e: Exception) {
         // The class rather than the message, for the reason [copyDocumentToLocal]

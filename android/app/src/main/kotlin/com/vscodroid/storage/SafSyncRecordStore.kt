@@ -31,6 +31,8 @@ import com.vscodroid.storage.SafSyncEngine.Companion.uploadPlan
 import com.vscodroid.storage.SafSyncEngine.Companion.sha256
 import com.vscodroid.storage.SafSyncEngine.Companion.readFully
 import com.vscodroid.storage.SafSyncEngine.Companion.isLink
+import com.vscodroid.storage.SafSyncEngine.Companion.nothingAt
+import com.vscodroid.storage.SafSyncEngine.Companion.parentPathOf
 import com.vscodroid.storage.SafSyncEngine.Companion.isUnderSkippedDirectory
 import com.vscodroid.storage.SafSyncEngine.Companion.shouldWriteBack
 
@@ -407,9 +409,10 @@ internal fun SafSyncEngine.digestKeptCopies(
  * - A candidate that does not resolve inside the mirror is left alone. The record is
  *   built from provider-supplied display names, and a delete is the wrong operation
  *   to point at a path that walked out of the directory it belongs to.
- * - Directories are left alone. Removing one means a recursive delete, the
- *   operation with the worst outcome if any of the reasoning above is wrong. An
- *   empty directory left behind is noise.
+ * - A directory goes only empty, never with what is in it, and only where the
+ *   device had it and no longer lists it ([removeEmptiedFolders]). A recursive
+ *   delete is the operation with the worst outcome if any of the reasoning above
+ *   is wrong.
  *
  * **Where all of this stops being true.** Every line of it assumes the provider
  * reports `COLUMN_LAST_MODIFIED`. When it does not, [shouldOverwriteMirror]'s
@@ -447,6 +450,7 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
     receipts: Collection<String> = emptyList(),
     unlisted: Collection<String> = emptyList(),
     onBaseline: (absent: List<String>) -> Unit = {},
+    onUnread: () -> Unit = {},
 ): Int {
     if (recordUnreadable) {
         Logger.w(tag, "The record of ${mirrorDir.name} could not be read; leaving it and the mirror as they are")
@@ -505,7 +509,10 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
     val present = documents.filterNot { it.isDirectory }.map { it.relativePath }.toSet()
     var removed = 0
 
-    val lines = readSyncedRecord(record) ?: return 0
+    val lines = readSyncedRecord(record) ?: run {
+        onUnread()
+        return 0
+    }
     val usable = lines.firstOrNull() == RECORD_HEADER
     val entries = if (usable) {
         withReceipts(lines.drop(1), receipts)
@@ -559,8 +566,10 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
         if (awaitsRemovalCopy(mirrorDir, path, line, holdsRemovalCopy)) carried += line
     }
 
+    removeEmptiedFolders(mirrorDir, record, documents, entries)
     val kept = keptRows(mirrorDir, documents, usable, unplaced, settled)
     if (writeSyncedRecordImpl(record, recorded + carried + kept, sorted = true)) {
+        writeDeviceFolders(record, documents)
         onWritten()
         onBaseline(absentCopies(mirrorDir, carried + kept))
     }
@@ -573,6 +582,59 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
 
 
 /**
+ * Removes from [mirrorDir] each folder the device had at the last open, one that a row of [rows] with the digest of a
+ * device copy names a file in or that [record]'s sorted mark lists ([writeDeviceFolders]), that this complete listing
+ * ([documents]) no longer has and that is empty: left behind, it stood in the editor as if the device still had it.
+ * Deepest first and never with what is in it, so a file or a skipped folder in one keeps it.
+ */
+internal fun SafSyncEngine.removeEmptiedFolders(
+    mirrorDir: File,
+    record: File,
+    documents: List<DocumentInfo>,
+    rows: List<String>,
+) {
+    val had = HashSet<String>()
+    val mark = sortedMark(record)
+    if (mark.isFile) {
+        try {
+            mark.readLines().filter { it.isNotEmpty() }.forEach { had += unescapeRecordPath(it) }
+        } catch (e: IOException) {
+            Logger.w(tag, "Could not read the folders ${mirrorDir.name} had: ${e.javaClass.simpleName}")
+        }
+    }
+    for (row in rows) {
+        val (identity, digest) = splitRecordLine(row)
+        if (digest == null) continue
+        var folder = parentPathOf(unescapeRecordPath(identity.substringBefore('\t')))
+        while (folder.isNotEmpty() && had.add(folder)) folder = parentPathOf(folder)
+    }
+    documents.forEach { if (it.isDirectory) had -= it.relativePath }
+    had.filter { it.isNotEmpty() && shouldWriteBack(it, isDirectory = true) }
+        .sortedByDescending { path -> path.count { it == '/' } }
+        .forEach { relative ->
+            val folder = File(mirrorDir, relative)
+            try {
+                if (Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS) && folder.list()?.isEmpty() == true) {
+                    asOwnMove(folder) { Files.delete(folder.toPath()) }
+                    recordingDuringSync.get()?.noteRemovedByOpen(folder)
+                }
+            } catch (e: IOException) {
+                Logger.w(tag, "Could not remove a folder ${mirrorDir.name} no longer has on the device: ${e.javaClass.simpleName}")
+            }
+        }
+}
+
+/** Writes into [record]'s sorted mark the folders [documents], a complete listing, names ([removeEmptiedFolders]). */
+internal fun SafSyncEngine.writeDeviceFolders(record: File, documents: List<DocumentInfo>) {
+    try {
+        sortedMark(record).writeText(documents.filter { it.isDirectory }.joinToString("") { escapeRecordPath(it.relativePath) + "\n" })
+    } catch (e: IOException) {
+        Logger.w(tag, "Could not record the folders of the synced set: ${e.javaClass.simpleName}")
+    }
+}
+
+
+/**
  * The paths of the [rows] whose copies are not in [mirrorDir], of the files the write-back sends: what the record
  * names for another reason than a copy the person removed since, which a mark leaves out of what it infers
  * ([SafSyncEngine.markWatch]). Asked of the rows this open did not place, so a copy it placed that is gone already
@@ -580,8 +642,7 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
  */
 internal fun absentCopies(mirrorDir: File, rows: List<String>): List<String> = rows.mapNotNull { row ->
     unescapeRecordPath(row.substringBefore('\t')).takeIf { path ->
-        path.isNotEmpty() && shouldWriteBack(path, isDirectory = false) &&
-            !Files.exists(File(mirrorDir, path).toPath(), LinkOption.NOFOLLOW_LINKS)
+        path.isNotEmpty() && shouldWriteBack(path, isDirectory = false) && nothingAt(File(mirrorDir, path))
     }
 }
 
@@ -702,11 +763,13 @@ internal fun SafSyncEngine.unprovenRows(
  * Whether [file] came with a folder renamed while the open running on this thread ran
  * ([ChangesDuringOpen.renamedIn]), which leaves it to the replay to send after the rename. Sent by the open, it put
  * the folder on the device under its new name, and the rename the replay makes then had nothing to move to: the
- * device kept the folder under both names.
+ * device kept the folder under both names. One whose events the open did not hear is the rescan's to send
+ * ([ChangesDuringOpen.inUnheardRename]), and is not left to the replay, which has nothing to send it by.
  */
 internal fun SafSyncEngine.renamedInDuringOpen(file: File): Boolean {
     val recording = recordingDuringSync.get() ?: return false
-    if (!recording.renamedIn(file)) return false
+    if (recording.carriedByEarlierRename(file, null)) return true
+    if (!recording.renamedIn(file)) return recording.inUnheardRename(file)
     recording.leaveToReplay(file)
     return true
 }
@@ -931,6 +994,8 @@ internal fun SafSyncEngine.recordDeliveredCopyImpl(localFile: File, mirrorRoot: 
     val receipt = recordLine(identity, sha256)
     if (mirrorAccess[root]?.syncing == true) {
         deliveredDuringSync[localFile.absolutePath] = receipt
+        // As a copy the open fetched: the record takes the row only once the open is done.
+        changesDuringOpen[root]?.let { markFetched(it, relative, sha256, length) }
         return
     }
     val record = File(root + SYNCED_RECORD_SUFFIX)

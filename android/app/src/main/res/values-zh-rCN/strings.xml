@@ -276,10 +276,9 @@
         <item quantity="other">%1$s 及另外 %2$d 个文件未能写入设备文件夹。唯一的副本在 VSCodroid 内。</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again, and a file deleted in one is not seen either, so that open
-         copies it back from the device. -->
-    <string name="saf_watch_limit_reached">%1$s 中的文件夹数量超出 VSCodroid 可监视的上限。更深层文件夹中的保存只有在再次打开该文件夹时才会写入设备文件夹，在其中删除的文件届时会再次出现。</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">%1$s 中的文件夹数量超出 VSCodroid 可监视的上限。更深层文件夹中的更改（包括删除）只有在再次打开该文件夹时才会写入设备文件夹。</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->

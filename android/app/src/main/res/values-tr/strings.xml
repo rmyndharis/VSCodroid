@@ -277,10 +277,9 @@
         <item quantity="other">%1$s ve %2$d dosya daha cihaz klasörüne ulaşmadı. Tek kopyaları VSCodroid içinde.</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again, and a file deleted in one is not seen either, so that open
-         copies it back from the device. -->
-    <string name="saf_watch_limit_reached">%1$s, VSCodroid\'in izleyebileceğinden daha fazla klasör içeriyor. Daha derindeki klasörlerde yapılan kayıtlar cihaz klasörüne ancak klasör yeniden açıldığında ulaşır ve bu klasörlerde silinen dosyalar o zaman yeniden görünür.</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">%1$s, VSCodroid\'in izleyebileceğinden daha fazla klasör içeriyor. Daha derindeki klasörlerde yapılan değişiklikler, silmeler dahil, cihaz klasörüne ancak klasör yeniden açıldığında ulaşır.</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->
