@@ -144,8 +144,12 @@ class LeaveCurtainWiringTest {
                 "with vetoBeforeUnload as the veto. If the dismantling moved to pagehide, the " +
                 "curtain raised from beforeunload is no longer what covers it.",
         )
+        // Upstream's ternary, or the branch patch 0059 makes of it, which tells the participants
+        // that a vetoed page stays before it returns; either way onUnload follows at once.
         assertTrue(
-            Regex("""typeof [\w$]+=="function"\?[\w$]+\(\):this\.onUnload\(\)""").containsMatchIn(bundle),
+            Regex(
+                """typeof [\w$]+=="function"(?:\?[\w$]+\(\):|\)\{[\w$]+\(\),this\._onShutdownVeto\.fire\(\);return\}return )this\.onUnload\(\)""",
+            ).containsMatchIn(bundle),
             "doShutdown no longer calls onUnload, the full dismantling, in the same call when " +
                 "nothing vetoes. The script assumes it is done by the end of the dispatch.",
         )

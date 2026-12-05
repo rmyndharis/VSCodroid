@@ -1,0 +1,131 @@
+Open Quick Open when the title bar's search box is tapped.
+
+On a touch screen a tap on the search box in the title bar opened nothing.
+While chat is enabled the command center shows the agent status widget in
+place of its own search box, and the box seen there is a control inside the
+widget's action item that listens for click only. The item is a gesture
+target (BaseActionViewItem.render), so a touch inside it is delivered as a
+tap gesture, and the gesture recognizer cancels the touchend of a touch
+that sent a gesture (touch.ts), which keeps the browser from sending the
+click. The tap ran the item's own action instead, a submenu that runs
+nothing. The badges and the buttons of the session modes listen the same
+way.
+
+Measured on an API 36 emulator (WebView 134): a tap on the box gave
+pointerdown, touchstart, pointerup, touchend and one tap gesture on the
+item, then no mousedown, no click and no Quick Open. A tap on Toggle Chat
+worked, because its own action item takes the gesture first and cancels it.
+
+Click the tapped element when the item gets a tap that no control inside
+took. An action item inside cancels the gesture it takes, and then the item
+does nothing more, so Toggle Chat still acts once per tap.
+
+diff --git a/src/vs/workbench/contrib/chat/browser/agentSessions/experiments/agentTitleBarStatusWidget.ts b/src/vs/workbench/contrib/chat/browser/agentSessions/experiments/agentTitleBarStatusWidget.ts
+index ab077f06..1683fc3c 100644
+--- a/src/vs/workbench/contrib/chat/browser/agentSessions/experiments/agentTitleBarStatusWidget.ts
++++ b/src/vs/workbench/contrib/chat/browser/agentSessions/experiments/agentTitleBarStatusWidget.ts
+@@ -4,7 +4,8 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import './media/agenttitlebarstatuswidget.css';
+-import { $, addDisposableListener, EventType, getWindow, isHTMLElement, reset } from '../../../../../../base/browser/dom.js';
++import { $, addDisposableListener, EventLike, EventType, getWindow, isHTMLElement, reset } from '../../../../../../base/browser/dom.js';
++import { EventType as TouchEventType, GestureEvent } from '../../../../../../base/browser/touch.js';
+ import { renderIcon } from '../../../../../../base/browser/ui/iconLabel/iconLabels.js';
+ import { Disposable, DisposableStore } from '../../../../../../base/common/lifecycle.js';
+ import { Codicon } from '../../../../../../base/common/codicons.js';
+@@ -302,6 +303,27 @@ export class AgentTitleBarStatusWidget extends BaseActionViewItem {
+ 		}
+ 	}
+ 
++	// A tap on the pill reaches this item as a gesture, and the gesture cancels the
++	// click that would follow it. The controls inside listen for that click only, so
++	// on a touch screen a tap on the search box opened nothing. The tapped element is
++	// clicked instead, unless a control inside took the gesture itself, which an
++	// action item does by cancelling it. This item's own action is a submenu and runs
++	// nothing.
++	override onClick(event: EventLike, preserveFocus = false): void {
++		const gesture = event as GestureEvent;
++		if (gesture.type === TouchEventType.Tap) {
++			this._clickTappedControl(gesture);
++			return;
++		}
++		super.onClick(event, preserveFocus);
++	}
++
++	private _clickTappedControl(event: GestureEvent): void {
++		if (!event.defaultPrevented && isHTMLElement(event.initialTarget)) {
++			event.initialTarget.click();
++		}
++	}
++
+ 	private _render(): void {
+ 		if (!this._container) {
+ 			return;
+diff --git a/src/vs/workbench/contrib/chat/test/browser/agentSessions/agentTitleBarStatusTap.test.ts b/src/vs/workbench/contrib/chat/test/browser/agentSessions/agentTitleBarStatusTap.test.ts
+new file mode 100644
+index 00000000..3b4e3f8c
+--- /dev/null
++++ b/src/vs/workbench/contrib/chat/test/browser/agentSessions/agentTitleBarStatusTap.test.ts
+@@ -0,0 +1,61 @@
++/*---------------------------------------------------------------------------------------------
++*  Copyright (c) Microsoft Corporation. All rights reserved.
++*  Licensed under the MIT License. See License.txt in the project root for license information.
++*--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { EventLike } from '../../../../../../base/browser/dom.js';
++import { EventType as TouchEventType } from '../../../../../../base/browser/touch.js';
++import { IAction, IActionRunner } from '../../../../../../base/common/actions.js';
++import { AgentTitleBarStatusWidget } from '../../../browser/agentSessions/experiments/agentTitleBarStatusWidget.js';
++
++suite('Agent status taps', () => {
++
++	// What the pill's controls listen for: the click a tap no longer brings.
++	class Control extends HTMLElement {
++		clicks = 0;
++		override click(): void {
++			this.clicks++;
++		}
++	}
++
++	function item(): { onClick(event: EventLike): void; ran: string[] } {
++		const ran: string[] = [];
++		const widget = Object.create(AgentTitleBarStatusWidget.prototype);
++		widget._action = { id: 'agents' };
++		widget.actionRunner = { run: async (action: IAction) => { ran.push(action.id); } } as IActionRunner;
++		return { onClick: (event: EventLike) => widget.onClick(event), ran };
++	}
++
++	function event(type: string, initialTarget?: unknown, defaultPrevented = false): EventLike {
++		return { type, initialTarget, defaultPrevented, preventDefault() { }, stopPropagation() { } } as unknown as EventLike;
++	}
++
++	test('a tap that no control inside took is a click on the element tapped', () => {
++		const tapped = new Control();
++		const { onClick, ran } = item();
++		onClick(event(TouchEventType.Tap, tapped));
++		assert.strictEqual(tapped.clicks, 1);
++		assert.deepStrictEqual(ran, []);
++	});
++
++	test('a tap that a control inside took is not clicked again', () => {
++		const tapped = new Control();
++		const { onClick, ran } = item();
++		onClick(event(TouchEventType.Tap, tapped, true));
++		assert.strictEqual(tapped.clicks, 0);
++		assert.deepStrictEqual(ran, []);
++	});
++
++	test('a tap on something that is not an element clicks nothing', () => {
++		const { onClick, ran } = item();
++		onClick(event(TouchEventType.Tap, undefined));
++		assert.deepStrictEqual(ran, []);
++	});
++
++	test('a click still runs the item', () => {
++		const { onClick, ran } = item();
++		onClick(event('click'));
++		assert.deepStrictEqual(ran, ['agents']);
++	});
++});

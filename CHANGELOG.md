@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A folder an open could not create on the device no longer takes files the device had deleted back with it when it is created later.
+- A folder renamed and then deleted in the Explorer is deleted on the device too, and so is a file deleted while its folder's rename lands.
+- A folder renamed while the watcher missed half of the move, or handled its second half late, is renamed on the device with its history, such as `.git`, instead of being made again without it.
+- A folder made at a renamed folder's old name (`mv repo repo.bak; mkdir repo`) stays apart from the renamed one on the device.
+- Nested folder renames and swapped names that the watcher missed reach the device in an order it can carry out.
+- A folder deleted right after a folder in it moved out (`mv p/a q; rm -r p`) is deleted on the device instead of being kept.
+- An empty folder deleted or renamed while the watcher missed events no longer comes back at the next open.
+- A folder kept on the device because it holds only what the open never read, such as a lone `.git`, is now reported.
+- A folder whose name starts with two dots, such as `..data`, is renamed on the device like any other.
+- A file or folder deleted just before the app stopped, while a device folder was opening, or while watcher events were lost is deleted on the device instead of being copied back.
+- A folder renamed in VSCodroid before the app stopped, or while events were lost, is renamed on the device with its history instead of ending up under both names.
+- An empty folder deleted right after a folder was renamed to or from its name is deleted on the device instead of coming back.
+- Folders removed from a device folder by another app no longer stay behind empty in VSCodroid.
+- A delete that the device folder refused or that another write held up is tried again at the next open, up to three times.
+- Notices about deletes that did not reach the device folder now say the file may come back, since the next open tries again.
+- Changes in folders past the number VSCodroid can watch, deletions and renames included, reach the device folder at the next open, and the notice says so.
+- An editor that stops answering while its process runs is restarted after a minute instead of ten seconds, so a busy editor keeps its terminals.
+- Creating and deleting thousands of files directly in an open folder no longer keeps the editor from answering for seconds.
+- A folder that arrives in `~/projects` while the editor cannot reload, such as with unsaved changes, is asked about once it can, with a notice saying why, instead of a leave-page dialog after a minute.
+- A reload the editor refused no longer stops it from saving the terminal layout, or takes running tasks out of reconnection.
+- Reloading the editor ends the previous extension host at once instead of five minutes later, also when the page reloads again while it is still connecting.
+- After the editor page crashes, the previous session's extension host and file watcher end when the page comes back instead of five minutes later.
+- A tap on the search box in the title bar opens Quick Open; it opened nothing.
+
 ## [1.12.0] - 2026-12-03
 
 ### Added

@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">¿Abrir la carpeta %1$s?</string>
     <string name="workspace_trust_message">Abrir una carpeta puede ejecutar código de los archivos que contiene, como la configuración del editor y del linter. Abre solo carpetas de fuentes de confianza.</string>
     <string name="workspace_trust_open">Confiar y abrir</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">Ha llegado a ~/projects una carpeta en la que aún no has confiado. El editor se volverá a cargar para preguntar por ella en cuanto nada lo impida, como cambios sin guardar. Para que se pregunte ahora, guarda los cambios o vuelve a cargar la ventana.</string>
     <string name="tls_blocked_hostname">Se bloqueó %1$s: su certificado se emitió para otro host.</string>
     <string name="tls_blocked_date">Se bloqueó %1$s: su certificado venció o aún no es válido.</string>
     <string name="tls_blocked_invalid">Se bloqueó %1$s: no se pudo validar su certificado.</string>
@@ -278,9 +283,9 @@
         <item quantity="other">%1$s y %2$d archivos más no llegaron a la carpeta del dispositivo. Las únicas copias están dentro de VSCodroid.</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again. -->
-    <string name="saf_watch_limit_reached">%1$s tiene más carpetas de las que VSCodroid puede vigilar. Los guardados en las más profundas llegan a la carpeta del dispositivo solo cuando la vuelves a abrir.</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">%1$s tiene más carpetas de las que VSCodroid puede vigilar. Los cambios en las más profundas, también las eliminaciones, llegan a la carpeta del dispositivo solo cuando la vuelves a abrir.</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->
@@ -324,12 +329,15 @@
     <!-- A directory deleted in the editor that holds such a file, and no file the editor
          never had, which is what saf_directory_kept says. -->
     <string name="saf_directory_changed_kept">%1$s se conservó en la carpeta del dispositivo: es posible que otra aplicación haya cambiado un archivo que contiene desde la última vez que el editor lo leyó o guardó. Elimínala ahí si ya no la necesitas.</string>
-    <string name="saf_delete_refused">No se pudo eliminar %1$s de la carpeta del dispositivo, así que volverá a aparecer la próxima vez que se abra la carpeta. Elimínalo en el gestor de archivos del dispositivo.</string>
+    <!-- The device folder refused a delete. The next open of the folder tries it again, so
+         the file may stay away, but it comes back once those tries are used up: "may" is
+         the point of the first sentence. -->
+    <string name="saf_delete_refused">No se pudo eliminar %1$s de la carpeta del dispositivo, así que puede volver a aparecer la próxima vez que se abra la carpeta. Elimínalo en el gestor de archivos del dispositivo.</string>
     <!-- A delete that waited out another write to the same storage and gave up. Worded
          apart from saf_delete_refused, which says the device folder refused and sends the
-         user to delete the file in their file manager: nothing refused here, and deleting
-         it again once the folder has been opened again works. -->
-    <string name="saf_delete_busy">%1$s no se eliminó de la carpeta del dispositivo porque otra escritura en el mismo almacenamiento seguía en curso. Volverá a aparecer la próxima vez que se abra la carpeta; elimínalo de nuevo entonces.</string>
+         user to delete the file in their file manager: nothing refused here. The next open
+         tries the delete again, and if the file does come back, deleting it again works. -->
+    <string name="saf_delete_busy">%1$s no se eliminó de la carpeta del dispositivo porque otra escritura en el mismo almacenamiento seguía en curso. Puede volver a aparecer la próxima vez que se abra la carpeta; si es así, elimínalo de nuevo entonces.</string>
     <!-- Device and app edits kept beside their file instead of being overwritten -->
     <string name="saf_device_copy_preserved">Copia del dispositivo junto al archivo: %1$s.</string>
     <plurals name="saf_device_copies_preserved">
@@ -436,15 +444,16 @@
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it
-         did not make. The folder already open, whose watcher a failed switch to another
+         did not make. The next open tries such a deletion again, so the file may stay away;
+         "may" matters. The folder already open, whose watcher a failed switch to another
          folder put back, has a sentence of its own, saf_switch_changes_unsent: it did not
          open then. -->
-    <string name="saf_open_changes_unsent">%1$s: no todos los cambios hechos mientras se abría llegaron a la carpeta del dispositivo. Un archivo guardado en ese momento se envía cuando lo vuelves a guardar. Un archivo eliminado en ese momento vuelve a aparecer la próxima vez que se abra la carpeta, y una carpeta renombrada en ese momento conserva su nombre anterior en el dispositivo.</string>
+    <string name="saf_open_changes_unsent">%1$s: no todos los cambios hechos mientras se abría llegaron a la carpeta del dispositivo. Un archivo guardado en ese momento se envía cuando lo vuelves a guardar. Un archivo eliminado en ese momento puede volver a aparecer la próxima vez que se abra la carpeta, y una carpeta renombrada en ese momento conserva su nombre anterior en el dispositivo.</string>
     <!-- The same, shown once for the folder already open when opening another device folder
          failed and sending what a program changed in it meanwhile stopped partway. That
          folder did not open then: the notice of the failed switch has just called it
          unaffected, and sending these changes is what keeps that true. -->
-    <string name="saf_switch_changes_unsent">%1$s: no todos los cambios hechos mientras se abría otra carpeta llegaron a la carpeta del dispositivo. Un archivo guardado en ese momento se envía cuando lo vuelves a guardar. Un archivo eliminado en ese momento vuelve a aparecer la próxima vez que se abra la carpeta, y una carpeta renombrada en ese momento conserva su nombre anterior en el dispositivo.</string>
+    <string name="saf_switch_changes_unsent">%1$s: no todos los cambios hechos mientras se abría otra carpeta llegaron a la carpeta del dispositivo. Un archivo guardado en ese momento se envía cuando lo vuelves a guardar. Un archivo eliminado en ese momento puede volver a aparecer la próxima vez que se abra la carpeta, y una carpeta renombrada en ese momento conserva su nombre anterior en el dispositivo.</string>
     <!-- A save made into a file just as a folder's open put the device's newer copy in its
          place, which could not be copied out of the replaced file in full: a full disk, a quota
          or an I/O error. The file now holds the device's version, and what was written of the

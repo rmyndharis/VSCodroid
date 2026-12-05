@@ -158,7 +158,8 @@ internal fun SafSyncEngine.uploadMirrorOnlyDocuments(
     // [leftOut] names still counts, since the shortfall reports it by name: it has no row, and [kept] is filled
     // only over a listing that is not empty, while [leftOut] answers only over an empty one.
     // A row an earlier open wrote keeps the file here as well when a folder this pass cannot make is made later with
-    // what is in it ([createChildrenInSaf]): this open names no such file to [keptFromCreates] any other way.
+    // what is in it ([createChildrenInSaf]). Phase 3 names every such row to [keptFromCreates] too, including those
+    // below where this walk stopped ([reconcileDeletions]).
     fun keptForGood(original: File, relativePath: String): Boolean {
         if (original.absolutePath in unsent) return false
         val lines = rowsByPath ?: return false
@@ -169,8 +170,20 @@ internal fun SafSyncEngine.uploadMirrorOnlyDocuments(
     }
     // Filtered inside the walk rather than after it, so that an entry the device already answers for, or that
     // stays inside the app for good, spends none of the cap.
-    val plan = uploadPlan(mirrorDir, MAX_UPLOAD_ENTRIES) {
-        it.isFile && it.toRelativeString(mirrorDir).let { path -> path !in onDevice && !keptForGood(it, path) }
+    val counted = { file: File ->
+        file.isFile && file.toRelativeString(mirrorDir).let { path -> path !in onDevice && !keptForGood(file, path) }
+    }
+    // A copy that a row with a digest still names, or that cannot be read, is never sent by the candidates below: it is
+    // a document the device deleted, which phase 3 removes. A folder of them deleted on the device stood in front of
+    // every file behind it, and the open said it had stopped at its limit. Asked only once the cap has bitten, since
+    // each is a read that phase 3 makes again.
+    val plan = uploadPlan(mirrorDir, MAX_UPLOAD_ENTRIES, counted).let { first ->
+        if (!first.truncated) first else uploadPlan(mirrorDir, MAX_UPLOAD_ENTRIES) { file ->
+            counted(file) && file.toRelativeString(mirrorDir).let { path ->
+                val line = rowsByPath?.get(path)
+                line == null || splitRecordLine(line).second == null || matchesRecordedCopy(file, path, line) == false
+            }
+        }
     }
     // Logged even where the returns below leave first, because the record can still
     // refuse everything the walk found, and then the entries past the cap are exactly
@@ -217,11 +230,20 @@ internal fun SafSyncEngine.uploadMirrorOnlyDocuments(
     // their own for the same reason, which phase 3 tells of.
     // A file that came with a folder renamed while the open ran is not among them: the watcher sends the folder
     // whole once it starts, the device holding no folder of either name, and said to stay in the app, it was sent.
+    // Nor one under a name a rename from before the open takes the device's folder away from, which the rescan sends.
+    fun renameSends(file: File) = recordingDuringSync.get()?.let { it.inUnheardRename(file) || it.underEarlierRename(file) } == true
     fun leftOut(original: File, relativePath: String) = relativePath !in recordedLines &&
         original.absolutePath !in unsent && madeAfter != null && original.lastModified() <= madeAfter &&
-        recordingDuringSync.get()?.renamedIn(original) != true
-    val olderThanRecord = missing.filter { (original, relativePath) -> leftOut(original, relativePath) }.map { it.second }
+        recordingDuringSync.get()?.renamedIn(original) != true && !renameSends(original)
+    // Past the cap as well: a file left out there was neither told of nor kept out of the later create of a folder
+    // this open could not make, which sent it.
+    val walked = if (plan.truncated && madeAfter != null) {
+        uploadPlan(mirrorDir, Int.MAX_VALUE, counted).entries.map { it to it.toRelativeString(mirrorDir) }
+    } else missing
+    val olderThanRecord = walked.filter { (original, relativePath) -> leftOut(original, relativePath) }.map { it.second }
     val candidates = missing.filter { (original, relativePath) ->
+        // Sent ahead of the rename, a new folder's file went into the folder the rename was to move.
+        if (recordingDuringSync.get()?.underEarlierRename(original) == true) return@filter false
         val line = recordedLines[relativePath]
         if (original.absolutePath in unsent && (line == null || splitRecordLine(line).second == null)) return@filter true
         if (line == null) return@filter relativePath !in kept && !leftOut(original, relativePath) && !renamedInDuringOpen(original)
@@ -804,6 +826,7 @@ internal fun SafSyncEngine.createOneInSaf(
                 cacheDocId(treeUri, relPath, DocumentsContract.getDocumentId(docUri))
             }
         }
+        if (file.isDirectory) markHeld(mirrorRoot, file)
         CreatedDocument(docUri, file, delivered)
     } catch (e: Exception) {
         // The class rather than the message, for the reason [copyDocumentToLocal]
@@ -1033,12 +1056,26 @@ internal fun SafSyncEngine.createChildrenInSaf(
     val movedDirectories = mutableMapOf<String, String>()
     // Each folder is read once for the whole copy: asked for per entry, a folder of N files was listed N times.
     val listings = ChildListings()
+    val keptOut = { original: File ->
+        keptFromCreates.isNotEmpty() && original.isFile &&
+            keptFromCreatesKey(mirrorRoot, identityLine(original.toRelativeString(mirrorRoot), original)) in keptFromCreates
+    }
+    // A folder that holds nothing but such copies is not made either: made, it came back empty on a device that had
+    // deleted it. A folder that is empty in the mirror, or that holds anything else, still is.
+    val holders = HashSet<String>()
+    if (keptFromCreates.isNotEmpty()) {
+        val parents = entries.mapTo(HashSet()) { it.parentFile?.absolutePath }
+        for (entry in entries) {
+            if (keptOut(entry) || entry.isDirectory && entry.absolutePath in parents) continue
+            var dir: File? = if (entry.isDirectory) entry else entry.parentFile
+            while (dir != null && dir != localDir && holders.add(dir.absolutePath)) dir = dir.parentFile
+        }
+    }
     var made = 0
     for (original in entries) {
         val path = original.absolutePath
         if (delivered?.contains(path) == true || movedHere.any { path == it || path.startsWith(it + File.separator) } ||
-            keptFromCreates.isNotEmpty() && original.isFile &&
-            keptFromCreatesKey(mirrorRoot, identityLine(original.toRelativeString(mirrorRoot), original)) in keptFromCreates
+            keptOut(original) || keptFromCreates.isNotEmpty() && original.isDirectory && path !in holders
         ) {
             made++
             continue
@@ -1323,13 +1360,49 @@ internal fun SafSyncEngine.providerHoldsDocumentImpl(treeUri: Uri, relativePath:
  * *old* path for the renamed document and file new children under a relative path the
  * mirror no longer has. Dropping them costs a tree walk on the next lookup of a path
  * below the new name, which is the slow path that already exists for new files.
+ *
+ * Answers the paths it held below [relativePath], relative to it, here or in [renamedDocIds],
+ * which a rename that lands files under the new name again ([refileRenamedChildren]).
  */
-internal fun SafSyncEngine.forgetCachedSubtree(treeUri: Uri, relativePath: String) {
+internal fun SafSyncEngine.forgetCachedSubtree(treeUri: Uri, relativePath: String): List<String> {
     val prefix = "$relativePath/"
     synchronized(docIdCache) {
-        if (cacheTree == treeUri) {
-            docIdCache.keys.removeAll { it == relativePath || it.startsWith(prefix) }
-            docIdPaths.values.removeAll { it == relativePath || it.startsWith(prefix) }
+        if (cacheTree != treeUri) return emptyList()
+        val below = (docIdCache.keys + renamedDocIds.keys).filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) }
+        docIdCache.keys.removeAll { it == relativePath || it.startsWith(prefix) }
+        docIdPaths.values.removeAll { it == relativePath || it.startsWith(prefix) }
+        renamedDocIds.keys.removeAll { it == relativePath || it.startsWith(prefix) }
+        return below.distinct()
+    }
+}
+
+
+/**
+ * Files in [renamedDocIds], under [newPath], the documents of a folder whose rename has landed as [folderId], for the
+ * paths the cache held below its old name, relative to it ([knownBelow]). A provider whose ids are paths gives every one
+ * of them a new id, so they are read from a listing of the renamed folder, and only for names the cache held: a document
+ * it did not know is not taken for one it did. Left out, the folder deleted in the Explorer next was found holding
+ * documents the cache did not know and was kept on the device as changed ([directoryDeleteIsSafe]). Lists only folders
+ * it held; a listing that fails leaves the rest unfiled, and such a delete is kept as before.
+ */
+internal fun SafSyncEngine.refileRenamedChildren(treeUri: Uri, newPath: String, folderId: String, knownBelow: Set<String>) {
+    val pending = ArrayDeque(listOf(folderId to ""))
+    while (pending.isNotEmpty() && knownBelow.isNotEmpty()) {
+        val (parentId, parentSuffix) = pending.removeFirst()
+        val children = try {
+            listChildDocuments(treeUri, parentId)
+        } catch (e: Exception) {
+            Logger.d(tag, "Could not list $newPath/$parentSuffix after its rename: ${e.javaClass.simpleName}")
+            return
+        }
+        for ((name, documents) in children) {
+            val suffix = if (parentSuffix.isEmpty()) name else "$parentSuffix/$name"
+            val document = documents.singleOrNull()?.takeIf { suffix in knownBelow } ?: continue
+            synchronized(docIdCache) {
+                if (cacheTree != treeUri) return
+                renamedDocIds["$newPath/$suffix"] = document.docId
+            }
+            if (document.isDirectory == true) pending.add(document.docId to suffix)
         }
     }
 }

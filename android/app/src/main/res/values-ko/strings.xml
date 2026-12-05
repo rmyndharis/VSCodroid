@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">%1$s 폴더를 열까요?</string>
     <string name="workspace_trust_message">폴더를 열면 편집기와 린터 설정처럼 폴더 안 파일의 코드가 실행될 수 있습니다. 신뢰할 수 있는 출처의 폴더만 여세요.</string>
     <string name="workspace_trust_open">신뢰하고 열기</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">아직 신뢰하지 않은 폴더가 ~/projects에 추가되었습니다. 저장하지 않은 변경 사항처럼 방해하는 것이 없어지는 대로 편집기를 다시 로드하여 이 폴더에 대해 묻습니다. 지금 확인하려면 변경 사항을 저장하거나 창을 다시 로드하세요.</string>
     <string name="tls_blocked_hostname">%1$s 차단됨: 인증서가 다른 호스트 이름으로 발급되었습니다.</string>
     <string name="tls_blocked_date">%1$s 차단됨: 인증서가 만료되었거나 아직 유효하지 않습니다.</string>
     <string name="tls_blocked_invalid">%1$s 차단됨: 인증서를 검증할 수 없습니다.</string>
@@ -276,9 +281,9 @@
         <item quantity="other">%1$s 외 %2$d개 파일이 기기 폴더에 저장되지 않았습니다. 사본은 VSCodroid 안에만 있습니다.</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again. -->
-    <string name="saf_watch_limit_reached">%1$s의 폴더 수가 VSCodroid가 감시할 수 있는 한도를 넘었습니다. 더 깊은 폴더에서 저장한 내용은 폴더를 다시 열 때만 기기 폴더에 반영됩니다.</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">%1$s의 폴더 수가 VSCodroid가 감시할 수 있는 한도를 넘었습니다. 더 깊은 폴더의 변경 사항은 삭제를 포함해 폴더를 다시 열 때만 기기 폴더에 반영됩니다.</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->
@@ -318,12 +323,15 @@
     <!-- A directory deleted in the editor that holds such a file, and no file the editor
          never had, which is what saf_directory_kept says. -->
     <string name="saf_directory_changed_kept">%1$s은(는) 기기 폴더에 남겨 두었습니다. 편집기가 그 안의 파일을 마지막으로 읽거나 저장한 뒤에 다른 앱이 그 파일을 변경했을 수 있기 때문입니다. 더 이상 필요하지 않으면 기기 폴더에서 삭제하세요.</string>
-    <string name="saf_delete_refused">%1$s을(를) 기기 폴더에서 삭제하지 못했습니다. 폴더를 다시 열면 해당 항목이 다시 나타납니다. 기기의 파일 관리자에서 삭제하세요.</string>
+    <!-- The device folder refused a delete. The next open of the folder tries it again, so
+         the file may stay away, but it comes back once those tries are used up: "may" is
+         the point of the first sentence. -->
+    <string name="saf_delete_refused">%1$s을(를) 기기 폴더에서 삭제하지 못했습니다. 폴더를 다시 열면 해당 항목이 다시 나타날 수 있습니다. 기기의 파일 관리자에서 삭제하세요.</string>
     <!-- A delete that waited out another write to the same storage and gave up. Worded
          apart from saf_delete_refused, which says the device folder refused and sends the
-         user to delete the file in their file manager: nothing refused here, and deleting
-         it again once the folder has been opened again works. -->
-    <string name="saf_delete_busy">같은 저장소에 대한 다른 쓰기 작업이 아직 진행 중이어서 %1$s을(를) 기기 폴더에서 삭제하지 않았습니다. 폴더를 다시 열면 해당 항목이 다시 나타나니 그때 다시 삭제하세요.</string>
+         user to delete the file in their file manager: nothing refused here. The next open
+         tries the delete again, and if the file does come back, deleting it again works. -->
+    <string name="saf_delete_busy">같은 저장소에 대한 다른 쓰기 작업이 아직 진행 중이어서 %1$s을(를) 기기 폴더에서 삭제하지 않았습니다. 폴더를 다시 열면 해당 항목이 다시 나타날 수 있으니 그러면 다시 삭제하세요.</string>
     <!-- Device and app edits kept beside their file instead of being overwritten -->
     <string name="saf_device_copy_preserved">기기 변경 사항을 옆에 보관: %1$s.</string>
     <plurals name="saf_device_copies_preserved">
@@ -422,15 +430,16 @@
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it
-         did not make. The folder already open, whose watcher a failed switch to another
+         did not make. The next open tries such a deletion again, so the file may stay away;
+         "may" matters. The folder already open, whose watcher a failed switch to another
          folder put back, has a sentence of its own, saf_switch_changes_unsent: it did not
          open then. -->
-    <string name="saf_open_changes_unsent">%1$s: 폴더를 여는 동안 이루어진 변경 사항 중 일부가 기기 폴더에 반영되지 않았습니다. 그동안 저장한 파일은 다시 저장하면 전송됩니다. 그동안 삭제한 파일은 폴더를 다시 열면 다시 나타나고, 그동안 이름을 바꾼 폴더는 기기에서 이전 이름을 유지합니다.</string>
+    <string name="saf_open_changes_unsent">%1$s: 폴더를 여는 동안 이루어진 변경 사항 중 일부가 기기 폴더에 반영되지 않았습니다. 그동안 저장한 파일은 다시 저장하면 전송됩니다. 그동안 삭제한 파일은 폴더를 다시 열면 다시 나타날 수 있고, 그동안 이름을 바꾼 폴더는 기기에서 이전 이름을 유지합니다.</string>
     <!-- The same, shown once for the folder already open when opening another device folder
          failed and sending what a program changed in it meanwhile stopped partway. That
          folder did not open then: the notice of the failed switch has just called it
          unaffected, and sending these changes is what keeps that true. -->
-    <string name="saf_switch_changes_unsent">%1$s: 다른 폴더를 여는 동안 이루어진 변경 사항 중 일부가 기기 폴더에 반영되지 않았습니다. 그동안 저장한 파일은 다시 저장하면 전송됩니다. 그동안 삭제한 파일은 폴더를 다시 열면 다시 나타나고, 그동안 이름을 바꾼 폴더는 기기에서 이전 이름을 유지합니다.</string>
+    <string name="saf_switch_changes_unsent">%1$s: 다른 폴더를 여는 동안 이루어진 변경 사항 중 일부가 기기 폴더에 반영되지 않았습니다. 그동안 저장한 파일은 다시 저장하면 전송됩니다. 그동안 삭제한 파일은 폴더를 다시 열면 다시 나타날 수 있고, 그동안 이름을 바꾼 폴더는 기기에서 이전 이름을 유지합니다.</string>
     <!-- A save made into a file just as a folder's open put the device's newer copy in its
          place, which could not be copied out of the replaced file in full: a full disk, a quota
          or an I/O error. The file now holds the device's version, and what was written of the

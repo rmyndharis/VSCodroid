@@ -1,0 +1,328 @@
+Take back the shutdown state of a vetoed web unload
+
+The web workbench fires onBeforeShutdown before it knows whether anyone
+vetoes, and a participant can still veto: a modified file whose backup
+is not written yet, a save in flight, or window.confirmBeforeClose. The
+page then stays, but the browser lifecycle never fired onShutdownVeto,
+so what the other participants did on onBeforeShutdown stayed done. The
+terminal service had set _isShuttingDown and never cleared it, so for
+the rest of that page no terminal layout was recorded: measured on an
+API 29 emulator, after a reload the page stayed through, a terminal
+opened then was not brought back by the next reload, while on a fresh
+page both came back. The task service had latched _willRestart, so from
+then on every task event took its task out of reconnection, a task
+started after the veto included.
+
+The browser lifecycle now fires onShutdownVeto when it vetoes the
+unload. The terminal service clears _isShuttingDown on it, and
+_onWillShutdown sets the flag before anything else: a page can still
+leave after its veto, through the browser's dialog or an embedder that
+answers it (this app does, for a navigation it starts itself), and that
+shutdown passes no onBeforeShutdown. The task service keeps the veto
+apart from the reason it latched: a vetoed shutdown counts again once
+the window goes after all (willShutdown), because the terminals that
+onWillShutdown closes report their tasks before the task service would
+hear that event. A shutdown nobody vetoes behaves as before. On the
+same emulator with the change, a terminal opened after a reload the
+page stayed through came back with the next reload, and so did a task
+started after it.
+
+The terminal service suite now waits in its setup for the timer the
+service starts as it is built. A test that ended before that timer
+fired was reported as leaking two disposables: in the build's patch
+test harness, 10 of 20 runs of the file failed before the wait, and
+none of 30 after it, nor of 30 run four at a time.
+
+diff --git a/src/vs/workbench/contrib/tasks/browser/abstractTaskService.ts b/src/vs/workbench/contrib/tasks/browser/abstractTaskService.ts
+index a3079cd7..64d96818 100644
+--- a/src/vs/workbench/contrib/tasks/browser/abstractTaskService.ts
++++ b/src/vs/workbench/contrib/tasks/browser/abstractTaskService.ts
+@@ -244,6 +244,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
+ 	private _onDidRegisterAllSupportedExecutions = this._register(new Emitter<void>());
+ 	private _onDidChangeTaskSystemInfo = this._register(new Emitter<void>());
+ 	private _willRestart: boolean = false;
++	private _shutdownVetoed: boolean = false;
+ 	public onDidChangeTaskSystemInfo = this._onDidChangeTaskSystemInfo.event;
+ 	private _onDidReconnectToTasks = this._register(new Emitter<void>());
+ 	public onDidReconnectToTasks = this._onDidReconnectToTasks.event;
+@@ -396,7 +397,9 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
+ 		});
+ 		this._register(this._lifecycleService.onBeforeShutdown(e => {
+ 			this._willRestart = e.reason !== ShutdownReason.RELOAD;
++			this._shutdownVetoed = false;
+ 		}));
++		this._register(this._lifecycleService.onShutdownVeto(() => this._shutdownVetoed = true));
+ 		this._register(this.onDidStateChange(async e => {
+ 			this._log(nls.localize('taskEvent', 'Task Event kind: {0}', e.kind), true);
+ 			switch (e.kind) {
+@@ -436,9 +439,12 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
+ 					this._taskRunSources.delete(e.taskId);
+ 					break;
+ 			}
++			// A vetoed shutdown leaves the window as it was, unless a browser lets the page go past its veto: the
++			// terminals onWillShutdown then closes report their tasks before this service would hear that event.
++			const willRestart = this._willRestart && (!this._shutdownVetoed || this._lifecycleService.willShutdown);
+ 			if (e.kind === TaskEventKind.Changed) {
+ 				// no-op
+-			} else if ((this._willRestart || (e.kind === TaskEventKind.Terminated && e.exitReason === TerminalExitReason.User)) && e.taskId) {
++			} else if ((willRestart || (e.kind === TaskEventKind.Terminated && e.exitReason === TerminalExitReason.User)) && e.taskId) {
+ 				const key = e.__task.getKey();
+ 				if (key) {
+ 					this.removePersistentTask(key);
+diff --git a/src/vs/workbench/contrib/tasks/test/browser/taskService.test.ts b/src/vs/workbench/contrib/tasks/test/browser/taskService.test.ts
+new file mode 100644
+index 00000000..dcfc2d2d
+--- /dev/null
++++ b/src/vs/workbench/contrib/tasks/test/browser/taskService.test.ts
+@@ -0,0 +1,70 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
++import { TerminalExitReason } from '../../../../../platform/terminal/common/terminal.js';
++import { IConfigurationResolverService } from '../../../../services/configurationResolver/common/configurationResolver.js';
++import { ILifecycleService, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
++import { IOutputService } from '../../../../services/output/common/output.js';
++import { ITerminalService } from '../../../terminal/browser/terminal.js';
++import { TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
++import { TaskService } from '../../browser/taskService.js';
++import { TaskEventKind } from '../../common/tasks.js';
++
++suite('Task service', () => {
++
++	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
++
++	/**
++	 * Takes the window through these steps of a shutdown, then reports a task event the way a task's terminal
++	 * does, and says what became of the task for reconnection.
++	 */
++	function taskEventAfter(steps: ('beforeShutdown' | 'veto' | 'leave')[], kind: TaskEventKind.Start | TaskEventKind.Terminated): string[] {
++		const instantiationService = workbenchInstantiationService(undefined, disposables);
++		// What the service's constructor reaches for, and no more.
++		instantiationService.stub(IOutputService, { getChannel: () => ({ append() { }, clear() { } }) } as unknown as IOutputService);
++		instantiationService.stub(IConfigurationResolverService, { contributeVariable() { } } as unknown as IConfigurationResolverService);
++		instantiationService.stub(ITerminalService, { whenConnected: new Promise<void>(() => { }), instances: [] } as unknown as ITerminalService);
++		const lifecycleService = instantiationService.get(ILifecycleService) as TestLifecycleService;
++		const taskService = disposables.add(instantiationService.createInstance(TaskService));
++		const persisted: string[] = [];
++		taskService.removePersistentTask = () => { persisted.push('removed'); };
++		Reflect.set(taskService, '_setPersistentTask', async () => { persisted.push('kept'); });
++
++		for (const step of steps) {
++			switch (step) {
++				case 'beforeShutdown': lifecycleService.fireBeforeShutdown({ reason: ShutdownReason.QUIT, veto() { }, finalVeto() { } }); break;
++				case 'veto': lifecycleService['_onShutdownVeto'].fire(); break;
++				// What a page that goes says first: from here on the window shuts down without further veto.
++				case 'leave': lifecycleService.willShutdown = true; break;
++			}
++		}
++		Reflect.get(taskService, '_onDidStateChange').fire({ kind, taskId: 'task', exitReason: TerminalExitReason.Shutdown, __task: { getKey: () => 'key', getWorkspaceFolder: () => ({}) } });
++
++		// The constructor waits once on each of these, and a test never brings up the task system that fires them.
++		Reflect.get(taskService, '_onDidChangeTaskSystemInfo').fire();
++		Reflect.get(taskService, '_onDidRegisterAllSupportedExecutions').fire();
++		return persisted;
++	}
++
++	test('a task started after a vetoed shutdown is kept for reconnection', () => {
++		assert.deepStrictEqual(taskEventAfter(['beforeShutdown', 'veto'], TaskEventKind.Start), ['kept']);
++	});
++
++	test('a task event of a shutdown that goes ahead still takes the task out of reconnection', () => {
++		assert.deepStrictEqual(taskEventAfter(['beforeShutdown'], TaskEventKind.Start), ['removed']);
++	});
++
++	test('a task whose terminal closes as the page leaves past its veto is taken out of reconnection', () => {
++		// A browser can still let the page go after its veto, and the terminals it then closes report their tasks
++		// before this service hears onWillShutdown.
++		assert.deepStrictEqual(taskEventAfter(['beforeShutdown', 'veto', 'leave'], TaskEventKind.Terminated), ['removed']);
++	});
++
++	test('a shutdown after a vetoed one takes the task out of reconnection again', () => {
++		assert.deepStrictEqual(taskEventAfter(['beforeShutdown', 'veto', 'beforeShutdown'], TaskEventKind.Start), ['removed']);
++	});
++});
+diff --git a/src/vs/workbench/contrib/terminal/browser/terminalService.ts b/src/vs/workbench/contrib/terminal/browser/terminalService.ts
+index 83ac3261..d4968f7e 100644
+--- a/src/vs/workbench/contrib/terminal/browser/terminalService.ts
++++ b/src/vs/workbench/contrib/terminal/browser/terminalService.ts
+@@ -226,6 +226,7 @@ export class TerminalService extends Disposable implements ITerminalService {
+ 
+ 		this._register(_lifecycleService.onBeforeShutdown(async e => e.veto(this._onBeforeShutdown(e.reason), 'veto.terminal')));
+ 		this._register(_lifecycleService.onWillShutdown(e => this._onWillShutdown(e)));
++		this._register(_lifecycleService.onShutdownVeto(() => this._isShuttingDown = false));
+ 
+ 		this._initializePrimaryBackend();
+ 
+@@ -703,6 +704,10 @@ export class TerminalService extends Disposable implements ITerminalService {
+ 	}
+ 
+ 	private _onWillShutdown(e: WillShutdownEvent): void {
++		// Not every shutdown passes onBeforeShutdown, and a veto takes back what it set: from here on no layout
++		// may be saved over the one the next window restores.
++		this._isShuttingDown = true;
++
+ 		// Don't touch processes if the shutdown was a result of reload as they will be reattached
+ 		const shouldPersistTerminals = this._terminalConfigurationService.config.enablePersistentSessions && e.reason === ShutdownReason.RELOAD;
+ 
+diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalService.test.ts b/src/vs/workbench/contrib/terminal/test/browser/terminalService.test.ts
+index c5727065..4f469da3 100644
+--- a/src/vs/workbench/contrib/terminal/test/browser/terminalService.test.ts
++++ b/src/vs/workbench/contrib/terminal/test/browser/terminalService.test.ts
+@@ -4,18 +4,20 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { fail, strictEqual } from 'assert';
++import { timeout } from '../../../../../base/common/async.js';
+ import { Emitter } from '../../../../../base/common/event.js';
+ import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
+ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+ import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
+ import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
+ import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
+-import { TerminalLocation, TitleEventSource, type ITerminalBackend, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
++import { TerminalLocation, TitleEventSource, type ITerminalBackend, type ITerminalsLayoutInfoById, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
+ import { ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
+ import { TerminalService } from '../../browser/terminalService.js';
+ import { TERMINAL_CONFIG_SECTION } from '../../common/terminal.js';
+ import { IRemoteAgentService } from '../../../../services/remote/common/remoteAgentService.js';
+-import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
++import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
++import { TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
+ import type { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
+ 
+ suite('Workbench - TerminalService', () => {
+@@ -48,6 +50,8 @@ suite('Workbench - TerminalService', () => {
+ 
+ 		terminalService = store.add(instantiationService.createInstance(TerminalService));
+ 		instantiationService.stub(ITerminalService, terminalService);
++		// The service starts a timer as it is built, and a test that ended before it fired was reported as a leak.
++		await timeout(0);
+ 	});
+ 
+ 	suite('background terminals', () => {
+@@ -229,6 +233,38 @@ suite('Workbench - TerminalService', () => {
+ 			strictEqual(backend.lastIconUserInitiated, true);
+ 		});
+ 	});
++
++	suite('shutdown', () => {
++		let backend: TestPersistentTerminalBackend;
++		let lifecycleService: TestLifecycleService;
++
++		setup(() => {
++			backend = new TestPersistentTerminalBackend();
++			(terminalService as unknown as { _primaryBackend: Partial<ITerminalBackend> })._primaryBackend = backend;
++			lifecycleService = instantiationService.get(ILifecycleService) as TestLifecycleService;
++		});
++
++		test('a vetoed shutdown lets the terminal layout be recorded again', async () => {
++			// What the web's onBeforeShutdown does before the other participants have answered.
++			Reflect.set(terminalService, '_isShuttingDown', true);
++			lifecycleService['_onShutdownVeto'].fire();
++
++			await runWithFakedTimers({}, async () => saveState(terminalService));
++
++			strictEqual(backend.layouts.filter(layout => layout !== undefined).length, 1);
++		});
++
++		test('the terminal layout is not recorded once the page leaves past its veto', async () => {
++			Reflect.set(terminalService, '_isShuttingDown', true);
++			lifecycleService['_onShutdownVeto'].fire();
++			// The browser can still let the page go: its dialog asks, and the answer can be Leave.
++			lifecycleService.fireShutdown();
++
++			await runWithFakedTimers({}, async () => saveState(terminalService));
++
++			strictEqual(backend.layouts.filter(layout => layout !== undefined).length, 0);
++		});
++	});
+ });
+ 
+ async function setConfirmOnKill(configurationService: TestConfigurationService, value: 'never' | 'always' | 'panel' | 'editor') {
+@@ -254,6 +290,12 @@ class TestPersistentTerminalBackend implements Partial<ITerminalBackend> {
+ 		this.iconUpdateCount++;
+ 		this.lastIconUserInitiated = userInitiated;
+ 	}
++
++	readonly layouts: (ITerminalsLayoutInfoById | undefined)[] = [];
++
++	async setTerminalLayoutInfo(layout?: ITerminalsLayoutInfoById): Promise<void> {
++		this.layouts.push(layout);
++	}
+ }
+ 
+ function createTerminalInstance(options?: { customPtyImplementation?: boolean }): ITerminalInstance {
+@@ -276,6 +318,11 @@ function updateTitle(terminalService: TerminalService, instance: ITerminalInstan
+ 	fn.call(terminalService, instance);
+ }
+ 
++function saveState(terminalService: TerminalService): void {
++	const fn = Reflect.get(terminalService, '_saveState') as () => void;
++	fn.call(terminalService);
++}
++
+ function updateIcon(terminalService: TerminalService, instance: ITerminalInstance, userInitiated: boolean): void {
+ 	const fn = Reflect.get(terminalService, '_updateIcon') as (instance: ITerminalInstance, userInitiated: boolean) => void;
+ 	fn.call(terminalService, instance, userInitiated);
+diff --git a/src/vs/workbench/services/lifecycle/browser/lifecycleService.ts b/src/vs/workbench/services/lifecycle/browser/lifecycleService.ts
+index 5bacc9fa..ca3d3501 100644
+--- a/src/vs/workbench/services/lifecycle/browser/lifecycleService.ts
++++ b/src/vs/workbench/services/lifecycle/browser/lifecycleService.ts
+@@ -148,7 +148,10 @@ export class BrowserLifecycleService extends AbstractLifecycleService {
+ 
+ 		// Veto: handle if provided
+ 		if (veto && typeof vetoShutdown === 'function') {
+-			return vetoShutdown();
++			vetoShutdown();
++			// Participants act on onBeforeShutdown before anyone has vetoed, so they are told the page stays.
++			this._onShutdownVeto.fire();
++			return;
+ 		}
+ 
+ 		// No veto, continue to shutdown
+diff --git a/src/vs/workbench/services/lifecycle/test/browser/lifecycleService.test.ts b/src/vs/workbench/services/lifecycle/test/browser/lifecycleService.test.ts
+new file mode 100644
+index 00000000..605496c5
+--- /dev/null
++++ b/src/vs/workbench/services/lifecycle/test/browser/lifecycleService.test.ts
+@@ -0,0 +1,36 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
++import { NullLogService } from '../../../../../platform/log/common/log.js';
++import { InMemoryStorageService } from '../../../../../platform/storage/common/storage.js';
++import { BrowserLifecycleService } from '../../browser/lifecycleService.js';
++
++suite('BrowserLifecycleService', () => {
++
++	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
++
++	/** Runs the page's beforeunload handling, and says what it did to the event and to the listeners of a veto. */
++	function unload(veto: boolean) {
++		const lifecycleService = disposables.add(new BrowserLifecycleService(new NullLogService(), disposables.add(new InMemoryStorageService())));
++		disposables.add(lifecycleService.onBeforeShutdown(e => e.veto(veto, 'test')));
++		let vetoes = 0;
++		disposables.add(lifecycleService.onShutdownVeto(() => vetoes++));
++		const event = { defaultPrevented: false, returnValue: '', preventDefault() { this.defaultPrevented = true; } };
++
++		(lifecycleService as unknown as { onBeforeUnload(event: unknown): void }).onBeforeUnload(event);
++
++		return { vetoes, prevented: event.defaultPrevented, willShutdown: lifecycleService.willShutdown };
++	}
++
++	test('a vetoed unload is announced to the listeners of the veto', () => {
++		assert.deepStrictEqual(unload(true), { vetoes: 1, prevented: true, willShutdown: false });
++	});
++
++	test('an unload nobody vetoes is not announced as one', () => {
++		assert.deepStrictEqual(unload(false), { vetoes: 0, prevented: false, willShutdown: true });
++	});
++});

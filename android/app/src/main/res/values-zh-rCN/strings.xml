@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">要打开文件夹 %1$s 吗？</string>
     <string name="workspace_trust_message">打开文件夹可能会运行其中文件的代码，例如编辑器和 linter 的配置。请只打开来自可信来源的文件夹。</string>
     <string name="workspace_trust_open">信任并打开</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">~/projects 中出现了一个尚未信任的文件夹。一旦没有未保存的更改等阻碍，编辑器就会重新加载并询问该文件夹。若要立即询问，请保存更改或重新加载窗口。</string>
     <string name="tls_blocked_hostname">已阻止 %1$s：其证书签发给了另一个主机名。</string>
     <string name="tls_blocked_date">已阻止 %1$s：其证书已过期或尚未生效。</string>
     <string name="tls_blocked_invalid">已阻止 %1$s：无法验证其证书。</string>
@@ -276,9 +281,9 @@
         <item quantity="other">%1$s 及另外 %2$d 个文件未能写入设备文件夹。唯一的副本在 VSCodroid 内。</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again. -->
-    <string name="saf_watch_limit_reached">%1$s 中的文件夹数量超出 VSCodroid 可监视的上限。更深层文件夹中的保存只有在再次打开该文件夹时才会写入设备文件夹。</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">%1$s 中的文件夹数量超出 VSCodroid 可监视的上限。更深层文件夹中的更改（包括删除）只有在再次打开该文件夹时才会写入设备文件夹。</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->
@@ -318,12 +323,15 @@
     <!-- A directory deleted in the editor that holds such a file, and no file the editor
          never had, which is what saf_directory_kept says. -->
     <string name="saf_directory_changed_kept">%1$s 已保留在设备文件夹中：自编辑器上次读取或保存其中的某个文件以来，其他应用可能更改过该文件。如果不再需要，请在设备文件夹中删除它。</string>
-    <string name="saf_delete_refused">无法从设备文件夹中删除 %1$s，下次打开该文件夹时它会再次出现。请在设备的文件管理器中删除。</string>
+    <!-- The device folder refused a delete. The next open of the folder tries it again, so
+         the file may stay away, but it comes back once those tries are used up: "may" is
+         the point of the first sentence. -->
+    <string name="saf_delete_refused">无法从设备文件夹中删除 %1$s，下次打开该文件夹时它可能会再次出现。请在设备的文件管理器中删除。</string>
     <!-- A delete that waited out another write to the same storage and gave up. Worded
          apart from saf_delete_refused, which says the device folder refused and sends the
-         user to delete the file in their file manager: nothing refused here, and deleting
-         it again once the folder has been opened again works. -->
-    <string name="saf_delete_busy">%1$s 未从设备文件夹中删除，因为同一存储上的另一个写入仍在进行。下次打开该文件夹时它会再次出现，届时请再删除一次。</string>
+         user to delete the file in their file manager: nothing refused here. The next open
+         tries the delete again, and if the file does come back, deleting it again works. -->
+    <string name="saf_delete_busy">%1$s 未从设备文件夹中删除，因为同一存储上的另一个写入仍在进行。下次打开该文件夹时它可能会再次出现，如果出现，请再删除一次。</string>
     <!-- Device and app edits kept beside their file instead of being overwritten -->
     <string name="saf_device_copy_preserved">设备修改已保留在旁边：%1$s。</string>
     <plurals name="saf_device_copies_preserved">
@@ -422,15 +430,16 @@
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it
-         did not make. The folder already open, whose watcher a failed switch to another
+         did not make. The next open tries such a deletion again, so the file may stay away;
+         "may" matters. The folder already open, whose watcher a failed switch to another
          folder put back, has a sentence of its own, saf_switch_changes_unsent: it did not
          open then. -->
-    <string name="saf_open_changes_unsent">%1$s：打开过程中所做的更改并未全部写入设备文件夹。期间保存的文件，再次保存即可发送。期间删除的文件会在下次打开时再次出现，期间重命名的文件夹在设备上仍保留原来的名称。</string>
+    <string name="saf_open_changes_unsent">%1$s：打开过程中所做的更改并未全部写入设备文件夹。期间保存的文件，再次保存即可发送。期间删除的文件可能会在下次打开时再次出现，期间重命名的文件夹在设备上仍保留原来的名称。</string>
     <!-- The same, shown once for the folder already open when opening another device folder
          failed and sending what a program changed in it meanwhile stopped partway. That
          folder did not open then: the notice of the failed switch has just called it
          unaffected, and sending these changes is what keeps that true. -->
-    <string name="saf_switch_changes_unsent">%1$s：打开另一个文件夹的过程中所做的更改并未全部写入设备文件夹。期间保存的文件，再次保存即可发送。期间删除的文件会在下次打开时再次出现，期间重命名的文件夹在设备上仍保留原来的名称。</string>
+    <string name="saf_switch_changes_unsent">%1$s：打开另一个文件夹的过程中所做的更改并未全部写入设备文件夹。期间保存的文件，再次保存即可发送。期间删除的文件可能会在下次打开时再次出现，期间重命名的文件夹在设备上仍保留原来的名称。</string>
     <!-- A save made into a file just as a folder's open put the device's newer copy in its
          place, which could not be copied out of the replaced file in full: a full disk, a quota
          or an I/O error. The file now holds the device's version, and what was written of the
