@@ -1037,16 +1037,17 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
     // and `rm d/f; mv d e; mkdir d; echo > d/f` inside one poll do: the two then never
     // meet on the device. Given way, the device kept `old`, and `final` was made again
     // from the copy without what the copy never held, and the removed `f` went on to `e`.
-    // Nor is the delete of a folder removed outright where any rename queued after it
-    // takes the name away, as `rm -r d; mkdir d; mv d e`: what stands there is another
-    // folder, and merged with the device's, that one carried the removed files to `e`.
+    // Nor is the delete of a folder, removed outright or moved out, where any rename queued after it
+    // takes the name away, as `rm -r d; mkdir d; mv d e` and `mv d out; mkdir d; mv d e`: what stands
+    // there is another folder, and merged with the device's, that one carried the removed files to `e`.
     // Something made again at the name a rename gave way to stands there now, and a delete of the name after it is
     // of that, not of the folder the rename left; see [WatchSession.gaveWay].
     if (queued.type == SyncType.CREATE || queued.type == SyncType.MODIFY) session.gaveWay.remove(queued.localPath)
     // A folder removed gives up its identity, which the next one made can take.
     if (queued.type == SyncType.DELETE && queued.outright) queued.lineKey?.let { session.identityGone(it) }
     val pending = session.queue.toList()
-    val carriedOff = queued.outright && pending.any { it.seq > queued.seq && renamesAway(it, queued.localPath) }
+    val carriedOff = queued.type == SyncType.DELETE && queued.isDirectory &&
+        pending.any { it.seq > queued.seq && renamesAway(it, queued.localPath) }
     if (!carriedOff && pending.withIndex().any { (index, later) ->
             later.localPath == queued.localPath &&
                 (queued.safTreeUri == null || later.safTreeUri == null || later.safTreeUri == queued.safTreeUri) &&
@@ -1241,9 +1242,8 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                 else -> null
                             }
                             // Not where a rename queued after takes the name away: what stands there now is not what
-                            // the device holds at it. A folder moved out may be the one standing there again.
-                            val carried = (!job.isDirectory || job.outright) &&
-                                session.queue.any { it.seq > job.seq && renamesAway(it, job.localPath) }
+                            // the device holds at it, whether the folder was removed or moved out of the mirror.
+                            val carried = session.queue.any { it.seq > job.seq && renamesAway(it, job.localPath) }
                             replacedLocally = !carried && !isLink(current) && currentKind != null &&
                                 (currentKind == job.isDirectory ||
                                     documentIsDirectory(job.safDocUri) == currentKind)

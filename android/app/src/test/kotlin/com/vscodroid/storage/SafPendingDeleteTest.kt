@@ -2218,6 +2218,20 @@ open class SafPendingDeleteTest {
     }
 
     @Test
+    fun `no removal is written down for a name a kept folder was never at when the open cannot list the folder holding it`() {
+        keptThenHolderRenamedUnsent()
+        madeHolding("q/d", "n.txt")
+        renamedUnsent("q/d", "q/e")
+        val holder = checkNotNull(device.find("p")).id
+        device.onListed = { if (it == holder) throw IOException("offline") }
+
+        nextOpenWatching()
+        device.onListed = null
+
+        assertFalse("q/d/n.txt" in pending(), "a removal was written down for a file the kept folder never held: ${pending()}")
+    }
+
+    @Test
     fun `a folder whose rename was refused is renamed after the folder holding it is`() {
         device.addFile("p/d/k.txt", "K")
         device.addFile("p/d/.git/HEAD", "ref")
@@ -2343,6 +2357,23 @@ open class SafPendingDeleteTest {
         sentOut()
 
         assertEquals(listOf("theirs", "n.txt"), listOf("d/n.txt", "e/n.txt").map(device::text))
+    }
+
+    @Test
+    fun `a file dated after the renamed folder's departure stays in the kept folder when the process dies as the folder is renamed`() {
+        madeAndSentAtTheKeptName()
+        first.session.holdLiveJobs()
+        // The departure is written at a time before any document on the device was stamped, so every one is dated after it.
+        first.wallClock = { 1_600_000_000_000L }
+        renamedUnsent("d", "e")
+
+        nextOpenWatching()
+
+        assertEquals(
+            listOf("ref", "n.txt", "n.txt"),
+            settledOnDevice("d/.git/HEAD", "e/n.txt", "d/n.txt"),
+            "a document dated after the departure was taken out of the kept folder",
+        )
     }
 
     @Test
@@ -2698,6 +2729,120 @@ open class SafPendingDeleteTest {
         nextOpenWatching()
         assertEquals(listOf("A", "a.txt"), settledOnDevice("x/a.txt", "y/a.txt"))
         assertEquals(listOf("x", "y"), device.childNames(""))
+    }
+
+    @Test
+    fun `a folder removed and made again, the new one renamed and another made at its name, takes nothing of the removed one along`() {
+        device.addFile("d/k.txt", "K")
+
+        // `rm -r d; mkdir d; mv d e; mkdir d`, queued together: a folder stands at the removed one's name when its delete runs.
+        queuedTogether {
+            assertTrue(File(mirror, "d").deleteRecursively())
+            fire(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, "d")
+            madeHolding("d", "n")
+            renamedUnsent("d", "e")
+            madeHolding("d", "m")
+        }
+
+        assertEquals(listOf(null, null, "n", "m"), settledOnDevice("d/k.txt", "e/k.txt", "e/n", "d/m"))
+        assertEquals(listOf("d", "e"), device.childNames("").sorted())
+    }
+
+    @Test
+    fun `a folder removed in one renamed after it, another made at its name, is removed on the device and not carried to the new name`() {
+        device.addFile("p/a.txt", "A")
+        device.addFile("p/sub/k.txt", "K")
+
+        // `rm -r p/sub; mv p q; mkdir p; mkdir p/sub`, queued together.
+        queuedTogether {
+            assertTrue(File(mirror, "p/sub").deleteRecursively())
+            fire(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, "p/sub")
+            renamedUnsent("p", "q")
+            madeHolding("p", "x")
+            madeHolding("p/sub", "n")
+        }
+
+        assertEquals(listOf("A", null, "x", "n"), settledOnDevice("q/a.txt", "q/sub/k.txt", "p/x", "p/sub/n"))
+        assertFalse(device.exists("q/sub"), "the folder removed was carried to the new name of the one it was in")
+    }
+
+    @Test
+    fun `a folder moved out of one renamed after it, another made at its name, is removed on the device and not carried to the new name`() {
+        device.addFile("p/a.txt", "A")
+        device.addFile("p/sub/k.txt", "K")
+
+        // `mv p/sub elsewhere; mv p q; mkdir p; mkdir p/sub`, queued together, the move out told as a removal once its window closed.
+        queuedTogether {
+            movedOutUnsent("p/sub")
+            renamedUnsent("p", "q")
+            madeHolding("p", "x")
+            madeHolding("p/sub", "n")
+        }
+
+        assertEquals(listOf("A", null, "x", "n"), settledOnDevice("q/a.txt", "q/sub/k.txt", "p/x", "p/sub/n"))
+        assertFalse(device.exists("q/sub"), "the folder moved out was carried to the new name of the one it was in")
+    }
+
+    @Test
+    fun `a folder moved out of one, another made at its name and the folder holding both renamed, is removed on the device and not carried to the new name`() {
+        device.addFile("p/a.txt", "A")
+        device.addFile("p/sub/k.txt", "K")
+
+        // `mv p/sub elsewhere; mkdir p/sub; mv p q`, queued together.
+        queuedTogether {
+            movedOutUnsent("p/sub")
+            madeHolding("p/sub", "n")
+            renamedUnsent("p", "q")
+        }
+
+        assertEquals(listOf("A", null, "n"), settledOnDevice("q/a.txt", "q/sub/k.txt", "q/sub/n"))
+    }
+
+    @Test
+    fun `a folder moved out of one, another made at its name and renamed, is removed on the device and not carried to the new name`() {
+        device.addFile("p/sub/k.txt", "K")
+
+        // `mv p/sub elsewhere; mkdir p/sub; mv p/sub p/y`, queued together.
+        queuedTogether {
+            movedOutUnsent("p/sub")
+            madeHolding("p/sub", "n")
+            renamedUnsent("p/sub", "p/y")
+        }
+
+        assertEquals(listOf(null, "n"), settledOnDevice("p/y/k.txt", "p/y/n"))
+        assertFalse(device.exists("p/sub"), "the folder moved out stayed on the device at its name")
+    }
+
+    @Test
+    fun `a folder moved out of one, another made at its name and renamed, is removed on the device when the process dies as they are made`() {
+        device.addFile("p/sub/k.txt", "K")
+        watching()
+
+        movedOutUnsent("p/sub")
+        madeHolding("p/sub", "n")
+        renamedUnsent("p/sub", "p/y")
+
+        nextOpenWatching()
+
+        assertEquals(listOf(null, "n"), settledOnDevice("p/y/k.txt", "p/y/n"))
+        assertFalse(device.exists("p/sub"), "the folder moved out stayed on the device at its name")
+    }
+
+    @Test
+    fun `a folder moved out of one renamed after it, another made at its name, is removed on the device when the process dies as they are made`() {
+        device.addFile("p/a.txt", "A")
+        device.addFile("p/sub/k.txt", "K")
+        watching()
+
+        movedOutUnsent("p/sub")
+        renamedUnsent("p", "q")
+        madeHolding("p", "x")
+        madeHolding("p/sub", "n")
+
+        nextOpenWatching()
+
+        assertEquals(listOf("A", null, "x", "n"), settledOnDevice("q/a.txt", "q/sub/k.txt", "p/x", "p/sub/n"))
+        assertFalse(device.exists("q/sub"), "the folder moved out was carried to the new name of the one it was in")
     }
 
     /** Renames the file [from] to [to] under the mirror, and tells of both halves. */
@@ -6629,6 +6774,28 @@ open class SafPendingDeleteTest {
     }
 
     @Test
+    fun `a folder removed before the claim of the rename of the folder above it, sent after, is removed on the device`() {
+        device.addFile("repo/a.txt", "A")
+        device.addDir("repo/empty")
+        watching(holding = false)
+
+        first.session.holdTaking()
+        assertTrue(File(mirror, "repo/empty").delete())
+        fire(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, "repo/empty")
+        assertTrue(
+            awaitTrue { first.session.underway().any { it.type == SyncType.DELETE && it.localPath == File(mirror, "repo/empty").path } },
+            "precondition: the delete was not queued",
+        )
+        // What the claim of a rename of repo does to the cache while the delete waits for the write-back thread.
+        first.forgetCachedSubtree(device.treeUri, "repo", first.session)
+        first.session.releaseTaking()
+
+        assertTrue(awaitTrue { !device.exists("repo/empty") }, "the folder removed stayed on the device: ${device.childNames("repo")}")
+        assertEquals("A", device.text("repo/a.txt"))
+        noNotices()
+    }
+
+    @Test
     fun `a folder moved out of one removed after it, both heard, is moved on the device with its history where the removed one holds more unread`() {
         device.addFile("p/a/pa.txt", "PA")
         device.addFile("p/a/.git/HEAD", "ref")
@@ -7508,6 +7675,30 @@ open class SafPendingDeleteTest {
         assertFalse(File(mirror, "e").exists(), "the next open copied the folder removed back")
         assertEquals("K", device.text("keep.txt"))
         noNotices()
+    }
+
+    @Test
+    fun `an empty folder removed, whose identity a folder at another name holds, stays on the device when the next open cannot list a folder beside it`() {
+        device.addDir("e")
+        device.addFile("repo/r.txt", "R")
+        device.addFile("other/sub/f.txt", "F")
+        device.addFile("keep.txt", "K")
+        runBlocking { first.initialSync(device.treeUri, mirror) { _, _ -> } }
+
+        val key = checkNotNull(SafSyncEngine.directoryKeyOf(File(mirror, "repo"))).toString()
+        assertTrue(File(mirror, "e").delete())
+        first.deleteJournal().appendText(
+            "\nA\t${File(mirror, "e").absolutePath}\tD\t${System.currentTimeMillis()}\t0\t${SafSyncEngine.escapeRecordPath(key)}\t.",
+        )
+        val sub = checkNotNull(device.find("other/sub")).id
+        device.onListed = { if (it == sub) throw IOException("offline") }
+
+        nextOpenWatching()
+        device.onListed = null
+
+        assertTrue(device.exists("e"), "the empty folder was removed on the word of a listing that left a folder out")
+        assertEquals("F", device.text("other/sub/f.txt"))
+        assertEquals("K", device.text("keep.txt"))
     }
 
     @Test

@@ -1536,9 +1536,9 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
             (file.absolutePath == it.localPath || file.absolutePath.startsWith(it.localPath + File.separator))
     }
     val vacated = isVacated(localFile)
-    // A folder removed outright whose delete is still to be sent: until it is, the device holds that one at the name,
-    // and a rename of a folder made there since is looked up when it runs, behind the delete.
-    val removing = underway.filter { it.type == SyncType.DELETE && it.outright }
+    // A folder removed, outright or moved out, whose delete is still to be sent: until it is, the device holds that
+    // one at the name, and a rename of a folder made there since is looked up when it runs, behind the delete.
+    val removing = underway.filter { it.type == SyncType.DELETE && it.isDirectory }
     fun isRemoved(file: File) = removing.any {
         file.absolutePath == it.localPath || file.absolutePath.startsWith(it.localPath + File.separator)
     }

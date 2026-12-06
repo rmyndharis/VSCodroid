@@ -369,6 +369,70 @@ class SafPendingDeleteJournalTest {
     }
 
     @Test
+    fun `a folder is not offered for its new name while the device holds a folder it kept under a rename still to be sent`() {
+        fun elsewhere(name: String) = SafSyncEngine.directoryKeyOf(inMirror(name).apply { mkdirs() })
+        val kept = inMirror("p/a/sub").absolutePath
+        // The device declined the removal of p/a/sub. Then p/a went to q/b, no event of it heard, and p went to q.
+        journal.writeText(
+            "\nA\t$kept\tD\t$now\t0\t(dev=0,ino=1)\t." +
+                "\nK\t$kept\t(dev=0,ino=1)\t$kept\t." +
+                "\nA\t${inMirror("p/a").absolutePath}\tD\t$now\t0\t${elsewhere("q/b")}\t." +
+                "\nA\t${inMirror("p").absolutePath}\tD\t$now\t0\t${elsewhere("q")}\t." +
+                "\nM\t${inMirror("p").absolutePath}\t${inMirror("q").absolutePath}\t${elsewhere("q")}\t$now\t.",
+        )
+
+        val changes = feed(listOf(doc("p", isDirectory = true), doc("p/a", isDirectory = true), doc("p/a/sub", isDirectory = true)))
+
+        assertEquals(emptySet<String>(), changes.behind(), "a folder holding one the device kept was offered for removal")
+        assertEquals(
+            setOf("p", "p/a/sub"), pending().keys.map { it.removePrefix("$mirror/") }.toSet(),
+            "the line of the folder that holds what stays was kept",
+        )
+    }
+
+    @Test
+    fun `what the device holds under a folder it kept is not left unread while the open cannot list its name`() {
+        val kept = inMirror("p/d").absolutePath
+        // The device declined the removal of p/d, a folder made at its name went to q, and p cannot be listed now.
+        journal.writeText(
+            "\nA\t$kept\tD\t$now\t0\t(dev=0,ino=1)\t." +
+                "\nK\t$kept\t(dev=0,ino=1)\t$kept\t." +
+                "\nA\t$kept\tD\t$now\t0\t${SafSyncEngine.directoryKeyOf(inMirror("q").apply { mkdirs() })}\t.",
+        )
+
+        val changes = feed(listOf(doc("p", isDirectory = true)), unlisted = listOf("p"))
+
+        assertEquals(
+            listOf(false, false), listOf("p/d", "p/d/x.txt").map { changes.removed(inMirror(it)) },
+            "the device's documents under a folder it kept were left unread, though no removal of them is to be sent",
+        )
+    }
+
+    @Test
+    fun `what a second folder sent into a kept one is removed waits for the first folder's new place too`() {
+        val kept = inMirror("d").absolutePath
+        inMirror("e").mkdirs()
+        inMirror("e/n.txt").writeText("first")
+        val second = SafSyncEngine.directoryKeyOf(inMirror("f").apply { mkdirs() })
+        inMirror("f/n.txt").writeText("second")
+        // An earlier open sent the first folder's n.txt, which waits for e; the second folder then went to f.
+        journal.writeText(
+            "\nA\t$kept\tD\t$now\t0\t(dev=0,ino=1)\t." +
+                "\nK\t$kept\t(dev=0,ino=1)\t$kept\t." +
+                "\nA\t${inMirror("d/n.txt").absolutePath}\tF\t$now\t1\t-${inMirror("e/n.txt").absolutePath}\t." +
+                "\nA\t$kept\tD\t$now\t0\t$second\t.",
+        )
+
+        feed(listOf(doc("d", isDirectory = true), doc("d/n.txt")), rows("d/n.txt" to digest))
+
+        assertEquals(
+            listOf(inMirror("e/n.txt").absolutePath, inMirror("f/n.txt").absolutePath),
+            sentTo(pending().getValue(inMirror("d/n.txt").absolutePath).key),
+            "the file went once the second folder's new place held it, whether or not the first folder's did",
+        )
+    }
+
+    @Test
     fun `the third try is the last`() {
         journal.writeText(
             "\nA\t${inMirror("spent.txt").absolutePath}\tF\t$now\t3\t\t." +
