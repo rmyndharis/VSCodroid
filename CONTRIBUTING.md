@@ -223,6 +223,7 @@ VSCodroid/
 │   │   │   │   ├── libbash.so            # Bash
 │   │   │   │   ├── libtmux.so            # tmux
 │   │   │   │   ├── libmake.so            # make
+│   │   │   │   ├── libxargs.so           # GNU xargs
 │   │   │   │   ├── libssh.so             # OpenSSH client
 │   │   │   │   ├── libssh-keygen.so      # ssh-keygen
 │   │   │   │   ├── libscp.so             # OpenSSH scp

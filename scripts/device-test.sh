@@ -1062,6 +1062,7 @@ check_symlink "ssh"     "libssh.so"
 check_symlink "ssh-keygen" "libssh-keygen.so"
 check_symlink "scp"     "libscp.so"
 check_symlink "sftp"    "libsftp.so"
+check_symlink "xargs"   "libxargs.so"
 
 # The bundle git reads. A certificate count checks availability, not whether
 # every platform trust decision was preserved. Raw system files include roots
@@ -1215,6 +1216,16 @@ if [ "$BASH_OUT" = "bash-ok" ]; then
     pass "tool_bash"
 else
     fail "tool_bash" "Expected bash-ok, got: $BASH_OUT"
+fi
+
+# Gradle's wrapper relies on the default echo command and on quote handling.
+# Look xargs up on PATH as gradlew does and include Android's system echo.
+if XARGS_OUT=$(run_tool_code "files/usr/bin/bash" \
+    'set -o pipefail; export PATH="$PATH:/system/bin"; printf "%s\n" "\"-Xmx64m\" \"-Dprobe=two words\"" | xargs -n1') &&
+    [ "$XARGS_OUT" = $'-Xmx64m\n-Dprobe=two words' ]; then
+    pass "tool_xargs (parses Gradle JVM options)"
+else
+    fail "tool_xargs" "Gradle JVM options were not parsed correctly: $XARGS_OUT"
 fi
 
 # Test 19c: the Python modules that need a shared library behind them.

@@ -167,6 +167,7 @@ LIBRARIES = {
     "libgit.so": ("Git", "GPL-2.0"),
     "libgit-remote-curl.so": ("Git", "GPL-2.0"),
     "libmake.so": ("GNU Make", "GPL-3.0"),
+    "libxargs.so": ("GNU Findutils", "GPL-3.0"),
     "libreadline.so.8": ("readline", "GPL-3.0"),
     "libiconv.so": ("libiconv", "LGPL-2.1, GPL-3.0"),
     "libgdbm.so": ("gdbm", "GPL-3.0"),
@@ -320,6 +321,7 @@ NOTICE_DIRS = {
     # --- copyleft ---
     "Bash": "usr/share/doc/bash",
     "Git": "usr/share/doc/git",
+    "GNU Findutils": "usr/share/doc/findutils",
     "GNU Make": "usr/share/doc/make",
     "readline": "usr/share/doc/readline",
     "libiconv": "usr/share/doc/libiconv",

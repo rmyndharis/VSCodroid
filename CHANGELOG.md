@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The terminal uses GNU `xargs` so Gradle wrappers can pass quoted JVM options to Java on Android.
+
 ## [1.12.0] - 2026-12-03
 
 ### Added

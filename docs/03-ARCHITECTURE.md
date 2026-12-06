@@ -104,7 +104,7 @@ flowchart TD
       GATEWAY["EditorGateway (app process lifetime)<br/>127.0.0.1:PORT"]
     end
 
-    LIBS["Native Libraries (jniLibs)<br/>libnode.so, libpython.so, libgit.so, libgit-remote-curl.so,<br/>libbash.so, libtmux.so, libmake.so, libripgrep.so,<br/>libssh.so, libssh-keygen.so, libscp.so, libsftp.so, libldmusl.so, libexec-trampoline.so,<br/>libclaude-launch.so, libseccomp-shim.so, libmove-noreplace.so"]
+    LIBS["Native Libraries (jniLibs)<br/>libnode.so, libpython.so, libgit.so, libgit-remote-curl.so,<br/>libbash.so, libtmux.so, libmake.so, libxargs.so, libripgrep.so,<br/>libssh.so, libssh-keygen.so, libscp.so, libsftp.so, libldmusl.so, libexec-trampoline.so,<br/>libclaude-launch.so, libseccomp-shim.so, libmove-noreplace.so"]
   end
 
   EXTRAROW --> WEBVIEW
@@ -463,7 +463,7 @@ flowchart TD
   D --> D3["libgit.so, libgit-remote-curl.so"]
   D --> D4["libbash.so"]
   D --> D5["libtmux.so"]
-  D --> D6["libmake.so"]
+  D --> D6["libmake.so, libxargs.so"]
   D --> D7["libripgrep.so"]
   D --> D8["libssh.so, libssh-keygen.so, libscp.so, libsftp.so"]
   D --> D9["libldmusl.so (musl loader)"]

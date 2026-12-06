@@ -1301,7 +1301,7 @@ val verifyBundledBinaries = tasks.register<Exec>("verifyBundledBinaries") {
 //   * Environment.kt names libnode.so, libbash.so, libgit.so, libldmusl.so and
 //     libexec-trampoline.so directly;
 //   * FirstRunSetup.setupToolSymlinks() maps bash, git, node, python3, python,
-//     rg, tmux, make, ssh, ssh-keygen, scp and sftp onto their lib*.so, and
+//     rg, tmux, make, xargs, ssh, ssh-keygen, scp and sftp onto their lib*.so, and
 //     setupGitCore() maps every git-remote-<protocol> onto libgit-remote-curl.so.
 // A missing one is not a degraded feature: the symlink resolves to nothing, and
 // a PATH lookup for the command fails with ENOENT, which on a device is
@@ -1333,6 +1333,7 @@ val requiredJniLibs = listOf(
     "libssh.so",
     "libssh-keygen.so",
     "libtmux.so",
+    "libxargs.so",
 )
 
 // Which script places each of the above, so the failure below can name the one
@@ -1355,6 +1356,7 @@ val jniLibProducers = mapOf(
     "libssh.so" to "scripts/download-termux-tools.sh",
     "libssh-keygen.so" to "scripts/download-termux-tools.sh",
     "libtmux.so" to "scripts/download-termux-tools.sh",
+    "libxargs.so" to "scripts/download-termux-tools.sh",
 )
 
 val verifyRequiredBinaries = tasks.register("verifyRequiredBinaries") {

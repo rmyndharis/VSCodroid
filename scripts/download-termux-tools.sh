@@ -42,6 +42,7 @@ REQUIRED_PACKAGES=(
     utf8proc
     libandroid-glob
     make
+    findutils
     openssh
     libedit
     ldns
@@ -116,7 +117,7 @@ LIB_PACKAGES=(
     c-ares libicu libc++ libsqlite
 )
 
-echo "=== Downloading Termux Tools (bash + git + tmux + make + ssh) ==="
+echo "=== Downloading Termux Tools (bash + git + tmux + make + xargs + ssh) ==="
 echo ""
 
 mkdir -p "$WORK_DIR"
@@ -202,6 +203,18 @@ if [ -f "$MAKE_BIN" ]; then
 else
     echo "  ERROR: make binary not found at $MAKE_BIN"
     find "extracted/make" -name "make" -type f 2>/dev/null || true
+    exit 1
+fi
+
+# Gradle's wrapper uses xargs to remove quotes from JVM options and to keep
+# options containing spaces together. Android 16's Toybox xargs does neither.
+# Ship only xargs from findutils; leave Android's other commands in place.
+XARGS_BIN="extracted/findutils/data/data/com.termux/files/usr/bin/xargs"
+if [ -f "$XARGS_BIN" ]; then
+    cp "$XARGS_BIN" "$JNILIBS_DIR/libxargs.so"
+    echo "  libxargs.so ($(du -sh "$JNILIBS_DIR/libxargs.so" | cut -f1))"
+else
+    echo "  ERROR: xargs binary not found at $XARGS_BIN" >&2
     exit 1
 fi
 
@@ -692,7 +705,7 @@ echo "=== Verifying placed binaries ==="
 # verifying earlier would be verifying a directory still being built.
 
 JNILIBS_BINARIES=(libbash.so libgit.so libgit-remote-curl.so libtmux.so libmake.so
-                  libssh.so libssh-keygen.so libscp.so libsftp.so)
+                  libssh.so libssh-keygen.so libscp.so libsftp.so libxargs.so)
 
 verify_failures=0
 verify_checked=0
