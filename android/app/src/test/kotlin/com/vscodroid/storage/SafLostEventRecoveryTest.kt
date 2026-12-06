@@ -255,6 +255,284 @@ open class SafLostEventRecoveryTest {
     }
 
     @Test
+    fun `a folder renamed over an empty one while events were lost takes its place on the device`() {
+        val unsent = ArrayList<String>()
+        engine.onDeleteRefused = { unsent += it.name }
+        engine.onWriteBackFailed = { unsent += it.name }
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        device.addDir("empty")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "empty")))
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("repo"), "the device kept the folder under the name it had before the rename")
+        assertEquals("history", device.text("empty/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("A", device.text("empty/a.txt"))
+        assertEquals(1, device.count("empty"), "the device holds two folders of that name")
+        assertFalse(device.exists("empty (1)"), "the device made up a name")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty() && unsent.isEmpty(), "told of a kept or unsent folder: $kept $incomplete $unsent")
+        assertEquals(emptyList<PendingDelete>(), engine.pendingRemovals(), "a line was left for the folder replaced")
+    }
+
+    /** `rm -r dist; mv dist.new dist` while events were lost, where dist held [file] and keep.txt stands. */
+    private fun removedAndRenamedOverWhileLost(file: String) {
+        val unsent = ArrayList<String>()
+        engine.onDeleteRefused = { unsent += it.name }
+        engine.onWriteBackFailed = { unsent += it.name }
+        device.addFile("dist/$file", "old")
+        device.addFile("dist.new/a.txt", "new")
+        // Unchanged, so the record's row for it proves the rename.
+        device.addFile("dist.new/b.txt", "B")
+        device.addFile("dist.new/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "dist").deleteRecursively())
+        assertTrue(File(mirror, "dist.new").renameTo(File(mirror, "dist")))
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("dist.new"), "the device kept the folder under the name it had before the rename")
+        assertEquals("history", device.text("dist/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("new", device.text("dist/a.txt"))
+        assertEquals("B", device.text("dist/b.txt"))
+        assertEquals(1, device.count("dist"), "the device holds two folders of that name")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty() && unsent.isEmpty(), "told of a kept or unsent folder: $kept $incomplete $unsent")
+        assertEquals(emptyList<PendingDelete>(), engine.pendingRemovals(), "a line was left for what was replaced")
+    }
+
+    @Test
+    fun `a folder renamed onto one removed while events were lost takes its place on the device`() {
+        removedAndRenamedOverWhileLost("old.txt")
+
+        assertEquals(listOf(".git", "a.txt", "b.txt"), device.childNames("dist"))
+    }
+
+    @Test
+    fun `a folder renamed onto one removed while events were lost, that held a file of the same name, takes its place`() {
+        removedAndRenamedOverWhileLost("a.txt")
+    }
+
+    /** The folder removed stays where it holds another app's file, and the removed one goes from it all the same. */
+    @Test
+    fun `a folder renamed onto one removed while events were lost, that another app filled, keeps what it added`() {
+        val unsent = ArrayList<String>()
+        engine.onDeleteRefused = { unsent += it.name }
+        engine.onWriteBackFailed = { unsent += it.name }
+        val old = device.addFile("dist/old.txt", "old")
+        device.addFile("dist.new/a.txt", "new")
+        device.addFile("dist.new/b.txt", "B")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "dist").deleteRecursively())
+        assertTrue(File(mirror, "dist.new").renameTo(File(mirror, "dist")))
+        device.addFile("dist/theirs.txt", "another app's")
+
+        rescan()
+        drain()
+
+        assertEquals("another app's", device.text("dist/theirs.txt"), "the file another app put there was removed")
+        assertEquals("new", device.text("dist/a.txt"), "the folder renamed there did not reach the device")
+        assertFalse(device.exists("dist/old.txt"), "the file removed is still on the device")
+        assertEquals(listOf(old), device.deleteCalls, "the file removed was not removed by one delete")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty() && unsent.isEmpty(), "told $kept $incomplete $unsent")
+        assertEquals(emptyList<PendingDelete>(), engine.pendingRemovals(), "a line was left for what was replaced")
+    }
+
+    /** `rm dist; mv dist.new dist` where `dist` was a file, while events were lost. */
+    @Test
+    fun `a folder renamed onto a file removed while events were lost takes its place on the device`() {
+        val unsent = ArrayList<String>()
+        engine.onDeleteRefused = { unsent += it.name }
+        engine.onWriteBackFailed = { unsent += it.name }
+        device.addFile("dist", "built")
+        device.addFile("dist.new/a.txt", "new")
+        device.addFile("dist.new/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "dist").delete())
+        assertTrue(File(mirror, "dist.new").renameTo(File(mirror, "dist")))
+
+        rescan()
+        drain()
+
+        assertFalse(device.exists("dist.new"), "the device kept the folder under the name it had before the rename")
+        assertEquals(listOf(".git", "a.txt"), device.childNames("dist"), "the folder renamed there did not take the name")
+        assertEquals("history", device.text("dist/.git/config"))
+        assertTrue(kept.isEmpty() && incomplete.isEmpty() && unsent.isEmpty(), "told $kept $incomplete $unsent")
+        assertEquals(emptyList<PendingDelete>(), engine.pendingRemovals(), "a line was left for what was replaced")
+    }
+
+    /** What another app put at the new name, which nothing here removed, keeps the folder from going there. */
+    @Test
+    fun `a folder renamed onto a file another app put there while events were lost leaves the file`() {
+        val unsent = ArrayList<String>()
+        engine.onDeleteRefused = { unsent += it.name }
+        engine.onWriteBackFailed = { unsent += it.name }
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        device.addFile("x", "another app's")
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "x")))
+
+        rescan()
+        drain()
+
+        assertEquals("another app's", device.text("x"), "the file another app put there was lost")
+        assertEquals("history", device.text("repo/.git/config"), "the history was lost")
+        assertEquals("A", device.text("repo/a.txt"))
+        assertFalse(kept.isEmpty() && unsent.isEmpty(), "the person was told nothing")
+        assertEquals(
+            emptyList<PendingDelete>(), engine.pendingRemovals().filter { it.movedTo == null },
+            "a removal was left for a later open to send",
+        )
+    }
+
+    /** `rm out; mkdir out` and a file in it, where `out` was a file, while events were lost. */
+    @Test
+    fun `a file replaced by a folder while events were lost is replaced on the device`() {
+        replacedWhileLost("out") {
+            assertTrue(File(mirror, "out").delete())
+            assertTrue(File(mirror, "out").mkdir())
+            File(mirror, "out/n.txt").writeText("N")
+        }
+
+        assertEquals("N", device.text("out/n.txt"))
+    }
+
+    /** `rm -r out; echo > out`, where `out` was a folder, while events were lost. */
+    @Test
+    fun `a folder replaced by a file while events were lost is replaced on the device`() {
+        replacedWhileLost("out/a.txt") {
+            assertTrue(File(mirror, "out").deleteRecursively())
+            File(mirror, "out").writeText("F")
+        }
+
+        assertEquals("F", device.text("out"))
+    }
+
+    private fun replacedWhileLost(file: String, replace: () -> Unit) {
+        val unsent = ArrayList<String>()
+        engine.onDeleteRefused = { unsent += it.name }
+        engine.onWriteBackFailed = { unsent += it.name }
+        device.addFile(file, "A")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        replace()
+
+        rescan()
+        drain()
+
+        assertEquals(1, device.count("out"), "the device holds two documents of that name")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty() && unsent.isEmpty(), "told $kept $incomplete $unsent")
+        assertEquals(emptyList<PendingDelete>(), engine.pendingRemovals(), "a line was left for what was replaced")
+    }
+
+    @Test
+    fun `a removal the device declined is not told of again when a folder is renamed over where it was`() {
+        device.addFile("dist/x.txt", "x")
+        device.addFile("dist.new/a.txt", "new")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        device.editElsewhere("dist/x.txt", "changed elsewhere")
+        assertTrue(File(mirror, "dist/x.txt").delete())
+        rescan()
+        drain()
+        assertEquals(listOf("x.txt" to false), kept, "precondition: the removal was not declined")
+        assertTrue(File(mirror, "dist").delete())
+        assertTrue(File(mirror, "dist.new").renameTo(File(mirror, "dist")))
+
+        rescan()
+        drain()
+
+        assertEquals(listOf("x.txt" to false), kept, "the removal declined was told of again")
+        assertEquals("changed elsewhere", device.text("dist/x.txt"))
+        assertEquals("new", device.text("dist/a.txt"))
+    }
+
+    @Test
+    fun `a removal still to be sent is not queued again when a folder is renamed over where it was`() {
+        device.addFile("dist/x.txt", "x")
+        device.addFile("dist.new/a.txt", "new")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        val x = File(mirror, "dist/x.txt")
+        assertTrue(x.delete())
+        // Heard before the events were lost, and not yet sent.
+        engine.handleMirrorEvent(FileObserver.DELETE, x, mirror, device.treeUri)
+        assertTrue(File(mirror, "dist").delete())
+        assertTrue(File(mirror, "dist.new").renameTo(File(mirror, "dist")))
+
+        rescan()
+
+        assertEquals(1, queued().count { it == SyncType.DELETE to "x.txt" }, "the removal was queued twice: ${queued()}")
+        drain()
+        assertEquals(listOf("a.txt"), device.childNames("dist"))
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told $kept $incomplete")
+    }
+
+    /** `mv dist dist.old; mv next dist` while events were lost: what went with the first stays on the device. */
+    @Test
+    fun `a folder put at a name another was swapped out of while events were lost leaves that folder's files`() {
+        val unsent = ArrayList<String>()
+        engine.onDeleteRefused = { unsent += it.name }
+        engine.onWriteBackFailed = { unsent += it.name }
+        device.addFile("dist/LICENSE", "L")
+        device.addFile("dist/a.txt", "A")
+        device.addFile("next/b.txt", "B")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "dist").renameTo(File(mirror, "dist.old")))
+        assertTrue(File(mirror, "next").renameTo(File(mirror, "dist")))
+
+        rescan()
+        drain()
+
+        assertEquals("L", device.text("dist.old/LICENSE"), "a file that went with the folder renamed away was removed")
+        assertEquals("A", device.text("dist.old/a.txt"))
+        assertEquals("B", device.text("dist/b.txt"))
+        assertEquals(listOf("b.txt"), device.childNames("dist"))
+        assertTrue(device.deleteCalls.isEmpty(), "something was deleted: ${device.deleteCalls}")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty() && unsent.isEmpty(), "told $kept $incomplete $unsent")
+        assertEquals(emptyList<PendingDelete>(), engine.pendingRemovals(), "a line was left for what was renamed")
+    }
+
+    @Test
+    fun `a folder renamed over the folder it was taken out of while events were lost takes its place on the device`() {
+        device.addFile("pkg/inner/a.txt", "A")
+        device.addFile("pkg/inner/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "pkg/inner").renameTo(File(mirror, "tmp")))
+        assertTrue(File(mirror, "tmp").renameTo(File(mirror, "pkg")))
+
+        rescan()
+        drain()
+
+        assertEquals("history", device.text("pkg/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("A", device.text("pkg/a.txt"))
+        assertEquals(listOf("keep.txt", "pkg"), device.childNames(""))
+        assertEquals(listOf(".git", "a.txt"), device.childNames("pkg"))
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told of a kept folder or an incomplete rescan: $kept $incomplete")
+        assertEquals(emptyList<PendingDelete>(), engine.pendingRemovals(), "a line was left for what was moved out")
+    }
+
+    @Test
     fun `a folder holding only what the open never read, renamed while events were lost, is kept and said so`() {
         device.addFile("repo/.git/config", "history")
         device.addFile("keep.txt", "K")

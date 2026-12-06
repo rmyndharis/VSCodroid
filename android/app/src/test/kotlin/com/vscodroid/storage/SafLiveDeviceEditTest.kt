@@ -427,7 +427,7 @@ class SafLiveDeviceEditTest {
     }
 
     private fun deletePending(file: File) =
-        synchronized(SafSyncEngine.deleteJournalLock) { file.absolutePath in engine.readDeleteJournal() }
+        synchronized(SafSyncEngine.deleteJournalLock) { engine.readDeleteJournal().any { it.path == file.absolutePath } }
 
     /** One turn of the write-back loop of a watcher on [mirrorDir], then its drain. */
     private fun retryWhileWatching(mirrorDir: File = mirror) {

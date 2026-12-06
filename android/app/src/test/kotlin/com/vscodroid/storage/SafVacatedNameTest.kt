@@ -66,6 +66,22 @@ open class SafVacatedNameTest {
         engine.isWatching = true
     }
 
+    /** [open], with every folder watched as the watcher watches it, which is where a folder that leaves is told from. */
+    private fun openWatched() {
+        open()
+        engine.watchTreeImpl(mirror, mirror, device.treeUri, engine.session)
+    }
+
+    /** `mv from to` in the editor, both halves heard. */
+    private fun move(from: String, to: String) {
+        assertTrue(File(mirror, from).renameTo(File(mirror, to)), "precondition: $from was not renamed")
+        event(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, from)
+        event(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, to)
+    }
+
+    private fun assertNothingTold() =
+        assertTrue(kept.isEmpty() && refused.isEmpty() && lost.isEmpty(), "told of a kept, refused or lost file: $kept $refused $lost")
+
     /** The device refuses to rename what is at [path] once it is there, as a provider without rename support does. */
     private fun renameRefusedFor(path: String) {
         every {
@@ -182,6 +198,343 @@ open class SafVacatedNameTest {
         assertFalse(device.exists("repo"), "a folder is on the device at the name both left")
     }
 
+    /** `mv -T repo empty`: rename(2) replaces an empty folder. */
+    @Test
+    fun `a folder renamed over an empty one takes its place on the device with its history`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        device.addDir("empty")
+        openWatched()
+        move("repo", "empty")
+
+        drain()
+
+        assertEquals("history", device.text("empty/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("A", device.text("empty/a.txt"))
+        assertFalse(device.exists("repo"), "the device kept the folder under the name it had before")
+        assertEquals(1, device.count("empty"), "the device holds two folders of that name")
+        assertFalse(device.exists("empty (1)"), "the device made up a name")
+        assertNothingTold()
+    }
+
+    @Test
+    fun `a folder renamed over one the device keeps something in leaves it there`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("old/.git/HEAD", "of the folder replaced")
+        openWatched()
+        move("repo", "old")
+
+        drain()
+
+        assertEquals("of the folder replaced", device.text("old/.git/HEAD"), "what the device kept in the replaced folder was lost")
+        assertEquals("A", device.text("old/a.txt"))
+    }
+
+    /** Another app puts a file in the empty folder while the rename waits to be sent. */
+    @Test
+    fun `a file another app puts in an empty folder before the rename replacing it is sent is kept`() {
+        device.addFile("repo/a.txt", "A")
+        device.addDir("empty")
+        openWatched()
+        move("repo", "empty")
+        device.addFile("empty/theirs.txt", "another app's")
+
+        drain()
+
+        assertEquals("another app's", device.text("empty/theirs.txt"), "the file another app put there was removed")
+        assertEquals("A", device.text("empty/a.txt"), "the folder renamed onto the empty one did not reach it")
+        assertEquals(1, device.count("empty"), "the device holds two folders of that name")
+    }
+
+    /**
+     * Another app replaces the empty folder with a new one while the rename waits to be sent. The document cache holds
+     * no id for the new folder, but the folder holds nothing, so it gives way.
+     */
+    @Test
+    fun `a folder renamed over an empty one another app made in its place before the rename is sent takes its place on the device`() {
+        device.addFile("repo/a.txt", "A")
+        device.addDir("empty")
+        openWatched()
+        move("repo", "empty")
+        device.removeElsewhere("empty")
+        device.addDir("empty")
+
+        drain()
+
+        assertEquals("A", device.text("empty/a.txt"), "the folder renamed onto the empty one did not reach it")
+        assertFalse(device.exists("repo"), "the device kept the folder under the name it had before")
+        assertEquals(1, device.count("empty"), "the device holds two folders of that name")
+        assertFalse(device.exists("empty (1)"), "the device made up a name")
+        assertNothingTold()
+    }
+
+    /**
+     * The device will not delete the empty folder. Renamed onto a name the device holds, a folder is given another name
+     * by the provider, so the rename is not sent: the folder is made at its new name from the copy, and the device's own
+     * folder stays where it was.
+     */
+    @Test
+    fun `a folder renamed over an empty one the device will not delete is not renamed onto it`() {
+        device.addFile("repo/a.txt", "A")
+        device.addDir("empty")
+        openWatched()
+        device.refusedNames = setOf("empty")
+        move("repo", "empty")
+
+        drain()
+
+        assertEquals(1, device.count("empty"), "the device holds two folders of that name")
+        assertFalse(device.exists("empty (1)"), "the device made up a name")
+        assertEquals("A", device.text("repo/a.txt"), "the folder was renamed onto a name the device still held")
+        assertEquals("A", device.text("empty/a.txt"), "the folder renamed onto the empty one did not reach it")
+    }
+
+    @Test
+    fun `a file changed and one made in a folder renamed over an empty one, before that is sent, are in it`() {
+        device.addFile("repo/a.txt", "A")
+        device.addDir("empty")
+        openWatched()
+        move("repo", "empty")
+        File(mirror, "empty/a.txt").writeText("edited after")
+        event(FileObserver.MODIFY, "empty/a.txt")
+        File(mirror, "empty/new.txt").writeText("N")
+        event(FileObserver.CREATE, "empty/new.txt")
+        event(FileObserver.MODIFY, "empty/new.txt")
+
+        drain()
+
+        assertEquals("edited after", device.text("empty/a.txt"), "the change did not reach the renamed folder")
+        assertEquals("N", device.text("empty/new.txt"), "the new file did not reach the renamed folder")
+        assertFalse(device.exists("repo"), "the device kept the folder under the name it had before")
+        assertNothingTold()
+    }
+
+    /**
+     * A folder left whose identity nothing recorded, and one from outside the copy was moved over an empty folder: the
+     * two cannot be told for one, and the empty folder is not removed on a guess.
+     */
+    @Test
+    fun `a folder of unknown identity that left is not renamed over an empty folder`() {
+        device.addFile("util/u.txt", "U")
+        device.addDir("empty")
+        open()
+        assertTrue(File(mirror, "util").renameTo(File(root, "outside")))
+        event(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "util")
+        File(root, "incoming").apply { mkdirs() }.resolve("i.txt").writeText("I")
+        assertTrue(File(root, "incoming").renameTo(File(mirror, "empty")))
+        event(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, "empty")
+
+        drain()
+
+        assertFalse(device.exists("empty/u.txt"), "the folder that left was renamed over the empty one")
+        assertEquals("I", device.text("empty/i.txt"), "the folder moved in did not reach the device")
+    }
+
+    /** `rm dist; mv dist.new dist` where `dist` was a file, heard once both are done, as a watcher that lags hears them. */
+    @Test
+    fun `a folder renamed onto a file removed just before takes its place on the device`() {
+        fileAndFolderToTakeItsName()
+        openWatched()
+        assertTrue(File(mirror, "dist").delete())
+        assertTrue(File(mirror, "dist.new").renameTo(File(mirror, "dist")))
+        event(FileObserver.DELETE, "dist")
+        event(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "dist.new")
+        event(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, "dist")
+
+        drain()
+
+        assertTookTheName()
+    }
+
+    /** `mv dist dist.bak; mv dist.new dist` where `dist` was a file, heard once both are done. */
+    @Test
+    fun `a folder renamed onto a file moved aside just before takes its place on the device`() {
+        fileAndFolderToTakeItsName()
+        openWatched()
+        assertTrue(File(mirror, "dist").renameTo(File(mirror, "dist.bak")))
+        assertTrue(File(mirror, "dist.new").renameTo(File(mirror, "dist")))
+        event(FileObserver.MOVED_FROM, "dist")
+        event(FileObserver.MOVED_TO, "dist.bak")
+        event(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "dist.new")
+        event(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, "dist")
+
+        drain()
+
+        assertEquals("built", device.text("dist.bak"))
+        assertTookTheName()
+    }
+
+    private fun fileAndFolderToTakeItsName() {
+        device.addFile("dist", "built")
+        device.addFile("dist.new/a.txt", "new")
+        device.addFile("dist.new/.git/config", "history")
+    }
+
+    private fun assertTookTheName() {
+        assertFalse(device.exists("dist.new"), "the device kept the folder under the name it had before")
+        assertEquals(listOf(".git", "a.txt"), device.childNames("dist"), "the folder renamed there did not take the name")
+        assertEquals("history", device.text("dist/.git/config"))
+        assertNothingTold()
+        assertEquals(emptyList<PendingDelete>(), engine.pendingRemovals(), "a line was left for what was replaced")
+    }
+
+    /** The device keeps a file at the name, which only its delete may take away: a folder renamed there never does. */
+    @Test
+    fun `a folder renamed onto the name of a file the device keeps leaves the file`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("x", "of the file")
+        openWatched()
+        device.editElsewhere("x", "changed elsewhere")
+        assertTrue(File(mirror, "x").delete())
+        event(FileObserver.DELETE, "x")
+        move("repo", "x")
+
+        drain()
+        closeWindows()
+        drain()
+
+        assertEquals("changed elsewhere", device.text("x"), "the file the device kept was lost")
+        assertEquals("A", device.text("repo/a.txt"), "the folder was renamed onto the file the device kept")
+        assertFalse(kept.isEmpty() && refused.isEmpty() && lost.isEmpty(), "the person was told nothing")
+        assertMadeAtOldNameStaysOut()
+    }
+
+    /** What another app put at the new name, which nothing here removed, keeps the folder from going there. */
+    @Test
+    fun `a folder renamed onto a file another app put there leaves the file`() {
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/.git/config", "history")
+        openWatched()
+        device.addFile("x", "another app's")
+        move("repo", "x")
+
+        drain()
+        closeWindows()
+        drain()
+
+        assertEquals("another app's", device.text("x"), "the file another app put there was lost")
+        assertEquals("history", device.text("repo/.git/config"), "the history was lost")
+        assertEquals("A", device.text("repo/a.txt"))
+        assertFalse(kept.isEmpty() && refused.isEmpty() && lost.isEmpty(), "the person was told nothing")
+        assertEquals(
+            emptyList<PendingDelete>(), engine.pendingRemovals().filter { it.movedTo == null },
+            "a removal was left for a later open to send",
+        )
+        assertMadeAtOldNameStaysOut()
+    }
+
+    /** What is made at `repo` once the device keeps the folder that left that name goes nowhere into it. */
+    private fun assertMadeAtOldNameStaysOut() {
+        assertTrue(File(mirror, "repo").mkdir(), "precondition: repo is still in the mirror")
+        File(mirror, "repo/n.txt").writeText("N")
+        lost.clear()
+
+        event(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, "repo")
+        drain()
+
+        assertFalse(device.exists("repo/n.txt"), "what was made at the name went into the folder the device kept there")
+        assertEquals("A", device.text("repo/a.txt"))
+        assertTrue(lost.isNotEmpty(), "the person was not told it stayed in the app")
+    }
+
+    /** `rm out; mkdir out` and a file in it, where `out` was a file. */
+    @Test
+    fun `a file replaced by a folder is replaced on the device`() {
+        device.addFile("out", "built")
+        openWatched()
+        assertTrue(File(mirror, "out").delete())
+        assertTrue(File(mirror, "out").mkdir())
+        File(mirror, "out/n.txt").writeText("N")
+        event(FileObserver.DELETE, "out")
+        event(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, "out")
+
+        drain()
+
+        assertEquals("N", device.text("out/n.txt"))
+        assertReplaced()
+    }
+
+    /** `rm -r out; echo > out`, where `out` was a folder. */
+    @Test
+    fun `a folder replaced by a file is replaced on the device`() {
+        device.addFile("out/a.txt", "A")
+        openWatched()
+        assertTrue(File(mirror, "out").deleteRecursively())
+        File(mirror, "out").writeText("F")
+        event(FileObserver.DELETE, "out/a.txt")
+        event(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, "out")
+        event(FileObserver.CREATE, "out")
+
+        drain()
+
+        assertEquals("F", device.text("out"))
+        assertReplaced()
+    }
+
+    private fun assertReplaced() {
+        assertEquals(1, device.count("out"), "the device holds two documents of that name")
+        assertNothingTold()
+        assertEquals(emptyList<PendingDelete>(), engine.pendingRemovals(), "a line was left for what was replaced")
+    }
+
+    private fun closeWindows() {
+        val clock = engine.monotonicClock
+        engine.monotonicClock = { clock() + SafSyncEngine.RENAME_PAIR_WINDOW_MS + 1 }
+    }
+
+    /** `rm -r dist; mv dist.new dist`, nothing yet sent when the rename arrives. */
+    private fun removeDistAndRenameOver(file: String) {
+        openWatched()
+        assertTrue(File(mirror, "dist").deleteRecursively())
+        event(FileObserver.DELETE, "dist/$file")
+        event(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, "dist")
+        move("dist.new", "dist")
+        drain()
+        assertEquals("history", device.text("dist/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("new", device.text("dist/a.txt"))
+        assertFalse(device.exists("dist.new"), "the device kept the folder under the name it had before")
+        assertEquals(1, device.count("dist"), "the device holds two folders of that name")
+        assertNothingTold()
+    }
+
+    @Test
+    fun `a folder renamed onto one removed just before takes its place with its history`() {
+        device.addFile("dist/old.txt", "old")
+        device.addFile("dist.new/a.txt", "new")
+        device.addFile("dist.new/.git/config", "history")
+
+        removeDistAndRenameOver("old.txt")
+
+        assertFalse(device.exists("dist/old.txt"), "the file removed is in the folder renamed there")
+    }
+
+    @Test
+    fun `a folder renamed onto one removed just before that held a file of the same name takes its place with its history`() {
+        device.addFile("dist/a.txt", "old")
+        device.addFile("dist.new/a.txt", "new")
+        device.addFile("dist.new/.git/config", "history")
+
+        removeDistAndRenameOver("a.txt")
+    }
+
+    /** `mv pkg/inner tmp; mv -T tmp pkg`, which puts a folder in the place of the one around it. */
+    @Test
+    fun `a folder renamed over the folder it was taken out of takes its place with its history`() {
+        device.addFile("pkg/inner/a.txt", "A")
+        device.addFile("pkg/inner/.git/config", "history")
+        openWatched()
+        move("pkg/inner", "tmp")
+        move("tmp", "pkg")
+
+        drain()
+
+        assertEquals("history", device.text("pkg/.git/config"), "the folder at its new name lost what the open never read")
+        assertEquals("A", device.text("pkg/a.txt"))
+        assertEquals(listOf("pkg"), device.childNames(""), "the device holds the folder under another name")
+        assertEquals(listOf(".git", "a.txt"), device.childNames("pkg"))
+        assertNothingTold()
+    }
+
     @Test
     fun `a folder renamed onto the name another folder's rename is taking away is moved there whole`() {
         device.addFile("dist/a.txt", "A")
@@ -227,6 +580,33 @@ open class SafVacatedNameTest {
         assertEquals("old history", device.text("dist/.git/config"), "the folder whose rename was refused lost its history")
         assertEquals("new history", device.text("next/.git/config"), "the folder was renamed onto a name the device still held")
         assertFalse(device.exists("dist (1)"), "the device made up a name for a rename onto a name it held")
+    }
+
+    /** `rm -r repo; mkdir repo; mv repo x` where the device refuses to make `x`: it holds nothing at `repo` by then. */
+    @Test
+    fun `a name the device no longer holds is not left standing by a folder that could not be made elsewhere`() {
+        device.addFile("repo/a.txt", "A")
+        openWatched()
+        device.refusedCreates = setOf("x")
+        assertTrue(File(mirror, "repo").deleteRecursively())
+        event(FileObserver.DELETE, "repo/a.txt")
+        event(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, "repo")
+        assertTrue(File(mirror, "repo").mkdir())
+        event(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, "repo")
+        move("repo", "x")
+        drain()
+        assertFalse(device.exists("repo"), "precondition: the device still holds the folder removed")
+        device.refusedCreates = emptySet()
+        closeWindows()
+
+        assertTrue(File(mirror, "repo").mkdir())
+        File(mirror, "repo/n.txt").writeText("N")
+        event(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, "repo")
+        event(FileObserver.CREATE, "repo/n.txt")
+        event(FileObserver.MODIFY, "repo/n.txt")
+        drain()
+
+        assertEquals("N", device.text("repo/n.txt"), "what was made at a name the device holds nothing at never reached it")
     }
 
     @Test

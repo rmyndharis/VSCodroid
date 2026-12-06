@@ -395,7 +395,7 @@ class SafWriterTurnTest {
         assertEquals(emptyList<String>(), kept.toList(), "a delete nobody compared was told as a changed device copy")
         assertEquals("B0", text("b.txt"))
         assertTrue(
-            synchronized(SafSyncEngine.deleteJournalLock) { deleted.absolutePath in engine.readDeleteJournal() },
+            synchronized(SafSyncEngine.deleteJournalLock) { engine.readDeleteJournal().any { it.path == deleted.absolutePath } },
             "the delete the busy storage did not take was not kept for the next open",
         )
 

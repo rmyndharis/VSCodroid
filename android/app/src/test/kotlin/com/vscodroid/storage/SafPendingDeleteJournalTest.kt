@@ -1,7 +1,9 @@
 package com.vscodroid.storage
 
 import android.os.FileObserver
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -13,6 +15,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -49,7 +52,10 @@ class SafPendingDeleteJournalTest {
 
     private val journal get() = File(filesDir, SafSyncEngine.DELETES_PENDING_FILE)
 
-    private fun pending(): Map<String, PendingDelete> = synchronized(SafSyncEngine.deleteJournalLock) { engine.readDeleteJournal() }
+    private fun lines(): List<PendingDelete> = synchronized(SafSyncEngine.deleteJournalLock) { engine.readDeleteJournal() }
+
+    /** The lines pending by path, for the tests that write one at each. */
+    private fun pending(): Map<String, PendingDelete> = lines().associateBy { it.path }
 
     private fun inMirror(relative: String) = File(mirror, relative)
 
@@ -113,6 +119,36 @@ class SafPendingDeleteJournalTest {
         assertTrue(pending().isEmpty(), "lines that no longer hold were kept: ${pending().keys}")
     }
 
+    /** A link is something at the name too, even one to the other kind: it is never sent or made on the device. */
+    @Test
+    fun `a link at the path lets the removal go, whatever it points at`() {
+        note("a.txt")
+        note("d", isDirectory = true, key = "(dev=0,ino=0)")
+        inMirror("folder").mkdirs()
+        inMirror("file.txt").writeText("made")
+        Files.createSymbolicLink(inMirror("a.txt").toPath(), inMirror("folder").toPath())
+        Files.createSymbolicLink(inMirror("d").toPath(), inMirror("file.txt").toPath())
+
+        val changes = feed(listOf(doc("a.txt"), doc("d", isDirectory = true)), rows("a.txt" to digest))
+
+        for (name in listOf("a.txt", "d")) {
+            assertFalse(changes.removed(inMirror(name)), "$name was offered while a link stands at its path")
+        }
+        assertTrue(pending().isEmpty(), "lines that no longer hold were kept: ${pending().keys}")
+    }
+
+    /** A JDK up to 17 and Android cannot say that a path running through a file is absent (`ENOTDIR`); it holds nothing. */
+    @Test
+    fun `a path below a file holds nothing where the platform cannot say that it is absent`() {
+        val file = inMirror("a.txt").apply { writeText("made") }
+        val below = File(file, "b.txt")
+        mockkStatic(Files::class)
+        every { Files.notExists(below.toPath(), LinkOption.NOFOLLOW_LINKS) } returns false
+
+        assertTrue(SafSyncEngine.nothingAt(below), "a path below a file was read as something")
+        assertFalse(SafSyncEngine.nothingAt(file), "a file was read as nothing")
+    }
+
     @Test
     fun `a removal the complete listing does not hold is let go`() {
         note("a.txt")
@@ -136,9 +172,12 @@ class SafPendingDeleteJournalTest {
             rows("a.txt" to digest, "d/x.txt" to digest), unlisted = listOf("d", "e"),
         )
 
-        assertFalse(incomplete.removed(inMirror("a.txt")), "offered from a listing that may have missed it")
-        assertFalse(underUnread.removed(inMirror("d/x.txt")), "offered from a folder whose listing failed")
-        assertFalse(underUnread.removed(inMirror("e")), "a folder whose own listing failed was offered")
+        assertTrue(incomplete.recorded().isEmpty(), "offered from a listing that may have missed it")
+        assertTrue(underUnread.recorded().none { it.file == inMirror("d/x.txt") }, "offered from a folder whose listing failed")
+        assertTrue(underUnread.recorded().none { it.file == inMirror("e") }, "a folder whose own listing failed was offered")
+        // Left on the device unread meanwhile, so that the lines still stand at the open that reads them.
+        assertTrue(incomplete.removed(inMirror("a.txt")))
+        assertTrue(underUnread.removed(inMirror("d/x.txt")) && underUnread.removed(inMirror("e")))
         assertEquals(
             before.filterKeys { !it.endsWith("a.txt") }, pending().filterKeys { !it.endsWith("a.txt") },
             "a line the listing did not reach was changed",
@@ -251,13 +290,82 @@ class SafPendingDeleteJournalTest {
         note("moved-to-skipped", isDirectory = true, key = SafSyncEngine.directoryKeyOf(File(mirror, "node_modules/moved")))
         note("gone", isDirectory = true, key = "(dev=0,ino=0)")
 
-        val changes = feed(listOf("unknown", "moved-in-mirror", "moved-to-skipped", "gone").map { doc(it, isDirectory = true) })
+        // The device holds a file in each, which no line removes.
+        val folders = listOf("unknown", "moved-in-mirror", "moved-to-skipped", "gone")
+        val changes = feed(folders.flatMap { listOf(doc(it, isDirectory = true), doc("$it/other.txt")) })
 
         assertFalse(changes.removed(inMirror("unknown")), "a folder with no identity was offered")
         assertFalse(changes.removed(inMirror("moved-in-mirror")), "a folder renamed inside the mirror was offered as removed")
         assertTrue(changes.removed(inMirror("moved-to-skipped")), "a folder moved where the sync does not go has left it")
         assertTrue(changes.removed(inMirror("gone")))
         assertEquals(setOf("moved-to-skipped", "gone"), pending().keys.map { File(it).name }.toSet())
+    }
+
+    /** The folders whose removal the open sends behind its rescan, by their path below the mirror. */
+    private fun SafSyncEngine.ChangesDuringOpen.behind() =
+        removalsBehindRenames().map { it.path.removePrefix(mirror.absolutePath + File.separator) }.toSet()
+
+    @Test
+    fun `an empty folder whose identity the mirror holds at another name is offered behind the rescan`() {
+        note("moved", isDirectory = true, key = SafSyncEngine.directoryKeyOf(inMirror("renamed").apply { mkdirs() }))
+
+        val changes = feed(listOf(doc("moved", isDirectory = true)))
+
+        assertEquals(setOf("moved"), changes.behind(), "the empty folder was let go, which left it on the device beside its new name")
+        assertEquals(setOf("moved"), pending().keys.map { File(it).name }.toSet())
+    }
+
+    @Test
+    fun `a folder the device holds only what is removed with, renamed in the mirror, is offered behind the rescan`() {
+        fun elsewhere(name: String) = SafSyncEngine.directoryKeyOf(inMirror(name).apply { mkdirs() })
+        note("a/x.txt")
+        note("a/sub/y.txt")
+        note("a/sub", isDirectory = true, key = elsewhere("a-sub-now"))
+        note("a", isDirectory = true, key = elsewhere("a-now"))
+        note("b/x.txt")
+        note("b", isDirectory = true, key = elsewhere("b-now"))
+
+        val changes = feed(
+            listOf(
+                doc("a", isDirectory = true), doc("a/x.txt"), doc("a/sub", isDirectory = true), doc("a/sub/y.txt"),
+                doc("b", isDirectory = true), doc("b/x.txt"), doc("b/other.txt"),
+            ),
+            rows("a/x.txt" to digest, "a/sub/y.txt" to digest, "b/x.txt" to digest),
+        )
+
+        assertEquals(setOf("a", "a/sub"), changes.behind(), "a folder holding only what goes with it was kept beside its new name")
+        assertTrue(changes.removed(inMirror("a/x.txt")) && changes.removed(inMirror("b/x.txt")), "the files were not offered")
+        assertFalse(changes.removed(inMirror("b")), "a folder that holds another file was offered")
+        assertEquals(setOf("a", "a/sub", "a/x.txt", "a/sub/y.txt", "b/x.txt"), pending().keys.map { it.removePrefix("$mirror/") }.toSet())
+    }
+
+    @Test
+    fun `a folder is not offered for its new name while the device holds what stays in it`() {
+        fun elsewhere(name: String) = SafSyncEngine.directoryKeyOf(inMirror(name).apply { mkdirs() })
+        note("changed/x.txt")
+        note("changed", isDirectory = true, key = elsewhere("changed-now"))
+        note("unread/x.txt")
+        note("unread", isDirectory = true, key = elsewhere("unread-now"))
+        note("nested/x.txt")
+        note("nested/sub", isDirectory = true, key = elsewhere("nested-sub-now"))
+        note("nested", isDirectory = true, key = elsewhere("nested-now"))
+
+        val changes = feed(
+            listOf(
+                doc("changed", isDirectory = true), doc("changed/x.txt", lastModified = now + 1),
+                doc("unread", isDirectory = true), doc("unread/x.txt"),
+                doc("nested", isDirectory = true), doc("nested/x.txt"), doc("nested/sub", isDirectory = true),
+                doc("nested/sub/z.txt"),
+            ),
+            rows("changed/x.txt" to digest, "unread/x.txt" to digest, "nested/x.txt" to digest),
+            unlisted = listOf("unread/.git"),
+        )
+
+        assertEquals(emptySet<String>(), changes.behind(), "a folder that holds what stays was removed")
+        assertEquals(
+            setOf("unread/x.txt", "nested/x.txt"), pending().keys.map { it.removePrefix("$mirror/") }.toSet(),
+            "a line that no longer holds was kept",
+        )
     }
 
     @Test
@@ -297,7 +405,7 @@ class SafPendingDeleteJournalTest {
     }
 
     @Test
-    fun `the journal keeps the last line for a path, skips a line a death cut short and forgets a cleared one`() {
+    fun `the journal keeps a line for each removal, skips a line a death cut short and forgets a finished one`() {
         val tabbed = inMirror("odd\tname.txt").absolutePath
         journal.writeText(
             "\nA\t/m/a\tF\t5\t0\t\t." +
@@ -310,12 +418,116 @@ class SafPendingDeleteJournalTest {
         )
 
         assertEquals(
-            mapOf(
-                "/m/b" to PendingDelete("/m/b", false, 5, 0, null),
-                "/m/c" to PendingDelete("/m/c", true, 6, 2, "(k2)"),
-                tabbed to PendingDelete(tabbed, false, 7, 0, null),
+            listOf(
+                PendingDelete("/m/b", false, 5, 0, null),
+                PendingDelete("/m/c", false, 5, 1, "(k)"),
+                PendingDelete("/m/c", true, 6, 2, "(k2)"),
+                PendingDelete(tabbed, false, 7, 0, null),
             ),
-            pending(),
+            lines(),
+        )
+    }
+
+    @Test
+    fun `a line naming the folder whose watch told it keeps that through a rewrite of the journal`() {
+        val file = inMirror("a/f.txt").absolutePath
+        val other = File(root, "ba9876543210")
+        journal.writeText(
+            "\nA\t$file\tF\t5\t0\t(copy)\t(k)\t." +
+                "\nA\t${File(other, "x.txt").absolutePath}\tF\t5\t0\t\t." +
+                "\nA\t/m/torn\tF\t5\t0\t\t(k)",
+        )
+        val told = PendingDelete(file, false, 5, 0, "(copy)", of = "(k)")
+        assertEquals(told, lines().first())
+
+        engine.clearDeletesUnder(other)
+
+        assertEquals(listOf(told), lines())
+    }
+
+    @Test
+    fun `a rename or a finished removal of a folder takes only the line of its own departure`() {
+        journal.writeText(
+            "\nA\t/m/d\tD\t5\t0\t(k)\t." +
+                "\nA\t/m/d\tD\t6\t0\t(k)\t." +
+                "\nA\t/m/d\tD\t7\t0\t\t." +
+                "\nR\t/m/d\tD\t(k)\t." +
+                // The latest departure, whose identity was not known, is the one that went to e.
+                "\nM\t/m/d\t/m/e\t(k)\t8\t." +
+                // Sent in steps of its own, as a rescan does: the same departure, going to f.
+                "\nM\t/m/d\t/m/f\t(k)\t9\t." +
+                // A folder removed takes no rename's line with it.
+                "\nA\t/m/g\tU\t10\t0\t(k)\t." +
+                "\nM\t/m/g\t/m/h\t(k)\t11\t.",
+        )
+
+        assertEquals(
+            listOf(
+                PendingDelete("/m/d", true, 6, 0, "(k)"),
+                PendingDelete("/m/d", true, 7, 0, "(k)", movedTo = "/m/f"),
+                PendingDelete("/m/g", true, 10, 0, "(k)", unlinked = true),
+                PendingDelete("/m/g", true, 11, 0, "(k)", movedTo = "/m/h"),
+            ),
+            lines(),
+        )
+    }
+
+    @Test
+    fun `a rename line for a folder an open already offered under another name adds no second removal`() {
+        // The open offered the departure from x/y, going to z; the rescan then claims that rename from the name the
+        // folder holds by then, w/y, which an earlier step of the same rescan gave it.
+        journal.writeText(
+            "\nA\t/m/x/y\tD\t5\t1\t(ky)\t." +
+                "\nM\t/m/x/y\t/m/z\t(ky)\t5\t." +
+                "\nM\t/m/w/y\t/m/z\t(ky)\t6\t.",
+        )
+
+        assertEquals(listOf(PendingDelete("/m/x/y", true, 5, 1, "(ky)", movedTo = "/m/z")), lines())
+    }
+
+    @Test
+    fun `a rename line under another name of a folder no open offered stays a removal of its own`() {
+        journal.writeText(
+            // Not offered by any open: the same folder under another name is a departure of its own.
+            "\nA\t/m/x/y\tD\t5\t0\t(ky)\t." +
+                "\nM\t/m/w/y\t/m/z\t(ky)\t6\t." +
+                // Offered, but going to another place, or being another folder.
+                "\nA\t/m/p\tD\t7\t1\t(kp)\t." +
+                "\nM\t/m/p\t/m/q\t(kp)\t7\t." +
+                "\nM\t/m/r\t/m/other\t(kp)\t8\t." +
+                "\nM\t/m/s\t/m/q\t(kr)\t9\t.",
+        )
+
+        assertEquals(
+            listOf(
+                PendingDelete("/m/x/y", true, 5, 0, "(ky)"),
+                PendingDelete("/m/w/y", true, 6, 0, "(ky)", movedTo = "/m/z"),
+                PendingDelete("/m/p", true, 7, 1, "(kp)", movedTo = "/m/q"),
+                PendingDelete("/m/r", true, 8, 0, "(kp)", movedTo = "/m/other"),
+                PendingDelete("/m/s", true, 9, 0, "(kr)", movedTo = "/m/q"),
+            ),
+            lines(),
+        )
+    }
+
+    @Test
+    fun `folders renamed one after the other, and back, keep a removal for each name they left`() {
+        journal.writeText(
+            "\nA\t/m/a\tD\t5\t0\t(k)\t." +
+                "\nM\t/m/a\t/m/b\t(k)\t5\t." +
+                "\nA\t/m/b\tD\t6\t0\t(k)\t." +
+                "\nM\t/m/b\t/m/c\t(k)\t6\t." +
+                "\nA\t/m/c\tD\t7\t0\t(k)\t." +
+                "\nM\t/m/c\t/m/b\t(k)\t7\t.",
+        )
+
+        assertEquals(
+            listOf(
+                PendingDelete("/m/a", true, 5, 0, "(k)", movedTo = "/m/b"),
+                PendingDelete("/m/b", true, 6, 0, "(k)", movedTo = "/m/c"),
+                PendingDelete("/m/c", true, 7, 0, "(k)", movedTo = "/m/b"),
+            ),
+            lines(),
         )
     }
 

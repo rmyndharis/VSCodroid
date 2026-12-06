@@ -319,7 +319,7 @@ class MirrorReclaimTest {
 
     /** The removals written down under each mirror path that the device folder has not yet had. */
     private fun pendingDeletes(): Set<String> = synchronized(SafSyncEngine.deleteJournalLock) {
-        SafSyncEngine(context).readDeleteJournal().keys
+        SafSyncEngine(context).readDeleteJournal().mapTo(HashSet()) { it.path }
     }
 
     private fun notePendingDelete(file: File) = SafSyncEngine(context).noteDeletePending(file, isDirectory = false, key = null)

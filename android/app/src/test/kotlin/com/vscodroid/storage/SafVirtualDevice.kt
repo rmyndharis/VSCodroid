@@ -68,6 +68,12 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
     /** While true `renameDocument` renames nothing and answers null, as a provider that refuses a rename does. */
     @Volatile var refuseRenames = false
 
+    /** The names `createDocument` creates nothing under and answers null for. */
+    @Volatile var refusedCreates: Set<String> = emptySet()
+
+    /** The names of the documents no stream opens to write, so one made under them stays empty. */
+    @Volatile var refusedWrites: Set<String> = emptySet()
+
     /** Runs with the new name before a document is renamed, outside the device's lock. */
     @Volatile var onRename: ((String) -> Unit)? = null
 
@@ -298,7 +304,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             val isDirectory = thirdArg<String>() == DocumentsContract.Document.MIME_TYPE_DIR
             synchronized(lock) {
                 createCalls += parentId to arg<String>(3)
-                if (pathIds && parentId !in nodes) return@synchronized null
+                if (pathIds && parentId !in nodes || arg<String>(3) in refusedCreates) return@synchronized null
                 val name = freeName(parentId, arg(3))
                 val id = newId(parentId, name)
                 nodes[id] = Node(id, parentId, name, isDirectory)
@@ -380,6 +386,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             val docId = firstArg<Uri>().toString().removePrefix("doc-uri:")
             synchronized(lock) {
                 if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
+                if (nodes[docId]?.name in refusedWrites) throw IOException("write refused")
                 writeCalls += docId
             }
             object : ByteArrayOutputStream() {

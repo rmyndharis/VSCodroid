@@ -325,10 +325,14 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         // is the one listed, or is in the mirror nowhere: one elsewhere may have been renamed, and its files sent as
         // deletes would leave the device the folder's `.git` without them.
         //
-        // So is what the device holds under a folder renamed before this open whose rename never reached it
-        // ([ChangesDuringOpen.underEarlierRename]), whatever stands at the name now: the rescan sends the rename.
+        // So is what the device holds under a folder renamed before this open whose rename never reached it, and under
+        // the name it goes to ([ChangesDuringOpen.underEarlierRename]), whatever stands there now: the rescan sends the
+        // rename.
         val renamedAway = changes?.underEarlierRename(localPath) == true
-        if (changes != null && (renamedAway || !localPath.exists() && !isLink(localPath) &&
+        // Nor is the other kind made at a removed name since ([ChangesDuringOpen.replaces]) moved aside for what the
+        // device holds there, which its removal takes away first.
+        val replaced = changes?.replaces(localPath) == true && localPath.isDirectory != doc.isDirectory
+        if (changes != null && (renamedAway || replaced || !localPath.exists() && !isLink(localPath) &&
                 (changes.removed(localPath) || changes.goneDuringOpen(localPath, mirrorDir)))
         ) {
             if (!doc.isDirectory) {
@@ -346,13 +350,19 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 val sent = shouldWriteBack(doc.relativePath, doc.isDirectory)
                 if (sent && doc.isDirectory) {
                     if (localPath.parentFile?.let(::nothingAt) == false) {
-                        changes.identityListed(localPath)?.let { noteDeletePending(localPath, isDirectory = true, key = it) }
+                        changes.identityListed(localPath)?.let { key ->
+                            changes.writeUnheard(localPath, isDirectory = true) {
+                                noteDeletePending(localPath, isDirectory = true, key = key)
+                            }
+                        }
                     }
                 } else if (sent && changes.listedRemoval(localPath) { key ->
                         nowhere.getOrPut(key) { directoriesWith(mirrorDir, setOf(key)).isEmpty() }
                     }
                 ) {
-                    noteDeletePending(localPath, isDirectory = false, key = null)
+                    changes.writeUnheard(localPath, isDirectory = false) {
+                        noteDeletePending(localPath, isDirectory = false, key = null)
+                    }
                 }
             }
             if (!doc.isDirectory) {
@@ -993,7 +1003,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 }
             ) {
                 goneUnheard++
-                noteDeletePending(file, isDirectory = false, key = null)
+                recording.writeUnheard(file, isDirectory = false) { noteDeletePending(file, isDirectory = false, key = null) }
             }
         }
     }
@@ -1395,9 +1405,13 @@ internal fun SafSyncEngine.clearKindConflict(
             var time = entry.lastModifiedTime().toMillis()
             requireCurrentParent(destination, localPath, mirrorRoot)
             var preservedName = destination.sibling(localCopyName(localPath.name, time))
-            while (!moveToFreeName(destination, localPath, destination.leaf, preservedName)) {
-                time++
-                preservedName = destination.sibling(localCopyName(localPath.name, time))
+            // The device holds a document at this name, so the departure is the open's own, as [setAsideDivergedMirror]
+            // tells it: the person's, it is written down as a removal, and replayed as one.
+            asOwnMove(localPath) {
+                while (!moveToFreeName(destination, localPath, destination.leaf, preservedName)) {
+                    time++
+                    preservedName = destination.sibling(localCopyName(localPath.name, time))
+                }
             }
             requireCurrentParent(destination, localPath, mirrorRoot)
             if (!doc.isDirectory) recordingDuringSync.get()?.noteMovedAside(localPath)

@@ -1634,8 +1634,14 @@ class SafQueuedWriteBackTest {
         renameFolder("a", "x")
         drain()
 
+        // The earlier a, which could not be removed, is still on the device under its name, so the new one is made at
+        // x from the mirror, once, and nothing of the earlier a's save goes with it.
         assertEquals("fresh", text("x/f"))
-        assertEquals(emptyList<String>(), writes, "a save of the earlier a was sent again")
+        assertEquals(1, writes.count { it == "x/f" }, "a save of the earlier a was sent again: $writes")
+        assertTrue(device.values.none { it?.toString(Charsets.UTF_8) == "edited" }, "a save of the earlier a was sent again")
+        // The copy of the device's f the later save set aside goes with the folder.
+        val inX = device.keys.filter { it.startsWith("x/") }.map { it.replace(Regex("\\.device-.*"), ".device") }
+        assertEquals(listOf("x/f", "x/f.device"), inX)
     }
 
     /** An event that finishes after the folder's drain has ended reaches no device, and the user is told. */
@@ -2221,6 +2227,7 @@ class SafQueuedWriteBackTest {
             kernel.fire(FileObserver.MOVED_TO or isDirFlag, "a")
             waitFor { text("a/f.txt") == "foxtrot" }
             assertEquals("foxtrot", text("a/f.txt"), "precondition: the folder that arrived reached the device")
+            assertFalse("x" in device.keys, "the device kept the folder under the name it had before")
             inMirror("a/f.txt", "typed in the folder that arrived")
             kernel.fire(FileObserver.MODIFY, "a/f.txt")
             waitFor { text("a/f.txt") == "typed in the folder that arrived" }
@@ -2366,12 +2373,11 @@ class SafQueuedWriteBackTest {
     }
 
     /**
-     * A folder renamed while its folder opens onto an empty folder the device also holds. The rename cannot be made
-     * on the device, where the name is taken, so the folder's files are sent into the folder that holds the name, as
-     * the watcher does for the same rename once the folder is open; the device keeps its copy under the old name.
+     * A folder renamed while its folder opens onto an empty folder the device also holds: the device's empty folder
+     * gives way, as the copy's did, and the folder is renamed there, as for the same rename once the folder is open.
      */
     @Test
-    fun `a folder renamed onto an empty folder while its folder opens is sent into that folder`() {
+    fun `a folder renamed onto an empty folder while its folder opens takes its place on the device`() {
         onDevice("0.txt", "zero")
         onDevice("a")
         onDevice("a/x.txt", "x-ray")
@@ -2395,6 +2401,7 @@ class SafQueuedWriteBackTest {
         drain()
 
         assertEquals("x-ray", text("b/x.txt"), "the folder renamed onto an empty one did not reach it")
+        assertFalse("a" in device.keys, "the device kept the folder under the name it had before")
         assertEquals(emptyList<Int>(), notReached)
         assertEquals(emptyList<String>(), lost + refused)
     }

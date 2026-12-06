@@ -48,6 +48,9 @@ internal fun SafSyncEngine.watchTreeImpl(dir: File, rootDir: File, safTreeUri: U
     val targets = watchableDirectories(dir, room.coerceAtLeast(0) + 1)
     // Read outside the locks like the walk, one stat a directory: what its MOVED_FROM cannot read.
     val keys = targets.associateWith { directoryKeyOf(it) }
+    // And those of the folders above the tree walked, which with them tell each watch what it was placed in.
+    fun upward(from: File?) = generateSequence(from) { it.parentFile }.takeWhile { it.path.startsWith(rootDir.path + File.separator) }
+    val aboveKeys = upward(dir.parentFile).associateWith { directoryKeyOf(it) }
     val started = mutableListOf<DirectoryObserver>()
     var atLimit = false
 
@@ -75,7 +78,9 @@ internal fun SafSyncEngine.watchTreeImpl(dir: File, rootDir: File, safTreeUri: U
             val replaced = key?.let { watchedDirectoryKeys.put(target.absolutePath, it) }.let { it != null && it != key }
             if (existing != null && !replaced) continue
             existing?.stopWatching()
-            val observer = DirectoryObserver(target, rootDir, safTreeUri, owner)
+            val observer = DirectoryObserver(
+                target, rootDir, safTreeUri, owner, upward(target).map { keys[it] ?: aboveKeys[it] }.toList(),
+            )
             watchers[target] = observer
             started += observer
         }
@@ -213,7 +218,8 @@ internal fun SafSyncEngine.expireVanished(session: WatchSession, all: Boolean = 
             key == null -> announceDeleteRefused(folder)
             moved -> Logger.i(tag, "${folder.name} left its name but is still in the mirror, so it was moved: not deleted")
             else -> handleMirrorEvent(
-                FileObserver.DELETE or IN_ISDIR, folder, root, tree, session, departedKey = key,
+                FileObserver.DELETE or IN_ISDIR, folder, root, tree, session, departedKey = key, lineKey = entry.lineKey,
+                movedOut = true,
             )
         }
     }
@@ -436,14 +442,23 @@ internal fun SafSyncEngine.replayRecorded(changes: ChangesDuringOpen, mirrorDir:
     val heldOnDevice = HashMap<String, Boolean?>()
     // Whether a removal was held back because the device could not be asked; see the removals below.
     var unasked = false
+    // The names this pass takes a file or folder from where something else stands since: what is made there is new to
+    // the device, though until that removal runs, or where it is not run, the cache and the device hold the old one.
+    val replacedHere = HashSet<String>()
+    // The names a folder was made or placed at in this recording: one removed from there again was never the device's
+    // under it.
+    val arrivedAt = HashSet<String>()
     for (recorded in events) {
         val (event, file, identity, at) = recorded
+        if ((event and IN_ISDIR) != 0 && (type(event) == FileObserver.CREATE || type(event) == FileObserver.MOVED_TO)) {
+            arrivedAt += file.absolutePath
+        }
         // A stop, a folder switch or a shutdown ends the pass: the folder is closed, and what is left is as a change
         // made while it was closed, except a removal, which the journal of pending deletes keeps for the next open.
         // Going on, each change announced itself as kept in the app though nothing had tried to send it.
         if (owner !== session) return true
         // What came with a folder renamed before the open, and changed since, the rescan sends with that rename.
-        if (changes.carriedByEarlierRename(file, identity)) continue
+        if (changes.carriedByEarlierRename(file, identity) && !changes.isAheadOfRename(recorded.line)) continue
         // A folder that left and then, under a name it no longer holds, was removed (`mv a b && rm -r b`): its
         // arrival was not sent, nothing being there, nor the deletes under the new name, which the device does not
         // have, so the device kept the folder under its old name and the next open brought it back. Sent as the
@@ -456,7 +471,7 @@ internal fun SafSyncEngine.replayRecorded(changes: ChangesDuringOpen, mirrorDir:
                     dropVanished { it.localPath == origin.absolutePath }
                     handleMirrorEvent(
                         FileObserver.DELETE or IN_ISDIR, origin, mirrorDir, safUri, owner,
-                        replayed = true, recordedAt = at,
+                        replayed = true, recordedAt = at, lineKey = identity.toString(),
                     )
                 }
                 continue
@@ -477,14 +492,35 @@ internal fun SafSyncEngine.replayRecorded(changes: ChangesDuringOpen, mirrorDir:
         val replay = when {
             removal(event) -> when {
                 isLink(file) -> null
-                // Asked before the device: something stands at the path again, so nothing is removed whatever the
-                // device holds there.
-                file.exists() && !(type(event) == FileObserver.MOVED_FROM && identity != null &&
-                    file.isDirectory && directoryKeyOf(file) != identity) -> null
+                // A move of the open's own takes an entry from its name for the device's document, whichever kind
+                // stands there since: it follows the device and is never sent to it.
+                recorded.own -> null
+                // Asked before the device: something of its kind stands at the path again, so nothing is removed
+                // whatever the device holds there. A folder at a removed file's name is not that file back, nor a file
+                // at a removed folder's, nor another folder at the name of one moved away.
+                file.exists() && file.isDirectory == ((event and IN_ISDIR) != 0) &&
+                    !(file.isDirectory && type(event) == FileObserver.MOVED_FROM && identity != null &&
+                        directoryKeyOf(file) != identity) -> null.also {
+                    // No job is queued for it, so the line it was written down with is finished here, as a job's would be.
+                    // A folder moved away and back is no exception: left pending, its line would be the earliest one at
+                    // the name, which the finish or keep of a removal there later takes for its own.
+                    val isDirectory = (event and IN_ISDIR) != 0
+                    val key = if (isDirectory) recorded.line?.key ?: identity?.toString() else null
+                    clearDeletePending(file.absolutePath, isDirectory, key, rewrite = false)
+                    // A folder made at the name of one removed is another, whatever the device still holds there: what
+                    // it holds is new to the device, and its create sends it.
+                    if (isDirectory && type(event) == FileObserver.DELETE) replacedHere += file.absolutePath
+                }
                 // Not on the device under this name may only mean that a rename this pass queued has not run.
                 else -> when (if (renameQueuedOver(owner, file)) true else onDevice()) {
                     true -> if ((event and IN_ISDIR) != 0) event else FileObserver.DELETE
-                    false -> null
+                    // A folder that came to the name in this recording and left it again was never the device's there: no
+                    // job finishes the line of its departure, which a removal there later would take for its own.
+                    false -> null.also {
+                        if ((event and IN_ISDIR) != 0 && file.absolutePath in arrivedAt) {
+                            clearDeletePending(file.absolutePath, true, recorded.line?.key ?: identity?.toString(), rewrite = false)
+                        }
+                    }
                     // The device could not be asked. Read as not holding it, the removal was dropped with nothing
                     // said and the file came back at the next open; it is held back and told of, as when the
                     // replay fails.
@@ -493,15 +529,20 @@ internal fun SafSyncEngine.replayRecorded(changes: ChangesDuringOpen, mirrorDir:
             }
             (event and IN_ISDIR) != 0 -> event.takeIf {
                 // Unanswered reads as not held: the folder is sent, and its create asks the device again.
-                heldByDevice = onDevice() == true
+                heldByDevice = file.absolutePath !in replacedHere && onDevice() == true
                 type(it) != FileObserver.MODIFY && file.isDirectory && (!heldByDevice || renamed)
             }
             // A copy the open keeps inside the app with a row without a digest, as one set aside beside a
             // folder that replaced its file: the open's own move of it reaches this record too.
             file.isFile && !isLink(file) && !changes.isKeptByOpen(identityLine(relative, file)) &&
-                vouched?.contains(identityLine(relative, file)) == false -> FileObserver.MODIFY
+                vouched?.contains(identityLine(relative, file)) == false ->
+                // A write looked up the document the cache names there, the folder the removal takes away.
+                if (file.absolutePath in replacedHere) FileObserver.CREATE else FileObserver.MODIFY
             else -> null
         } ?: continue
+        if (removal(replay) && file.exists() && file.isDirectory != ((replay and IN_ISDIR) != 0)) {
+            replacedHere += file.absolutePath
+        }
         if (!removal(replay)) {
             if ((replay and IN_ISDIR) != 0) sentDirectories += file.absolutePath else sent += file.absolutePath
         }
@@ -518,6 +559,8 @@ internal fun SafSyncEngine.replayRecorded(changes: ChangesDuringOpen, mirrorDir:
             replay, file, mirrorDir, safUri, owner,
             departedKey = identity.takeIf { removal(replay) }, replayed = true, recordedAt = at,
             departure = recorded.departure,
+            // A removal pending from before the open retires its own line, one written without an identity too.
+            lineKey = recorded.line?.let { it.key.orEmpty() }, movedOut = recorded.line?.unlinked == false,
         )
         if (identity == null || (replay and IN_ISDIR) == 0) continue
         if (type(replay) == FileObserver.MOVED_FROM) {
@@ -636,6 +679,28 @@ internal fun SafSyncEngine.reconcileAfterOverflow(rootDir: File, safTreeUri: Uri
 
 private class RescanEnded : RuntimeException()
 
+/**
+ * Sends the removals the open found pending of folders that hold a folder this rescan has just renamed
+ * ([ChangesDuringOpen.removedBehindRenames]), behind those renames, as a removal heard after them is, through the
+ * delete's own guards. Not where something stands at the name again, which undoes the removal as it does in the replay,
+ * nor of a folder the device does not hold: such a line stays pending for the open that can judge it.
+ */
+private fun SafSyncEngine.sendRemovalsBehindRenames(rootDir: File, safTreeUri: Uri, owner: WatchSession, ended: () -> Boolean) {
+    val lines = owner.removalsBehindRenames
+    owner.removalsBehindRenames = emptyList()
+    for (line in lines) {
+        if (ended()) return
+        val dir = File(line.path)
+        if (Files.exists(dir.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            cachedDocId(safTreeUri, dir.toRelativeString(rootDir)) == null
+        ) continue
+        handleMirrorEvent(
+            FileObserver.DELETE or IN_ISDIR, dir, rootDir, safTreeUri, owner, lineKey = line.key.orEmpty(),
+            movedOut = !line.unlinked,
+        )
+    }
+}
+
 /** How many entries a rescan looks at between asking whether its folder is still the open one. */
 private const val RESCAN_CHECK_EVERY = 256
 
@@ -734,8 +799,16 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
         return recorded == relative &&
             leavingBefore.any { file.absolutePath == it || file.absolutePath.startsWith(it + File.separator) }
     }
-    fun isNewFolder(dir: File) =
-        vacated(dir) || dir.toRelativeString(rootDir).let { it !in knownFolders && cachedDocId(safTreeUri, it) == null }
+    // The files the record names whose names folders have taken, where the renames leave them, as `rm x; mkdir x`, a
+    // switch of branches or `rm dist; mv dist.new dist` leaves them: their removals go ahead of everything below, and a
+    // folder there is new to the device unless a rename brings it.
+    val replaced = known.map { unescapeRecordPath(it.substringBefore('\t')) }.filterTo(HashSet()) { path ->
+        File(rootDir, movedTo(path) ?: path).let { it.isDirectory && !isLink(it) }
+    }
+    val replacedAt = replaced.mapTo(HashSet()) { movedTo(it) ?: it }
+    fun isNewFolder(dir: File) = vacated(dir) || dir.toRelativeString(rootDir).let {
+        it in replacedAt || it !in knownFolders && cachedDocId(safTreeUri, it) == null
+    }
     // A directory made while events were lost is sent whole by its own create, so what is under it is not sent again.
     val createdDirs = HashSet<String>()
     // The highest folder above where [step] puts its folder that the device does not hold, made while events were
@@ -752,15 +825,36 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
         }
         return top
     }
+    // Nor a removal the device has dealt with in this watch ([markDone]): one it declined keeps its document, whose id
+    // stays known, and found again it was declined, and told of, a second time.
+    fun doneInWatch() = owner.mark?.let(::readMark)?.done.orEmpty()
+    // Nor one on its way already.
+    fun removing() = owner.underway().filter { it.type == SyncType.DELETE }.mapTo(HashSet()) { it.localPath }
     // The renames go out together, as the steps the device can carry out in order, and the write-back thread takes
     // none of them until the last is queued. A rename's job sends what the record does not vouch for under its new
     // name, and a create sends what is under its folder, each leaving to a queued rename the folder it brings
     // ([notVouchedUnder], [createChildrenInSaf]): taken before the rename of a folder moved into it was queued, the
     // job made that folder from the mirror, and the move then met a folder of its name and the device kept the moved
     // one, with its `.git`, where it had been.
-    if (steps.isNotEmpty()) {
+    if (steps.isNotEmpty() || replaced.isNotEmpty()) {
         owner.holdTaking()
         try {
+            // What stood at a name a rename takes the place of and has left the mirror, as `rm -r dist; mv dist.new
+            // dist` leaves dist's files, goes first, as live, so that it goes though the folder there stays for something
+            // else it holds ([removeGivingWay]). So do the files whose names folders have taken ([replaced]).
+            val done = doneInWatch()
+            val going = removing()
+            for (identity in known) {
+                val path = unescapeRecordPath(identity.substringBefore('\t'))
+                val leftBehind = movedTo(path) == null && steps.any { path.startsWith(it.to + "/") } &&
+                    nothingAt(File(rootDir, path))
+                if (!leftBehind && path !in replaced || path in done || !shouldWriteBack(path, isDirectory = false) ||
+                    cachedDocId(safTreeUri, path) == null || File(rootDir, path).absolutePath in going
+                ) continue
+                if (ended()) break
+                noteDeletePending(File(rootDir, path), isDirectory = false, key = null)
+                handleMirrorEvent(FileObserver.DELETE, File(rootDir, path), rootDir, safTreeUri, owner)
+            }
             for (step in steps) {
                 // What was deleted is still found and written down below before the scan ends.
                 if (ended()) break
@@ -782,6 +876,7 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
             owner.releaseTaking()
         }
     }
+    sendRemovalsBehindRenames(rootDir, safTreeUri, owner, ended)
 
     // What was deleted while events were lost: a row whose copy has gone from the mirror, for a document the device
     // still holds as far as this engine knows (a delete already sent forgot it). Each goes out as the DELETE event
@@ -798,7 +893,7 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
         rescanIncomplete(rootDir, owner)
         return
     }
-    val sending = owner.underway().filter { it.type == SyncType.DELETE }.mapTo(HashSet()) { it.localPath }
+    val sending = removing()
     // What is on its way is not this scan's to delete: a folder that has left and that nothing has claimed yet is the
     // first half of a rename, or a delete the loop sends when the window has closed ([expireVanished]); a rename
     // already queued has not yet moved the device's own folder. Their rows read as missing, and deleting them
@@ -816,9 +911,7 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
     // Neither the cache, which no longer knows the old name, nor the queued rename, which reads as the folder moving
     // away, says anything of such a row.
     fun underRename(relative: String) = steps.any { relative.startsWith(it.to + "/") }
-    // Nor a removal the device has dealt with in this watch ([markDone]): one it declined keeps its document, whose id
-    // stays known, and found again here it was declined, and told of, a second time.
-    val dealtWith = owner.mark?.let(::readMark)?.done.orEmpty()
+    val dealtWith = doneInWatch()
     for (identity in known) {
         val recorded = unescapeRecordPath(identity.substringBefore('\t'))
         val moved = if (steps.isEmpty()) null else movedTo(recorded)
@@ -865,10 +958,17 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
     // Written down as the watcher writes the removals it hears. A folder goes with the identity it was watched under,
     // looked up where it was before the renames, which is what tells a folder deleted from one renamed when the next
     // open reads the line ([feedPendingDeletes]); the folder's own watch, and that record of it, went with the prune.
-    for (file in deletedFiles) noteDeletePending(file, isDirectory = false, key = null)
-    for (top in deletedFolders) {
-        val key = traced(top)?.let { keysBefore[File(rootDir, it).absolutePath] }
-        noteDeletePending(File(rootDir, top), isDirectory = true, key = key)
+    // Not a removal the journal holds already, as one the watch heard and left to this scan ([leftToRescan]): the
+    // delete sent below retires one line, and the second stayed pending.
+    val written = runCatching { pendingRemovals() }.getOrDefault(emptyList())
+        .filterNot { it.kept }.mapTo(HashSet()) { it.path to if (it.isDirectory) it.key.orEmpty() else null }
+    for (file in deletedFiles) {
+        if (file.absolutePath to null !in written) noteDeletePending(file, isDirectory = false, key = null)
+    }
+    val folderKeys = deletedFolders.associateWith { top -> traced(top)?.let { keysBefore[File(rootDir, it).absolutePath] } }
+    for ((top, key) in folderKeys) {
+        val folder = File(rootDir, top)
+        if (folder.absolutePath to key?.toString().orEmpty() !in written) noteDeletePending(folder, isDirectory = true, key = key)
     }
     // And, before anything is sent, whatever the folder's closing cuts short below: a removal of a document the cache
     // does not know, as after a switch that failed emptied it, is one nothing above writes down, and the next open
@@ -933,9 +1033,13 @@ private fun SafSyncEngine.rescanMirror(rootDir: File, safTreeUri: Uri, owner: Wa
         if (ended()) throw RescanEnded()
         handleMirrorEvent(FileObserver.DELETE, file, rootDir, safTreeUri, owner)
     }
-    for (top in deletedFolders) {
+    for ((top, key) in folderKeys) {
         if (ended()) throw RescanEnded()
-        handleMirrorEvent(FileObserver.DELETE or IN_ISDIR, File(rootDir, top), rootDir, safTreeUri, owner)
+        // Lost with the events, whether it was removed or moved out.
+        handleMirrorEvent(
+            FileObserver.DELETE or IN_ISDIR, File(rootDir, top), rootDir, safTreeUri, owner, lineKey = key?.toString(),
+            movedOut = true,
+        )
     }
 }
 
@@ -980,6 +1084,7 @@ private fun SafSyncEngine.moveAside(step: LostRename, rootDir: File, safTreeUri:
             generation = access.generation,
             previousPath = from.absolutePath,
             departure = departure,
+            lineKey = step.key.toString(),
             resolveAtRun = true,
         ),
         live = true,
@@ -989,9 +1094,8 @@ private fun SafSyncEngine.moveAside(step: LostRename, rootDir: File, safTreeUri:
 /**
  * The folders renamed while events were lost, in the order they go to the device: a folder of [sources] (by absolute
  * path, with its identity) that has left its path, whether something took its name since or not ([leftItsPath]),
- * whose identity a directory of the mirror now has at another path, watched or not, which the device does not hold
- * unless another of these renames takes the device's folder away from it, and under which at least one file the
- * record names ([known]) still has its row's time and length, or which the open before this rescan already found
+ * whose identity a directory of the mirror now has at another path, watched or not, and under which at least one file
+ * the record names ([known]) still has its row's time and length, or which the open before this rescan already found
  * renamed ([proven]), or which the watcher heard move since, at a name the device holds a folder at ([heard]). The
  * identity alone does not tell a rename from a folder removed and another made whose inode took the same number, which
  * nothing but the files, the open's own look or both halves of the move can. A folder the watcher heard move that the
@@ -1039,11 +1143,10 @@ private fun SafSyncEngine.renamedWhileLost(
         found += LostRename(old, old, to, key)
     }
     fun under(path: String, folder: String) = path == folder || path.startsWith("$folder/")
-    val sendable = found.filter { rename ->
-        cachedDocId(safTreeUri, rename.to) == null || found.any { it !== rename && under(rename.to, it.old) }
-    }
-    val pending = sendable.filterNot { rename ->
-        sendable.any {
+    // What the device holds at a new name does not keep a rename back: as a claimed one's, its job asks when it runs
+    // ([resolvedAtRun]).
+    val pending = found.filterNot { rename ->
+        found.any {
             it !== rename && rename.old.startsWith(it.old + "/") && rename.to.startsWith(it.to + "/") &&
                 rename.old.removePrefix(it.old) == rename.to.removePrefix(it.to)
         }
@@ -1075,7 +1178,14 @@ private fun SafSyncEngine.renamedWhileLost(
             continue
         }
         for (rename in ready.sortedBy { rename -> rename.old.count { it == '/' } }) {
-            steps += LostRename(rename.old, placed(rename.old), rename.to, rename.key)
+            var step = LostRename(rename.old, placed(rename.old), rename.to, rename.key)
+            // One going to a folder it was taken out of moves out of that one first, which gives way to it.
+            if (step.from.startsWith(step.to + "/")) {
+                val aside = freeNameBeside(rootDir, safTreeUri, step.to) ?: continue
+                steps += LostRename(step.old, step.from, aside, step.key, aside = true)
+                step = LostRename(aside, aside, step.to, step.key)
+            }
+            steps += step
         }
         pending.removeAll(ready.toSet())
     }
@@ -1116,18 +1226,24 @@ internal fun SafSyncEngine.findRenamedDuringOpen(
  * device: renamed in the editor before the process ended or the folder closed, or in events the kernel dropped, and now
  * in [mirrorDir] under another name ([found], by identity as text). Each by where the record ([previous]) names it, with
  * its line and where it is now. Only a rename heard to where it is now ([heardDestination]) or that a file proves
- * ([provesRename]), of a folder the device lists there ([listed]), to a name the device holds nothing at, or only a
- * folder another of these takes away, as in a swap. A folder renamed in one renamed before it is written down under that
- * one's new name, and the record names it under the old one.
+ * ([provesRename]), of a folder the device lists there ([listed]), to a name the device holds no file at, or whose file
+ * there was removed first ([madeWay]), or that another of these takes away, as in a swap. A folder renamed in one renamed before it is written down under that
+ * one's new name, and the record names it under the old one. A folder heard removed since its line ([gone]) is not one,
+ * nor one the device kept ([PendingDelete.kept]), nor a line a departure before it leaves unjudged ([unjudged]).
  */
 internal fun SafSyncEngine.renamesPending(
     mirrorDir: File,
     written: List<PendingDelete>,
+    gone: Set<PendingDelete>,
     found: Map<Any, File>,
     listed: Map<String, DocumentInfo>,
     previous: Collection<String>,
+    unjudged: (PendingDelete) -> Boolean,
+    madeWay: (PendingDelete, File) -> Boolean,
 ): Map<String, Pair<PendingDelete, File>> {
-    val removals = written.filter { it.isDirectory && it.tries < MAX_DELETE_TRIES }
+    val removals = written.filter {
+        it.isDirectory && !it.kept && it.tries < MAX_DELETE_TRIES && it !in gone && !unjudged(it)
+    }
     val rows = recordRows(previous)
     val moved = removals.mapNotNull { line ->
         line.key?.let { found[it] }?.let { now -> insideOf(mirrorDir, File(line.path))?.let { it to now } }
@@ -1135,7 +1251,7 @@ internal fun SafSyncEngine.renamesPending(
     // What [line] names under the name it had before the renames written down ahead of it, undone latest first.
     fun beforeHeard(line: PendingDelete, named: String): String {
         var name = named
-        for (earlier in written.subList(0, written.indexOf(line)).asReversed()) {
+        for (earlier in written.subList(0, written.indexOfFirst { it === line }).asReversed()) {
             val to = earlier.movedTo?.let { insideOf(mirrorDir, File(it)) } ?: continue
             val from = insideOf(mirrorDir, File(earlier.path)) ?: continue
             if (name.startsWith("$to/")) name = from + name.removePrefix(to)
@@ -1166,9 +1282,13 @@ internal fun SafSyncEngine.renamesPending(
             }
         }
     }
-    while (renames.values.removeAll { (_, arrival) ->
+    // A file the device holds at a name keeps a rename from going there, unless its removal goes ahead of the rename
+    // ([madeWay]) or another of these takes its folder away. A folder there gives way when the rename is sent, or stays
+    // ([removeGivingWay]).
+    while (renames.values.removeAll { (line, arrival) ->
             val name = insideOf(mirrorDir, arrival)
-            name == null || listed[name] != null && renames.keys.none { name == it || name.startsWith("$it/") }
+            name == null || listed[name]?.isDirectory == false && !madeWay(line, arrival) &&
+                renames.keys.none { name == it || name.startsWith("$it/") }
         }
     ) Unit
     return renames
@@ -1194,7 +1314,7 @@ private fun SafSyncEngine.freeNameBeside(rootDir: File, safTreeUri: Uri, path: S
  * is, as when its name was taken again (`mv repo repo.bak; mkdir repo`). A path that cannot be read says nothing.
  */
 private fun leftItsPath(dir: File, key: Any): Boolean =
-    Files.notExists(dir.toPath(), LinkOption.NOFOLLOW_LINKS) || directoryKeyOf(dir).let { it != null && it != key }
+    nothingAt(dir) || directoryKeyOf(dir).let { it != null && it != key }
 
 /** The record's [identities] as path and identity, sorted by path, so that the rows under a folder are found by search. */
 private fun recordRows(identities: Iterable<String>): List<Pair<String, String>> =
@@ -1286,18 +1406,20 @@ private fun SafSyncEngine.leftToRescan(
     rootDir: File,
     isDirectory: Boolean,
     departed: Any?,
+    departure: Long,
 ): Boolean {
     val owed = owner.owed ?: return false
     val type = event and FileObserver.ALL_EVENTS
     val identity = if (isDirectory) departed ?: directoryKeyOf(localFile) else null
-    if (identity != null && type == FileObserver.MOVED_FROM) owed.left[identity] = localFile
+    if (identity != null && type == FileObserver.MOVED_FROM) owed.left[identity] = localFile to departure
     val keyOf = { dir: File -> directoryKeyOf(dir) ?: watchedDirectoryKeys[dir.absolutePath] }
     if (!owed.covers(localFile, rootDir, identity, keyOf)) return false
     if (identity != null) {
         owed.folders.add(identity)
-        if (type == FileObserver.MOVED_TO) owed.left.remove(identity)?.let { from ->
+        if (type == FileObserver.MOVED_TO) owed.left.remove(identity)?.let { (from, number) ->
             owed.heard.putIfAbsent(identity, from)
-            noteMoved(from, localFile, identity)
+            // As for a claim: not once a folder has left that name since.
+            if (!leftSince(from.absolutePath, number)) noteMoved(from, localFile, identity)
             // A departure from a folder the rescan does not rename was held as it came. It waits for the rescan too:
             // left to expire, it went as a delete, and the folder was made again from the mirror without its `.git`.
             synchronized(vanishedLock) {
@@ -1328,6 +1450,9 @@ private fun SafSyncEngine.leftToRescan(
  * what a rename's two halves are paired by in a replay ([renameSourceFor]). [observed] marks
  * an event a watch reported, which the session's first rescan may be left to send ([leftToRescan]).
  * [departure] is the number the departure of a directory was written down with ([leftPath]); null for one nothing wrote.
+ * [lineKey] is the identity that line carries, where [departedKey] or the watcher's own does not say it: what the watch
+ * heard ([noteHeardEvent]), or the line pending from before the open that the replay sends. [movedOut] is for a delete of
+ * a directory that may have been moved out and not removed, as one [expireVanished] sends.
  */
 internal fun SafSyncEngine.handleMirrorEventImpl(
     event: Int,
@@ -1340,6 +1465,8 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
     recordedAt: Long? = null,
     observed: Boolean = false,
     departure: Long? = null,
+    lineKey: String? = null,
+    movedOut: Boolean = false,
 ) {
     // The session this event belongs to, captured rather than read at the offer at the
     // end. Everything in between is provider round trips, a query per path segment
@@ -1384,9 +1511,10 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
         else -> return
     }
     // inotify reports this alongside the event type when the entry is a
-    // directory, and for a delete it is the only way to know: there is nothing
-    // left to stat by then.
-    val isDirectory = (event and IN_ISDIR) != 0 || localFile.isDirectory
+    // directory, and for a removal it is the only way to know: nothing of it is
+    // left to stat, and a folder may stand at a removed file's name by the time
+    // it is heard, as in `rm dist; mv dist.new dist`.
+    val isDirectory = (event and IN_ISDIR) != 0 || type != SyncType.DELETE && localFile.isDirectory
     if (target !== session) {
         if (type != SyncType.DELETE && shouldWriteBack(relativePath, isDirectory)) {
             onWriteBackFailed(localFile)
@@ -1400,9 +1528,20 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
     // new folder went into the renamed one on a provider whose ids survive a rename, over a file of the same name
     // there, and a write in the new folder was refused, and a delete there kept, for what the renamed one held. The
     // job asks the device when it runs, behind that rename and the new folder's own create.
-    val leaving = target.underway().filter { it.type == SyncType.RENAME }
-    fun isVacated(file: File) = leaving.any { renamesAway(it, file.absolutePath) }
+    // So too at a name a queued rename puts its folder in the place of what the device holds there ([SyncJob.overHeld]).
+    val underway = target.underway()
+    val leaving = underway.filter { it.type == SyncType.RENAME }
+    fun isVacated(file: File) = leaving.any {
+        renamesAway(it, file.absolutePath) || it.overHeld &&
+            (file.absolutePath == it.localPath || file.absolutePath.startsWith(it.localPath + File.separator))
+    }
     val vacated = isVacated(localFile)
+    // A folder removed outright whose delete is still to be sent: until it is, the device holds that one at the name,
+    // and a rename of a folder made there since is looked up when it runs, behind the delete.
+    val removing = underway.filter { it.type == SyncType.DELETE && it.outright }
+    fun isRemoved(file: File) = removing.any {
+        file.absolutePath == it.localPath || file.absolutePath.startsWith(it.localPath + File.separator)
+    }
 
     val expectedMove = if (isDirectory) target.normalizedDirectories.remove(localFile.absolutePath) else null
     val normalizedMove = expectedMove != null &&
@@ -1416,6 +1555,8 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
     val departed = if (isDirectory && type == SyncType.DELETE) {
         departedKey ?: watchedDirectoryKeys[localFile.absolutePath]
     } else null
+    // What the line of that departure says, which this thread, behind the one that wrote it, may no longer tell.
+    val written = lineKey ?: departed?.toString()
 
     // Read once, before the claim below, so a departure is judged at one moment by both [departureNeverHeard] and the
     // ordinary claim: read between them, a window that closed in between left the folder to neither.
@@ -1432,7 +1573,8 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
     }
 
     // A directory arriving or leaving changes what has to be watched. A live departure
-    // unwatches unconditionally, since that is a no-op for anything never watched.
+    // unwatches unconditionally, since that is a no-op for anything never watched. A
+    // file's removal changes nothing: what is watched at its name is a folder made there since.
     //
     // A replayed departure stops only the watch of the folder that left: the watcher has started by then, and a
     // folder made since at the same name, which it watches, went unheard for the rest of the session. A replayed
@@ -1446,7 +1588,7 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
                 watchTreeImpl(localFile, rootDir, safTreeUri, target)
             }
         SyncType.DELETE ->
-            if (departedKey == null || watchedDirectoryKeys[localFile.absolutePath] == departedKey) {
+            if (isDirectory && (departedKey == null || watchedDirectoryKeys[localFile.absolutePath] == departedKey)) {
                 unwatchTreeImpl(localFile, target)
             }
         else -> Unit
@@ -1462,7 +1604,7 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
 
     if (!shouldWriteBack(relativePath, isDirectory)) return
 
-    if (observed && leftToRescan(target, event, localFile, rootDir, isDirectory, departed)) return
+    if (observed && leftToRescan(target, event, localFile, rootDir, isDirectory, departed, departure ?: Long.MAX_VALUE)) return
 
     if (type == SyncType.DELETE) {
         clearRefusalNotice(localFile, isDirectory)
@@ -1538,7 +1680,7 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
         synchronized(vanishedLock) {
             vanishedDirectories.add(
                 VanishedDirectory(
-                    relativePath, now, localFile.absolutePath, departed, recordedAt, safTreeUri, target, number,
+                    relativePath, now, localFile.absolutePath, departed, recordedAt, safTreeUri, target, number, written,
                 )
             )
             // The move landed on disk before this event, and the write-back thread may have dropped
@@ -1600,9 +1742,17 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
             providerHoldsImpl(safTreeUri, relativePath) != false
         ) {
             keepUnread(localFile, relativePath, isDirectory, changed = !unread)
+            if (isDirectory) {
+                val outright = !movedOut && (event and FileObserver.ALL_EVENTS) == FileObserver.DELETE
+                target.leaveStanding(localFile.absolutePath, written.takeUnless { outright }, renamePending = false)
+            }
             // Declined on purpose, as the drain declines ([keepsDeviceDocument]), so done with: left in the journal, every
-            // later open offered it again and said so again. Appended only, as everything on the watcher's thread.
-            if (markDone(target, localFile.absolutePath)) clearDeletePending(localFile.absolutePath, rewrite = false)
+            // later open offered it again and said so again. A folder's line stays as kept ([keepDeletePending]).
+            // Appended only, as everything on the watcher's thread.
+            if (markDone(target, localFile.absolutePath)) {
+                if (isDirectory) keepDeletePending(localFile.absolutePath, written)
+                else clearDeletePending(localFile.absolutePath, isDirectory, written, rewrite = false)
+            }
             return
         }
     }
@@ -1641,37 +1791,33 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
         if (underQueuedRename || vacated && isVacated(localFile.parentFile)) null
         else resolveDocumentUriImpl(safTreeUri, parentPath, access)
 
-    // The other half. Claiming is refused unless the device has nothing under the new
-    // name. A null [safDocUri] has already asked: the resolution above missed the
-    // cache and walked the provider on this very event, so the walk is only
-    // repeated where a non-null answer can be stale, which is the cache hit and
-    // the not-yet-visible rename:
-    // `renameDocument` handed a name the folder already holds is the same trap as
-    // `createDocument`, and providers answer it by inventing "util (1)", which
-    // would leave the user two directories again, one of them named nonsense. But
-    // the cache can name a document deleted since it was filled, a DELETE job
-    // here, or a device-side removal no job of ours saw, and a dead entry
-    // answering for the new name is what refuses the pair whose other half is
-    // holding the only complete copy. A swap, `mv dist dist.old; mv dist.new
-    // dist`, arrives while the first rename is still in the queue and the device
-    // still answers for `dist` with the folder that rename takes away, so the name
-    // is not asked about here ([vacated]): the pair is claimed, and its job asks
-    // when it runs, behind that rename, whether the name is free, and makes the
-    // folder from the mirror where it is not ([resolvedAtRun]). Refused here, the
-    // second half was made again from the mirror without what it held unread.
+    // The other half. What the device holds under the new name, as far as a lookup
+    // says, does not refuse the claim: the rename's job asks again when it runs,
+    // behind whatever removes or renames it away ([resolvedAtRun]). By then a
+    // removed file is gone, as in `rm dist; mv dist.new dist`; a folder there takes
+    // the rename where it gives way ([removeGivingWay]), as the mirror's folder
+    // there, which rename(2) replaces only where it is empty, is gone; and anything
+    // else leaves the name to be made from the mirror, since `renameDocument` handed
+    // a held name invents "util (1)". A swap, `mv dist dist.old; mv dist.new dist`,
+    // arrives while the first rename is still queued and the device still answers
+    // for `dist` with the folder that rename takes away, so the name is not looked
+    // up at all ([vacated]). Refused here, the folder was made again from the mirror
+    // without what it held unread. A name the device holds, which the cache alone
+    // may answer for after the document went, is claimed by identity only.
     var arrivingKey: Any? = null
+    var overHeld = false
     val claim =
-        if (isDirectory &&
-            (event and FileObserver.ALL_EVENTS) == FileObserver.MOVED_TO &&
-            hasVanishedCandidate(now) &&
-            (safDocUri == null || !providerHoldsDocumentImpl(safTreeUri, relativePath))
-        ) {
+        if (isDirectory && (event and FileObserver.ALL_EVENTS) == FileObserver.MOVED_TO && hasVanishedCandidate(now)) {
+            overHeld = safDocUri != null && providerHoldsDocumentImpl(safTreeUri, relativePath)
             arrivingKey = directoryKeyOf(localFile)
-            claimVanishedDirectory(relativePath, now, target, arrivingKey, recordedAt)
+            claimVanishedDirectory(relativePath, now, target, arrivingKey, recordedAt, byIdentity = overHeld)
         } else null
     val renamedFrom = claim?.relativePath
     // A rename heard whole, the folder that arrived the one that left: written down for an open that finds it unsent.
-    if (claim?.sameIdentity == true) noteMoved(File(rootDir, claim.relativePath), localFile, checkNotNull(arrivingKey))
+    // Not once a folder has left that name since, whose line stands there now: said of that one, it sent it here.
+    if (claim?.sameIdentity == true && !leftSince(File(rootDir, claim.relativePath).absolutePath, claim.departure)) {
+        noteMoved(File(rootDir, claim.relativePath), localFile, checkNotNull(arrivingKey))
+    }
     // The upload records follow the directory, and the claim is the only point that
     // can move them: it is the one place holding both names. The job carries only
     // the old base name, and a RENAME job can be superseded by a newer one, cleared
@@ -1712,17 +1858,19 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
     // at a name a queued rename takes the device's folder away from is a folder made there
     // since, which the device holds only once its own create has run: looked up, the
     // rename carried the leaving folder on to the new name.
-    val renamedFromUri = renamedFrom?.takeUnless { isVacated(File(rootDir, it)) }
+    // Nor at a name a removal still to be sent takes its folder from: looked up, the rename carried that one on, and
+    // took the ids the delete needs for what is under it.
+    val renamedFromUri = renamedFrom?.takeUnless { isVacated(File(rootDir, it)) || isRemoved(File(rootDir, it)) }
         ?.let { resolveDocumentUriImpl(safTreeUri, it, access) }
     val knownBelow = if (renamedFrom != null && renamedFromUri != null) {
-        withCurrentMemory(access) { forgetCachedSubtree(safTreeUri, renamedFrom) }.orEmpty()
+        withCurrentMemory(access) { forgetCachedSubtree(safTreeUri, renamedFrom, target) }.orEmpty()
     } else emptyList()
     // A source the device holds under another name until a rename still queued, of it or of a folder above it,
     // has run, as after `mv a b; mv b c` or `mv a b; mv b/sub b/sub2` inside one poll. Its job looks it up
     // then ([resolvedAtRun]); declined here, the folder was made again under its new name beside the one that
     // rename carries.
     val sourceAfterRename = renamedFrom != null && renamedFromUri == null &&
-        renameQueuedOver(target, File(rootDir, renamedFrom))
+        (renameQueuedOver(target, File(rootDir, renamedFrom)) || isRemoved(File(rootDir, renamedFrom)))
 
     // Only for a pair that crosses directories, and resolved from where the document
     // actually is rather than from the destination: `moveDocument` refuses a source
@@ -1796,11 +1944,15 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
             renamedSaves = renamedSaves,
             previousPath = if (pairedRename) File(rootDir, renamedFrom).absolutePath else null,
             departure = claim?.departure ?: Long.MAX_VALUE,
+            lineKey = if (pairedRename) claim?.lineKey else written,
+            outright = type == SyncType.DELETE && isDirectory && !movedOut &&
+                (event and FileObserver.ALL_EVENTS) == FileObserver.DELETE,
             knownBelow = if (pairedRename) knownBelow else emptyList(),
             // A delete that named nothing because the device holds it under another name until a queued rename runs,
-            // and a rename onto a name a queued rename takes the device's folder away from.
-            resolveAtRun = sourceAfterRename || pairedRename && vacated ||
+            // and a rename onto a name a queued rename takes the device's folder away from, or that the device holds.
+            resolveAtRun = sourceAfterRename || pairedRename && (vacated || overHeld) ||
                 type == SyncType.DELETE && safDocUri == null && (renameAheadOfLookup || renameQueuedOver(target, localFile)),
+            overHeld = pairedRename && overHeld,
         ),
         live = !replayed,
     )
@@ -1842,7 +1994,13 @@ internal fun SafSyncEngine.followCreatedFolder(session: WatchSession, from: File
         if (job.type == SyncType.RENAME) brought += job.localPath
         val previous = job.previousPath?.let(::moved)
         if (previous != null && previous != job.previousPath) sources += job.previousPath!! to previous
-        if (!job.localPath.startsWith(prefix)) return@requeue job.copy(previousPath = previous)
+        // Its departure's line stays where it was written.
+        val linePath = job.linePath ?: when (job.type) {
+            SyncType.RENAME -> job.previousPath?.takeIf { it != previous }
+            SyncType.DELETE -> job.localPath.takeIf { it.startsWith(prefix) }
+            else -> null
+        }
+        if (!job.localPath.startsWith(prefix)) return@requeue job.copy(previousPath = previous, linePath = linePath)
         val local = File(moved(job.localPath))
         val relative = local.relativeTo(root).path
         job.copy(
@@ -1851,6 +2009,7 @@ internal fun SafSyncEngine.followCreatedFolder(session: WatchSession, from: File
             // Not on the device yet; looked up when the move runs, after the create has made it.
             safParentUri = null,
             previousPath = previous,
+            linePath = linePath,
             renamedSaves = job.renamedSaves.map {
                 if (it.startsWith(job.relativePath + "/")) relative + it.removePrefix(job.relativePath) else it
             },
@@ -1864,6 +2023,7 @@ internal fun SafSyncEngine.followCreatedFolder(session: WatchSession, from: File
         }
     }
 }
+
 
 
 /**
@@ -1960,18 +2120,20 @@ internal fun SafSyncEngine.takeClaimedDrops(session: WatchSession, directory: St
  */
 internal fun SafSyncEngine.claimVanishedDirectory(
     newRelativePath: String, now: Long, session: WatchSession, arrivingKey: Any?, arrivingAt: Long? = null,
+    byIdentity: Boolean = false,
 ): ClaimedDeparture? =
     synchronized(vanishedLock) {
         val source = renameSourceFor(vanishedDirectories, newRelativePath, now, arrivingKey, arrivingAt)
             ?: return@synchronized null
         val claimed = vanishedDirectories.filter { it.relativePath == source }
+        if (byIdentity && (arrivingKey == null || claimed.none { it.directoryKey == arrivingKey })) return@synchronized null
         for (entry in claimed) {
             session.claimedDrops.getOrPut(entry.localPath) { ArrayList() } += droppedSaves.remove(entry.localPath).orEmpty()
         }
         vanishedDirectories.removeAll { it.relativePath == source }
-        ClaimedDeparture(
-            source,
-            arrivingKey != null && claimed.any { it.directoryKey == arrivingKey },
-            claimed.maxOf { it.departure },
-        )
+        val same = arrivingKey != null && claimed.any { it.directoryKey == arrivingKey }
+        val latest = claimed.maxBy { it.departure }
+        // The line [noteMoved] writes the rename on carries the arrival's identity.
+        val lineKey = if (same) arrivingKey.toString() else latest.lineKey ?: latest.directoryKey?.toString()
+        ClaimedDeparture(source, same, latest.departure, lineKey)
     }
