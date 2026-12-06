@@ -2845,6 +2845,40 @@ open class SafPendingDeleteTest {
         assertFalse(device.exists("q/sub"), "the folder moved out was carried to the new name of the one it was in")
     }
 
+    @Test
+    fun `a folder moved out of one, another made at its name and the folder holding both renamed, is removed on the device when the process dies as they are made`() {
+        device.addFile("p/a.txt", "A")
+        device.addFile("p/sub/k.txt", "K")
+        watching()
+
+        movedOutUnsent("p/sub")
+        madeHolding("p/sub", "n")
+        renamedUnsent("p", "q")
+
+        nextOpenWatching()
+
+        assertEquals(listOf("A", null, "n"), settledOnDevice("q/a.txt", "q/sub/k.txt", "q/sub/n"))
+    }
+
+    @Test
+    fun `a folder emptied by a delete that was sent stays one folder on the device when the one holding it is renamed`() {
+        device.addFile("p/a.txt", "A")
+        device.addFile("p/sub/k.txt", "K")
+        watching(holding = false)
+
+        removed("p/sub/k.txt")
+        first.dispatched()
+        sentOut()
+        val made = device.createCalls.size
+        renamedUnsent("p", "q")
+        first.dispatched()
+        sentOut()
+
+        assertEquals(listOf("a.txt", "sub"), device.childNames("q").sorted())
+        assertEquals(emptyList<String>(), device.childNames("q/sub"))
+        assertEquals(made, device.createCalls.size, "the rename made a document the device already held")
+    }
+
     /** Renames the file [from] to [to] under the mirror, and tells of both halves. */
     private fun fileRenamed(from: String, to: String) {
         assertTrue(File(mirror, from).renameTo(File(mirror, to)), "precondition: $from was not renamed")

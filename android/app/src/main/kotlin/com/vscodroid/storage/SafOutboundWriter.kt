@@ -38,6 +38,7 @@ import com.vscodroid.storage.SafSyncEngine.Companion.documentAccess
 import com.vscodroid.storage.SafSyncEngine.Companion.claimProviderMutation
 import com.vscodroid.storage.SafSyncEngine.Companion.claimProviderMutationWithin
 import com.vscodroid.storage.SafSyncEngine.Companion.directoryKeyOf
+import com.vscodroid.storage.SafSyncEngine.Companion.nothingAt
 import com.vscodroid.storage.SafSyncEngine.Companion.ownsProviderMutation
 import com.vscodroid.storage.SafSyncEngine.Companion.releaseProviderMutation
 import com.vscodroid.storage.SafSyncEngine.Companion.documentWriteKey
@@ -1566,8 +1567,13 @@ internal fun SafSyncEngine.notVouchedUnder(session: WatchSession, dir: File, job
     if (lines?.firstOrNull() != RECORD_HEADER) return emptyList()
     val rows = lines.drop(1).mapTo(HashSet()) { splitRecordLine(it).first }
     val folders = HashSet<String>()
+    // A row whose file is gone vouches for no folder: the device lost that folder with the file when the one it was in
+    // was removed or moved out, and the folder made at its name since is another.
+    val under = dir.toRelativeString(root) + "/"
     for (row in rows) {
-        var folder = parentPathOf(unescapeRecordPath(row.substringBefore('\t')))
+        val path = unescapeRecordPath(row.substringBefore('\t'))
+        if (!path.startsWith(under) || nothingAt(File(root, path))) continue
+        var folder = parentPathOf(path)
         while (folder.isNotEmpty() && folders.add(folder)) folder = parentPathOf(folder)
     }
     val queued = session.queue.toList()
