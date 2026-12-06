@@ -391,6 +391,37 @@ class SafPendingDeleteJournalTest {
     }
 
     @Test
+    fun `a folder is not offered behind the rename of a folder whose name only starts like its own`() {
+        fun elsewhere(name: String) = SafSyncEngine.directoryKeyOf(inMirror(name).apply { mkdirs() })
+        note("d", isDirectory = true, key = "(dev=0,ino=0)")
+        // d2 went to e, which the journal heard, and the device lists both folders.
+        journal.appendText(
+            "\nA\t${inMirror("d2").absolutePath}\tD\t$now\t0\t${elsewhere("e")}\t." +
+                "\nM\t${inMirror("d2").absolutePath}\t${inMirror("e").absolutePath}\t${elsewhere("e")}\t$now\t.",
+        )
+
+        val changes = feed(listOf(doc("d", isDirectory = true), doc("d2", isDirectory = true)))
+
+        assertTrue(changes.renamedEarlierAny(), "precondition: the rename of d2 was not found")
+        assertEquals(emptySet<String>(), changes.behind(), "a folder was left for after the rename of one beside it")
+        assertTrue(changes.removed(inMirror("d")), "the removal of the folder was not sent ahead")
+    }
+
+    @Test
+    fun `removals offered behind the rescan go deepest first, whatever order the journal holds them`() {
+        fun elsewhere(name: String) = SafSyncEngine.directoryKeyOf(inMirror(name).apply { mkdirs() })
+        note("x", isDirectory = true, key = elsewhere("x-now"))
+        note("p/q/y", isDirectory = true, key = elsewhere("y-now"))
+
+        val changes = feed(listOf(doc("x", isDirectory = true), doc("p/q/y", isDirectory = true)))
+
+        assertEquals(
+            listOf("p/q/y", "x"), changes.removalsBehindRenames().map { it.path.removePrefix("$mirror/") },
+            "a folder was sent before one the journal wrote after it from deeper in the tree",
+        )
+    }
+
+    @Test
     fun `what the device holds under a folder it kept is not left unread while the open cannot list its name`() {
         val kept = inMirror("p/d").absolutePath
         // The device declined the removal of p/d, a folder made at its name went to q, and p cannot be listed now.
