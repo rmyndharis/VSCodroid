@@ -31,7 +31,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node.js 20.20.2
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 20.20.2
       - name: Assert all four affected scripts explain the missing API
@@ -65,7 +65,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node.js 24.22.1
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.1
       - name: Run all four affected self-checks
