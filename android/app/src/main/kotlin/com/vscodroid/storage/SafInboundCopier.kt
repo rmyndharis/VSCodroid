@@ -61,6 +61,8 @@ import com.vscodroid.storage.SafSyncEngine.Companion.sha256
 import com.vscodroid.storage.SafSyncEngine.Companion.readFully
 import com.vscodroid.storage.SafSyncEngine.Companion.copyAtMost
 import com.vscodroid.storage.SafSyncEngine.Companion.isLink
+import com.vscodroid.storage.SafSyncEngine.Companion.nothingAt
+import com.vscodroid.storage.SafSyncEngine.Companion.shouldWriteBack
 
 // Inbound SAF-to-mirror sync, staging, conflict preservation, and installation helpers for [SafSyncEngine].
 
@@ -92,6 +94,8 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // into it before this open reads it, or, where that write fails, read in its place by this open and put back
     // to wait unless the record this open writes holds it ([initialSync]).
     val receiptsBefore = writePendingReceipts(mirrorDir).also { receiptsTaken.putAll(it) }
+    // From here until it writes its record, a process that ends leaves the next open this mark to infer from.
+    changes?.let { markOpening(it, mirrorDir) }
     refusalsAnnounced.removeAll { it.startsWith(mirrorDir.absolutePath + File.separator) }
     deviceSeen.keys.removeAll { it.startsWith(mirrorDir.absolutePath + File.separator) }
     // Taken aside rather than dropped: phase 2's no-clock arm puts back the hold of a
@@ -283,7 +287,20 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         return
     }
 
+    // Removals that did not reach the device before the process ended or the folder closed, which phase 2 then
+    // leaves on the device for the replay to delete, as one recorded while this open runs.
+    if (changes != null) {
+        feedPendingDeletes(
+            mirrorDir, documents, enumerationComplete, skippedDirs, { previousRecord }, { previousLineFor }, changes,
+        )
+    }
+
     // Phase 2: Create directories and copy files
+    var goneUnheard = 0
+    // The files among them whose rows are kept, which tell nothing more of a removal than this open wrote down.
+    val unheardRows = ArrayList<String>()
+    // Whether the mirror holds no folder of each identity a removal below asks of, by that identity.
+    val nowhere = HashMap<Any, Boolean>()
     for (doc in documents) {
         val localPath = File(mirrorDir, doc.relativePath)
 
@@ -292,13 +309,63 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         // deletion instead. Asked first, because what this loop sets aside itself raises
         // the same events for the path it is on. The document is left as the device
         // holds it, unread, with no stamp, as a copy an open could not place: only its
-        // bytes may let the delete through, compared by [keepsDeviceDocument] with the
-        // previous record's digest, and with none the device keeps it and says so.
-        if (changes != null && !localPath.exists() && !isLink(localPath) && changes.removed(localPath)) {
+        // bytes may let the delete through, compared by [keepsDeviceDocument] with the copy
+        // a pending removal carried ([feedPendingDeletes]), the one this engine read or wrote
+        // last, or else with the previous record's digest, and with neither the device keeps
+        // it and says so. The row is kept, so the
+        // next open, after a process that ended before the replay, still has the digest to compare with the
+        // removal the recording wrote down ([feedPendingDeletes]).
+        //
+        // The removal's event may not have come yet, or the kernel's queue may have dropped it while another program
+        // flooded it: a copy there when the open began and gone by now was taken away all the same
+        // ([ChangesDuringOpen.goneDuringOpen]), and fetched back, three of four files deleted that way were on the
+        // device again. Such a removal is written down here, as the watcher writes down those it hears, for the
+        // replay or the rescan to send, or the next open after a process that ended first. A folder goes with its
+        // identity, which tells the next open a rename from a removal. A file goes only where the folder around it
+        // is the one listed, or is in the mirror nowhere: one elsewhere may have been renamed, and its files sent as
+        // deletes would leave the device the folder's `.git` without them.
+        //
+        // So is what the device holds under a folder renamed before this open whose rename never reached it, and under
+        // the name it goes to ([ChangesDuringOpen.underEarlierRename]), whatever stands there now: the rescan sends the
+        // rename.
+        val renamedAway = changes?.underEarlierRename(localPath) == true
+        // Nor is the other kind made at a removed name since ([ChangesDuringOpen.replaces]) moved aside for what the
+        // device holds there, which its removal takes away first.
+        val replaced = changes?.replaces(localPath) == true && localPath.isDirectory != doc.isDirectory
+        if (changes != null && (renamedAway || replaced || !localPath.exists() && !isLink(localPath) &&
+                (changes.removed(localPath) || changes.goneDuringOpen(localPath, mirrorDir)))
+        ) {
             if (!doc.isDirectory) {
                 val line = previousLineFor?.get(escapeRecordPath(doc.relativePath))
-                val length = line?.split('\t')?.getOrNull(2)?.toLongOrNull() ?: 0
-                deviceSeen[localPath.absolutePath] = DeviceState(null, line?.let { previousRecord?.get(it) }, length)
+                val (digest, length) = changes.copyRemovedEarlier(localPath)
+                    ?: (line?.let { previousRecord?.get(it) } to (line?.split('\t')?.getOrNull(2)?.toLongOrNull() ?: 0L))
+                deviceSeen[localPath.absolutePath] = DeviceState(null, digest, length)
+                line?.let { recorded += it }
+            }
+            // Written down before the open goes on, with the copy just noted; of the folders, the highest gone alone,
+            // whose delete covers what is under it.
+            if (!renamedAway && !changes.removed(localPath)) {
+                goneUnheard++
+                if (!doc.isDirectory) unheardRows += doc.relativePath
+                val sent = shouldWriteBack(doc.relativePath, doc.isDirectory)
+                if (sent && doc.isDirectory) {
+                    if (localPath.parentFile?.let(::nothingAt) == false) {
+                        changes.identityListed(localPath)?.let { key ->
+                            changes.writeUnheard(localPath, isDirectory = true) {
+                                noteDeletePending(localPath, isDirectory = true, key = key)
+                            }
+                        }
+                    }
+                } else if (sent && changes.listedRemoval(localPath) { key ->
+                        nowhere.getOrPut(key) { directoriesWith(mirrorDir, setOf(key)).isEmpty() }
+                    }
+                ) {
+                    changes.writeUnheard(localPath, isDirectory = false) {
+                        noteDeletePending(localPath, isDirectory = false, key = null)
+                    }
+                }
+            }
+            if (!doc.isDirectory) {
                 filesDone++
                 onProgress(filesDone, totalFiles)
             }
@@ -332,6 +399,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         if (doc.isDirectory) {
             clearKindConflict(doc, localPath, mirrorDir, { previousRecord }) { unplaced += it }
             localPath.mkdirs()
+            // Before anything is put in it: a folder the device gained since the last open is new to the mirror,
+            // and none of the watches this open began with covers it.
+            changes?.let { watchMadeDuringOpen(it, localPath, mirrorDir) }
         } else {
             clearKindConflict(doc, localPath, mirrorDir, { previousRecord }) { unplaced += it }
             // First, so it covers every arm below: each one either arms `unfetched`,
@@ -859,6 +929,8 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 val line = identityLine(doc.relativePath, copied.lastModified, copied.length)
                 recorded += line
                 digests[line] = fetched
+                // The record takes the row only once this open is done; gone before then, the copy is told by this.
+                changes?.let { markFetched(it, doc.relativePath, fetched, copied.length) }
             } else if (localPath.isFile &&
                 usableSpaceOf(mirrorDir) < OPEN_SPACE_FLOOR_BYTES &&
                 deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { destination, _ ->
@@ -912,6 +984,29 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
             onProgress(filesDone, totalFiles)
         }
     }
+    // The same for what phase 2 never met, under a folder the listing could not read, from the rows this open carries
+    // for it ([reconcileDeletionsImpl]): left unwritten, a file deleted there while the open ran, its event dropped, came
+    // back at the next open. Asked as the record is written, with nothing between it and the mark, which leaves out
+    // each such row whose copy is gone by then ([absentCopies]). The folders gone with them are the mark's to write
+    // down, should their events be lost or the process end.
+    fun noteUnlistedRemovals(recording: ChangesDuringOpen) {
+        // A complete listing skipped only what is never written back.
+        if (enumerationComplete || skippedDirs.isEmpty()) return
+        fun unlisted(path: String) = skippedDirs.any { it.isEmpty() || path.startsWith("$it/") }
+        val nowhereNow = HashMap<Any, Boolean>()
+        previousRecord?.keys?.forEach { identity ->
+            val relative = unescapeRecordPath(identity.substringBefore('\t'))
+            val file = File(mirrorDir, relative)
+            if (relative.isNotEmpty() && unlisted(relative) && !recording.removed(file) && nothingAt(file) &&
+                shouldWriteBack(relative, isDirectory = false) && recording.listedRemoval(file) { key ->
+                    nowhereNow.getOrPut(key) { directoriesWith(mirrorDir, setOf(key)).isEmpty() }
+                }
+            ) {
+                goneUnheard++
+                recording.writeUnheard(file, isDirectory = false) { noteDeletePending(file, isDirectory = false, key = null) }
+            }
+        }
+    }
     settledHeldWait.keys.removeAll { it.startsWith(mirrorDir.absolutePath + File.separator) }
 
     digestKeptCopies(mirrorDir, documents, recorded, digests) { previousRecord?.get(it) }
@@ -933,6 +1028,15 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         } ?: 0
     } else {
         0
+    }
+
+    // A folder renamed while this open ran whose events did not come: what it holds is the rename's, which the rescan
+    // sends, and not new to the device ([findRenamedDuringOpen]).
+    changes?.let { recording ->
+        previousRecord?.let { record ->
+            val folders = documents.filter { it.isDirectory }.mapTo(HashSet()) { it.relativePath }
+            findRenamedDuringOpen(recording, mirrorDir, record.keys, folders)
+        }
     }
 
     // Phase 2b: put onto the device what only the mirror has.
@@ -1007,6 +1111,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         folded += path to receipt
     }
 
+    beforeOpenRecord()
     // Phase 3: drop what the device no longer has. Each line goes out with the digest
     // this open took of its copy, or else the one the previous record held for it:
     // a line names the copy's time and length, so a digest taken of the copy it names
@@ -1022,7 +1127,28 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         },
         receipts = receiptsBefore.values,
         unlisted = skippedDirs,
+        // From here on the record names what the device holds, so a copy gone from it later is the person's removal.
+        // Not one taken while the open ran unheard: it may have left with a folder renamed then, whose files sent as
+        // deletes left the device the folder's `.git` alone, and the open wrote down those it could tell were removed.
+        onBaseline = { absent ->
+            changes?.run {
+                noteUnlistedRemovals(this)
+                adoptMark { markWatch(mirrorDir, markedDirectories(), absent + unheardRows) }
+            }
+        },
+        // A record that read as the open began and not now leaves nothing to tell which copies the device deleted, and
+        // a folder held to be made later ([retryHeldBack]) would send them back: it waits for the next open.
+        onUnread = {
+            heldBack.entries.removeIf { (path, held) ->
+                path.startsWith(mirrorDir.absolutePath + File.separator) && held.docUri == null && File(path).isDirectory
+            }
+        },
     )
+    // The names listed are done with here.
+    changes?.forgetListedNames()
+    if (goneUnheard > 0) {
+        Logger.i(tag, "Left $goneUnheard entries of ${mirrorDir.name} unread: taken from its copy while it opened, unheard")
+    }
     if (recordWritten) {
         folded.forEach { (path, receipt) -> deliveredDuringSync.remove(path, receipt) }
         receiptsTaken.clear()
@@ -1178,9 +1304,13 @@ internal fun SafSyncEngine.setAsideDivergedMirror(
 
     var time = entry.attributes.lastModifiedTime().toMillis()
     var preserved = destination.sibling(localCopyName(localPath.name, time))
-    while (!moveToFreeName(destination, localPath, destination.leaf, preserved)) {
-        time++
-        preserved = destination.sibling(localCopyName(localPath.name, time))
+    // The device holds a document at this name, so the departure is told as the open's own: written down as the
+    // person's, a process that ended before the device's copy took the name had the next open delete that copy.
+    asOwnMove(localPath) {
+        while (!moveToFreeName(destination, localPath, destination.leaf, preserved)) {
+            time++
+            preserved = destination.sibling(localCopyName(localPath.name, time))
+        }
     }
     notePreservedLocalCopy(File(localPath.parentFile, preserved.toString()))
     Logger.i(
@@ -1275,11 +1405,16 @@ internal fun SafSyncEngine.clearKindConflict(
             var time = entry.lastModifiedTime().toMillis()
             requireCurrentParent(destination, localPath, mirrorRoot)
             var preservedName = destination.sibling(localCopyName(localPath.name, time))
-            while (!moveToFreeName(destination, localPath, destination.leaf, preservedName)) {
-                time++
-                preservedName = destination.sibling(localCopyName(localPath.name, time))
+            // The device holds a document at this name, so the departure is the open's own, as [setAsideDivergedMirror]
+            // tells it: the person's, it is written down as a removal, and replayed as one.
+            asOwnMove(localPath) {
+                while (!moveToFreeName(destination, localPath, destination.leaf, preservedName)) {
+                    time++
+                    preservedName = destination.sibling(localCopyName(localPath.name, time))
+                }
             }
             requireCurrentParent(destination, localPath, mirrorRoot)
+            if (!doc.isDirectory) recordingDuringSync.get()?.noteMovedAside(localPath)
             val preserved = File(localPath.parentFile, preservedName.toString())
             // Not told of as an app edit kept beside its file where it is kept inside the app: that notice reads as
             // work on its way to the device, and the one for files kept inside the app ([keepUnplaced]) says it

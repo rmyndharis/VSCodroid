@@ -5,6 +5,8 @@ import android.os.SystemClock
 import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.withStarted
+import com.vscodroid.util.AppNotices
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.webview.QuestionAction
@@ -175,28 +177,60 @@ internal fun MainActivity.watchProjectsDirectory() {
  * ([reloadIfOpenPageAsks]); an arrival while that check runs is checked after it.
  *
  * A reload can be refused: the editor vetoes leaving while it holds work it cannot yet recover, an edit
- * whose backup is not written yet (about a second after the last keystroke) or a save in flight. A
- * refusal is not free. The page stops while it is asked, and after one the editor stops recording its
- * terminals' layout (a refused web shutdown stays a shutdown for them), so a terminal opened after it is
- * not among those the reload brings back. So the reload waits while a key was pressed in an editor within
- * [PROJECTS_IDLE_MS], and one refused all the same is marked so that the veto keeps the page with no
- * dialog ([MainActivity.projectsReload]). While the page would still ask it is checked again every
- * [PROJECTS_RETRY_MS], [PROJECTS_RETRIES] times. The last check reloads whatever the typing and is not
- * marked, so a veto then is the platform's leave-page dialog, the person's choice, and a page kept there
- * asks at its next load. A loaded page or the gate's bare page no longer asks, which ends the checks.
- * Main thread.
+ * whose backup is not written yet (about a second after the last keystroke) or a save in flight. So the
+ * reload waits while a key was pressed in an editor within [PROJECTS_IDLE_MS], and one refused all the
+ * same is marked so that the veto keeps the page with no dialog ([MainActivity.projectsReload]). While the
+ * page would still ask it is checked again ([checkProjectsUntilSettled]), for as long as it would: a veto
+ * that lasts, unsaved changes with hot exit off or `window.confirmBeforeClose` set to always, is the
+ * person's to lift, and the platform's leave dialog would only offer to throw the work away. A minute of
+ * tries that has not moved the page tells the person why the editor will reload. A screen in the
+ * background is not reloaded: its checks wait for it to start again. A loaded page or the gate's bare page
+ * no longer asks, which ends the checks. Main thread.
  */
 internal fun MainActivity.projectsDirectoryChanged() {
     projectsChanged = true
     if (projectsCheck?.isActive == true || destroyed || isDestroyed) return
     projectsCheck = lifecycleScope.launch {
-        var left = 0
-        while (projectsChanged || left > 0) {
-            val arrived = projectsChanged
-            projectsChanged = false
-            delay(if (arrived) PROJECTS_SETTLE_MS else PROJECTS_RETRY_MS)
-            val tries = if (arrived) PROJECTS_RETRIES else left - 1
-            left = if (reloadIfOpenPageAsks(waits = tries > 0)) tries else 0
+        checkProjectsUntilSettled(
+            arrived = { projectsChanged.also { projectsChanged = false } },
+            wait = { delay(it); withStarted { } },
+            check = { reloadIfOpenPageAsks() },
+            tell = { AppNotices.showNotice(this@projectsDirectoryChanged, R.string.projects_reload_waits) },
+        )
+    }
+}
+
+/**
+ * The checks that follow an arrival in the projects directory, for as long as the page would still be
+ * asked about. [arrived] takes the news of an arrival, which starts the count again after
+ * [PROJECTS_SETTLE_MS]; [wait] waits before each check; [check] answers whether the page still has to go.
+ * After the first check come [PROJECTS_RETRIES] more every [PROJECTS_RETRY_MS], a minute of them, then
+ * one every [PROJECTS_SLOW_RETRY_MS] with no end. [tell] says why the editor will reload, once, when the
+ * minute has not moved the page.
+ */
+internal suspend fun checkProjectsUntilSettled(
+    arrived: () -> Boolean,
+    wait: suspend (Long) -> Unit,
+    check: suspend () -> Boolean,
+    tell: () -> Unit,
+) {
+    var checks = 0
+    var pending = false
+    var told = false
+    while (true) {
+        if (arrived()) checks = 0 else if (!pending) return
+        wait(
+            when {
+                checks == 0 -> PROJECTS_SETTLE_MS
+                checks <= PROJECTS_RETRIES -> PROJECTS_RETRY_MS
+                else -> PROJECTS_SLOW_RETRY_MS
+            },
+        )
+        pending = check()
+        checks++
+        if (pending && checks > PROJECTS_RETRIES && !told) {
+            told = true
+            tell()
         }
     }
 }
@@ -204,22 +238,22 @@ internal fun MainActivity.projectsDirectoryChanged() {
 /**
  * Reloads the page if it is the editor, not the gate's bare page, and the gate would ask about it now
  * ([WorkspaceGate.asksAbout], worked out off the main thread). `reload()`, as the return from a long
- * absence does: the gate sees that load as it sees every load. A reload that [waits] is put off while a
- * key was pressed in an editor within [PROJECTS_IDLE_MS] ([editorTypedWithin]), and keeps the page, with
- * no dialog, when the editor vetoes leaving all the same. Answers whether the page still has to go: it
- * was reloaded, or it waits for the typing to pause.
+ * absence does: the gate sees that load as it sees every load. The reload is put off while a key was
+ * pressed in an editor within [PROJECTS_IDLE_MS] ([editorTypedWithin]), and keeps the page, with no
+ * dialog, when the editor vetoes leaving all the same. Answers whether the page still has to go: it was
+ * reloaded, or it waits for the typing to pause.
  */
-private suspend fun MainActivity.reloadIfOpenPageAsks(waits: Boolean): Boolean {
+private suspend fun MainActivity.reloadIfOpenPageAsks(): Boolean {
     val page = webView?.url ?: return false
     if (!isWorkbenchUrl(page, serverPort) || workspaceGate.isHeldDocument(page)) return false
     val target = WorkspaceGate.targetOf(runCatching { URI(page).rawQuery }.getOrNull()) ?: return false
     if (!withContext(Dispatchers.IO) { workspaceGate.asksAbout(page, target) } || webView?.url != page) return false
-    if (waits && editorTypedWithin(PROJECTS_IDLE_MS)) {
+    if (editorTypedWithin(PROJECTS_IDLE_MS)) {
         Logger.i(tag, "A folder that is not trusted arrived in the projects directory; the reload waits for typing in an editor to pause")
         return webView?.url == page
     }
     Logger.i(tag, "A folder that is not trusted arrived in the projects directory the editor has open; reloading, which asks")
-    if (waits) projectsReload.mark(SystemClock.elapsedRealtime()) else projectsReload.clear()
+    projectsReload.mark(SystemClock.elapsedRealtime())
     webView?.reload()
     return true
 }
@@ -241,16 +275,22 @@ private suspend fun MainActivity.editorTypedWithin(ms: Long): Boolean = suspendC
 }
 
 /** How long arrivals in the projects directory settle before the open page is checked. */
-private const val PROJECTS_SETTLE_MS = 300L
+internal const val PROJECTS_SETTLE_MS = 300L
 
 /** How long the reload waits after the last key pressed in an editor: past that edit's backup and auto save. */
 private const val PROJECTS_IDLE_MS = 2_000L
 
 /** How long the page waits to be checked again, after a refused reload or while typing goes on. */
-private const val PROJECTS_RETRY_MS = 2_500L
+internal const val PROJECTS_RETRY_MS = 2_500L
 
-/** How many times the page is checked again, a minute of them; the last reloads and leaves a veto to the person. */
-private const val PROJECTS_RETRIES = 24
+/** How many times the page is checked again at [PROJECTS_RETRY_MS], a minute of them. */
+internal const val PROJECTS_RETRIES = 24
+
+/**
+ * How long the page waits to be checked again once that minute has not moved it: what holds it now lasts
+ * until the person acts, and a quicker try would only stop the page to be refused again.
+ */
+internal const val PROJECTS_SLOW_RETRY_MS = 10_000L
 
 /** The question and the dialog for it are no longer this screen's: an error page replaced the page they were for. */
 internal fun MainActivity.dropWorkspaceQuestion() {

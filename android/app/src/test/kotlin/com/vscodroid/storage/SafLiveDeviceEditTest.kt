@@ -19,6 +19,7 @@ import io.mockk.unmockkAll
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -106,6 +107,9 @@ class SafLiveDeviceEditTest {
      * changed since the editor read it, rather than because the editor never had it.
      */
     private val keptAsChanged = mutableListOf<Boolean>()
+
+    /** What the engine said of a delete the device folder did not take, busy or refused. */
+    private val deleteNotices = mutableListOf<String>()
     private val localPreservedNotices = mutableListOf<List<File>>()
 
     /** Whether the device holds `notes.txt` at all; the editor can delete and make it again. */
@@ -284,6 +288,8 @@ class SafLiveDeviceEditTest {
             kept += file
             keptAsChanged += changed
         }
+        engine.onDeleteBusy = { deleteNotices += "busy: ${it.name}" }
+        engine.onDeleteRefused = { deleteNotices += "refused: ${it.name}" }
         treeUri = mockk(relaxed = true)
         mirror = File(root, "mirror-a").apply { mkdirs() }
     }
@@ -389,6 +395,39 @@ class SafLiveDeviceEditTest {
         engine.handleMirrorEvent(FileObserver.MODIFY, file, mirrorDir, tree)
         engine.runWriteBackLoop { false }
     }
+
+    /**
+     * The person deletes `notes.txt` in the editor, heard as the watcher hears it: written to the journal of pending
+     * deletes at [at] on the wall clock, after the device's last change by default, then queued.
+     */
+    private fun deleteInEditor(at: Long = deviceModified + 60_000): File {
+        engine.wallClock = { at }
+        val file = File(mirror, "notes.txt").apply { delete() }
+        engine.noteIfRemoval(FileObserver.DELETE, file, mirror) { null }
+        engine.handleMirrorEvent(FileObserver.DELETE, file, mirror, treeUri)
+        return file
+    }
+
+    /** An open as the editor opens a folder, recording what changes in the mirror meanwhile. */
+    private fun openRecording(): SafSyncEngine.ChangesDuringOpen {
+        engine.directoryWatchFactory = { _, _ ->
+            object : OpenWatch {
+                override fun start() = Unit
+                override fun stop() = Unit
+            }
+        }
+        runBlocking { engine.initialSync(treeUri, mirror, recordChanges = true) { _, _ -> } }
+        return checkNotNull(engine.takeChangesDuringOpen(mirror)) { "the open kept no record of its changes" }
+    }
+
+    /** What the watcher sends first after [openRecording]: what the open recorded, the removals it offered again included. */
+    private fun replay(changes: SafSyncEngine.ChangesDuringOpen) {
+        engine.replayChangesDuringOpen(changes, mirror, treeUri)
+        engine.runWriteBackLoop { false }
+    }
+
+    private fun deletePending(file: File) =
+        synchronized(SafSyncEngine.deleteJournalLock) { engine.readDeleteJournal().any { it.path == file.absolutePath } }
 
     /** One turn of the write-back loop of a watcher on [mirrorDir], then its drain. */
     private fun retryWhileWatching(mirrorDir: File = mirror) {
@@ -577,20 +616,36 @@ class SafLiveDeviceEditTest {
         assertEquals(0, writes)
     }
 
+    /**
+     * Another app changed `notes.txt` while the folder was open, the person then deleted it in the editor, and the
+     * folder was opened again before the delete was sent, by an open whose listing of the device failed. The drain the
+     * reopen overtook lets the delete go and says nothing: the removal waits in the journal of pending deletes for an
+     * open that reads the device, and that open's replay compares the device's bytes and keeps the edit.
+     */
     @Test
     fun `a queued delete remains blocked after a failed root listing`() {
         open()
-        val file = File(mirror, "notes.txt").apply { delete() }
-        engine.handleMirrorEvent(FileObserver.DELETE, file, mirror, treeUri)
         editOnDevice("UNREAD DEVICE EDIT")
+        val file = deleteInEditor()
         failNextQuery = true
-        open()
+        val failedReopen = openRecording()
 
         engine.runWriteBackLoop { false }
+        replay(failedReopen)
+
+        assertTrue(deviceHasDocument)
+        assertEquals("UNREAD DEVICE EDIT", deviceText)
+        assertEquals(emptyList<File>(), kept, "the drain the reopen overtook told of a delete a later open sends")
+        assertEquals(emptyList<String>(), deleteNotices, "the drain the reopen overtook told of a delete a later open sends")
+        assertTrue(deletePending(file), "the removal the failed listing could not check was not kept for the next open")
+
+        replay(openRecording())
 
         assertTrue(deviceHasDocument)
         assertEquals("UNREAD DEVICE EDIT", deviceText)
         assertEquals(listOf("notes.txt"), kept.map { it.name })
+        assertEquals(listOf(true), keptAsChanged)
+        assertFalse(deletePending(file), "a delete the device declined was kept for the next open")
     }
 
     @Test
@@ -2016,22 +2071,25 @@ class SafLiveDeviceEditTest {
     }
 
     /**
-     * A delete the closing folder's drain sends after a reopen, its queue having outlived the
-     * stop behind a slow provider. The reopen could not read the document, which by then held
-     * another app's edit, and listed its stamp as what it saw, so only the guard for what an
-     * open could not read stands between the delete and that edit, and it was asked only when
-     * the delete was queued.
+     * Another app changed the document while the folder was open, the person then deleted it in the editor, and the
+     * folder was opened again before the delete was sent, the closing folder's queue having outlived the stop behind a
+     * slow provider. The drain the reopen overtook lets the delete go, and the reopen offers it again from the journal
+     * of pending deletes: phase 2 leaves the document unread, and the replay's delete reaches the comparison of the
+     * device's bytes, which this provider will not give, so the delete is declined as for a version that moved past
+     * what the editor had.
      */
     @Test
     fun `a delete sent after a reopen that could not read the document is declined`() {
         open()
-        val file = File(mirror, "notes.txt").apply { delete() }
-        engine.handleMirrorEvent(FileObserver.DELETE, file, mirror, treeUri)
         editOnDevice("changed by another app")
+        val file = deleteInEditor()
         deviceReadable = false
-        open()
+        val changes = openRecording()
 
         engine.runWriteBackLoop { false }
+        assertEquals(emptyList<File>(), kept, "the drain the reopen overtook told of a delete the reopen sends")
+        assertEquals(emptyList<String>(), deleteNotices, "the drain the reopen overtook told of a delete the reopen sends")
+        replay(changes)
 
         assertTrue(deviceHasDocument, "the delete removed a device document the reopen could not read")
         assertEquals("changed by another app", deviceText)

@@ -15,6 +15,8 @@ import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
+import java.util.Collections
+import java.util.TreeMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -24,6 +26,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
 
@@ -110,11 +113,37 @@ internal data class SyncJob(
     /** The full previous mirror path whose provider state moves only after relocation. */
     val previousPath: String? = null,
     /**
+     * For a RENAME, the number of the departure from [previousPath] it carries ([SafSyncEngine.leftPath]): once it
+     * lands, the old name is done with only if nothing left it since.
+     */
+    val departure: Long = Long.MAX_VALUE,
+    /**
+     * For a directory's DELETE or RENAME, the identity the line of its departure carries ([PendingDelete.key]), by
+     * which the job retires that line once it lands, or a DELETE once it gives way.
+     */
+    val lineKey: String? = null,
+    /** Where that line was written, where [SafSyncEngine.followCreatedFolder] has since moved the path it was. */
+    val linePath: String? = null,
+    /**
+     * For a directory's DELETE, whether it was removed outright, as a watch told, and not moved out, from where it can
+     * come back: what stands at its name after that is another folder.
+     */
+    val outright: Boolean = false,
+    /** For a RENAME, the paths the document cache held below the old name when its event came, relative to it. */
+    val knownBelow: List<String> = emptyList(),
+    /**
      * Whether the device documents this job names are looked up when it runs rather than when its event arrived: the
      * event came while a rename of its path, or of a folder above it, was still queued, so the device held them, if at
      * all, under another name. Set for a DELETE and for a RENAME's source; see [SafSyncEngine.resolvedAtRun].
      */
     val resolveAtRun: Boolean = false,
+    /**
+     * For a RENAME, that the device held something at the new name when it was claimed, which the folder takes the
+     * place of: what is under that name is looked up when it runs too.
+     */
+    val overHeld: Boolean = false,
+    /** For a RENAME looked up when it runs, the folder the device holds at the new name, which gives way before it. */
+    val replaces: Uri? = null,
     /**
      * Strictly increasing enqueue order within a [WatchSession], assigned when the job enters
      * [WatchSession.queue]. Used when checking whether a later job supersedes an earlier one,
@@ -122,6 +151,13 @@ internal data class SyncJob(
      */
     val seq: Long = 0L,
 )
+
+/**
+ * A folder the device holds at a name it left in the mirror ([WatchSession.leftStanding]): [key] is its identity as
+ * text, empty where it cannot come back, and [renamePending] says the rename that takes it away is still to be sent,
+ * at the next open, so that nothing else of the name is sent meanwhile: it would go into that folder and move with it.
+ */
+internal class LeftStanding(val key: String, val renamePending: Boolean)
 
 internal enum class SyncType {
     MODIFY, CREATE, DELETE, RENAME
@@ -267,7 +303,18 @@ internal data class VanishedDirectory(
      */
     val treeUri: Uri? = null,
     val owner: WatchSession? = null,
+    /** The number of this departure ([SafSyncEngine.leftPath]); 0 for one a test makes. */
+    val departure: Long = 0L,
+    /** The identity its journal line carries ([PendingDelete.key]); null where that is not told. */
+    val lineKey: String? = null,
 )
+
+/**
+ * The departure an arrival claimed ([SafSyncEngine.claimVanishedDirectory]): where it was, whether the arrival has its
+ * identity, the number of the latest departure claimed with it ([SafSyncEngine.leftPath]), and the identity the journal
+ * line of what is claimed carries.
+ */
+internal data class ClaimedDeparture(val relativePath: String, val sameIdentity: Boolean, val departure: Long, val lineKey: String?)
 
 /**
  * One write-back's claim on the mirror path it is streaming into, held from the moment
@@ -423,6 +470,42 @@ internal class OutboundAccess(
 }
 
 /**
+ * The folders a session's open found renamed whose renames the device does not have, which its first rescan sends
+ * ([SafSyncEngine.reconcileAfterOverflow]). What the watcher hears of them until that rescan begins is left to it, as
+ * it reads the mirror as it then is: sent as it came, it went ahead of the rename that carries its folder, so a file
+ * deleted there was not found on the device and stayed, and a folder moved into one of them was made again from the
+ * mirror, without its `.git`. Read and written on the thread the session's events are handled on.
+ */
+internal class OwedRenames(
+    /** Where the record names each folder ([ChangesDuringOpen.openRenames]). */
+    private val names: Set<String>,
+    identities: Collection<Any>,
+) {
+    /** Their identities, those of the directories listed in them as the open began, and of what has left one since. */
+    val folders = HashSet<Any>(identities)
+
+    /** Where each directory heard leaving since the session began left from, by identity, with that departure's number. */
+    val left = HashMap<Any, Pair<File, Long>>()
+
+    /**
+     * The directories heard leaving and arriving, one of these renames or inside one: the rescan sends them as renamed.
+     * Each with where it was first heard to leave from.
+     */
+    val heard = HashMap<Any, File>()
+
+    /** Whether [file], under [root] and a directory of [identity] where it is one, is one of these or inside one. */
+    fun covers(file: File, root: File, identity: Any?, keyOf: (File) -> Any?): Boolean {
+        if (identity != null && identity in folders) return true
+        var entry: File? = file
+        while (entry != null && entry != root) {
+            if (entry.absolutePath in names || entry != file && keyOf(entry)?.let { it in folders } == true) return true
+            entry = entry.parentFile
+        }
+        return false
+    }
+}
+
+/**
  * One folder's write-back: the jobs its observers produced, and the thread sending them.
  *
  * Per folder rather than per engine, and that is what keeps two writers off one
@@ -438,7 +521,63 @@ internal class WatchSession(
      */
     val root: File? = null,
     val generation: Any? = null,
+    /** The device folder [root] mirrors, which a rescan after lost events asks ([SafSyncEngine.onEventsLost]). */
+    val tree: Uri? = null,
 ) {
+    /** The watched directories' identities by path when the watcher stopped, for the events still on their way. */
+    @Volatile var keysAtStop: Map<String, Any> = emptyMap()
+
+    /**
+     * The directory the watch last heard leave, which an arrival completes the rename of, and what it heard arrive at
+     * each path since, which comes before what the watcher, behind it, knows of that path ([noteHeardEvent]). The
+     * watch's thread only.
+     */
+    var heardLeaving: HeardLeaving? = null
+    val heardArrivals = TreeMap<String, HeardArrival>()
+
+    /** The folders heard leaving a name and not yet where they went, by identity, with that name. The watch's thread only. */
+    val heardInTransit = HashMap<Any, File>()
+
+    /** The directory renames the watch heard, in order, which a watch placed before one still names its directory by. */
+    val heardRenames: MutableList<HeardRename> = Collections.synchronizedList(ArrayList())
+
+    /**
+     * The identities of the directories this session's open watched, by where each was as the open began, which is
+     * where the record names what each holds, for the first rescan ([SafSyncEngine.reconcileAfterOverflow]): the
+     * watcher starts on the folders where they are once the open is done, so one renamed while it ran, whose events the
+     * kernel dropped, is found by these alone. Set once what the open recorded has been sent.
+     */
+    @Volatile var keysAtOpen: Map<String, Any>? = null
+
+    /**
+     * The folders this session's open found renamed, before it or unheard while it ran, whose renames the device does not
+     * have, by where the record names each, with its identity, for the first rescan, which sends them. Set with
+     * [keysAtOpen], and not where events of the open were lost, which can hide a folder deleted since.
+     */
+    @Volatile var renamesAtOpen: Map<String, Any> = emptyMap()
+
+    /**
+     * The removals pending from before this session's open of folders that hold a folder its first rescan renames, which
+     * that rescan sends behind those renames ([ChangesDuringOpen.removedBehindRenames]). Taken by the rescan.
+     */
+    @Volatile var removalsBehindRenames: List<PendingDelete> = emptyList()
+
+    /** What the watcher hears that is left to this session's first rescan; null once that rescan has begun, or for none. */
+    @Volatile var owed: OwedRenames? = null
+
+    /**
+     * True from the start of a session with what its open recorded until that has been sent: a rescan waits, and the
+     * write-back thread starts it then. Run before, it found the open's folder renames neither queued nor in the
+     * record, and sent a folder renamed while the open ran as one deleted and one made.
+     */
+    @Volatile var rescanWaitsForReplay = false
+
+    /**
+     * The folder's mark that it is watched ([markWatch]), which the watches it adds and the removals it sends are written
+     * into, and which its end hands on or takes away.
+     */
+    @Volatile var mark: File? = null
+
     val queue = ConcurrentLinkedQueue<SyncJob>()
 
     private val nextSeq = AtomicLong(0L)
@@ -488,12 +627,32 @@ internal class WatchSession(
      */
     private var inFlight: SyncJob? = null
 
-    fun take(): SyncJob? = synchronized(queue) { queue.poll().also { inFlight = it } }
+    /**
+     * While true the write-back thread takes nothing from [queue]: a rescan sets it while it queues the renames it
+     * found, each of which can need the one before it to have run, or a later one to be queued, when it runs
+     * ([SafSyncEngine.reconcileAfterOverflow]). The drain of a stopped session takes what is queued all the same.
+     * Guarded by [queue].
+     */
+    private var takingHeld = false
+
+    fun holdTaking() = synchronized(queue) { takingHeld = true }
+
+    fun releaseTaking() {
+        synchronized(queue) { takingHeld = false }
+        LockSupport.unpark(worker)
+    }
+
+    fun take(draining: Boolean = false): SyncJob? = synchronized(queue) {
+        if (takingHeld && !draining) null else queue.poll().also { inFlight = it }
+    }
 
     fun finished() = synchronized(queue) { inFlight = null }
 
     /** [pending] and the job being sent, first; see [SafSyncEngine.renameQueuedOver]. */
     fun underway(): List<SyncJob> = synchronized(queue) { listOfNotNull(inFlight) + queue.toList() + heldForReplay.orEmpty() }
+
+    /** The job being sent, if one is, and [pending], read together. */
+    fun beingSentAndPending(): Pair<SyncJob?, List<SyncJob>> = synchronized(queue) { inFlight to pending() }
 
     /** One-shot inode checks for directory names already followed after provider creation or rename. */
     val normalizedDirectories = ConcurrentHashMap<String, Pair<String, Any>>()
@@ -506,6 +665,24 @@ internal class WatchSession(
      * is not one of the folder the rename left. Read and written by the write-back thread.
      */
     val gaveWay = ConcurrentHashMap<String, String>()
+
+    /**
+     * The documents the cache knew below a folder whose rename was claimed, by path under its old name with the id each
+     * had then, until that rename has run: the claim drops them from the cache ([SafSyncEngine.forgetCachedSubtree])
+     * while the device holds them under the old name, and a delete of a folder below, queued before the claim, is checked
+     * against them ([SafSyncEngine.directoryDeleteIsSafe]). Left out, that delete was refused as one of documents the
+     * engine never read, and the device kept the folder inside the one renamed.
+     */
+    val forgottenDocIds = ConcurrentHashMap<String, String>()
+
+    /**
+     * The folders still on the device at a name they have left in the mirror, by absolute path: a removal the device
+     * kept the folder at, or a rename that did not reach it. What stands at such a name in the mirror since is another
+     * folder, unless the departed one is back, so a rename away from the name is made from the mirror
+     * ([SafSyncEngine.standingAt]). Written by the write-back thread, and for a removal declined as it is heard by the
+     * watcher's. One session's replaces another's of the same folder ([SafSyncEngine.ChangesDuringOpen.standing]).
+     */
+    var leftStanding = ConcurrentHashMap<String, LeftStanding>()
 
     /**
      * The saves and creates the write-back thread dropped for a file under a directory that a rename

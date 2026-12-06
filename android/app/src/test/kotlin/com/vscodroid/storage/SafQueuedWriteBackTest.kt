@@ -31,6 +31,7 @@ import java.io.ByteArrayOutputStream
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.OutputStream
 import java.lang.ref.WeakReference
 import java.lang.management.ManagementFactory
@@ -862,6 +863,11 @@ class SafQueuedWriteBackTest {
             val file = File(mirror, path)
             deliveries.getValue(file.parentFile.absolutePath)(event, file.name)
         }
+
+        /** [fire] as the kernel does it: nothing comes from a directory no started watch covers. */
+        fun fireIfWatched(event: Int, path: String) {
+            if (File(mirror, path).parentFile.absolutePath in watching) fire(event, path)
+        }
     }
 
     /**
@@ -1015,6 +1021,99 @@ class SafQueuedWriteBackTest {
         assertEquals(setOf("a.txt"), device.keys, "the deletion did not reach the device")
         assertEquals(emptyList<String>(), lost + refused)
         assertTrue(watches.watching.isEmpty(), "the open's watches were left running")
+    }
+
+    /**
+     * A folder the device gained since the last open is made by the open, and only the folders there when it began
+     * were watched: a file deleted in the new one before the open was done went unseen, stayed on the device, and the
+     * next open fetched it back.
+     */
+    @Test
+    fun `a file deleted while its folder opens, in a folder the open made, is deleted on the device`() {
+        onDevice("a.txt", "alpha")
+        runBlocking { engine.initialSync(treeUri, mirror) { _, _ -> } }
+        onDevice("n")
+        onDevice("n/b.txt", "bravo")
+        onDevice("n/c.txt", "charlie")
+        val watches = OpenWatches().also { it.install() }
+        var deleted = false
+
+        openRecording { _, _ ->
+            if (!deleted && File(mirror, "n/b.txt").exists()) {
+                deleted = true
+                assertTrue(File(mirror, "n/b.txt").delete())
+                watches.fireIfWatched(FileObserver.DELETE, "n/b.txt")
+            }
+        }
+        assertTrue(deleted, "precondition: the file was deleted while the folder opened")
+        replayWhatTheOpenRecorded()
+        drain()
+
+        assertEquals(setOf("a.txt", "n", "n/c.txt"), device.keys, "the deletion did not reach the device")
+        assertEquals(emptyList<String>(), lost + refused)
+        assertTrue(watches.watching.isEmpty(), "the open's watches were left running")
+    }
+
+    /**
+     * A folder the open makes is watched only where the watch is stopped again: not once a stop or a shutdown has
+     * closed the recording, which then stops nothing more; not a second time, which would leave the first watch with
+     * nothing to stop it; and not past the cap the watcher keeps.
+     */
+    @Test
+    fun `a folder the open makes is not watched after the recording closed, twice, or past the cap`() {
+        val started = mutableListOf<String>()
+        fun watch(name: String) = object : OpenWatch {
+            override fun start() { started += name }
+            override fun stop() {}
+        }
+        val dir = File(mirror, "n").apply { mkdirs() }
+
+        val again = SafSyncEngine.ChangesDuringOpen()
+        again.watch(dir, "n", watch("first"))
+        assertFalse(again.watchMade(dir, "n", watch("second")), "a folder watched already was watched again")
+
+        val full = SafSyncEngine.ChangesDuringOpen()
+        repeat(SafSyncEngine.MAX_WATCHED_DIRECTORIES) { full.watch(File(mirror, "d$it"), "d$it", watch("d$it")) }
+        assertFalse(full.watchMade(dir, "n", watch("past the cap")), "a folder past the cap was watched")
+
+        val closed = SafSyncEngine.ChangesDuringOpen()
+        closed.close()
+        assertFalse(closed.watchMade(dir, "n", watch("after close")), "a folder was watched after the recording closed")
+        assertEquals(emptyList<String>(), started)
+
+        assertTrue(SafSyncEngine.ChangesDuringOpen().watchMade(dir, "n", watch("made")))
+        assertEquals(listOf("made"), started)
+    }
+
+    /**
+     * A move the open makes to take a file from its name is told from the person's by the departure it raises: once,
+     * for a move and not a delete, and not at all once the move failed, which would have taken the person's next
+     * move of that name for the open's.
+     */
+    @Test
+    fun `the open's own move away of a name is told from the person's, once, and not after it failed`() {
+        val dir = File(mirror, "n").apply { mkdirs() }
+        val changes = SafSyncEngine.ChangesDuringOpen()
+        changes.watch(dir, "n", object : OpenWatch {
+            override fun start() {}
+            override fun stop() {}
+        })
+        fun departure(event: Int, name: String) = checkNotNull(changes.record(event, "n", name, 0L)) { "nothing recorded" }
+        engine.recordingDuringSync.set(changes)
+        try {
+            engine.asOwnMove(File(dir, "f.txt")) {}
+            assertTrue(departure(FileObserver.MOVED_FROM, "f.txt").own, "the open's own move was taken for the person's")
+            assertFalse(departure(FileObserver.MOVED_FROM, "f.txt").own, "one move of the open's was told for two")
+
+            engine.asOwnMove(File(dir, "g.txt")) {}
+            assertFalse(departure(FileObserver.DELETE, "g.txt").own, "a delete was taken for the open's move")
+
+            val refused = runCatching { engine.asOwnMove(File(dir, "h.txt")) { throw IOException("refused") } }
+            assertTrue(refused.exceptionOrNull() is IOException, "the failure of the move was not passed on")
+            assertFalse(departure(FileObserver.MOVED_FROM, "h.txt").own, "a move that failed took the person's for the open's")
+        } finally {
+            engine.recordingDuringSync.remove()
+        }
     }
 
     /** What decides the deletion is what decides any other: another app's edit since the last open is kept. */
@@ -1535,8 +1634,14 @@ class SafQueuedWriteBackTest {
         renameFolder("a", "x")
         drain()
 
+        // The earlier a, which could not be removed, is still on the device under its name, so the new one is made at
+        // x from the mirror, once, and nothing of the earlier a's save goes with it.
         assertEquals("fresh", text("x/f"))
-        assertEquals(emptyList<String>(), writes, "a save of the earlier a was sent again")
+        assertEquals(1, writes.count { it == "x/f" }, "a save of the earlier a was sent again: $writes")
+        assertTrue(device.values.none { it?.toString(Charsets.UTF_8) == "edited" }, "a save of the earlier a was sent again")
+        // The copy of the device's f the later save set aside goes with the folder.
+        val inX = device.keys.filter { it.startsWith("x/") }.map { it.replace(Regex("\\.device-.*"), ".device") }
+        assertEquals(listOf("x/f", "x/f.device"), inX)
     }
 
     /** An event that finishes after the folder's drain has ended reaches no device, and the user is told. */
@@ -2122,6 +2227,7 @@ class SafQueuedWriteBackTest {
             kernel.fire(FileObserver.MOVED_TO or isDirFlag, "a")
             waitFor { text("a/f.txt") == "foxtrot" }
             assertEquals("foxtrot", text("a/f.txt"), "precondition: the folder that arrived reached the device")
+            assertFalse("x" in device.keys, "the device kept the folder under the name it had before")
             inMirror("a/f.txt", "typed in the folder that arrived")
             kernel.fire(FileObserver.MODIFY, "a/f.txt")
             waitFor { text("a/f.txt") == "typed in the folder that arrived" }
@@ -2267,12 +2373,11 @@ class SafQueuedWriteBackTest {
     }
 
     /**
-     * A folder renamed while its folder opens onto an empty folder the device also holds. The rename cannot be made
-     * on the device, where the name is taken, so the folder's files are sent into the folder that holds the name, as
-     * the watcher does for the same rename once the folder is open; the device keeps its copy under the old name.
+     * A folder renamed while its folder opens onto an empty folder the device also holds: the device's empty folder
+     * gives way, as the copy's did, and the folder is renamed there, as for the same rename once the folder is open.
      */
     @Test
-    fun `a folder renamed onto an empty folder while its folder opens is sent into that folder`() {
+    fun `a folder renamed onto an empty folder while its folder opens takes its place on the device`() {
         onDevice("0.txt", "zero")
         onDevice("a")
         onDevice("a/x.txt", "x-ray")
@@ -2296,6 +2401,7 @@ class SafQueuedWriteBackTest {
         drain()
 
         assertEquals("x-ray", text("b/x.txt"), "the folder renamed onto an empty one did not reach it")
+        assertFalse("a" in device.keys, "the device kept the folder under the name it had before")
         assertEquals(emptyList<Int>(), notReached)
         assertEquals(emptyList<String>(), lost + refused)
     }
@@ -2997,11 +3103,15 @@ class SafQueuedWriteBackTest {
         assertEquals("charlie", text("c.txt"), "the replay went on sending after the stop")
         assertEquals("alpha", text("a.txt"), "the replay went on sending after the stop")
 
-        // What it never reached is a change made while the folder was closed: the save goes at the next open, and the
-        // file deleted comes back.
-        runBlocking { engine.initialSync(treeUri, mirror) { _, _ -> } }
+        // What it never reached is a change made while the folder was closed: the save goes at the next open, and so
+        // does the delete, which the open wrote down before the replay began. That open is the next engine's.
+        engine = SafSyncEngine(engine.context)
+        openRecording { _, _ -> }
+        replayWhatTheOpenRecorded()
+        drain()
         assertEquals("saved while it opened", text("c.txt"))
-        assertEquals("alpha", File(mirror, "a.txt").readText())
+        assertNull(text("a.txt"), "the file deleted while the folder opened was left on the device")
+        assertFalse(File(mirror, "a.txt").exists(), "the next open copied the deleted file back")
     }
 
     /**

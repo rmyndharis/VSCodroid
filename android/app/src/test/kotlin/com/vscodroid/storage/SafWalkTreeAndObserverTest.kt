@@ -739,8 +739,13 @@ class SafWalkTreeAndObserverTest {
         }
     }
 
+    /**
+     * What an open recording lost is not the replay's to answer for: the watcher that takes the recording over writes
+     * the removals down from the copy and rescans the folder ([SafPendingDeleteTest]), so the replay of what was heard
+     * is complete, and the person is not told of changes left unsent that the rescan sends.
+     */
     @Test
-    fun `IN_Q_OVERFLOW with null path during open recording marks replay incomplete`() {
+    fun `IN_Q_OVERFLOW with null path during open recording is left to the watcher, which is told of the loss`() {
         var rootDeliver: ((Int, String?) -> Unit)? = null
         engine.directoryWatchFactory = { dir, cb ->
             if (dir == mirror) rootDeliver = cb
@@ -757,7 +762,8 @@ class SafWalkTreeAndObserverTest {
         checkNotNull(rootDeliver).invoke(SafSyncEngine.IN_Q_OVERFLOW, null)
 
         val complete = engine.replayChangesDuringOpen(changes, mirror, treeUri)
-        assertFalse(complete, "an overflowed open recording must report incomplete replay")
+        assertTrue(complete, "the replay of what an overflowed open recording heard was reported incomplete")
+        assertTrue(engine.lostEvents(changes), "the recording's overflow was not kept for the watcher to act on")
         assertTrue(
             warnings.any { it.contains("overflow", ignoreCase = true) },
             "IN_Q_OVERFLOW during open recording did not log a warning: $warnings",

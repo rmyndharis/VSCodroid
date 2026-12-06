@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">%1$s klasörü açılsın mı?</string>
     <string name="workspace_trust_message">Bir klasörü açmak, içindeki dosyalardan kod çalıştırabilir; örneğin düzenleyici ve linter yapılandırması. Yalnızca güvendiğiniz kaynaklardaki klasörleri açın.</string>
     <string name="workspace_trust_open">Güven ve aç</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">~/projects klasörüne henüz güvenilmeyen bir klasör geldi. Kaydedilmemiş değişiklikler gibi engelleyen bir şey kalmadığında düzenleyici yeniden yüklenip bu klasörü soracak. Hemen sorulması için değişikliklerinizi kaydedin veya pencereyi yeniden yükleyin.</string>
     <string name="tls_blocked_hostname">%1$s engellendi: sertifikadaki ad bu adresle eşleşmiyor.</string>
     <string name="tls_blocked_date">%1$s engellendi: sertifikasının süresi dolmuş veya henüz geçerli değil.</string>
     <string name="tls_blocked_invalid">%1$s engellendi: sertifikası doğrulanamadı.</string>
@@ -277,9 +282,9 @@
         <item quantity="other">%1$s ve %2$d dosya daha cihaz klasörüne ulaşmadı. Tek kopyaları VSCodroid içinde.</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again. -->
-    <string name="saf_watch_limit_reached">%1$s, VSCodroid\'in izleyebileceğinden daha fazla klasör içeriyor. Daha derindeki klasörlerde yapılan kayıtlar cihaz klasörüne ancak klasör yeniden açıldığında ulaşır.</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">%1$s, VSCodroid\'in izleyebileceğinden daha fazla klasör içeriyor. Daha derindeki klasörlerde yapılan değişiklikler, silmeler dahil, cihaz klasörüne ancak klasör yeniden açıldığında ulaşır.</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->
@@ -321,12 +326,15 @@
     <!-- A directory deleted in the editor that holds such a file, and no file the editor
          never had, which is what saf_directory_kept says. -->
     <string name="saf_directory_changed_kept">%1$s cihaz klasöründe tutuldu: düzenleyici içindeki bir dosyayı en son okuduğundan veya kaydettiğinden beri başka bir uygulama o dosyayı değiştirmiş olabilir. Buna artık ihtiyacınız yoksa orada silin.</string>
-    <string name="saf_delete_refused">%1$s cihaz klasöründen silinemedi ve klasör yeniden açıldığında tekrar görünecek. Bu öğeyi cihazınızdaki dosya yöneticisinden silin.</string>
+    <!-- The device folder refused a delete. The next open of the folder tries it again, so
+         the file may stay away, but it comes back once those tries are used up: "may" is
+         the point of the first sentence. -->
+    <string name="saf_delete_refused">%1$s cihaz klasöründen silinemedi ve klasör yeniden açıldığında tekrar görünebilir. Bu öğeyi cihazınızdaki dosya yöneticisinden silin.</string>
     <!-- A delete that waited out another write to the same storage and gave up. Worded
          apart from saf_delete_refused, which says the device folder refused and sends the
-         user to delete the file in their file manager: nothing refused here, and deleting
-         it again once the folder has been opened again works. -->
-    <string name="saf_delete_busy">Aynı depolamaya başka bir yazma işlemi hâlâ sürdüğü için %1$s cihaz klasöründen silinmedi. Klasör yeniden açıldığında tekrar görünecek; o zaman yeniden silin.</string>
+         user to delete the file in their file manager: nothing refused here. The next open
+         tries the delete again, and if the file does come back, deleting it again works. -->
+    <string name="saf_delete_busy">Aynı depolamaya başka bir yazma işlemi hâlâ sürdüğü için %1$s cihaz klasöründen silinmedi. Klasör yeniden açıldığında tekrar görünebilir; görünürse yeniden silin.</string>
     <!-- Device and app edits kept beside their file instead of being overwritten -->
     <string name="saf_device_copy_preserved">Cihazdaki değişiklik dosyanın yanında: %1$s.</string>
     <plurals name="saf_device_copies_preserved">
@@ -429,15 +437,16 @@
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it
-         did not make. The folder already open, whose watcher a failed switch to another
+         did not make. The next open tries such a deletion again, so the file may stay away;
+         "may" matters. The folder already open, whose watcher a failed switch to another
          folder put back, has a sentence of its own, saf_switch_changes_unsent: it did not
          open then. -->
-    <string name="saf_open_changes_unsent">%1$s: açılırken yapılan değişikliklerin hepsi cihaz klasörüne ulaşmadı. O sırada kaydedilen bir dosya, onu yeniden kaydettiğinizde gönderilir. O sırada silinen bir dosya klasör yeniden açıldığında tekrar görünür, o sırada yeniden adlandırılan bir klasör ise cihazda eski adını korur.</string>
+    <string name="saf_open_changes_unsent">%1$s: açılırken yapılan değişikliklerin hepsi cihaz klasörüne ulaşmadı. O sırada kaydedilen bir dosya, onu yeniden kaydettiğinizde gönderilir. O sırada silinen bir dosya klasör yeniden açıldığında tekrar görünebilir, o sırada yeniden adlandırılan bir klasör ise cihazda eski adını korur.</string>
     <!-- The same, shown once for the folder already open when opening another device folder
          failed and sending what a program changed in it meanwhile stopped partway. That
          folder did not open then: the notice of the failed switch has just called it
          unaffected, and sending these changes is what keeps that true. -->
-    <string name="saf_switch_changes_unsent">%1$s: başka bir klasör açılırken yapılan değişikliklerin hepsi cihaz klasörüne ulaşmadı. O sırada kaydedilen bir dosya, onu yeniden kaydettiğinizde gönderilir. O sırada silinen bir dosya klasör yeniden açıldığında tekrar görünür, o sırada yeniden adlandırılan bir klasör ise cihazda eski adını korur.</string>
+    <string name="saf_switch_changes_unsent">%1$s: başka bir klasör açılırken yapılan değişikliklerin hepsi cihaz klasörüne ulaşmadı. O sırada kaydedilen bir dosya, onu yeniden kaydettiğinizde gönderilir. O sırada silinen bir dosya klasör yeniden açıldığında tekrar görünebilir, o sırada yeniden adlandırılan bir klasör ise cihazda eski adını korur.</string>
     <!-- A save made into a file just as a folder's open put the device's newer copy in its
          place, which could not be copied out of the replaced file in full: a full disk, a quota
          or an I/O error. The file now holds the device's version, and what was written of the
