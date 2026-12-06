@@ -8172,6 +8172,234 @@ open class SafPendingDeleteTest {
         assertEquals("B", File(mirror, "sub/b.txt").readText(), "the next open did not copy the file back")
         assertEquals(emptySet<String>(), pending())
     }
+
+    /**
+     * The person removes the folder d with its file k.txt, and another app puts late.txt in the device's d once the
+     * watcher has queued the removal: the device declines it when the writer sends it, for the file the mirror never read.
+     */
+    private fun declinedDrainRemovedAndSent() {
+        first.session.holdTaking()
+        assertTrue(File(mirror, "d").deleteRecursively(), "precondition: d was not removed")
+        fire(FileObserver.DELETE, "d/k.txt")
+        fire(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, "d")
+        first.dispatched()
+        assertTrue(
+            awaitTrue { first.session.underway().any { it.type == SyncType.DELETE && it.localPath == File(mirror, "d").path } },
+            "precondition: the removal of d was never queued",
+        )
+        assertEquals(emptyList<String>(), kept, "precondition: the removal was declined before it was sent")
+        device.addFile("d/late.txt", "L")
+        first.session.releaseTaking()
+        sentOut()
+        assertEquals(listOf("d"), kept, "precondition: the device did not keep the folder")
+    }
+
+    @Test
+    fun `a folder removal the device declined is not told of again by the next open when the mark could not be written as the writer sent it`() {
+        device.addFile("d/k.txt", "K")
+        watching(holding = false)
+        // Where the watch adds to its mark there is a folder now, which nothing can be appended to.
+        val mark = File(markDir, marks().single())
+        assertTrue(mark.delete() && mark.mkdir(), "precondition: the mark was not replaced")
+        declinedDrainRemovedAndSent()
+
+        nextOpenWatching()
+
+        assertEquals(listOf("d"), kept, "the folder the device kept was told of again")
+        assertEquals("L", device.text("d/late.txt"))
+        assertEquals(emptySet<String>(), pending())
+    }
+
+    @Test
+    fun `a lost removal of another folder at the name of one the device declined to remove is written down`() {
+        device.addFile("d/k.txt", "K")
+        watching(holding = false)
+        declinedDrainRemovedAndSent()
+        val declined = first.pendingRemovals().single { it.isDirectory }
+        assertTrue(declined.kept, "precondition: the removal was not kept")
+        // A death left a mark of another folder watched at d since, gone from the copy with its events.
+        val other = "(dev=0,ino=7)"
+        assertNotEquals(other, declined.key, "precondition: the folder kept is the other one")
+        val rootKey = checkNotNull(SafSyncEngine.directoryKeyOf(mirror)).toString()
+        File(markDir, "${mirror.name}.dead.1").writeText("W\t$rootKey\t\nW\t$other\td\n")
+
+        first.settleLeftMarks(mirror)
+
+        assertEquals(
+            listOf(other), first.pendingRemovals().filter { it.path == File(mirror, "d").path && !it.kept }.map { it.key },
+            "the removal of the other folder was not written down",
+        )
+    }
+
+    @Test
+    fun `a folder renamed, its inner folders made again at the old name, unheard before the process died, is renamed on the device with its history`() {
+        device.addFile("p/a/pa.txt", "PA")
+        device.addFile("p/a/b/pb.txt", "PB")
+        device.addFile("p/a/b/.git/HEAD", "ref")
+        watching()
+
+        assertTrue(File(mirror, "p").renameTo(File(mirror, "q")))
+        assertTrue(File(mirror, "p/a/b").mkdirs())
+        nextOpenWatching()
+
+        assertTrue(awaitTrue { engines.last().session.underway().isEmpty() }, "the engine was still sending")
+        assertEquals(
+            listOf("PA", "PB", "ref"),
+            listOf("q/a/pa.txt", "q/a/b/pb.txt", "q/a/b/.git/HEAD").map(device::text),
+            "the folder renamed lost what the open never read",
+        )
+        assertTrue(device.exists("p/a/b"), "the folder made again did not reach the device")
+        assertEquals(emptyList<String>(), device.childNames("p/a/b"), "the folder made again holds what the renamed one held")
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
+        noNotices()
+    }
+
+    /** How many documents named [name] the device holds directly in any folder at its top. */
+    private fun landedCarryCopiesOf(name: String) = device.childNames("").distinct().sumOf { device.count("$it/$name") }
+
+    /** `rm dir/a.txt`, which the device refuses, so its line stays in the journal while the person goes on. */
+    private fun landedCarryRefusedRemoval() {
+        device.addFile("dir/a.txt", "A")
+        device.addFile("dir/b.txt", "B")
+        watching(holding = false)
+        device.refuseDeletes = true
+        removed("dir/a.txt")
+        first.dispatched()
+        sentOut()
+        device.refuseDeletes = false
+        assertEquals(setOf("dir/a.txt"), pending(), "precondition: the refused removal was not kept")
+    }
+
+    @Test
+    fun `a file removal the device refused, in a folder whose rename the device refused, is sent at the next open where another app made a folder at the new name`() {
+        landedCarryRefusedRemoval()
+
+        // The process dies as the device refuses the rename, before anything else of it is done.
+        var disk: Map<File, ByteArray?>? = null
+        device.onRename = { if (disk == null) disk = appFiles() }
+        device.refuseRenames = true
+        device.refusedCreates = setOf("moved")
+        renamedUnsent("dir", "moved")
+        first.dispatched()
+        sentOut()
+        device.onRename = null
+        device.refuseRenames = false
+        device.refusedCreates = emptySet()
+        putBack(checkNotNull(disk))
+        assertEquals("A", device.text("dir/a.txt"), "precondition: the device renamed the folder")
+        device.addFile("moved/m.txt", "M")
+
+        nextOpenWatching()
+
+        assertTrue(awaitTrue { engines.last().session.underway().isEmpty() }, "the engine was still sending")
+        assertEquals(0, landedCarryCopiesOf("a.txt"), "the file removed came back")
+        assertEquals(1, landedCarryCopiesOf("m.txt"), "the other app's file was not kept")
+    }
+
+    @Test
+    fun `a file removal the device refused, in a folder renamed twice on the device, is sent at the next open when the process died before its line followed`() {
+        landedCarryRefusedRemoval()
+
+        // Both renames are heard before either is sent, and the process dies as the device takes the first of them.
+        var disk: Map<File, ByteArray?>? = null
+        device.onRename = { if (disk == null) disk = appFiles() }
+        first.session.holdTaking()
+        renamedUnsent("dir", "moved")
+        renamedUnsent("moved", "final")
+        first.dispatched()
+        first.session.releaseTaking()
+        sentOut()
+        device.onRename = null
+        assertTrue(device.exists("final/a.txt"), "precondition: the folder was not renamed on the device")
+        putBack(checkNotNull(disk))
+
+        nextOpenWatching()
+
+        assertEquals(listOf(null, "B"), settledOnDevice("final/a.txt", "final/b.txt"))
+        assertFalse(device.exists("moved"), "the folder stayed on the device under the name it passed through")
+        assertFalse(File(mirror, "final/a.txt").exists(), "the file deleted came back")
+    }
+
+    /**
+     * `mv dir moved` heard and never sent, then another app on the device removed `dir` and made a folder of its own at
+     * `moved`, holding a file of the same bytes as the one the person removed.
+     */
+    private fun landedCarryRenameHeldAndReplacedElsewhere(beforeRename: () -> Unit = {}) {
+        landedCarryRefusedRemoval()
+        first.session.holdLiveJobs()
+        beforeRename()
+        renamedUnsent("dir", "moved")
+        first.dispatched()
+        device.removeElsewhere("dir")
+        device.addFile("moved/a.txt", "A")
+    }
+
+    @Test
+    fun `a file removal the device refused is not sent into a folder another app made at the name its folder was renamed to and put back from`() {
+        var marksBefore = emptyMap<File, ByteArray?>()
+        landedCarryRenameHeldAndReplacedElsewhere { marksBefore = appFiles().filterKeys { it.parentFile == markDir } }
+        // Put back unheard, with the mark of before the rename, as when the process died before the watch told of either.
+        assertTrue(File(mirror, "moved").renameTo(File(mirror, "dir")), "precondition: the folder was not put back")
+        putBack(appFiles().filterKeys { it.parentFile != markDir } + marksBefore)
+
+        nextOpenWatching()
+
+        assertTrue(awaitTrue { engines.last().session.underway().isEmpty() }, "the engine was still sending")
+        assertEquals("A", device.text("moved/a.txt"), "a file the person never removed was deleted on the device")
+    }
+
+    @Test
+    fun `a file removal the device refused is not sent into a folder another app made at its folder's new name when the record cannot be read`() {
+        landedCarryRenameHeldAndReplacedElsewhere()
+        File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX).writeText("not a record\n")
+
+        nextOpenWatching()
+
+        assertTrue(awaitTrue { engines.last().session.underway().isEmpty() }, "the engine was still sending")
+        assertEquals("A", device.text("moved/a.txt"), "a file the person never removed was deleted on the device")
+    }
+
+    @Test
+    fun `a file removal the device refused is not sent into a folder another app made at its folder's new name when the record names no file under the old name`() {
+        // A folder whose name starts as the old one does, under which the record names a file.
+        device.addFile("dir2/z.txt", "Z")
+        landedCarryRenameHeldAndReplacedElsewhere()
+        val record = File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX)
+        record.writeText(record.readLines().filterNot { it.startsWith("dir/") }.joinToString("\n", postfix = "\n"))
+        assertTrue(record.readLines().any { it.startsWith("dir2/z.txt\t") }, "precondition: the record names no file under dir2")
+
+        nextOpenWatching()
+
+        assertTrue(awaitTrue { engines.last().session.underway().isEmpty() }, "the engine was still sending")
+        assertEquals("A", device.text("moved/a.txt"), "a file the person never removed was deleted on the device")
+        assertEquals("Z", device.text("dir2/z.txt"))
+    }
+
+    @Test
+    fun `a file removal the device refused is not sent into a folder another app made at its folder's new name when the old name could not be listed`() {
+        device.addFile("x/dir/a.txt", "A")
+        device.addFile("x/dir/b.txt", "B")
+        device.addDir("y")
+        watching(holding = false)
+        device.refuseDeletes = true
+        removed("x/dir/a.txt")
+        first.dispatched()
+        sentOut()
+        device.refuseDeletes = false
+        assertEquals(setOf("x/dir/a.txt"), pending(), "precondition: the refused removal was not kept")
+        first.session.holdLiveJobs()
+        renamedUnsent("x/dir", "y/moved")
+        first.dispatched()
+        device.addFile("y/moved/a.txt", "A")
+        val x = checkNotNull(device.find("x")).id
+        device.onListed = { if (it == x) throw IOException("offline") }
+
+        nextOpenWatching()
+
+        assertTrue(awaitTrue { engines.last().session.underway().isEmpty() }, "the engine was still sending")
+        device.onListed = null
+        assertEquals("A", device.text("y/moved/a.txt"), "a file the person never removed was deleted on the device")
+    }
 }
 
 /** How a test ends an open where a death would, past every handler that would carry on. */

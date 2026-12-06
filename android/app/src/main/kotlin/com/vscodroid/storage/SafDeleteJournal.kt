@@ -1068,10 +1068,12 @@ internal fun SafSyncEngine.carryDeletesUnder(line: String, key: String?, from: S
  * [carryDeletesUnder] for each folder whose rename the listing shows landed on the device: nothing is held at the old
  * name, the folder of the departure is held at the new one, and the record still names a file under the old name, which
  * a name the device never held, as one a folder renamed away and back passes through, has none. The job that sent the
- * rename moves the lines once the device has renamed; a process that ended between the two, or a rewrite that failed,
- * left them under a name the device no longer holds, where an open found no document, let them go, and the file the
- * person had removed came back from under the new name. True where a carry was tried, so the journal is to be read
- * again. [recorded] answers the record's paths, escaped, or null where it cannot be read.
+ * rename moves the lines once the device has renamed; a process that ended between the two left them under a name the
+ * device no longer holds, where an open found no document, let them go, and the file the person had removed came back
+ * from under the new name. A line with no copy of its own is weighed against the record's row at its name, which the
+ * job moves after the lines, so a process that ended before that still lets such a line go; a folder with no file row
+ * under it is not carried at all. True where a carry was tried, so the journal is to be read again. [recorded] answers
+ * the record's paths, escaped, or null where it cannot be read.
  */
 private fun SafSyncEngine.carryToLandedRenames(
     prefix: String, lines: List<PendingDelete>, listed: Map<String, DocumentInfo>, known: (String) -> Boolean,
