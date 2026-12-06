@@ -9,18 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A folder an open could not create on the device no longer takes files the device had deleted back with it when it is created later.
-- A folder renamed and then deleted in the Explorer is deleted on the device too, and so is a file or folder deleted in a folder that was renamed right after, also when the app stopped just after the device had renamed the folder.
-- A folder renamed while the watcher missed half of the move, or handled its second half late, is renamed on the device with its history, such as `.git`, instead of being made again without it.
+- A folder that an open could not make on the device and made later no longer sends back files the device had deleted.
+- A folder renamed and then deleted in the Explorer is deleted on the device too.
+- A file or folder deleted in a folder that was renamed right after is deleted on the device, also when the app stopped just after the device had renamed the folder.
+- A folder whose rename the watcher saw in part or late is renamed on the device with its history, such as `.git`, instead of being made again.
 - A folder made at a renamed folder's old name (`mv repo repo.bak; mkdir repo`) stays apart from the renamed one on the device.
 - Nested folder renames and swapped names that the watcher missed reach the device in an order it can carry out.
 - Renames and deletes made faster than the app could follow them, such as a script moving folders several times at once, reach the device folder.
 - A folder the device kept after a delete is no longer moved along when a new folder made at its name is renamed; only the new folder's files move.
-- A folder deleted or renamed right after folders in it moved out, however deep (`mv p/a/b r; mv p/a q; rm -r p`), is deleted or renamed on the device and the moved folders keep their history, also when the app stopped or watcher events were lost before the device had either.
+- A folder deleted or renamed right after folders in it moved out, however deep (`mv p/a/b r; mv p/a q; rm -r p`), is deleted or renamed on the device, and the moved folders keep their history.
+- Folders moved out of a folder that is then deleted or renamed keep their history on the device also when the app stopped, or watcher events were lost, before the device had either.
 - A folder renamed over an empty folder, or onto the name of a deleted folder or file, takes its place on the device with its history, and what another app put there is kept.
 - A file replaced by a folder, or a folder by a file, just before the app stopped, while a device folder was opening, or while watcher events were lost is replaced on the device instead of leaving two documents of one name.
-- An empty folder, or one holding only files deleted with it, that was deleted or renamed while the watcher missed events, or just before the app stopped, is deleted or renamed on the device too instead of coming back at the next open.
-- A folder the device kept after a delete is reported once, not again at the next open, also when the app stopped before noting it or the folder had moved to another name and back while it opened.
+- An empty folder, or one whose files were deleted with it, that was deleted or renamed while the watcher missed events or just before the app stopped is deleted or renamed on the device too.
+- A folder the device kept after a delete is reported once, also when the app stopped before noting it or the folder moved to another name and back while it opened.
 - A folder kept on the device because it holds only what the open never read, such as a lone `.git`, is now reported.
 - A folder whose name starts with two dots, such as `..data`, is renamed on the device like any other.
 - A file or folder deleted just before the app stopped, while a device folder was opening, or while watcher events were lost is deleted on the device instead of being copied back.
@@ -34,7 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Creating and deleting thousands of files directly in an open folder no longer keeps the editor from answering for seconds.
 - A folder that arrives in `~/projects` while the editor cannot reload, such as with unsaved changes, is asked about once it can, with a notice saying why, instead of a leave-page dialog after a minute.
 - A reload the editor refused no longer stops it from saving the terminal layout, or takes running tasks out of reconnection.
-- Reloading the editor ends the previous extension host at once instead of five minutes later, also when the page reloads again while it is still connecting.
+- Reloading the editor ends the previous extension host within seconds instead of five minutes later, also when the page reloads again while it is still connecting.
+- A client that resets its connection to the editor no longer loses what it sent just before.
 - After the editor page crashes, the previous session's extension host and file watcher end when the page comes back instead of five minutes later.
 - A tap on the search box in the title bar opens Quick Open; it opened nothing.
 
