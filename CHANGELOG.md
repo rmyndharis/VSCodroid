@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file or folder deleted just before the app stopped, while a device folder was opening, or while watcher events were lost is deleted on the device instead of being copied back.
 - A folder renamed in VSCodroid before the app stopped, or while events were lost, is renamed on the device with its history instead of ending up under both names.
 - An empty folder deleted right after a folder was renamed to or from its name is deleted on the device instead of coming back.
-- A folder deleted or moved out, with another made at its name and a rename right after, is deleted on the device instead of being carried to the new name.
+- A folder deleted or moved out, with another made at its name and a rename right after, is deleted on the device instead of being carried to the new name, also when the app stopped first.
 - Folders removed from a device folder by another app no longer stay behind empty in VSCodroid.
 - A delete that the device folder refused or that another write held up is tried again at the next open, up to three times.
 - Notices about deletes that did not reach the device folder now say the file may come back, since the next open tries again.
