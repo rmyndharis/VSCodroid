@@ -1747,11 +1747,11 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
                 target.leaveStanding(localFile.absolutePath, written.takeUnless { outright }, renamePending = false)
             }
             // Declined on purpose, as the drain declines ([keepsDeviceDocument]), so done with: left in the journal, every
-            // later open offered it again and said so again. A folder's line stays as kept ([keepDeletePending]).
-            // Appended only, as everything on the watcher's thread.
-            if (markDone(target, localFile.absolutePath)) {
-                if (isDirectory) keepDeletePending(localFile.absolutePath, written)
-                else clearDeletePending(localFile.absolutePath, isDirectory, written, rewrite = false)
+            // later open offered it again and said so again. A folder's line stays as kept ([keepDeletePending]), before
+            // the mark says it is done, as the drain does. Appended only, as everything on the watcher's thread.
+            if (isDirectory) keepDeletePending(localFile.absolutePath, written)
+            if (markDone(target, localFile.absolutePath) && !isDirectory) {
+                clearDeletePending(localFile.absolutePath, isDirectory, written, rewrite = false)
             }
             return
         }

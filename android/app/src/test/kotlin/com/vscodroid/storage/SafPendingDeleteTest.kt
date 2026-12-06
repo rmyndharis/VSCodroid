@@ -2044,6 +2044,50 @@ open class SafPendingDeleteTest {
     }
 
     @Test
+    fun `a folder removal the device declined is not told of again by the next open when the mark could not be written`() {
+        device.addFile("d/k.txt", "K")
+        device.addFile("d/.git/HEAD", "ref")
+        watching(holding = false)
+        // Where the watch adds to its mark there is a folder now, which nothing can be appended to.
+        val mark = File(markDir, marks().single())
+        assertTrue(mark.delete() && mark.mkdir(), "precondition: the mark was not replaced")
+        assertTrue(File(mirror, "d").deleteRecursively(), "precondition: d was not removed")
+        fire(FileObserver.DELETE, "d/k.txt")
+        fire(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, "d")
+        first.dispatched()
+        sentOut()
+        assertEquals(listOf("d"), kept, "precondition: the device did not keep the folder")
+
+        nextOpenWatching()
+
+        assertEquals(listOf("d"), kept, "the folder the device kept was told of again")
+        assertEquals("ref", device.text("d/.git/HEAD"))
+    }
+
+    @Test
+    fun `a folder removal the device declined is not told of again by the next open when the process died before its mark said so`() {
+        device.addFile("d/k.txt", "K")
+        device.addFile("d/.git/HEAD", "ref")
+        watching(holding = false)
+        val marksBefore = appFiles().filterKeys { it.parentFile == markDir }
+        assertTrue(File(mirror, "d").deleteRecursively(), "precondition: d was not removed")
+        fire(FileObserver.DELETE, "d/k.txt")
+        fire(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, "d")
+        first.dispatched()
+        sentOut()
+        assertEquals(listOf("d"), kept, "precondition: the device did not keep the folder")
+        assertEquals(listOf(true), first.pendingRemovals().map { it.kept }, "precondition: the removal was not kept")
+        // The mark says nothing of the removal, as when the process died before it was written.
+        putBack(marksBefore)
+
+        nextOpenWatching()
+
+        assertEquals(listOf("d"), kept, "the folder the device kept was told of again")
+        assertEquals("ref", device.text("d/.git/HEAD"))
+        assertEquals(emptyList<PendingDelete>(), first.pendingRemovals())
+    }
+
+    @Test
     fun `a folder removal the device declined is not told of again by the next open when the folder moved away and back as it opened`() {
         device.addFile("d/a.txt", "A")
         device.addFile("d/.git/HEAD", "ref")
@@ -3055,6 +3099,34 @@ open class SafPendingDeleteTest {
 
         assertEquals(listOf(null, "B"), settledOnDevice("moved/a.txt", "moved/b.txt"))
         nextOpen()
+        assertFalse(File(mirror, "moved/a.txt").exists(), "the file deleted came back")
+    }
+
+    @Test
+    fun `a file removal the device refused, in a folder then renamed on the device, is sent at the next open when the process died before its line followed`() {
+        device.addFile("dir/a.txt", "A")
+        device.addFile("dir/b.txt", "B")
+        watching(holding = false)
+        device.refuseDeletes = true
+        removed("dir/a.txt")
+        first.dispatched()
+        sentOut()
+        device.refuseDeletes = false
+        assertEquals(setOf("dir/a.txt"), pending(), "precondition: the refused removal was not kept")
+
+        // The process dies as the device has the folder renamed, before the line of the removal follows it.
+        var disk: Map<File, ByteArray?>? = null
+        device.onRename = { disk = appFiles() }
+        renamedUnsent("dir", "moved")
+        first.dispatched()
+        sentOut()
+        device.onRename = null
+        assertTrue(device.exists("moved/a.txt"), "precondition: the folder was not renamed on the device")
+        putBack(checkNotNull(disk))
+
+        nextOpenWatching()
+
+        assertEquals(listOf(null, "B"), settledOnDevice("moved/a.txt", "moved/b.txt"))
         assertFalse(File(mirror, "moved/a.txt").exists(), "the file deleted came back")
     }
 
@@ -6436,6 +6508,78 @@ open class SafPendingDeleteTest {
         assertEquals(listOf("PA", "ref"), settledOnDevice("q/pa.txt", "q/.git/HEAD"), "the folder moved out lost what the open never read")
         assertFalse(device.exists("p"), "the folder removed stayed on the device")
         assertEquals("K", device.text("keep.txt"))
+        noNotices()
+    }
+
+    @Test
+    fun `a folder moved out of one moved out of one removed after them, unheard before the process died, is moved on the device with its history`() {
+        device.addFile("p/p.txt", "P")
+        device.addFile("p/a/pa.txt", "PA")
+        device.addFile("p/a/b/pb.txt", "PB")
+        device.addFile("p/a/b/.git/HEAD", "ref")
+        watching()
+
+        assertTrue(File(mirror, "p/a/b").renameTo(File(mirror, "r")))
+        assertTrue(File(mirror, "p/a").renameTo(File(mirror, "q")))
+        assertTrue(File(mirror, "p/p.txt").delete())
+        assertTrue(File(mirror, "p").delete())
+        nextOpenWatching()
+
+        assertEquals(
+            listOf("PB", "ref", "PA"),
+            settledOnDevice("r/pb.txt", "r/.git/HEAD", "q/pa.txt"),
+            "the folder moved out lost what the open never read",
+        )
+        assertFalse(device.exists("q/b"), "the folder moved out stayed on the device inside the one it left")
+        assertFalse(device.exists("p"), "the folder removed stayed on the device")
+        noNotices()
+    }
+
+    @Test
+    fun `a folder moved out of one moved out of one renamed after them, unheard before the process died, is moved on the device with its history`() {
+        device.addFile("p/p.txt", "P")
+        device.addFile("p/a/pa.txt", "PA")
+        device.addFile("p/a/b/pb.txt", "PB")
+        device.addFile("p/a/b/.git/HEAD", "ref")
+        watching()
+
+        assertTrue(File(mirror, "p/a/b").renameTo(File(mirror, "r")))
+        assertTrue(File(mirror, "p/a").renameTo(File(mirror, "q")))
+        assertTrue(File(mirror, "p").renameTo(File(mirror, "w")))
+        nextOpenWatching()
+
+        assertEquals(
+            listOf("P", "PA", "PB", "ref"),
+            settledOnDevice("w/p.txt", "q/pa.txt", "r/pb.txt", "r/.git/HEAD"),
+            "a folder moved out lost what the open never read",
+        )
+        assertFalse(device.exists("w/a"), "the folder moved out stayed on the device inside the one it left")
+        assertFalse(device.exists("q/b"), "the folder moved out stayed on the device inside the one it left")
+        assertFalse(device.exists("p"), "the folder renamed stayed on the device under its old name")
+        noNotices()
+    }
+
+    @Test
+    fun `a folder moved out of one that was moved out of one before, all unheard before the process died, is moved on the device with its history`() {
+        device.addFile("p/p.txt", "P")
+        device.addFile("p/a/pa.txt", "PA")
+        device.addFile("p/a/b/pb.txt", "PB")
+        device.addFile("p/a/b/.git/HEAD", "ref")
+        watching()
+
+        assertTrue(File(mirror, "p/a").renameTo(File(mirror, "q")))
+        assertTrue(File(mirror, "q/b").renameTo(File(mirror, "r")))
+        assertTrue(File(mirror, "p/p.txt").delete())
+        assertTrue(File(mirror, "p").delete())
+        nextOpenWatching()
+
+        assertEquals(
+            listOf("PB", "ref", "PA"),
+            settledOnDevice("r/pb.txt", "r/.git/HEAD", "q/pa.txt"),
+            "a folder moved out lost what the open never read",
+        )
+        assertFalse(device.exists("q/b"), "the folder moved out stayed on the device inside the one it left")
+        assertFalse(device.exists("p"), "the folder removed stayed on the device")
         noNotices()
     }
 

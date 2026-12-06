@@ -1272,14 +1272,17 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
             }
             // The journal line goes once the removal is done with, sent or declined, and the folder's mark says so
             // ([markDone]). One the device could not take yet stays for the next open to offer again, and a folder's
-            // declined removal stays as kept, where the device holds it ([keepDeletePending]).
-            if (!busyRefusal && !reopened && !refused &&
-                (replacedLocally || markDone(session, queued.localPath, job.localPath))
-            ) {
+            // declined removal stays as kept, where the device holds it ([keepDeletePending]), before the mark says it
+            // is done: a process that ends between the two leaves the next open a line that tells the folder was
+            // declined, where a mark without it left the removal to be offered, and said, again.
+            if (!busyRefusal && !reopened && !refused) {
                 val line = queued.linePath ?: queued.localPath
-                if (declined && job.isDirectory) keepDeletePending(line, queued.lineKey, job.localPath)
-                else clearDeletePending(line, queued.isDirectory, queued.lineKey)
-                if (job.localPath != queued.localPath) clearDeletePending(job.localPath, job.isDirectory, job.lineKey)
+                val keptFolder = declined && job.isDirectory
+                if (keptFolder) keepDeletePending(line, queued.lineKey, job.localPath)
+                if (replacedLocally || markDone(session, queued.localPath, job.localPath)) {
+                    if (!keptFolder) clearDeletePending(line, queued.isDirectory, queued.lineKey)
+                    if (job.localPath != queued.localPath) clearDeletePending(job.localPath, job.isDirectory, job.lineKey)
+                }
             }
             if (reopened) {
                 Logger.i(tag, "Not deleting ${job.relativePath} now: the folder was opened again, which sends it")
