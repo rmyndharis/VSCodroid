@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client that resets its connection to the editor no longer loses what it sent just before.
 - After the editor page crashes, the previous session's extension host and file watcher end when the page comes back instead of five minutes later.
 - A tap on the search box in the title bar opens Quick Open; it opened nothing.
+- The terminal uses GNU `xargs` so Gradle wrappers can pass quoted JVM options to Java on Android.
 
 ### Security
 

@@ -19,6 +19,7 @@ Versions are deliberately not listed unless pinned in this repository: most comp
 | Bash | GPL v3 | Termux build, https://www.gnu.org/software/bash |
 | ripgrep | MIT / Unlicense (dual) | Bundled by the Code - OSS build (`@vscode/ripgrep-universal`), https://github.com/BurntSushi/ripgrep |
 | tmux | ISC | Termux build, https://github.com/tmux/tmux |
+| GNU Findutils (`xargs` only) | GPL v3 | Termux build, https://www.gnu.org/software/findutils/ |
 | GNU Make | GPL v3 | Termux build, https://www.gnu.org/software/make |
 | OpenSSH | BSD | Termux build, https://www.openssh.com |
 | node-pty | MIT | https://github.com/microsoft/node-pty, native addon rebuilt for Android/Bionic |
@@ -94,6 +95,7 @@ verbatim; `docs/LEGAL_NOTICES.md` records which text covers which component.
 | Expat | MIT | Git, Python |
 | gdbm | GPL-3.0 | Python, gdbm |
 | Git | GPL-2.0 | bundled tool in its own right |
+| GNU Findutils | GPL-3.0 | `xargs`, a bundled tool in its own right |
 | GNU Make | GPL-3.0 | bundled tool in its own right |
 | ICU | Unicode-3.0, ICU | ICU, Node.js |
 | Kerberos 5 | MIT | Kerberos 5, OpenSSH |

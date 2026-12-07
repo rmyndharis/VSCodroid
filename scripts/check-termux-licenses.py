@@ -134,6 +134,7 @@ MIN_COMPARED_SHARE = 2 / 3
 RENAMED = {
     "bash": ("libbash.so",),
     "git": ("libgit.so", "libgit-remote-curl.so"),
+    "findutils": ("libxargs.so",),
     "make": ("libmake.so",),
     "openssh": ("libssh.so", "libssh-keygen.so", "libscp.so", "libsftp.so"),
     "tmux": ("libtmux.so",),

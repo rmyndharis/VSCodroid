@@ -515,6 +515,7 @@ files that carry terms of their own changes.
 | [Expat](https://libexpat.github.io) | MIT | no | `libexpat.so.1` |
 | [gdbm](https://www.gnu.org.ua/software/gdbm/) | GPL-3.0 | **yes** | `libgdbm.so`, `libgdbm_compat.so` |
 | [Git](https://git-scm.com) | GPL-2.0 | **yes** | `libgit-remote-curl.so`, `libgit.so` |
+| [GNU Findutils](https://www.gnu.org/software/findutils/) | GPL-3.0 | **yes** | `libxargs.so` |
 | [GNU Make](https://www.gnu.org/software/make/) | GPL-3.0 | **yes** | `libmake.so` |
 | [ICU](https://icu.unicode.org) | Unicode-3.0, ICU | no | `libicudata.so.79`, `libicui18n.so.79`, `libicuuc.so.79` |
 | [Kerberos 5](https://web.mit.edu/kerberos/) | MIT | no | `libcom_err.so.3`, `libgssapi_krb5.so.2`, `libk5crypto.so.3`, `libkrb5.so.3`, `libkrb5support.so.0` |
@@ -662,6 +663,7 @@ VSCodroid bundles binaries licensed under the GNU General Public License (GPL). 
 
 - **Bash** (GPL-3.0): Source available at https://github.com/termux/termux-packages (package: `bash`)
 - **Git** (GPL-2.0): Source available at https://github.com/termux/termux-packages (package: `git`)
+- **GNU Findutils** (GPL-3.0, `xargs` only): Upstream source at https://ftp.gnu.org/gnu/findutils/; the Android build recipe and patches are at https://github.com/termux/termux-packages/tree/master/packages/findutils
 - **GNU Make** (GPL-3.0): Source available at https://github.com/termux/termux-packages (package: `make`)
 - **readline** (GPL-3.0): Source available at https://github.com/termux/termux-packages (package: `readline`)
 - **libiconv** (LGPL-2.1 / GPL-3.0): Source available at https://github.com/termux/termux-packages (package: `libiconv`), linked by Bash and by every Git executable
@@ -701,7 +703,7 @@ The offer above is one obligation; a copy of the licence itself is the other. GP
 | Licence | Text | Components it covers |
 |---|---|---|
 | GPL-2.0 | `licenses/COPYING.GPLv2` | Git, `git-remote-curl`, Zstandard, xz / liblzma, Java (OpenJDK), termux-exec (its `Canonicalize.c`), the Linux kernel interface headers (C/C++ toolchain pack) |
-| GPL-3.0 | `licenses/COPYING.GPLv3` | Bash, GNU Make, readline, gdbm, libiconv, xz / liblzma |
+| GPL-3.0 | `licenses/COPYING.GPLv3` | Bash, GNU Findutils, GNU Make, readline, gdbm, libiconv, xz / liblzma |
 | LGPL-2.1 | `licenses/COPYING.LGPLv2.1` | libiconv, xz / liblzma |
 | LGPL-3.0 | `licenses/COPYING.LGPLv3` | GMP (Ruby toolchain pack), libzmq (inside zeromq.js) |
 
@@ -839,4 +841,4 @@ For questions about licenses, trademarks, or legal notices:
 
 ---
 
-_This document was last updated on December 3, 2026._
+_This document was last updated on December 7, 2026._

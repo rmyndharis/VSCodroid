@@ -371,6 +371,7 @@ internal fun FirstRunSetup.setupToolSymlinksImpl() {
         "rg" to "libripgrep.so",
         "tmux" to "libtmux.so",
         "make" to "libmake.so",
+        "xargs" to "libxargs.so",
         "ssh" to "libssh.so",
         "ssh-keygen" to "libssh-keygen.so",
         "scp" to "libscp.so",
