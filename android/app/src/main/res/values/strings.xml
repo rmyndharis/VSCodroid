@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Open workspace %1$s?</string>
     <string name="workspace_trust_members">It also opens these folders, which have not been trusted yet: %1$s</string>
     <string name="workspace_trust_inside">It holds these folders, which have not been trusted yet and open with it: %1$s</string>
+    <string name="workspace_trust_files">It also runs these configuration files from ~/projects, which have not been trusted yet: %1$s</string>
+    <string name="workspace_trust_links">It holds these links, which lead to places that have not been trusted yet: %1$s</string>
+    <string name="workspace_trust_unchecked">These folders are too large, or could not be read, to check their links: %1$s</string>
     <string name="workspace_trust_unreadable">This workspace file cannot be read, so the folders it opens cannot be checked. Correct the file, then open it again.</string>
     <string name="workspace_trust_title">Open folder %1$s?</string>
     <string name="workspace_trust_message">Opening a folder can run code from the files inside it, such as editor and linter configuration. Open only folders from sources you trust.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Forgetting a folder does not close it; VSCodroid asks again the next time you open it.</string>
     <string name="trusted_folders_none">You have not trusted any folder. ~/projects itself is not listed: opening it asks about the folders in it that have not been trusted.</string>
     <string name="trusted_folders_forget">Forget</string>
+    <string name="trusted_folders_files">~/projects (configuration files)</string>
+    <string name="trusted_folders_unchecked">%1$s (links not checked)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">What do you code in?</string>

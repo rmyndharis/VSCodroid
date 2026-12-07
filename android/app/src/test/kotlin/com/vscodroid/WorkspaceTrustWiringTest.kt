@@ -161,8 +161,13 @@ class WorkspaceTrustWiringTest {
         assertTrue("FileObserver(watched, FileObserver.CREATE or FileObserver.MOVED_TO)" in watch) {
             "the watch misses a folder made, cloned, linked or moved into the projects directory: $watch"
         }
-        assertTrue("listOfNotNull(dir, dir.parentFile)" in watch && "projectsDirectoryChanged()" in watch) {
+        assertTrue("listOfNotNull(dir, dir.parentFile, File(dir, \".vscode\"))" in watch && "projectsDirectoryChanged()" in watch) {
             "the watch does not follow a projects directory made again, or tells nobody what arrived: $watch"
+        }
+        // A watch is not recursive, so the directory's own .vscode, whose settings apply as soon as the file is
+        // there, is a directory of its own to watch, and one that arrives or is made again is watched from then on.
+        assertTrue("if (path == dir.name || path == \".vscode\") projectsWatch?.run { stopWatching(); startWatching() }" in watch) {
+            "a file that arrives in the projects directory's .vscode reloads nothing, or one made after the watch began is not watched: $watch"
         }
 
         val check = squash(code("private suspend fun MainActivity.reloadIfOpenPageAsks("))
@@ -203,6 +208,31 @@ class WorkspaceTrustWiringTest {
                 "wait = { delay(it); withStarted { } }" in loop && "R.string.projects_reload_waits" in loop,
         ) {
             "the projects checks are not paced, not held while the screen is in the background, or never explained: $loop"
+        }
+    }
+
+    @Test
+    fun `a configuration file that arrives in the projects directory is not filtered out of what the watch reports`() {
+        val watch = squash(code("internal fun MainActivity.watchProjectsDirectory("))
+        // inotify reports a file made or moved into the directory as it reports a folder, and what the gate
+        // asks about now includes the directory's configuration files: a test for a directory here would
+        // leave the page that is open running a file nobody was asked about.
+        assertTrue("isDirectory" !in watch && "isFile" !in watch && "projectsDirectoryChanged()" in watch) {
+            "the watch looks at what kind of thing arrived, so a configuration file may not reload the page: $watch"
+        }
+    }
+
+    @Test
+    fun `the question says what opens with the folder, its files, its links, and the folders it could not finish`() {
+        val message = squash(code("private fun MainActivity.workspaceQuestionMessage("))
+        listOf(
+            "R.string.workspace_trust_files" to "question.files",
+            "R.string.workspace_trust_links" to "question.links",
+            "R.string.workspace_trust_unchecked" to "question.unchecked",
+        ).forEach { (resource, list) ->
+            assertTrue(resource in message && "questionFolderList($list)" in message) {
+                "the question does not say what ${list.substringAfter('.')} holds, and a yes trusts it unseen: $message"
+            }
         }
     }
 

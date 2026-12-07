@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Открыть рабочую область %1$s?</string>
     <string name="workspace_trust_members">Она также открывает эти папки, которым вы ещё не доверяли: %1$s</string>
     <string name="workspace_trust_inside">В ней есть эти папки, которым вы ещё не доверяли; они открываются вместе с ней: %1$s</string>
+    <string name="workspace_trust_files">Она также запускает эти файлы конфигурации из ~/projects, которым вы ещё не доверяли: %1$s</string>
+    <string name="workspace_trust_links">В ней есть эти ссылки, ведущие в места, которым вы ещё не доверяли: %1$s</string>
+    <string name="workspace_trust_unchecked">Эти папки слишком велики или их не удалось прочитать, поэтому ссылки в них нельзя проверить: %1$s</string>
     <string name="workspace_trust_unreadable">Не удаётся прочитать файл рабочей области, поэтому папки, которые он открывает, нельзя проверить. Исправьте файл и откройте его снова.</string>
     <string name="workspace_trust_title">Открыть папку %1$s?</string>
     <string name="workspace_trust_message">Открытие папки может запустить код из файлов в ней, например конфигурацию редактора и линтера. Открывайте только папки из надёжных источников.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Если забыть папку, она не закроется; VSCodroid спросит снова, когда вы откроете её в следующий раз.</string>
     <string name="trusted_folders_none">Вы ещё не отметили ни одну папку как доверенную. Сама папка ~/projects здесь не указывается: при её открытии задаётся вопрос о папках в ней, которым вы ещё не доверяли.</string>
     <string name="trusted_folders_forget">Забыть</string>
+    <string name="trusted_folders_files">~/projects (файлы конфигурации)</string>
+    <string name="trusted_folders_unchecked">%1$s (ссылки не проверены)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">На чём вы пишете код?</string>

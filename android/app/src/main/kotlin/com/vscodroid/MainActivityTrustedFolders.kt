@@ -8,6 +8,10 @@ import androidx.appcompat.widget.LinearLayoutCompat
 import androidx.lifecycle.lifecycleScope
 import com.vscodroid.storage.SafFolderInfo
 import com.vscodroid.storage.SafStorageManager
+import com.vscodroid.webview.ExactFolder
+import com.vscodroid.webview.ProjectsConfigFiles
+import com.vscodroid.webview.UncheckedFolder
+import com.vscodroid.webview.questionFolderList
 import com.vscodroid.webview.questionName
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -25,9 +29,12 @@ import kotlinx.coroutines.withContext
 internal fun MainActivity.showTrustedFoldersDialog() {
     if (isFinishing || isDestroyed) return
     lifecycleScope.launch {
+        val filesTitle = getString(R.string.trusted_folders_files)
         val rows = withContext(Dispatchers.IO) {
             val deviceFolders = safManager.getPersistedFolders()
-            workspaceTrust.trustedKeys().map { it to trustedFolderLabel(it, deviceFolders) }
+            workspaceTrust.trustedKeys().map {
+                it to trustedKeyLabel(it, deviceFolders, filesTitle) { name -> getString(R.string.trusted_folders_unchecked, name) }
+            }
         }
         if (isFinishing || isDestroyed) return@launch
         val builder = AlertDialog.Builder(this@showTrustedFoldersDialog).setTitle(R.string.trusted_folders_title)
@@ -60,6 +67,30 @@ internal fun MainActivity.showTrustedFoldersDialog() {
         (dialog.findViewById<View>(androidx.appcompat.R.id.customPanel)?.layoutParams as? LinearLayoutCompat.LayoutParams)
             ?.weight = 0f
     }
+}
+
+/**
+ * A row for any key the record lists. A folder's is [trustedFolderLabel]'s. The projects directory's
+ * configuration files ([ProjectsConfigFiles]) read [filesTitle] over the names of the files the answer was
+ * given for. A folder whose links could not all be checked ([UncheckedFolder]) reads like the folder's own
+ * row, its name put through [uncheckedTitle]. A folder trusted as itself alone ([ExactFolder]: the place a
+ * link was trusted to lead to) reads like that folder's own row. Resolves paths: not for the main thread.
+ */
+internal fun trustedKeyLabel(
+    key: String,
+    deviceFolders: List<SafFolderInfo>,
+    filesTitle: String,
+    uncheckedTitle: (String) -> String,
+): String = when {
+    ProjectsConfigFiles.isKey(key) ->
+        questionName(filesTitle, filesTitle) + "\n" + questionFolderList(ProjectsConfigFiles.namesIn(key))
+    UncheckedFolder.isKey(key) -> {
+        // A row is a name and a path on two lines, and neither holds a line break (questionName takes them out).
+        val (name, path) = trustedFolderLabel(UncheckedFolder.folderOf(key), deviceFolders).split("\n", limit = 2)
+        uncheckedTitle(name) + "\n" + path
+    }
+    ExactFolder.isKey(key) -> trustedFolderLabel(ExactFolder.pathOf(key), deviceFolders)
+    else -> trustedFolderLabel(key, deviceFolders)
 }
 
 /**

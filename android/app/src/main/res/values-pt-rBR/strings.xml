@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Abrir o espaço de trabalho %1$s?</string>
     <string name="workspace_trust_members">Ele também abre estas pastas, que ainda não foram consideradas confiáveis: %1$s</string>
     <string name="workspace_trust_inside">Ela contém estas pastas, que ainda não foram consideradas confiáveis e abrem com ela: %1$s</string>
+    <string name="workspace_trust_files">Também executa estes arquivos de configuração de ~/projects, que ainda não foram considerados confiáveis: %1$s</string>
+    <string name="workspace_trust_links">Contém estes links, que levam a locais que ainda não foram considerados confiáveis: %1$s</string>
+    <string name="workspace_trust_unchecked">Estas pastas são grandes demais ou não puderam ser lidas, então seus links não podem ser verificados: %1$s</string>
     <string name="workspace_trust_unreadable">Não é possível ler este arquivo de espaço de trabalho, então as pastas que ele abre não podem ser verificadas. Corrija o arquivo e abra-o novamente.</string>
     <string name="workspace_trust_title">Abrir a pasta %1$s?</string>
     <string name="workspace_trust_message">Abrir uma pasta pode executar código dos arquivos dentro dela, como a configuração do editor e do linter. Abra apenas pastas de fontes em que você confia.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Esquecer uma pasta não a fecha; o VSCodroid pergunta de novo na próxima vez que você a abrir.</string>
     <string name="trusted_folders_none">Você ainda não confiou em nenhuma pasta. A própria ~/projects não aparece na lista: ao abri-la, é feita uma pergunta sobre as pastas dentro dela que ainda não foram consideradas confiáveis.</string>
     <string name="trusted_folders_forget">Esquecer</string>
+    <string name="trusted_folders_files">~/projects (arquivos de configuração)</string>
+    <string name="trusted_folders_unchecked">%1$s (links não verificados)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">Em que você programa?</string>

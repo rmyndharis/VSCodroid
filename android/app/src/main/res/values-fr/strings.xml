@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Ouvrir l\'espace de travail %1$s ?</string>
     <string name="workspace_trust_members">Il ouvre aussi ces dossiers, auxquels vous n\'avez pas encore fait confiance : %1$s</string>
     <string name="workspace_trust_inside">Il contient ces dossiers, auxquels vous n\'avez pas encore fait confiance et qui s\'ouvrent avec lui : %1$s</string>
+    <string name="workspace_trust_files">Il exécute aussi ces fichiers de configuration de ~/projects, auxquels vous n\'avez pas encore fait confiance : %1$s</string>
+    <string name="workspace_trust_links">Il contient ces liens, qui mènent à des emplacements auxquels vous n\'avez pas encore fait confiance : %1$s</string>
+    <string name="workspace_trust_unchecked">Ces dossiers sont trop volumineux ou n\'ont pas pu être lus, donc leurs liens ne peuvent pas être vérifiés : %1$s</string>
     <string name="workspace_trust_unreadable">Ce fichier d\'espace de travail est illisible : les dossiers qu\'il ouvre ne peuvent donc pas être vérifiés. Corrigez le fichier, puis rouvrez-le.</string>
     <string name="workspace_trust_title">Ouvrir le dossier %1$s ?</string>
     <string name="workspace_trust_message">L\'ouverture d\'un dossier peut exécuter du code issu des fichiers qu\'il contient, comme la configuration de l\'éditeur et du linter. N\'ouvrez que des dossiers provenant de sources de confiance.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Oublier un dossier ne le ferme pas ; VSCodroid redemandera la prochaine fois que vous l\'ouvrirez.</string>
     <string name="trusted_folders_none">Vous n\'avez encore fait confiance à aucun dossier. ~/projects lui-même n\'est pas listé : à son ouverture, une question porte sur les dossiers qu\'il contient auxquels vous n\'avez pas encore fait confiance.</string>
     <string name="trusted_folders_forget">Oublier</string>
+    <string name="trusted_folders_files">~/projects (fichiers de configuration)</string>
+    <string name="trusted_folders_unchecked">%1$s (liens non vérifiés)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">Dans quel langage codez-vous ?</string>

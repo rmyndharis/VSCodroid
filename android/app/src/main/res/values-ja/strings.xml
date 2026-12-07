@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">%1$s ワークスペースを開きますか?</string>
     <string name="workspace_trust_members">このワークスペースは、まだ信頼されていない次のフォルダーも開きます: %1$s</string>
     <string name="workspace_trust_inside">このフォルダーには、まだ信頼されていない次のフォルダーがあり、一緒に開かれます: %1$s</string>
+    <string name="workspace_trust_files">まだ信頼されていない ~/projects の次の設定ファイルも実行されます: %1$s</string>
+    <string name="workspace_trust_links">このフォルダーには、まだ信頼されていない場所につながる次のリンクがあります: %1$s</string>
+    <string name="workspace_trust_unchecked">次のフォルダーは大きすぎるか読み取れないため、リンクを確認できません: %1$s</string>
     <string name="workspace_trust_unreadable">このワークスペース ファイルを読み取れないため、開くフォルダーを確認できません。ファイルを修正してから、もう一度開いてください。</string>
     <string name="workspace_trust_title">%1$s フォルダーを開きますか?</string>
     <string name="workspace_trust_message">フォルダーを開くと、エディターやリンターの設定など、フォルダー内のファイルのコードが実行されることがあります。信頼できる提供元のフォルダーだけを開いてください。</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">信頼を解除してもフォルダーは閉じませんが、次に開くときに VSCodroid がもう一度確認します。</string>
     <string name="trusted_folders_none">まだ信頼したフォルダーはありません。~/projects 自体は一覧に表示されません。開くときに、その中のまだ信頼されていないフォルダーについて確認します。</string>
     <string name="trusted_folders_forget">信頼を解除</string>
+    <string name="trusted_folders_files">~/projects (設定ファイル)</string>
+    <string name="trusted_folders_unchecked">%1$s (リンク未確認)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">どの言語で開発しますか?</string>

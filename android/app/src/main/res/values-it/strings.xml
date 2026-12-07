@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Aprire l\'area di lavoro %1$s?</string>
     <string name="workspace_trust_members">Apre anche queste cartelle, non ancora considerate attendibili: %1$s</string>
     <string name="workspace_trust_inside">Contiene queste cartelle, non ancora considerate attendibili, che si aprono con essa: %1$s</string>
+    <string name="workspace_trust_files">Esegue anche questi file di configurazione di ~/projects, non ancora considerati attendibili: %1$s</string>
+    <string name="workspace_trust_links">Contiene questi collegamenti, che portano a posizioni non ancora considerate attendibili: %1$s</string>
+    <string name="workspace_trust_unchecked">Queste cartelle sono troppo grandi o non è stato possibile leggerle, quindi i loro collegamenti non possono essere verificati: %1$s</string>
     <string name="workspace_trust_unreadable">Impossibile leggere questo file dell\'area di lavoro, quindi le cartelle che apre non possono essere verificate. Correggi il file, poi aprilo di nuovo.</string>
     <string name="workspace_trust_title">Aprire la cartella %1$s?</string>
     <string name="workspace_trust_message">L\'apertura di una cartella può eseguire codice dai file al suo interno, come la configurazione dell\'editor e del linter. Apri solo cartelle provenienti da fonti attendibili.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Dimenticare una cartella non la chiude; VSCodroid chiederà di nuovo la prossima volta che la apri.</string>
     <string name="trusted_folders_none">Non hai ancora considerato attendibile nessuna cartella. ~/projects stessa non è elencata: quando la apri, viene chiesto delle cartelle che contiene non ancora considerate attendibili.</string>
     <string name="trusted_folders_forget">Dimentica</string>
+    <string name="trusted_folders_files">~/projects (file di configurazione)</string>
+    <string name="trusted_folders_unchecked">%1$s (collegamenti non verificati)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">Con cosa programmi?</string>

@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">¿Abrir el área de trabajo %1$s?</string>
     <string name="workspace_trust_members">También abre estas carpetas, en las que aún no ha confiado: %1$s</string>
     <string name="workspace_trust_inside">Contiene estas carpetas, en las que aún no ha confiado y que se abren con ella: %1$s</string>
+    <string name="workspace_trust_files">También ejecuta estos archivos de configuración de ~/projects, en los que aún no ha confiado: %1$s</string>
+    <string name="workspace_trust_links">Contiene estos enlaces, que llevan a lugares en los que aún no ha confiado: %1$s</string>
+    <string name="workspace_trust_unchecked">Estas carpetas son demasiado grandes o no se han podido leer, así que no se pueden comprobar sus enlaces: %1$s</string>
     <string name="workspace_trust_unreadable">No se puede leer este archivo de área de trabajo, así que no se pueden comprobar las carpetas que abre. Corrija el archivo y vuelva a abrirlo.</string>
     <string name="workspace_trust_title">¿Abrir la carpeta %1$s?</string>
     <string name="workspace_trust_message">Abrir una carpeta puede ejecutar código de los archivos que contiene, como la configuración del editor y del linter. Abre solo carpetas de fuentes de confianza.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Olvidar una carpeta no la cierra; VSCodroid volverá a preguntar la próxima vez que la abras.</string>
     <string name="trusted_folders_none">Todavía no has confiado en ninguna carpeta. ~/projects en sí no aparece en la lista: al abrirla, se pregunta por las carpetas que contiene en las que aún no has confiado.</string>
     <string name="trusted_folders_forget">Olvidar</string>
+    <string name="trusted_folders_files">~/projects (archivos de configuración)</string>
+    <string name="trusted_folders_unchecked">%1$s (enlaces sin comprobar)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">¿Qué lenguajes usas?</string>

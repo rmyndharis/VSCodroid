@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Otevřít pracovní prostor %1$s?</string>
     <string name="workspace_trust_members">Otevře také tyto složky, kterým jste zatím nedůvěřovali: %1$s</string>
     <string name="workspace_trust_inside">Obsahuje tyto složky, kterým jste zatím nedůvěřovali a které se otevřou s ní: %1$s</string>
+    <string name="workspace_trust_files">Spustí také tyto konfigurační soubory z ~/projects, kterým jste zatím nedůvěřovali: %1$s</string>
+    <string name="workspace_trust_links">Obsahuje tyto odkazy, které vedou na místa, kterým jste zatím nedůvěřovali: %1$s</string>
+    <string name="workspace_trust_unchecked">Tyto složky jsou příliš velké nebo je nelze přečíst, takže jejich odkazy nelze zkontrolovat: %1$s</string>
     <string name="workspace_trust_unreadable">Soubor pracovního prostoru nelze přečíst, takže složky, které otevírá, nelze zkontrolovat. Opravte soubor a otevřete ho znovu.</string>
     <string name="workspace_trust_title">Otevřít složku %1$s?</string>
     <string name="workspace_trust_message">Otevření složky může spustit kód ze souborů v ní, například konfiguraci editoru a linteru. Otevírejte jen složky z důvěryhodných zdrojů.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Zapomenutím se složka nezavře; VSCodroid se znovu zeptá, až ji příště otevřete.</string>
     <string name="trusted_folders_none">Zatím jste žádnou složku neoznačili jako důvěryhodnou. Samotná složka ~/projects se zde neuvádí: při jejím otevření se zobrazí dotaz na složky v ní, kterým jste zatím nedůvěřovali.</string>
     <string name="trusted_folders_forget">Zapomenout</string>
+    <string name="trusted_folders_files">~/projects (konfigurační soubory)</string>
+    <string name="trusted_folders_unchecked">%1$s (odkazy nezkontrolovány)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">V čem programujete?</string>

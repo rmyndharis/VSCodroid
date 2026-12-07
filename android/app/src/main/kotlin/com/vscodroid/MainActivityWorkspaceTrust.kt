@@ -85,17 +85,23 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
 }
 
 /**
- * What the question about [question] says: why opening it can run code, and the folders that open
- * with it that nobody has trusted yet (a workspace's members, or the folders in the projects
- * directory), named, since a yes covers them too. A workspace file that cannot be read says that
- * instead.
+ * What the question about [question] says: why opening it can run code, and what opens with it that
+ * nobody has trusted yet, named, since a yes covers it too: the folders (a workspace's members, or the
+ * folders in the projects directory), the projects directory's configuration files, the links that lead
+ * out of the folder, and the folders whose links could not all be checked. A workspace file that cannot
+ * be read says that instead.
  */
 private fun MainActivity.workspaceQuestionMessage(question: WorkspaceQuestion): String {
     if (!question.readable) return getString(R.string.workspace_trust_unreadable)
-    val why = getString(R.string.workspace_trust_message)
-    if (question.members.isEmpty()) return why
-    val list = if (question.workspace) R.string.workspace_trust_members else R.string.workspace_trust_inside
-    return why + "\n\n" + getString(list, questionFolderList(question.members))
+    val parts = mutableListOf(getString(R.string.workspace_trust_message))
+    if (question.members.isNotEmpty()) {
+        val list = if (question.workspace) R.string.workspace_trust_members else R.string.workspace_trust_inside
+        parts += getString(list, questionFolderList(question.members))
+    }
+    if (question.files.isNotEmpty()) parts += getString(R.string.workspace_trust_files, questionFolderList(question.files))
+    if (question.links.isNotEmpty()) parts += getString(R.string.workspace_trust_links, questionFolderList(question.links))
+    if (question.unchecked.isNotEmpty()) parts += getString(R.string.workspace_trust_unchecked, questionFolderList(question.unchecked))
+    return parts.joinToString("\n\n")
 }
 
 /**
@@ -143,27 +149,33 @@ internal fun MainActivity.askAboutDeviceFolder(copy: String, name: String, open:
 
 /**
  * Watches the projects directory for what arrives in it while this screen lives: a folder made or moved
- * there, or a link put there, such as a repository cloned in the terminal or a folder made in the
- * Explorer. The page that is open does not go through the gate again for it, yet when that page opens
- * the directory (the directory itself, the home directory that links to it, or a workspace that lists
- * either) the editor opens the newcomer with it: Tailwind runs every configuration in the root's tree at
- * the first file opened, and the linter runs a folder's own when one of its files opens. So every
- * arrival asks the gate whether the open page would be asked about now ([projectsDirectoryChanged]).
+ * there, a link put there, or a configuration file (the files `ProjectsConfigFiles` names), such as a
+ * repository cloned in the terminal or a folder made in the Explorer. The page that is open does not go
+ * through the gate again for it, yet when that page opens the directory (the directory itself, the home
+ * directory that links to it, or a workspace that lists either) the editor opens the newcomer with it:
+ * Tailwind runs every configuration in the root's tree at the first file opened, and the linter runs a
+ * folder's own when one of its files opens, the directory's own configuration included. So every arrival
+ * asks the gate whether the open page would be asked about now ([projectsDirectoryChanged]). The watch
+ * is of the directory and its own `.vscode`, not of what is below them, and of arrivals: a file already
+ * there that is edited in place is asked about at the next load, since a reload for every save of a
+ * configuration open in the editor would be worse.
  *
  * The directory's parent is watched too, so that a projects directory deleted and made again is watched
- * again: an observer follows the directory it found, not the name. The directory is found off the main
- * thread (it stats the app's files directory); the observer's thread only posts to the main thread, and
- * `onDestroy` stops it.
+ * again: an observer follows the directory it found, not the name. A watch is not recursive, so the
+ * `.vscode` in the directory, whose settings take effect as soon as the file is there, is watched as a
+ * directory of its own, and one that arrives or is made again is watched from then on. The directory is
+ * found off the main thread (it stats the app's files directory); the observer's thread only posts to the
+ * main thread, and `onDestroy` stops it.
  */
 internal fun MainActivity.watchProjectsDirectory() {
     lifecycleScope.launch {
         val dir = withContext(Dispatchers.IO) { File(Environment.getProjectsDir(applicationContext)) }
-        val watched = listOfNotNull(dir, dir.parentFile)
+        val watched = listOfNotNull(dir, dir.parentFile, File(dir, ".vscode"))
         projectsWatch = object : FileObserver(watched, FileObserver.CREATE or FileObserver.MOVED_TO) {
             override fun onEvent(event: Int, path: String?) {
                 runOnUiThread {
-                    // A directory of that name arrived: the projects directory made again, or a folder in it.
-                    if (path == dir.name) projectsWatch?.run { stopWatching(); startWatching() }
+                    // A directory of that name arrived: the projects directory made again, a folder in it, or its .vscode.
+                    if (path == dir.name || path == ".vscode") projectsWatch?.run { stopWatching(); startWatching() }
                     projectsDirectoryChanged()
                 }
             }

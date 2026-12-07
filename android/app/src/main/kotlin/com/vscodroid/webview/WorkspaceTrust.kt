@@ -25,21 +25,34 @@ import java.nio.file.Files
  * Trusted without asking, in this order:
  *  - the default projects directory, as that exact path. It is never stored: stored, every folder
  *    under it would inherit the trust, and the folders that arrive there later (a repository cloned
- *    in the terminal) are exactly the ones to ask about. Opening the directory opens them all the
- *    same, so the gate asks about the ones that are not trusted when it opens ([untrustedIn]);
+ *    in the terminal) are exactly the ones to ask about. A folder above it ([holdsProjects]), which a
+ *    link or a workspace file can lead to, would pass the same trust down, so it is trusted as that
+ *    folder alone, however it was stored ([covered]). Opening the projects directory opens them all the
+ *    same, and runs the configuration files that sit directly in it, so the gate asks about the folders
+ *    that are not trusted and about those files when it opens it, or a folder that holds it, or a link
+ *    to either ([untrustedWith]);
  *  - what an earlier release already had in use, put in once by [seedOnce];
  *  - a folder under one that is trusted (inheritance);
  *  - the file of an untitled workspace ([isUntitledWorkspaceFile]), never the folders it opens.
  *
+ * Trust passes down to what a folder holds, and a link inside it that leads out is not held by it, so
+ * what opens with a folder besides the folder is asked about too ([untrustedWith]): the folders of the
+ * projects directory, the directory's own configuration files ([ProjectsConfigFiles], one item that
+ * follows what is in them), and each link deeper in the folder that leads to a place nobody trusted
+ * ([walkForLinks]), or the folder itself as one that could not be checked ([UncheckedFolder]).
+ *
  * A trust is kept per canonical path ([keyOf]), in the preferences file the rest of the workspace
  * state shares, which a backup leaves out, so a restore onto another phone starts asking again. It is
- * taken back by [forget], which Manage Trusted Folders calls, or by clearing the app's data.
+ * taken back by [forget], which Manage Trusted Folders calls, or by clearing the app's data. The files,
+ * the unchecked folders and the places links lead to are kept under keys of their own (see [Opened.key]),
+ * which match themselves only and are listed there beside the folders.
  */
 internal class WorkspaceTrust(
     private val prefs: SharedPreferences,
     private val projectsRoot: () -> String,
     private val mirrorsRoot: () -> String,
     private val untitledRoot: () -> String? = { null },
+    private val walkLimits: WalkLimits = WalkLimits(),
 ) {
     private val lock = Any()
 
@@ -81,9 +94,8 @@ internal class WorkspaceTrust(
 
     /**
      * Whether [path] itself needs no question: it is trusted, or it is an untitled workspace's file
-     * ([isUntitledWorkspaceFile]). The folders a workspace file opens, and the folders that open with
-     * the projects directory ([untrustedIn]), are the gate's to check. Never throws: a failure to tell
-     * asks.
+     * ([isUntitledWorkspaceFile]). The folders a workspace file opens, and what opens with a folder
+     * ([untrustedWith]), are the gate's to check. Never throws: a failure to tell asks.
      */
     fun isTrusted(path: String): Boolean = try {
         val key = keyOf(path)
@@ -121,7 +133,7 @@ internal class WorkspaceTrust(
 
     /**
      * The folders that open with the folder whose key is [key] and are not trusted, each as the name
-     * the question gives it and its key, one per key, in name order.
+     * the question gives it and its key, one per key, in name order. The folders part of [untrustedWith].
      *
      * Only the projects directory has any. It is trusted as that exact path and passes nothing down,
      * yet opening it opens every folder in it, and the editor then runs their configuration (Tailwind
@@ -131,46 +143,147 @@ internal class WorkspaceTrust(
      * out where it is a directory of its own, never where it is a link. A folder whose identity cannot
      * be told counts: [keyOf] answers with its own text, which nothing trusts. A link directly in
      * [key] that leads to the projects directory brings the same folders along, named under the link:
-     * the app makes one, `~/projects` in the home directory. Any other folder passes its trust down to
-     * what it holds.
+     * the app makes one, `~/projects` in the home directory. So does a folder that holds the projects
+     * directory ([holdsProjects]), named under the way down to it. Any other folder passes its trust
+     * down to what it holds.
      *
      * Reads the disk: off the main thread. A directory that cannot be listed opens nothing in the
      * editor either, which runs as the same user. Never throws.
      */
     fun untrustedIn(key: String): List<Pair<String, String>> = try {
         val projects = projectsKey()
-        // An entry that cannot be told from a link is followed too: keyOf is the system's own resolution.
-        fun leadsToProjects(entry: File) = runCatching { isLink(entry) }.getOrDefault(true) && keyOf(entry.path) == projects
-        val under = when {
-            key == projects -> ""
-            !key.startsWith('/') -> null
-            else -> listed(key).firstOrNull(::leadsToProjects)?.let { it.name + "/" }
-        }
-        val found = LinkedHashMap<String, String>()
-        if (under != null) {
-            for (child in listed(projects)) {
-                if (child.name == ".vscode" && !isLink(child)) continue
-                if (!child.isDirectory) continue
-                val childKey = keyOf(child.path)
-                if (!isTrustedKey(childKey)) found.putIfAbsent(childKey, under + child.name)
-            }
-        }
-        found.map { (childKey, name) -> name to childKey }
+        projectsLabel(key, projects)?.let { under -> projectsFolders(projects, under).filterNot { isTrustedKey(it.second) } }.orEmpty()
     } catch (_: Exception) {
         emptyList()
     }
 
     /**
+     * Everything that opens with the folder whose key is [key], besides the folder itself, and is not
+     * trusted: [untrustedIn]'s folders, and then
+     *  - the configuration files directly in the projects directory ([ProjectsConfigFiles]), as one
+     *    [OpenedKind.FILES] item, where the projects directory opens with [key];
+     *  - each link deeper in the folder, or in a folder of the projects directory, that leads out of it
+     *    to a place nobody trusted ([walkForLinks]), named by its path under [name] and kept under the key of
+     *    the place it leads to ([OpenedKind.LINK], [ExactFolder]): that place alone, and not what is under it;
+     *    a link that leads to the projects directory, or to a folder that holds it, is also what opens with
+     *    that directory (the folders and files above, named under the link), trusted or not, since the
+     *    directory is trusted as that path alone and what arrives in it is asked about;
+     *  - each folder the walk could not finish, a directory it could not read or one over the limits
+     *    ([walkLimits]), as [OpenedKind.UNCHECKED]: what cannot be told is asked about, like a path that
+     *    [keyOf] cannot resolve. A failure of any kind in all this is the same item for [key].
+     *
+     * In that order, and a key may come twice (a link into a folder that is listed as one): the gate keeps
+     * the first. Not the folder itself: the gate asks about it separately, and a workspace file's members
+     * are its own. [name] is what the question calls the folder.
+     *
+     * Reads the disk, a good part of a repository when it is large: off the main thread, and the walk
+     * is bounded ([WalkLimits]). Never throws.
+     */
+    fun untrustedWith(key: String, name: String): List<Opened> = try {
+        val projects = projectsKey()
+        val folders = ArrayList<Opened>()
+        val files = ArrayList<Opened>()
+        val links = ArrayList<Opened>()
+        val unchecked = ArrayList<Opened>()
+        // The folders to read for links, each once and on its own allowance, with the name it goes under.
+        val pending = ArrayDeque<Pair<String, String>>()
+        var projectsOpen = false
+
+        // The projects directory is trusted as that path alone, so a link that leads to it, or to a folder
+        // that holds it, is a link to a place that opens everything in it, never to a trusted one: its
+        // folders and files are asked about once, named under the link, and each folder is read as the
+        // folder it is.
+        fun openProjects(under: String) {
+            projectsOpen = true
+            val inside = projectsFolders(projects, under)
+            inside.filterNot { isTrustedKey(it.second) }.mapTo(folders) { Opened(it.first, it.second) }
+            projectsFilesItem(projects)?.let(files::add)
+            inside.forEach { (label, folderKey) -> if (folderKey != projects) pending.addLast(folderKey to label) }
+        }
+
+        projectsLabel(key, projects)?.let(::openProjects)
+        if (key.startsWith('/') && key != projects) pending.addFirst(key to name)
+        val read = HashSet<String>()
+        var left = walkLimits.maxTotal
+        while (pending.isNotEmpty()) {
+            val (root, label) = pending.removeFirst()
+            if (!read.add(root)) continue
+            // A folder that finds none of the total left is not read at all, and is unchecked like one that ran out.
+            val walk = if (left <= 0) null else walkForLinks(root, minOf(walkLimits.maxEntries, left), walkLimits.maxDepth, ::keyOf) {
+                it != projects && !holdsProjects(it) && isTrustedKey(it)
+            }
+            left -= walk?.examined ?: 0
+            walk?.links?.forEach { (below, target) ->
+                val down = if (target == projects) "" else wayDownTo(projects, target)
+                if (down != null && !projectsOpen) openProjects("$label/$below/$down")
+                if (target != projects && !isTrustedKey(target)) {
+                    links += Opened("$label/$below", ExactFolder.keyFor(target), OpenedKind.LINK)
+                }
+            }
+            val marker = UncheckedFolder.keyFor(root)
+            if ((walk == null || !walk.complete) && !isTrustedKey(marker)) unchecked += Opened(label, marker, OpenedKind.UNCHECKED)
+        }
+        folders + files + links + unchecked
+    } catch (_: Exception) {
+        listOf(Opened(name, UncheckedFolder.keyFor(key), OpenedKind.UNCHECKED)).filterNot { isTrustedKey(it.key) }
+    }
+
+    /**
      * Whether opening the folder [path] asks nothing: it [isTrusted] and nothing that opens with it is
-     * untrusted ([untrustedIn]). The gate asks about a folder exactly when this is false, and patch
+     * untrusted ([untrustedWith]). The gate asks about a folder exactly when this is false, and patch
      * 0056 asks it through the bridge before a folder joins an open workspace in place. Reads the
      * disk: off the main thread. Never throws: a failure to tell asks.
      */
     fun opensWithoutQuestion(path: String): Boolean = try {
         val key = keyOf(path)
-        (isTrustedKey(key) || isUntitledWorkspaceFile(key)) && untrustedIn(key).isEmpty()
+        (isTrustedKey(key) || isUntitledWorkspaceFile(key)) && untrustedWith(key, File(path).name).isEmpty()
     } catch (_: Exception) {
         false
+    }
+
+    /**
+     * The label the folders of the projects directory go under in a question about [key]: empty for the
+     * directory itself, `<link name>/` for a folder with a link to it directly in it, and the way down to
+     * it (`projects/`) for a folder that holds it. Null where none of them opens with [key].
+     */
+    private fun projectsLabel(key: String, projects: String): String? = when {
+        key == projects -> ""
+        !key.startsWith('/') -> null
+        else -> wayDownTo(projects, key) ?: listed(key).firstOrNull { leadsToProjects(it, projects) }?.let { it.name + "/" }
+    }
+
+    /** The path from the folder [key] down to [projects], ending in a slash, or null where [key] does not hold it. */
+    private fun wayDownTo(projects: String, key: String): String? {
+        val prefix = if (key.endsWith('/')) key else "$key/"
+        return if (key.startsWith('/') && projects.startsWith(prefix)) projects.removePrefix(prefix) + "/" else null
+    }
+
+    /** An entry that cannot be told from a link is followed too: [keyOf] is the system's own resolution. */
+    private fun leadsToProjects(entry: File, projects: String) =
+        runCatching { isLink(entry) }.getOrDefault(true) && keyOf(entry.path) == projects
+
+    /**
+     * The folders that open with the projects directory, trusted or not, each as its name under [under] and
+     * its key, one per key, in name order: its entries that are directories, links to directories included,
+     * and not its own `.vscode` where that is a directory of its own.
+     */
+    private fun projectsFolders(projects: String, under: String): List<Pair<String, String>> {
+        val found = LinkedHashMap<String, String>()
+        for (child in listed(projects)) {
+            if (child.name == ".vscode" && !isLink(child)) continue
+            if (!child.isDirectory) continue
+            found.putIfAbsent(keyOf(child.path), under + child.name)
+        }
+        return found.map { (folderKey, name) -> name to folderKey }
+    }
+
+    /** The configuration files directly in the projects directory, as one item, unless there are none or they are trusted as they are. */
+    private fun projectsFilesItem(projects: String): Opened? {
+        val directory = File(projects)
+        val names = ProjectsConfigFiles.presentIn(directory)
+        if (names.isEmpty()) return null
+        val filesKey = ProjectsConfigFiles.keyFor(directory, names)
+        return if (isTrustedKey(filesKey)) null else Opened(names.joinToString(", "), filesKey, OpenedKind.FILES)
     }
 
     /** The entries of the directory [path] in name order, and none for one that cannot be listed. */
@@ -179,14 +292,22 @@ internal class WorkspaceTrust(
     /** Remembers [path], and everything under it. */
     fun trust(path: String) = trustKey(keyOf(path))
 
-    /** [trust] for a path whose [keyOf] is already [key]. */
+    /**
+     * [trust] for a path whose [keyOf] is already [key], or for a key of the other kinds an answer is
+     * kept under. The answer for a set of files ([ProjectsConfigFiles.isKey]) replaces the one for the
+     * files as they were: it is for what is in them, and an edit asks again.
+     */
     fun trustKey(key: String) {
         // Not the projects root: see the class comment.
         if (key == projectsKey()) return
         synchronized(lock) {
-            prefs.edit { putStringSet(KEY_TRUSTED, stored() + key) }
+            val kept = if (ProjectsConfigFiles.isKey(key)) stored().filterNot(ProjectsConfigFiles::isKey) else stored()
+            prefs.edit { putStringSet(KEY_TRUSTED, kept.toSet() + key) }
         }
     }
+
+    /** [key] is a folder that holds the projects directory, one whose trust would pass down to every folder in it. */
+    private fun holdsProjects(key: String): Boolean = wayDownTo(projectsKey(), key) != null
 
     /**
      * The key of the projects directory, resolved once: the directory is the app's own and does not
@@ -255,13 +376,18 @@ internal class WorkspaceTrust(
 
     private fun stored(): Set<String> = prefs.getStringSet(KEY_TRUSTED, null) ?: emptySet()
 
-    /** [key] is stored, or lies under a key that is. */
+    /**
+     * [key] is stored, or lies under a key that is, or is a place trusted as itself alone ([ExactFolder]).
+     * A stored folder that holds the projects directory covers itself and nothing under it ([holdsProjects]),
+     * whoever stored it: an earlier release and the seed wrote such a key as any other.
+     */
     private fun covered(key: String): Boolean {
         val trusted = stored()
         if (trusted.isEmpty()) return false
+        if (key.startsWith('/') && ExactFolder.keyFor(key) in trusted) return true
         var current: String? = key
         while (current != null) {
-            if (current in trusted) return true
+            if (current in trusted && (current == key || !holdsProjects(current))) return true
             current = parentOf(current)
         }
         return false
@@ -281,10 +407,13 @@ internal class WorkspaceTrust(
     /**
      * The keys of the folders trusted on their own that no other stored key holds, sorted: what Manage
      * Trusted Folders lists, so that forgetting any of them makes it ask again. A key under another
-     * stays trusted by that one, and is listed once that one is forgotten. The projects directory is
-     * never among them, since it is trusted without being stored.
+     * stays trusted by that one, and is listed once that one is forgotten, unless that one holds the
+     * projects directory and passes nothing down. The projects directory is never among them, since it
+     * is trusted without being stored.
      */
-    fun trustedKeys(): List<String> = stored().let { all -> all.filter { key -> generateSequence(parentOf(key), ::parentOf).none { it in all } } }.sorted()
+    fun trustedKeys(): List<String> = stored().let { all ->
+        all.filter { key -> generateSequence(parentOf(key), ::parentOf).none { it in all && !holdsProjects(it) } }
+    }.sorted()
 
     /**
      * Takes back the trust of [keys], spelled as [trustedKeys] answers them and never resolved again: a
