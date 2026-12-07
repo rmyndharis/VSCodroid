@@ -766,4 +766,44 @@
     <string name="about_version_unknown">desconhecida</string>
     <string name="saf_folder_unavailable">A cópia local desta pasta do dispositivo não está mais disponível. Abra a pasta novamente a partir do dispositivo.</string>
     <string name="saf_workspace_multiple_folders">Este espaço de trabalho abrange mais de uma pasta do dispositivo. Apenas uma pasta do dispositivo é sincronizada por vez; as alterações nas demais permanecem no VSCodroid até que essas pastas sejam abertas diretamente.</string>
+
+    <!-- Run in Termux: one command the person types on that screen, run by the
+         Termux app under its own user. "Termux" and the file and property names
+         are not translated. -->
+    <string name="termux_title">Executar no Termux</string>
+    <string name="termux_intro">Executa um comando no app Termux, como o Termux, com os programas e arquivos que o Termux tem. Nada é enviado até você confirmar, e o VSCodroid não guarda o comando nem a saída dele.</string>
+    <string name="termux_setup_hint">Antes, o Termux precisa permitir outros apps: no Termux, adicione a linha allow-external-apps=true a ~/.termux/termux.properties.</string>
+    <string name="termux_not_installed">O Termux não está instalado neste dispositivo.</string>
+    <string name="termux_permission_needed">O VSCodroid precisa da sua permissão para executar comandos no Termux.</string>
+    <string name="termux_permission_allow">Permitir</string>
+    <string name="termux_permission_refused">O Android não pergunta mais. Permita em Permissões, nas configurações do app VSCodroid.</string>
+    <string name="termux_permission_settings">Abrir configurações do app</string>
+    <string name="termux_program_label">Programa</string>
+    <string name="termux_program_hint">Um nome no Termux, como pkg, ou um caminho completo</string>
+    <string name="termux_arguments_label">Argumentos, um por linha</string>
+    <string name="termux_directory_label">Diretório</string>
+    <string name="termux_directory_hint">Vazio para a pasta pessoal do Termux</string>
+    <string name="termux_run">Executar no Termux</string>
+    <string name="termux_stop_waiting">Parar de esperar</string>
+    <string name="termux_confirm_title">Executar isto no Termux?</string>
+    <string name="termux_confirm_message">Programa:\n%1$s\n\nArgumentos:\n%2$s\n\nDiretório:\n%3$s</string>
+    <string name="termux_confirm_no_arguments">(nenhum)</string>
+    <string name="termux_confirm_home">A pasta pessoal do Termux</string>
+    <string name="termux_refused_no_program">Digite um programa.</string>
+    <string name="termux_refused_program_path">O programa deve ser um nome ou um caminho que comece com /.</string>
+    <string name="termux_refused_directory_path">O diretório deve ser um caminho que comece com /.</string>
+    <string name="termux_refused_character">Um campo contém um caractere que não pode ser enviado.</string>
+    <string name="termux_refused_too_long">Um campo é longo demais.</string>
+    <string name="termux_refused_too_many">Há argumentos demais.</string>
+    <string name="termux_waiting">Aguardando o Termux…</string>
+    <string name="termux_gave_up">A espera foi interrompida. O comando ainda pode estar em execução no Termux.</string>
+    <string name="termux_timed_out">O Termux não respondeu a tempo. O comando ainda pode estar em execução lá.</string>
+    <string name="termux_not_sent_no_service">O Termux não recebeu o comando: o serviço de comandos dele não foi encontrado.</string>
+    <string name="termux_not_sent_denied">O Android não deixou o VSCodroid enviar o comando. %1$s</string>
+    <string name="termux_exit_status">Código de saída %1$d</string>
+    <string name="termux_no_exit_status">O Termux respondeu sem código de saída.</string>
+    <string name="termux_error">O Termux não executou o comando (erro %1$d).</string>
+    <string name="termux_output_heading">Saída</string>
+    <string name="termux_errors_heading">Saída de erros</string>
+    <string name="termux_output_cut">O Termux encurtou esta saída.</string>
 </resources>

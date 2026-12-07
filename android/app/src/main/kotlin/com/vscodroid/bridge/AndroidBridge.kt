@@ -1309,6 +1309,25 @@ class AndroidBridge(
         context.startActivity(intent)
     }
 
+    // -- Termux --
+
+    /**
+     * Opens the Run in Termux screen with its fields empty.
+     *
+     * The session token and nothing else, on purpose. The command that screen
+     * sends to Termux is typed and confirmed on it by the person, so a page or
+     * an extension that calls this puts a screen up and decides nothing about
+     * what runs.
+     */
+    @JavascriptInterface
+    fun openTermuxCommand(authToken: String) {
+        if (!security.validateToken(authToken)) return
+        Logger.i(tag, "Opening the Run in Termux screen")
+        val intent = Intent(context, com.vscodroid.TermuxCommandActivity::class.java)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }
+
     // -- Toolchain Management --
 
     /**

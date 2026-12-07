@@ -48,7 +48,12 @@ internal data class TermuxCommand(
         const val EXTRA_BACKGROUND = "com.termux.RUN_COMMAND_BACKGROUND"
         const val EXTRA_PENDING_INTENT = "com.termux.RUN_COMMAND_PENDING_INTENT"
 
-        /** Where Termux keeps its programs, for a program named without a path. */
+        /**
+         * Where Termux keeps its programs, for a program named without a path.
+         * Another app's directory, spelled as Termux spells its own prefix: no
+         * call on this app's Context can give it, which is what lint suggests.
+         */
+        @Suppress("SdCardPath")
         const val TERMUX_BIN = "/data/data/com.termux/files/usr/bin"
 
         const val MAX_ARGUMENTS = 64

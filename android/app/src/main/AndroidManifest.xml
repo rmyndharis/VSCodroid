@@ -15,6 +15,18 @@
     <!-- Notifications: server status in notification shade -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Termux's own permission for its RunCommandService. Asked for at runtime,
+         and only from the Run in Termux screen: without it, and without the
+         allow-external-apps property the person sets inside Termux, nothing is
+         sent there. -->
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+
+    <!-- So the Run in Termux screen can tell whether Termux is installed and
+         reach its service: from Android 11 another app is invisible unless named. -->
+    <queries>
+        <package android:name="com.termux" />
+    </queries>
+
     <!-- largeHeap raises the ART heap CAP for this process and nothing else:
          it does not reserve memory and no Kotlin here reads it. On an API 33
          arm64 device with 4 GB of RAM the cap moves from
@@ -185,6 +197,19 @@
             android:exported="false"
             android:parentActivityName=".MainActivity"
             android:theme="@style/Theme.VSCodroid" />
+
+        <!-- Run in Termux: the one screen a command for Termux is typed and confirmed on -->
+        <activity
+            android:name=".TermuxCommandActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.VSCodroid" />
+
+        <!-- Where Termux's answer to a command arrives. Not exported: only the
+             PendingIntent made for one run reaches it. -->
+        <receiver
+            android:name=".termux.TermuxResultReceiver"
+            android:exported="false" />
 
         <!-- Node.js server service: runs the Code - OSS server locally -->
         <service

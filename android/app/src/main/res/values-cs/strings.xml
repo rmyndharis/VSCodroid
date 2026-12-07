@@ -777,4 +777,44 @@
     <string name="about_version_unknown">neznámá</string>
     <string name="saf_folder_unavailable">Místní kopie této složky v zařízení už není dostupná. Otevřete složku ze zařízení znovu.</string>
     <string name="saf_workspace_multiple_folders">Tento pracovní prostor zahrnuje více než jednu složku zařízení. Současně se synchronizuje jen jedna složka zařízení; úpravy v ostatních zůstávají uvnitř aplikace VSCodroid, dokud tyto složky neotevřete přímo.</string>
+
+    <!-- Run in Termux: one command the person types on that screen, run by the
+         Termux app under its own user. "Termux" and the file and property names
+         are not translated. -->
+    <string name="termux_title">Spustit v Termuxu</string>
+    <string name="termux_intro">Spustí jeden příkaz v aplikaci Termux, jako Termux, s programy a soubory, které Termux má. Nic se neodešle, dokud to nepotvrdíte, a VSCodroid neuchovává příkaz ani jeho výstup.</string>
+    <string name="termux_setup_hint">Termux musí nejdřív povolit jiné aplikace: v Termuxu přidejte do souboru ~/.termux/termux.properties řádek allow-external-apps=true.</string>
+    <string name="termux_not_installed">Termux není v tomto zařízení nainstalován.</string>
+    <string name="termux_permission_needed">VSCodroid potřebuje vaše svolení ke spouštění příkazů v Termuxu.</string>
+    <string name="termux_permission_allow">Povolit</string>
+    <string name="termux_permission_refused">Android se už neptá. Povolte to v oprávněních v nastavení aplikace VSCodroid.</string>
+    <string name="termux_permission_settings">Otevřít nastavení aplikace</string>
+    <string name="termux_program_label">Program</string>
+    <string name="termux_program_hint">Název v Termuxu, například pkg, nebo úplná cesta</string>
+    <string name="termux_arguments_label">Argumenty, jeden na řádek</string>
+    <string name="termux_directory_label">Adresář</string>
+    <string name="termux_directory_hint">Prázdné pro domovskou složku Termuxu</string>
+    <string name="termux_run">Spustit v Termuxu</string>
+    <string name="termux_stop_waiting">Přestat čekat</string>
+    <string name="termux_confirm_title">Spustit toto v Termuxu?</string>
+    <string name="termux_confirm_message">Program:\n%1$s\n\nArgumenty:\n%2$s\n\nAdresář:\n%3$s</string>
+    <string name="termux_confirm_no_arguments">(žádné)</string>
+    <string name="termux_confirm_home">Domovská složka Termuxu</string>
+    <string name="termux_refused_no_program">Zadejte program.</string>
+    <string name="termux_refused_program_path">Program musí být název nebo cesta začínající znakem /.</string>
+    <string name="termux_refused_directory_path">Adresář musí být cesta začínající znakem /.</string>
+    <string name="termux_refused_character">Některé pole obsahuje znak, který nelze odeslat.</string>
+    <string name="termux_refused_too_long">Některé pole je příliš dlouhé.</string>
+    <string name="termux_refused_too_many">Argumentů je příliš mnoho.</string>
+    <string name="termux_waiting">Čeká se na Termux…</string>
+    <string name="termux_gave_up">Čekání ukončeno. Příkaz může v Termuxu stále běžet.</string>
+    <string name="termux_timed_out">Termux neodpověděl včas. Příkaz tam může stále běžet.</string>
+    <string name="termux_not_sent_no_service">Termux příkaz nepřevzal: jeho služba pro příkazy nebyla nalezena.</string>
+    <string name="termux_not_sent_denied">Android nedovolil aplikaci VSCodroid příkaz odeslat. %1$s</string>
+    <string name="termux_exit_status">Návratový kód %1$d</string>
+    <string name="termux_no_exit_status">Termux odpověděl bez návratového kódu.</string>
+    <string name="termux_error">Termux příkaz nespustil (chyba %1$d).</string>
+    <string name="termux_output_heading">Výstup</string>
+    <string name="termux_errors_heading">Chybový výstup</string>
+    <string name="termux_output_cut">Termux tento výstup zkrátil.</string>
 </resources>

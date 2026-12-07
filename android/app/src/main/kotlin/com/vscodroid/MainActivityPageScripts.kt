@@ -3552,10 +3552,13 @@ internal fun MainActivity.injectDownloadCapture() {
  *    `listSshKeys` no longer reports a key's comment, which is conventionally
  *    an email address.
  *  - Commands that put an Android surface on screen (`openFolderPicker`,
- *    `openToolchainSettings`, `showAboutDialog`, `manageTrustedFolders`) are
- *    visible and dismissible, and none of them changes anything on its own.
- *    They stay. A trust is forgotten only by the person's own pick in the
- *    dialog, and forgetting one only ever makes the app ask more often.
+ *    `openToolchainSettings`, `showAboutDialog`, `manageTrustedFolders`,
+ *    `openTermuxCommand`) are visible and dismissible, and none of them changes
+ *    anything on its own. They stay. A trust is forgotten only by the person's
+ *    own pick in the dialog, and forgetting one only ever makes the app ask
+ *    more often. `openTermuxCommand` carries no argument: the command for
+ *    Termux is typed and confirmed on the Android screen it opens, so a caller
+ *    here can show that screen empty and nothing more.
  *  - `generateSshKey` never overwrites a pair, and `clearCaches` deletes only
  *    regenerable caches. Neither loses the user's own work.
  *  - `toggleExtraKeyRow` persists a choice rather than showing a surface, so
@@ -3632,6 +3635,9 @@ internal fun MainActivity.injectBridgeRelay() {
                         ch.postMessage({id: d.id, ok: true, data: result});
                     } else if (d.cmd === 'openToolchainSettings') {
                         AndroidBridge.openToolchainSettings(token);
+                        ch.postMessage({id: d.id, ok: true});
+                    } else if (d.cmd === 'openTermuxCommand') {
+                        AndroidBridge.openTermuxCommand(token);
                         ch.postMessage({id: d.id, ok: true});
                     } else if (d.cmd === 'generateSshKey') {
                         result = AndroidBridge.generateSshKey(token, d.comment || '');

@@ -777,4 +777,44 @@
     <string name="about_version_unknown">неизвестно</string>
     <string name="saf_folder_unavailable">Локальная копия этой папки на устройстве больше недоступна. Откройте папку с устройства снова.</string>
     <string name="saf_workspace_multiple_folders">Это рабочее пространство охватывает несколько папок устройства. Одновременно синхронизируется только одна папка устройства; изменения в остальных остаются внутри VSCodroid, пока эти папки не будут открыты напрямую.</string>
+
+    <!-- Run in Termux: one command the person types on that screen, run by the
+         Termux app under its own user. "Termux" and the file and property names
+         are not translated. -->
+    <string name="termux_title">Выполнить в Termux</string>
+    <string name="termux_intro">Выполняет одну команду в приложении Termux, от имени Termux, с программами и файлами, которые есть в Termux. Ничего не отправляется, пока вы не подтвердите, и VSCodroid не хранит ни команду, ни её вывод.</string>
+    <string name="termux_setup_hint">Сначала Termux должен разрешить другие приложения: в Termux добавьте строку allow-external-apps=true в файл ~/.termux/termux.properties.</string>
+    <string name="termux_not_installed">Termux не установлен на этом устройстве.</string>
+    <string name="termux_permission_needed">VSCodroid нужно ваше разрешение на выполнение команд в Termux.</string>
+    <string name="termux_permission_allow">Разрешить</string>
+    <string name="termux_permission_refused">Android больше не спрашивает. Разрешите это в разделе «Разрешения» в настройках приложения VSCodroid.</string>
+    <string name="termux_permission_settings">Открыть настройки приложения</string>
+    <string name="termux_program_label">Программа</string>
+    <string name="termux_program_hint">Имя в Termux, например pkg, или полный путь</string>
+    <string name="termux_arguments_label">Аргументы, по одному в строке</string>
+    <string name="termux_directory_label">Каталог</string>
+    <string name="termux_directory_hint">Пусто: домашняя папка Termux</string>
+    <string name="termux_run">Выполнить в Termux</string>
+    <string name="termux_stop_waiting">Не ждать</string>
+    <string name="termux_confirm_title">Выполнить это в Termux?</string>
+    <string name="termux_confirm_message">Программа:\n%1$s\n\nАргументы:\n%2$s\n\nКаталог:\n%3$s</string>
+    <string name="termux_confirm_no_arguments">(нет)</string>
+    <string name="termux_confirm_home">Домашняя папка Termux</string>
+    <string name="termux_refused_no_program">Введите программу.</string>
+    <string name="termux_refused_program_path">Программа должна быть именем или путём, который начинается с /.</string>
+    <string name="termux_refused_directory_path">Каталог должен быть путём, который начинается с /.</string>
+    <string name="termux_refused_character">В одном из полей есть символ, который нельзя отправить.</string>
+    <string name="termux_refused_too_long">Одно из полей слишком длинное.</string>
+    <string name="termux_refused_too_many">Слишком много аргументов.</string>
+    <string name="termux_waiting">Ожидание Termux…</string>
+    <string name="termux_gave_up">Ожидание прекращено. Команда может всё ещё выполняться в Termux.</string>
+    <string name="termux_timed_out">Termux не ответил вовремя. Команда может всё ещё выполняться там.</string>
+    <string name="termux_not_sent_no_service">Termux не принял команду: его служба команд не найдена.</string>
+    <string name="termux_not_sent_denied">Android не позволил VSCodroid отправить команду. %1$s</string>
+    <string name="termux_exit_status">Код завершения %1$d</string>
+    <string name="termux_no_exit_status">Termux ответил без кода завершения.</string>
+    <string name="termux_error">Termux не выполнил команду (ошибка %1$d).</string>
+    <string name="termux_output_heading">Вывод</string>
+    <string name="termux_errors_heading">Вывод ошибок</string>
+    <string name="termux_output_cut">Termux сократил этот вывод.</string>
 </resources>

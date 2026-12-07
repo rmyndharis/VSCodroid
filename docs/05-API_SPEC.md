@@ -213,13 +213,13 @@ workbench page, so anything running in that page's own realm can call them direc
 extension cannot: it runs in the web extension host, which does not see objects added by
 `addJavascriptInterface`. Extensions reach the bridge over the BroadcastChannel relay
 that `MainActivity.injectBridgeRelay` opens, and that relay dispatches a hand-written
-list of **18** command names. Grep `d.cmd ===` in `MainActivityPageScripts.kt` for the current set:
+list of **19** command names. Grep `d.cmd ===` in `MainActivityPageScripts.kt` for the current set:
 
 > `clearCaches`, `generateBugReport`, `generateSshKey`, `getRecentFolders`,
 > `getSshPublicKey`, `getStorageBreakdown`, `getUiScale`, `listSafMirrors`,
 > `listSshKeys`, `manageTrustedFolders`, `openExternalUrl`, `openFolderPicker`,
-> `openRecentFolder`, `openToolchainSettings`, `reclaimSafMirror`, `setUiScale`,
-> `showAboutDialog`, `toggleExtraKeyRow`
+> `openRecentFolder`, `openTermuxCommand`, `openToolchainSettings`,
+> `reclaimSafMirror`, `setUiScale`, `showAboutDialog`, `toggleExtraKeyRow`
 
 Two of them reach no bridge method. `getUiScale` and `setUiScale` are answered by the
 page itself, since the UI scale is the page's own viewport kept in its localStorage:
@@ -779,6 +779,20 @@ fun openToolchainSettings(authToken: String)
 // "VSCodroid: Manage Toolchains". The launcher long-press shortcut that
 // SplashActivity.publishToolchainShortcut publishes is the other route.
 // ToolchainActivity is still not exported, so those two are all of them.
+```
+
+#### Termux
+
+```kotlin
+@JavascriptInterface
+fun openTermuxCommand(authToken: String)
+// Starts TermuxCommandActivity, the Run in Termux screen, with its fields
+// empty. The token is the only argument on purpose: the program, its arguments
+// and the directory are typed on that screen and confirmed there, so a caller
+// decides nothing about what runs. Reachable over the relay as
+// `openTermuxCommand`; the bundled saf-bridge extension sends it from
+// "VSCodroid: Run a Command in Termux". The command leaves the app through
+// Termux's RunCommandService (`com.termux.RUN_COMMAND`) and by no other route.
 ```
 
 #### About

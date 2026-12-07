@@ -766,4 +766,44 @@
     <string name="about_version_unknown">inconnue</string>
     <string name="saf_folder_unavailable">La copie locale de ce dossier de l\'appareil n\'est plus disponible. Ouvrez de nouveau le dossier depuis l\'appareil.</string>
     <string name="saf_workspace_multiple_folders">Cet espace de travail couvre plusieurs dossiers de l\'appareil. Un seul dossier de l\'appareil est synchronisé à la fois ; les modifications dans les autres restent dans VSCodroid jusqu\'à ce que ces dossiers soient ouverts directement.</string>
+
+    <!-- Run in Termux: one command the person types on that screen, run by the
+         Termux app under its own user. "Termux" and the file and property names
+         are not translated. -->
+    <string name="termux_title">Exécuter dans Termux</string>
+    <string name="termux_intro">Exécute une commande dans l\'application Termux, en tant que Termux, avec les programmes et les fichiers dont Termux dispose. Rien n\'est envoyé avant votre confirmation, et VSCodroid ne conserve ni la commande ni sa sortie.</string>
+    <string name="termux_setup_hint">Termux doit d\'abord autoriser les autres applications : dans Termux, ajoutez la ligne allow-external-apps=true à ~/.termux/termux.properties.</string>
+    <string name="termux_not_installed">Termux n\'est pas installé sur cet appareil.</string>
+    <string name="termux_permission_needed">VSCodroid a besoin de votre autorisation pour exécuter des commandes dans Termux.</string>
+    <string name="termux_permission_allow">Autoriser</string>
+    <string name="termux_permission_refused">Android ne pose plus la question. Accordez l\'autorisation dans Autorisations, dans les paramètres de l\'application VSCodroid.</string>
+    <string name="termux_permission_settings">Ouvrir les paramètres de l\'application</string>
+    <string name="termux_program_label">Programme</string>
+    <string name="termux_program_hint">Un nom dans Termux, comme pkg, ou un chemin complet</string>
+    <string name="termux_arguments_label">Arguments, un par ligne</string>
+    <string name="termux_directory_label">Répertoire</string>
+    <string name="termux_directory_hint">Vide pour le dossier personnel de Termux</string>
+    <string name="termux_run">Exécuter dans Termux</string>
+    <string name="termux_stop_waiting">Ne plus attendre</string>
+    <string name="termux_confirm_title">Exécuter ceci dans Termux ?</string>
+    <string name="termux_confirm_message">Programme :\n%1$s\n\nArguments :\n%2$s\n\nRépertoire :\n%3$s</string>
+    <string name="termux_confirm_no_arguments">(aucun)</string>
+    <string name="termux_confirm_home">Le dossier personnel de Termux</string>
+    <string name="termux_refused_no_program">Saisissez un programme.</string>
+    <string name="termux_refused_program_path">Le programme doit être un nom ou un chemin commençant par /.</string>
+    <string name="termux_refused_directory_path">Le répertoire doit être un chemin commençant par /.</string>
+    <string name="termux_refused_character">Un champ contient un caractère qui ne peut pas être envoyé.</string>
+    <string name="termux_refused_too_long">Un champ est trop long.</string>
+    <string name="termux_refused_too_many">Il y a trop d\'arguments.</string>
+    <string name="termux_waiting">En attente de Termux…</string>
+    <string name="termux_gave_up">Attente interrompue. La commande est peut-être encore en cours dans Termux.</string>
+    <string name="termux_timed_out">Termux n\'a pas répondu à temps. La commande y est peut-être encore en cours.</string>
+    <string name="termux_not_sent_no_service">Termux n\'a pas pris la commande : son service de commandes est introuvable.</string>
+    <string name="termux_not_sent_denied">Android n\'a pas laissé VSCodroid envoyer la commande. %1$s</string>
+    <string name="termux_exit_status">Code de sortie %1$d</string>
+    <string name="termux_no_exit_status">Termux a répondu sans code de sortie.</string>
+    <string name="termux_error">Termux n\'a pas exécuté la commande (erreur %1$d).</string>
+    <string name="termux_output_heading">Sortie</string>
+    <string name="termux_errors_heading">Sortie d\'erreur</string>
+    <string name="termux_output_cut">Termux a raccourci cette sortie.</string>
 </resources>

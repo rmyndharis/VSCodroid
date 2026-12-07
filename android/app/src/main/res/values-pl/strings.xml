@@ -777,4 +777,44 @@
     <string name="about_version_unknown">nieznana</string>
     <string name="saf_folder_unavailable">Lokalna kopia tego folderu na urządzeniu nie jest już dostępna. Otwórz folder ponownie z urządzenia.</string>
     <string name="saf_workspace_multiple_folders">Ten obszar roboczy obejmuje więcej niż jeden folder urządzenia. Jednocześnie synchronizowany jest tylko jeden folder urządzenia; zmiany w pozostałych pozostają w VSCodroid, dopóki te foldery nie zostaną otwarte bezpośrednio.</string>
+
+    <!-- Run in Termux: one command the person types on that screen, run by the
+         Termux app under its own user. "Termux" and the file and property names
+         are not translated. -->
+    <string name="termux_title">Uruchom w Termuksie</string>
+    <string name="termux_intro">Uruchamia jedno polecenie w aplikacji Termux, jako Termux, z programami i plikami, które ma Termux. Nic nie zostanie wysłane, dopóki nie potwierdzisz, a VSCodroid nie przechowuje ani polecenia, ani jego wyniku.</string>
+    <string name="termux_setup_hint">Termux musi najpierw zezwolić innym aplikacjom: w Termuksie dodaj wiersz allow-external-apps=true do pliku ~/.termux/termux.properties.</string>
+    <string name="termux_not_installed">Termux nie jest zainstalowany na tym urządzeniu.</string>
+    <string name="termux_permission_needed">VSCodroid potrzebuje twojej zgody na uruchamianie poleceń w Termuksie.</string>
+    <string name="termux_permission_allow">Zezwól</string>
+    <string name="termux_permission_refused">Android już nie pyta. Zezwól na to w Uprawnieniach w ustawieniach aplikacji VSCodroid.</string>
+    <string name="termux_permission_settings">Otwórz ustawienia aplikacji</string>
+    <string name="termux_program_label">Program</string>
+    <string name="termux_program_hint">Nazwa w Termuksie, na przykład pkg, albo pełna ścieżka</string>
+    <string name="termux_arguments_label">Argumenty, po jednym w wierszu</string>
+    <string name="termux_directory_label">Katalog</string>
+    <string name="termux_directory_hint">Puste oznacza folder domowy Termuksa</string>
+    <string name="termux_run">Uruchom w Termuksie</string>
+    <string name="termux_stop_waiting">Przestań czekać</string>
+    <string name="termux_confirm_title">Uruchomić to w Termuksie?</string>
+    <string name="termux_confirm_message">Program:\n%1$s\n\nArgumenty:\n%2$s\n\nKatalog:\n%3$s</string>
+    <string name="termux_confirm_no_arguments">(brak)</string>
+    <string name="termux_confirm_home">Folder domowy Termuksa</string>
+    <string name="termux_refused_no_program">Wpisz program.</string>
+    <string name="termux_refused_program_path">Program musi być nazwą albo ścieżką zaczynającą się od /.</string>
+    <string name="termux_refused_directory_path">Katalog musi być ścieżką zaczynającą się od /.</string>
+    <string name="termux_refused_character">Jedno z pól zawiera znak, którego nie można wysłać.</string>
+    <string name="termux_refused_too_long">Jedno z pól jest za długie.</string>
+    <string name="termux_refused_too_many">Jest za dużo argumentów.</string>
+    <string name="termux_waiting">Oczekiwanie na Termux…</string>
+    <string name="termux_gave_up">Przerwano oczekiwanie. Polecenie może nadal działać w Termuksie.</string>
+    <string name="termux_timed_out">Termux nie odpowiedział na czas. Polecenie może tam nadal działać.</string>
+    <string name="termux_not_sent_no_service">Termux nie przyjął polecenia: nie znaleziono jego usługi poleceń.</string>
+    <string name="termux_not_sent_denied">Android nie pozwolił aplikacji VSCodroid wysłać polecenia. %1$s</string>
+    <string name="termux_exit_status">Kod wyjścia %1$d</string>
+    <string name="termux_no_exit_status">Termux odpowiedział bez kodu wyjścia.</string>
+    <string name="termux_error">Termux nie uruchomił polecenia (błąd %1$d).</string>
+    <string name="termux_output_heading">Wyjście</string>
+    <string name="termux_errors_heading">Wyjście błędów</string>
+    <string name="termux_output_cut">Termux skrócił to wyjście.</string>
 </resources>

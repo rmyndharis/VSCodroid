@@ -244,6 +244,7 @@ const AndroidBridge = {
     getRecentFolders(token) { inlineCalls.push(['getRecentFolders', token]); return recentAnswer; },
     openRecentFolder(token, uriString) { inlineCalls.push(['openRecentFolder', token, uriString]); },
     openToolchainSettings(token) { inlineCalls.push(['openToolchainSettings', token]); },
+    openTermuxCommand(token) { inlineCalls.push(['openTermuxCommand', token]); },
     showAboutDialog(token) { inlineCalls.push(['showAboutDialog', token]); },
     manageTrustedFolders(token) { inlineCalls.push(['manageTrustedFolders', token]); },
     generateSshKey(token, comment) { inlineCalls.push(['generateSshKey', token, comment]); return sshKeyAnswer; },
@@ -1391,6 +1392,7 @@ async function main() {
     for (const [id, method] of [
         ['vscodroid.openFolderFromDevice', 'openFolderPicker'],
         ['vscodroid.manageToolchains', 'openToolchainSettings'],
+        ['vscodroid.runInTermux', 'openTermuxCommand'],
         ['vscodroid.about', 'showAboutDialog'],
         ['vscodroid.manageTrustedFolders', 'manageTrustedFolders'],
     ]) {
