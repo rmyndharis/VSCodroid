@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A delete that the device folder refused or that another write held up is tried again at the next open, up to three times.
 - Notices about deletes that did not reach the device folder now say the file may come back, since the next open tries again.
 - Changes in folders past the number VSCodroid can watch, deletions and renames included, reach the device folder at the next open, and the notice says so.
+- A folder renamed in VSCodroid while the app was stopped, or while watcher events were lost, is renamed on the device with its history also when every file in it changed or it holds only empty folders, where VSCodroid's own storage keeps file attributes.
+- An empty folder made in VSCodroid reaches the device folder at the next open when the app stopped before sending it, instead of only once a file is put in it.
+- Deletes waiting for a renamed folder are kept through a second rename, a folder that holds no file, and a pending list that cannot be rewritten.
+- A file deleted while watcher events were lost no longer comes back at the next open when the device folder had renamed its folder first.
+- A folder replaced by a file while watcher events were lost no longer reports a failed save and leaves an emptied folder on the device.
+- A file made in VSCodroid at the name of a device folder the open skips, such as `.env`, is kept beside it as `<name>.local-<time>` instead of being refused at every open.
+- A folder that stays inside VSCodroid, such as `.git`, is no longer renamed or sent whole when another app made a file at its name; the file is left alone and named in the notice about unusable names.
 - An editor that stops answering while its process runs is restarted after a minute instead of ten seconds, so a busy editor keeps its terminals.
 - Creating and deleting thousands of files directly in an open folder no longer keeps the editor from answering for seconds.
 - A folder that arrives in `~/projects` while the editor cannot reload, such as with unsaved changes, is asked about once it can, with a notice saying why, instead of a leave-page dialog after a minute.
@@ -41,6 +48,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client that resets its connection to the editor no longer loses what it sent just before.
 - After the editor page crashes, the previous session's extension host and file watcher end when the page comes back instead of five minutes later.
 - A tap on the search box in the title bar opens Quick Open; it opened nothing.
+
+### Security
+
+- Opening `~/projects` asks about the configuration files directly in it (ESLint, Prettier, Tailwind CSS, PostCSS, Python and `.vscode` files), and asks again when one changes.
+- A link inside a folder that leads out of it to a place that is not trusted is asked about, named by its path and where it leads; a yes trusts that place, not the folders inside it.
+- A folder too large or too deeply nested to check for links, or with a directory that cannot be read, is asked about once.
+- A configuration file that arrives in an open `~/projects`, or in its `.vscode`, reloads the editor, which asks about it.
+- A folder that holds `~/projects` is trusted as itself only, one trusted before included.
+- Opening a folder that holds `~/projects`, or a link to one, asks about the folders and files in `~/projects` that are not trusted.
+- **VSCodroid: Manage Trusted Folders** lists the configuration files, the places links lead to and the unchecked folders you accepted.
 
 ## [1.12.0] - 2026-12-03
 

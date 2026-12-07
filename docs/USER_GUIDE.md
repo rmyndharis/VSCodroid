@@ -187,6 +187,19 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   folders such as `.git` and `node_modules`, which stay inside VSCodroid), a
   save in the subfolders furthest down is sent at the next opening, not at once,
   and a notice says so.
+- A folder that only VSCodroid's copy holds, empty or not, such as one made in
+  the Explorer just before VSCodroid stopped, is made in the device folder at
+  the next opening. A folder renamed in the copy while VSCodroid was not running
+  is renamed in the device folder with what it holds, also when every file in it
+  changed or it holds only empty folders. VSCodroid tells these from a folder
+  that another app deleted by a mark it writes on each folder of the copy that
+  the device holds (a file attribute, `user.vscodroid.folder`), so this needs
+  the app's own storage to keep file attributes, and the first opening after an
+  update only writes the marks. Where a folder has no mark, the earlier rule
+  holds: a rename
+  is recognised by a file in the folder that VSCodroid copied from the device,
+  and what the device folder keeps under the old name stays there, with a
+  notice.
 - Device-folder copies stay inside VSCodroid after their folder permission is
   removed. Use **VSCodroid: Manage Device Folder Storage** to see and remove them.
   Copies may contain files that never reached the device folder. Save anything
