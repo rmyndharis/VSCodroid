@@ -275,10 +275,15 @@ for src in "${CORE_SOURCES[@]}"; do
 done
 "$AR" rcs "$OBJ/libtermux-core_nos_c_tre.a" "$OBJ"/core/*.o
 
+# -I "$SCRIPT_DIR" is for exec-table-row.h, which the patched ExecIntercept.c
+# includes; exec-table-row.c beside it is this repository's own source, and
+# goes into the same archive so that --exclude-libs keeps its one function out
+# of the exports.
 for src in "${EXEC_SOURCES[@]}"; do
-    "$CC" -c "${CFLAGS[@]}" -I "$CORE_INC" -I "$EXEC_INC" "${EXEC_MACROS[@]}" -fvisibility=default \
+    "$CC" -c "${CFLAGS[@]}" -I "$CORE_INC" -I "$EXEC_INC" -I "$SCRIPT_DIR" "${EXEC_MACROS[@]}" -fvisibility=default \
         -o "$OBJ/exec/${src//\//_}.o" "$TE_SRC/lib/termux-exec_nos_c/tre/src/$src"
 done
+"$CC" -c "${CFLAGS[@]}" -o "$OBJ/exec/exec-table-row.o" "$SCRIPT_DIR/exec-table-row.c"
 "$AR" rcs "$OBJ/libtermux-exec_nos_c_tre.a" "$OBJ"/exec/*.o
 
 "$CC" "${CFLAGS[@]}" -I "$CORE_INC" -I "$EXEC_INC" "${EXEC_MACROS[@]}" \

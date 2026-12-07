@@ -492,7 +492,8 @@ One row below is built here rather than downloaded: `libtermux-exec.so` is
 compiled by `scripts/build-termux-exec.sh` from termux-exec-package 2.5.0 and
 the termux-core-package commit it links in statically, both fetched as pinned
 upstream tarballs, with the changes in `scripts/termux-exec.patch` applied
-first. Upstream's DEP-5 `LICENSE` files make termux-exec Apache-2.0 and
+first and this repository's own `scripts/exec-table-row.c`, covered by the
+root `LICENSE`, compiled in. Upstream's DEP-5 `LICENSE` files make termux-exec Apache-2.0 and
 termux-core MIT unless a file says otherwise, and three of the files linked in
 do: termux-core's `Canonicalize.c`, which comes from AOSP's libcore (Oracle and
 stargateoss), is GPL-2.0-only with the Classpath Exception, so the component

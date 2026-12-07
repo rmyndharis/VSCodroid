@@ -29,12 +29,20 @@ for tools the prefix does not carry.
       it stands, as it did with no preload. Upstream sized the argv it builds
       for the linker from argc, wrote one pointer past its end, and handed
       the linker no program, so it printed its usage and exited 0.
+  P7  A file started through the linker gets the options the app's exec
+      table carries for it, as the exec trampoline gives them to the same
+      program found on PATH. `$JAVA_HOME/bin/java` is how a Gradle wrapper
+      starts Java and how a JVM starts another; without the options it took
+      its home and temporary directories from Termux's prefix. The row is
+      found by VSCodroid's scripts/exec-table-row.c, which the build script
+      compiles into the library.
 
 Each changed file gains a first-line notice that it was modified, which the
 Apache-2.0 licence (section 4(b)) asks of a redistributed modification.
 
 P1 to P5 were measured on API 33 and 36 emulators, 2026-09-22/23; P6 on a
-glibc build of the same sources, not on a device. Applies with `patch -p1`
+glibc build of the same sources, not on a device; P7 on API 29 and 36
+emulators, 2026-12-07. Applies with `patch -p1`
 to the pristine 2.5.0 tree, `--dry-run` included; the build script applies it
 to a fresh tree on every run and stops if a hunk does not fit.
 
@@ -111,7 +119,17 @@ diff -ruN a/lib/termux-exec_nos_c/tre/src/termux/api/termux_exec/service/ld_prel
  #define _GNU_SOURCE
  #include <elf.h>
  #include <errno.h>
-@@ -43,9 +44,47 @@
+@@ -24,6 +25,9 @@
+ #include <termux/termux_exec__nos__c/v1/termux/api/termux_exec/service/ld_preload/direct/exec/ExecIntercept.h>
+ #include <termux/termux_exec__nos__c/v1/termux/shell/command/environment/termux_exec/TermuxExecShellEnvironment.h>
+ 
++// VSCodroid's scripts/exec-table-row.h, whose source is built into this library.
++#include "exec-table-row.h"
++
+ static const char* LOG_TAG = "exec";
+ 
+ 
+@@ -43,9 +47,47 @@
  __attribute__((visibility("hidden")))
  int execveInterceptInternal(const char *origExecutablePath, char *const argv[], char *const envp[]);
  
@@ -159,7 +177,7 @@ diff -ruN a/lib/termux-exec_nos_c/tre/src/termux/api/termux_exec/service/ld_prel
      bool debugLoggingEnabled = getCurrentLogLevel() >= LOG_LEVEL__NORMAL;
  
      if (debugLoggingEnabled) {
-@@ -154,7 +193,7 @@
+@@ -154,7 +196,7 @@
          const char *normalizedExecutablePath = executablePath;
  
  
@@ -168,7 +186,7 @@ diff -ruN a/lib/termux-exec_nos_c/tre/src/termux/api/termux_exec/service/ld_prel
              processedExecutablePathBuffer, sizeof(processedExecutablePathBuffer));
          if (executablePath == NULL) {
              logStrerrorDebug(LOG_TAG, "Failed to prefix normalized executable path '%s'", normalizedExecutablePath);
-@@ -352,14 +391,27 @@
+@@ -352,14 +394,27 @@
      // If `system_linker_exec` is going to be used, then set `TERMUX_EXEC__PROC_SELF_EXE`
      // environment variable to `processedExecutablePath`, otherwise
      // unset it if it is already set.
@@ -199,7 +217,69 @@ diff -ruN a/lib/termux-exec_nos_c/tre/src/termux/api/termux_exec/service/ld_prel
              return -1;
          }
      } else {
-@@ -571,7 +623,7 @@
+@@ -412,6 +467,53 @@
+ 
+ 
+ 
++    // A file started through the linker gets the options the app's exec
++    // table carries for it, between the file and the caller's arguments,
++    // as the exec trampoline gives them to the same program found on
++    // `$PATH`: `$JAVA_HOME/bin/java` is then told its home and temporary
++    // directories like `java` is. `newArgv[1]` is the file, see
++    // `modifyExecArgs()`.
++    char *rowOptionsStorage = NULL;
++    if (shouldEnableSystemLinkerExec) {
++        const char *rowOptions[VSCODROID_EXEC_TABLE_ROW_MAX_OPTIONS];
++        size_t rowOptionsCount = vscodroid_exec_table_row_options(newArgv[1], rowOptions, &rowOptionsStorage);
++        if (rowOptionsCount > 0) {
++            size_t linkerArgvCount = 0;
++            while (newArgv[linkerArgvCount] != NULL) {
++                linkerArgvCount++;
++            }
++
++            const char **rowArgv = malloc(sizeof(char *) * (linkerArgvCount + rowOptionsCount + 1));
++            if (rowArgv == NULL) {
++                logStrerrorDebug(LOG_TAG, "The malloc called failed for new argv with exec table row options");
++                free(rowOptionsStorage);
++                free(envTermuxProcSelfExe);
++                free(newEnvp);
++                free(newArgv);
++                errno = ENOMEM;
++                return -1;
++            }
++
++            size_t index = 0;
++            rowArgv[index++] = newArgv[0];
++            rowArgv[index++] = newArgv[1];
++            for (size_t i = 0; i < rowOptionsCount; i++) {
++                rowArgv[index++] = rowOptions[i];
++            }
++            for (size_t i = 2; i < linkerArgvCount; i++) {
++                rowArgv[index++] = newArgv[i];
++            }
++            rowArgv[index] = NULL;
++
++            logErrorVVerbose(LOG_TAG, "exec_table_row_options: '%zu'", rowOptionsCount);
++            free(newArgv);
++            newArgv = rowArgv;
++            argv = (char **) newArgv;
++        }
++    }
++
++
++
+     #if defined LIBTERMUX_EXEC__NOS__C__EXECVE_CALL__CHECK_ARGV0_BUFFER_OVERFLOW && LIBTERMUX_EXEC__NOS__C__EXECVE_CALL__CHECK_ARGV0_BUFFER_OVERFLOW == 1
+     if (checkExecArg0BufferOverflow(argv, executablePath, processedExecutablePath,
+             shouldEnableInterpreterExec) != 0) {
+@@ -434,6 +536,7 @@
+     int syscallReturnValue = execveSyscall(executablePath, argv, envp);
+     int savedErrno = errno;
+     logStrerrorDebug(LOG_TAG, "execve() syscall failed for executable path '%s'", executablePath);
++    free(rowOptionsStorage);
+     free(envTermuxProcSelfExe);
+     free(newEnvp);
+     free(newArgv);
+@@ -571,7 +674,7 @@
  
          const char *normalizedInterpreterPath = interpreterPath;
  
@@ -208,7 +288,7 @@ diff -ruN a/lib/termux-exec_nos_c/tre/src/termux/api/termux_exec/service/ld_prel
              interpreterPath, info->interpreterPathBuffer, interpreterPathBufferSize);
          if (info->interpreterPath == NULL) {
              logStrerrorDebug(LOG_TAG, "Failed to prefix normalized interpreter path '%s'", normalizedInterpreterPath);
-@@ -665,11 +717,12 @@
+@@ -665,11 +768,12 @@
  
  
  bool shouldUnsetLDVarsFromEnv(bool isNonNativeElf, const char *executablePath) {

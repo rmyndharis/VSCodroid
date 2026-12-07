@@ -245,6 +245,7 @@ the device.
 | TC-2 | Ruby install | Long-press app icon > Manage toolchains > Install Ruby | Downloads, extracts, `ruby --version` prints a version | | |
 | TC-3 | Java install | Long-press app icon > Manage toolchains > Install Java | Downloads, extracts, `java -version` prints a version | | |
 | TC-4 | Ruby and Java run | `ruby -e 'puts 1+1'`; write and run a `Hello.java` with `java Hello.java` | Both print their output | | |
+| TC-16 | A project's Gradle wrapper | With Java installed and a network, in a terminal in a project that has `gradlew` and `gradle/wrapper` (one with a test and the `application` plugin covers every kind of start), run `./gradlew build run` | Gradle downloads on first use into `~/.gradle` and the run ends `BUILD SUCCESSFUL`. `Could not find or load main class "-Xmx64m"` means `xargs` on PATH is not the bundled one; `Could not create parent directory for lock file /data/data/com.termux/...` means Java started by its path got no options from the exec table | | |
 | TC-9 | A program, not a person, runs a toolchain command | With Ruby installed, write a two-line `Makefile` whose recipe is `ruby -e 'puts 1+1'` and run `make` in the terminal; then add a `"type": "process"` task whose command is `ruby` with args `-e` and `puts 1+1`, and run it | Both print `2`. `make` uses `/system/bin/sh`, and a process task uses no shell at all, so neither reads any bash startup file; a `Permission denied` or exit 126 means the trampoline is not on PATH | | |
 | TC-6 | Toolchain uninstall | Manage toolchains > uninstall one | Files removed, command no longer found in a new terminal | | |
 | TC-7 | A sideloaded install pins one release | Install any toolchain on a build that is NOT from Play, with `adb logcat -s VSCodroid.ToolchainManager` running (Logger prefixes every tag, so the bare name matches nothing) | One line reading `Pinned this install to .../releases/download/<tag>`, naming a concrete tag rather than `latest`, and the install completes. A `Falling back to the unpinned release URL` line instead is not a failure, but record it: it means the resolve did not work on this network | | |
@@ -369,11 +370,11 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | Background/Foreground | 10 | | | |
 | Low Memory & Stress | 5 | | | |
 | Performance | 11 | | | |
-| Toolchains | 13 | | | |
+| Toolchains | 14 | | | |
 | Terminal & Tools | 18 | | | |
 | SAF & Files | 29 | | | |
 | Display Language | 6 | | | |
-| **Total** | **221** | | | |
+| **Total** | **222** | | | |
 
 **Overall Result**: [ ] PASS / [ ] FAIL
 

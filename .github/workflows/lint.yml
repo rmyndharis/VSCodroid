@@ -270,6 +270,9 @@ jobs:
       - name: Check toolchain argument parsing with the host compiler
         run: python3 scripts/test-exec-trampoline.py
 
+      - name: Check the exec interceptor's row options with the host compiler
+        run: python3 scripts/test-exec-table-row.py
+
       - name: Check the self-exe preload library with the host compiler
         run: python3 scripts/test-selfexe-shim.py
 

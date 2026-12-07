@@ -48,7 +48,10 @@ import java.io.IOException
  * added on 2026-10-01 (the relative path, the linker started by hand and the
  * exec with no argv[0]) are recorded passing, with every other case of this
  * class, on an API 29 emulator on 2026-11-21; no run of them on a newer
- * release is recorded.
+ * release is recorded. The three cases of P7, the options an exec-table row
+ * carries for a file started by its path, are recorded passing with the rest
+ * of this class on API 29 and 36 emulators on 2026-12-07, and the first of
+ * them failing on a library built without P7.
  */
 @RunWith(AndroidJUnit4::class)
 class ExecPreloadOnDeviceTest {
@@ -254,6 +257,69 @@ class ExecPreloadOnDeviceTest {
     }
 
     /**
+     * A file started by its path gets the options its exec-table row carries,
+     * ahead of the caller's own, as the trampoline gives them to the same
+     * program found by name. `$JAVA_HOME/bin/java` is the start this is for: a
+     * Gradle wrapper, and every JVM that starts another, name Java that way,
+     * and without the row's options the JVM took its home from Termux's prefix.
+     *
+     * GNU Make stands in for the launcher: a variable given on its command line
+     * is an option it reports through `$(info)`, and of two it keeps the last,
+     * as a JVM does with `-D`. So `first` shows the row's options arrived and
+     * `second` that the caller's came after them.
+     */
+    @Test
+    fun a_file_started_by_its_path_gets_the_options_of_its_table_row() {
+        val result = sh("${payload.absolutePath} -f ${rowProbe().absolutePath} SECOND=from-the-caller", rowEnv(payload))
+
+        assertEquals("make did not run through the preload: ${result.second}", 0, result.first)
+        assertTrue(
+            "the row's options did not reach the program ahead of the caller's: ${result.second}",
+            result.second.contains("first=from-the-row second=from-the-caller"),
+        )
+    }
+
+    /**
+     * The control, and the rule that keeps a person's own program their own: a
+     * row is about one file, so another file of the same name gets nothing. A
+     * project can hold a `java` or a `make` of its own.
+     */
+    @Test
+    fun another_file_of_the_same_name_gets_no_row_options() {
+        val other = File(probeRoot, "project/make")
+        other.parentFile!!.mkdirs()
+        payload.copyTo(other, overwrite = true)
+        assertTrue("could not mark the second payload executable", other.setExecutable(true, true))
+
+        val result = sh("${other.absolutePath} -f ${rowProbe().absolutePath}", rowEnv(payload))
+
+        assertEquals("make did not run through the preload: ${result.second}", 0, result.first)
+        assertTrue(
+            "a file the row is not about was given its options: ${result.second}",
+            result.second.contains("first= second="),
+        )
+    }
+
+    /**
+     * The linker started by hand is left alone. That is what the trampoline and
+     * the shell functions exec after adding the row's options themselves, so
+     * adding them here as well would hand every such start its options twice.
+     */
+    @Test
+    fun a_linker_started_by_hand_gets_no_row_options() {
+        val result = sh(
+            "/system/bin/linker64 ${payload.absolutePath} -f ${rowProbe().absolutePath} SECOND=from-the-caller",
+            rowEnv(payload),
+        )
+
+        assertEquals("make did not start through the linker: ${result.second}", 0, result.first)
+        assertTrue(
+            "a start that names the linker itself was given the row's options: ${result.second}",
+            result.second.contains("first= second=from-the-caller"),
+        )
+    }
+
+    /**
      * A process that kept the preload but lost the prefix still reaches
      * `/system/bin/sh` for `/bin/sh`. The rows are split, LD_PRELOAD in the
      * terminal setting and the prefix in the server environment, so a child
@@ -324,6 +390,17 @@ class ExecPreloadOnDeviceTest {
     private fun preloadEnv(): Map<String, String> =
         Environment.buildProcessEnvironment(context, 0).filterKeys { it.startsWith("TERMUX") } +
             ("LD_PRELOAD" to preload.absolutePath)
+
+    /** A makefile that prints the two variables the row cases pass as options. */
+    private fun rowProbe(): File =
+        File(probeRoot, "row.mk").apply { writeText("\$(info first=\$(FIRST) second=\$(SECOND))\nall: ;\n") }
+
+    /** [preloadEnv] with an exec table whose one row is about [target] and carries two options. */
+    private fun rowEnv(target: File): Map<String, String> {
+        val table = File(probeRoot, "toolchain-exec.tsv")
+        table.writeText("${target.name}\t${target.absolutePath}\tFIRST=from-the-row\tSECOND=from-the-row\n")
+        return preloadEnv() + ("VSCODROID_EXEC_TABLE" to table.absolutePath)
+    }
 
     private fun script(name: String, body: String): File =
         File(probeRoot, name).apply {

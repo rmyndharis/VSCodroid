@@ -182,7 +182,8 @@ LIBRARIES = {
     # termux-core's Canonicalize.c is GPL-2.0-only with the Classpath
     # exception, its UnixSafeStrerror.c (Chromium) and termux-exec's
     # ExecVariantsIntercept.c (UC Regents) are BSD-3-Clause. The script stops
-    # if that set of files changes.
+    # if that set of files changes. scripts/exec-table-row.c, this
+    # repository's own, is compiled in as well and adds no terms.
     "libtermux-exec.so": (
         "termux-exec",
         "Apache-2.0, MIT, BSD-3-Clause, GPL-2.0-only WITH Classpath-exception-2.0",
