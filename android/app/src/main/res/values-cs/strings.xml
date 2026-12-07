@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Otevřít pracovní prostor %1$s?</string>
     <string name="workspace_trust_members">Otevře také tyto složky, kterým jste zatím nedůvěřovali: %1$s</string>
     <string name="workspace_trust_inside">Obsahuje tyto složky, kterým jste zatím nedůvěřovali a které se otevřou s ní: %1$s</string>
+    <string name="workspace_trust_files">Spustí také tyto konfigurační soubory z ~/projects, kterým jste zatím nedůvěřovali: %1$s</string>
+    <string name="workspace_trust_links">Obsahuje tyto odkazy, které vedou na místa, kterým jste zatím nedůvěřovali: %1$s</string>
+    <string name="workspace_trust_unchecked">Tyto složky jsou příliš velké nebo je nelze přečíst, takže jejich odkazy nelze zkontrolovat: %1$s</string>
     <string name="workspace_trust_unreadable">Soubor pracovního prostoru nelze přečíst, takže složky, které otevírá, nelze zkontrolovat. Opravte soubor a otevřete ho znovu.</string>
     <string name="workspace_trust_title">Otevřít složku %1$s?</string>
     <string name="workspace_trust_message">Otevření složky může spustit kód ze souborů v ní, například konfiguraci editoru a linteru. Otevírejte jen složky z důvěryhodných zdrojů.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Zapomenutím se složka nezavře; VSCodroid se znovu zeptá, až ji příště otevřete.</string>
     <string name="trusted_folders_none">Zatím jste žádnou složku neoznačili jako důvěryhodnou. Samotná složka ~/projects se zde neuvádí: při jejím otevření se zobrazí dotaz na složky v ní, kterým jste zatím nedůvěřovali.</string>
     <string name="trusted_folders_forget">Zapomenout</string>
+    <string name="trusted_folders_files">~/projects (konfigurační soubory)</string>
+    <string name="trusted_folders_unchecked">%1$s (odkazy nezkontrolovány)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">V čem programujete?</string>
@@ -551,6 +556,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">Složka se stále synchronizuje. Zkuste ji za chvíli otevřít znovu.</string>
+    <string name="saf_sync_removals_unsaved">Složku se nepodařilo otevřít: seznam smazaných souborů nešlo uložit. Uvolněte místo v úložišti a otevřete ji znovu.</string>
     <string name="saf_sync_failed">Složku se nepodařilo otevřít: %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s Již otevřená složka tím není dotčena.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Změny se do této složky nebudou synchronizovat, dokud ji znovu neotevřete.</string>
@@ -560,7 +566,8 @@
          folder (%2$s). Folders that could not be read are the provider not having finished
          or not answering, and opening the folder again is the way back. A file over the
          size limit (50 MiB) and an item whose name cannot be used here, a name with a
-         slash or a name the folder lists twice, are permanent conditions of the device
+         slash, a name the folder lists twice or a file named like a folder the editor
+         keeps only for itself (.git, .env), are permanent conditions of the device
          folder, told only while they are news. The opposite of saf_write_back_failed on
          purpose: all three are unchanged in the device folder, where the device holds them. -->
     <plurals name="saf_open_folders_unread">

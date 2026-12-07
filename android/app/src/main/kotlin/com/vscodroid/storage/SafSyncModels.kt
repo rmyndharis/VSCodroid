@@ -43,6 +43,15 @@ import kotlin.concurrent.thread
  */
 class FolderBusyException : IOException("The folder is still syncing; try opening it again")
 
+/**
+ * Thrown by [SafSyncEngine.initialSync] when removals still to be sent cannot be saved, those a process left behind
+ * or those of a folder the device had renamed: the open stops before it copies anything, which would bring the removed
+ * files back.
+ *
+ * Its own type so that the notice is a translated sentence; this message is English and is for the log.
+ */
+class PendingRemovalsUnsavedException : IOException("Pending removals could not be saved")
+
 internal data class DocumentInfo(
     val uri: Uri,
     val docId: String,
@@ -62,10 +71,11 @@ internal data class DocumentInfo(
  * directories it skips on purpose ([SafSyncEngine.SKIP_DIRECTORIES]). [unusableNames] counts the documents it left
  * out because their names cannot stand as one path segment or are listed twice in one folder. [waitedMs] is the
  * time already paused for listings the provider said were still loading, against one budget for the whole walk
- * ([SafSyncEngine.listingRetryBudgetMs]).
+ * ([SafSyncEngine.listingRetryBudgetMs]). [skippedFolders] holds the directories it skips on purpose, by relative path.
  */
 internal class ListingGaps {
     val unreadFolders = LinkedHashSet<String>()
+    val skippedFolders = ArrayList<String>()
     var unusableNames = 0
     var waitedMs = 0L
 }

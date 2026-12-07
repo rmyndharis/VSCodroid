@@ -6,6 +6,9 @@ import com.vscodroid.bridge.AndroidBridge
 import com.vscodroid.bridge.ClipboardBridge
 import com.vscodroid.bridge.SecurityManager
 import com.vscodroid.storage.SafFolderInfo
+import com.vscodroid.webview.ExactFolder
+import com.vscodroid.webview.ProjectsConfigFiles
+import com.vscodroid.webview.UncheckedFolder
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
@@ -13,6 +16,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
 
 /**
  * Manage Trusted Folders, from the bundled extension's command to the record: the bridge method, the
@@ -98,6 +103,52 @@ class TrustedFoldersWiringTest {
             "the note under the list keeps the weight showWithReachableButtons gives it, so a long list " +
                 "can squeeze it to nothing: $flat"
         }
+    }
+
+    @Test
+    fun `every key of the record is a row, the projects directory's files and a folder's unchecked answer included`() {
+        val flat = squash(code("internal fun MainActivity.showTrustedFoldersDialog("))
+        assertTrue(
+            "val filesTitle = getString(R.string.trusted_folders_files)" in flat &&
+                "trustedKeyLabel(it, deviceFolders, filesTitle) { name -> getString(R.string.trusted_folders_unchecked, name) }" in flat,
+        ) {
+            "a key that names no folder gets the row of a folder, with a path that leads nowhere: $flat"
+        }
+    }
+
+    @Test
+    fun `the row for the projects directory's files lists them, and one for an unchecked folder names the folder and its path`(
+        @TempDir directory: File,
+    ) {
+        File(directory, ".eslintrc.json").writeText("{}")
+        File(directory, "tailwind.config.js").writeText("module.exports = {}")
+        val filesKey = ProjectsConfigFiles.keyFor(directory, ProjectsConfigFiles.presentIn(directory))
+        val files = "/data/user/0/com.vscodroid/files"
+        val named = "$files/saf-mirrors/0123456789ab"
+        val title = "~/projects (configuration files)"
+        val unchecked = { name: String -> "$name (links not fully checked)" }
+        val folders = listOf(SafFolderInfo(mockk(), "Work", 0L, named))
+
+        assertEquals("$title\n.eslintrc.json, tailwind.config.js", trustedKeyLabel(filesKey, emptyList(), title, unchecked))
+        assertEquals(
+            "app (links not fully checked)\n$files/projects/app",
+            trustedKeyLabel(UncheckedFolder.keyFor("$files/projects/app"), emptyList(), title, unchecked),
+        )
+        assertEquals(
+            "Work (links not fully checked)\n$named",
+            trustedKeyLabel(UncheckedFolder.keyFor(named), folders, title, unchecked),
+            "a device folder's copy keeps its own name in the row",
+        )
+        assertEquals(
+            "app\n$files/projects/app",
+            trustedKeyLabel("$files/projects/app", emptyList(), title, unchecked),
+            "a key that is a folder is a folder's row, as it was",
+        )
+        assertEquals(
+            "app\n$files/projects/app",
+            trustedKeyLabel(ExactFolder.keyFor("$files/projects/app"), emptyList(), title, unchecked),
+            "the place a link was trusted to lead to is listed as that place",
+        )
     }
 
     /**

@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Aprire l\'area di lavoro %1$s?</string>
     <string name="workspace_trust_members">Apre anche queste cartelle, non ancora considerate attendibili: %1$s</string>
     <string name="workspace_trust_inside">Contiene queste cartelle, non ancora considerate attendibili, che si aprono con essa: %1$s</string>
+    <string name="workspace_trust_files">Esegue anche questi file di configurazione di ~/projects, non ancora considerati attendibili: %1$s</string>
+    <string name="workspace_trust_links">Contiene questi collegamenti, che portano a posizioni non ancora considerate attendibili: %1$s</string>
+    <string name="workspace_trust_unchecked">Queste cartelle sono troppo grandi o non è stato possibile leggerle, quindi i loro collegamenti non possono essere verificati: %1$s</string>
     <string name="workspace_trust_unreadable">Impossibile leggere questo file dell\'area di lavoro, quindi le cartelle che apre non possono essere verificate. Correggi il file, poi aprilo di nuovo.</string>
     <string name="workspace_trust_title">Aprire la cartella %1$s?</string>
     <string name="workspace_trust_message">L\'apertura di una cartella può eseguire codice dai file al suo interno, come la configurazione dell\'editor e del linter. Apri solo cartelle provenienti da fonti attendibili.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Dimenticare una cartella non la chiude; VSCodroid chiederà di nuovo la prossima volta che la apri.</string>
     <string name="trusted_folders_none">Non hai ancora considerato attendibile nessuna cartella. ~/projects stessa non è elencata: quando la apri, viene chiesto delle cartelle che contiene non ancora considerate attendibili.</string>
     <string name="trusted_folders_forget">Dimentica</string>
+    <string name="trusted_folders_files">~/projects (file di configurazione)</string>
+    <string name="trusted_folders_unchecked">%1$s (collegamenti non verificati)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">Con cosa programmi?</string>
@@ -543,6 +548,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">La cartella è ancora in fase di sincronizzazione. Riprova ad aprirla tra poco.</string>
+    <string name="saf_sync_removals_unsaved">Impossibile aprire la cartella: non è stato possibile salvare l\'elenco dei file eliminati. Libera spazio e riaprila.</string>
     <string name="saf_sync_failed">Impossibile aprire la cartella: %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s La cartella già aperta non è interessata.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Le modifiche non verranno sincronizzate con questa cartella finché non la riaprirai.</string>
@@ -552,7 +558,8 @@
          folder (%2$s). Folders that could not be read are the provider not having finished
          or not answering, and opening the folder again is the way back. A file over the
          size limit (50 MiB) and an item whose name cannot be used here, a name with a
-         slash or a name the folder lists twice, are permanent conditions of the device
+         slash, a name the folder lists twice or a file named like a folder the editor
+         keeps only for itself (.git, .env), are permanent conditions of the device
          folder, told only while they are news. The opposite of saf_write_back_failed on
          purpose: all three are unchanged in the device folder, where the device holds them. -->
     <plurals name="saf_open_folders_unread">

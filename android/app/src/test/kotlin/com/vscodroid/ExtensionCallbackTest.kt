@@ -1829,8 +1829,8 @@ class SyncCancellationTest {
         val restores = lines.count { it.contains("restoreWatcherAfterFailure(previouslyWatched") }
 
         assertEquals(
-            3, restores,
-            "expected all three failure handlers, permission denied, folder busy and " +
+            4, restores,
+            "expected all four failure handlers, permission denied, unsaved removals, folder busy and " +
                 "everything else, to decide what stays watched; found $restores",
         )
     }

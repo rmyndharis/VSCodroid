@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">%1$s çalışma alanı açılsın mı?</string>
     <string name="workspace_trust_members">Henüz güvenilmeyen şu klasörleri de açar: %1$s</string>
     <string name="workspace_trust_inside">İçinde henüz güvenilmeyen şu klasörler var ve onunla birlikte açılırlar: %1$s</string>
+    <string name="workspace_trust_files">~/projects içindeki henüz güvenilmeyen şu yapılandırma dosyalarını da çalıştırır: %1$s</string>
+    <string name="workspace_trust_links">İçinde henüz güvenilmeyen yerlere giden şu bağlantılar var: %1$s</string>
+    <string name="workspace_trust_unchecked">Bu klasörler çok büyük veya okunamadı, bu yüzden bağlantıları denetlenemiyor: %1$s</string>
     <string name="workspace_trust_unreadable">Bu çalışma alanı dosyası okunamıyor, bu yüzden açtığı klasörler denetlenemiyor. Dosyayı düzeltip yeniden açın.</string>
     <string name="workspace_trust_title">%1$s klasörü açılsın mı?</string>
     <string name="workspace_trust_message">Bir klasörü açmak, içindeki dosyalardan kod çalıştırabilir; örneğin düzenleyici ve linter yapılandırması. Yalnızca güvendiğiniz kaynaklardaki klasörleri açın.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Bir klasörü unutmak onu kapatmaz; VSCodroid onu bir sonraki açışınızda yeniden sorar.</string>
     <string name="trusted_folders_none">Henüz hiçbir klasöre güvenmediniz. ~/projects klasörünün kendisi listelenmez: açıldığında, içindeki henüz güvenilmeyen klasörler sorulur.</string>
     <string name="trusted_folders_forget">Unut</string>
+    <string name="trusted_folders_files">~/projects (yapılandırma dosyaları)</string>
+    <string name="trusted_folders_unchecked">%1$s (bağlantılar denetlenmedi)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">Hangi dilde kod yazıyorsunuz?</string>
@@ -535,6 +540,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">Klasör hâlâ eşitleniyor. Birazdan yeniden açmayı deneyin.</string>
+    <string name="saf_sync_removals_unsaved">Klasör açılamadı: silinen dosyaların listesi kaydedilemedi. Biraz yer açıp yeniden açın.</string>
     <string name="saf_sync_failed">Klasör açılamadı: %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s Zaten açık olan klasör bundan etkilenmedi.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Bu klasörü yeniden açana kadar değişiklikler ona eşitlenmeyecek.</string>
@@ -544,7 +550,8 @@
          folder (%2$s). Folders that could not be read are the provider not having finished
          or not answering, and opening the folder again is the way back. A file over the
          size limit (50 MiB) and an item whose name cannot be used here, a name with a
-         slash or a name the folder lists twice, are permanent conditions of the device
+         slash, a name the folder lists twice or a file named like a folder the editor
+         keeps only for itself (.git, .env), are permanent conditions of the device
          folder, told only while they are news. The opposite of saf_write_back_failed on
          purpose: all three are unchanged in the device folder, where the device holds them. -->
     <plurals name="saf_open_folders_unread">

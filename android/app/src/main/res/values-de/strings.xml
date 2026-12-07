@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Arbeitsbereich %1$s öffnen?</string>
     <string name="workspace_trust_members">Er öffnet außerdem diese Ordner, denen Sie noch nicht vertraut haben: %1$s</string>
     <string name="workspace_trust_inside">Er enthält diese Ordner, denen Sie noch nicht vertraut haben und die mit ihm geöffnet werden: %1$s</string>
+    <string name="workspace_trust_files">Er führt außerdem diese Konfigurationsdateien aus ~/projects aus, denen Sie noch nicht vertraut haben: %1$s</string>
+    <string name="workspace_trust_links">Er enthält diese Links, die zu Orten führen, denen Sie noch nicht vertraut haben: %1$s</string>
+    <string name="workspace_trust_unchecked">Diese Ordner sind zu groß oder konnten nicht gelesen werden, daher lassen sich ihre Links nicht prüfen: %1$s</string>
     <string name="workspace_trust_unreadable">Diese Arbeitsbereichsdatei kann nicht gelesen werden, daher lassen sich die Ordner, die sie öffnet, nicht prüfen. Korrigieren Sie die Datei und öffnen Sie sie erneut.</string>
     <string name="workspace_trust_title">Ordner %1$s öffnen?</string>
     <string name="workspace_trust_message">Beim Öffnen eines Ordners kann Code aus den darin enthaltenen Dateien ausgeführt werden, etwa die Konfiguration von Editor und Linter. Öffnen Sie nur Ordner aus vertrauenswürdigen Quellen.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Das Vergessen schließt einen Ordner nicht; VSCodroid fragt erneut, wenn Sie ihn das nächste Mal öffnen.</string>
     <string name="trusted_folders_none">Sie haben noch keinem Ordner vertraut. ~/projects selbst wird nicht aufgeführt: Beim Öffnen wird nach den Ordnern darin gefragt, denen Sie noch nicht vertraut haben.</string>
     <string name="trusted_folders_forget">Vergessen</string>
+    <string name="trusted_folders_files">~/projects (Konfigurationsdateien)</string>
+    <string name="trusted_folders_unchecked">%1$s (Links nicht geprüft)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">Womit programmieren Sie?</string>
@@ -535,6 +540,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">Der Ordner wird noch synchronisiert. Versuchen Sie in Kürze erneut, ihn zu öffnen.</string>
+    <string name="saf_sync_removals_unsaved">Der Ordner konnte nicht geöffnet werden: Die Liste der gelöschten Dateien ließ sich nicht speichern. Geben Sie Speicher frei und öffnen Sie ihn erneut.</string>
     <string name="saf_sync_failed">Der Ordner konnte nicht geöffnet werden: %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s Der bereits geöffnete Ordner ist nicht betroffen.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Änderungen werden erst wieder mit diesem Ordner synchronisiert, wenn Sie ihn erneut öffnen.</string>
@@ -544,7 +550,8 @@
          folder (%2$s). Folders that could not be read are the provider not having finished
          or not answering, and opening the folder again is the way back. A file over the
          size limit (50 MiB) and an item whose name cannot be used here, a name with a
-         slash or a name the folder lists twice, are permanent conditions of the device
+         slash, a name the folder lists twice or a file named like a folder the editor
+         keeps only for itself (.git, .env), are permanent conditions of the device
          folder, told only while they are news. The opposite of saf_write_back_failed on
          purpose: all three are unchanged in the device folder, where the device holds them. -->
     <plurals name="saf_open_folders_unread">

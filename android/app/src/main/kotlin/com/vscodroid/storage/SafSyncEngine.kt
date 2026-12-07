@@ -234,6 +234,12 @@ class SafSyncEngine(internal val context: Context) {
     }
 
     /**
+     * Where the tag of a mirror folder is kept ([FolderTags]). A `var` so a JVM test, which has no filesystem
+     * attributes to read, can stand in for it.
+     */
+    internal var folderTags: FolderTags = ExtendedAttributeFolderTags
+
+    /**
      * Monotonic millisecond clock used for rename-pair windows and recent-drop expiry so
      * wall-clock adjustments cannot break pairing or expiration.
      */
@@ -1102,12 +1108,13 @@ class SafSyncEngine(internal val context: Context) {
 
     private fun settleEnded(ended: EndedWatch, assumeLost: Boolean) {
         if (!ended.claimed.compareAndSet(false, true)) return
+        var saved = true
         try {
-            if (assumeLost || ended.capped || ended.lost()) journalLostRemovals(ended.mirror, ended.mark)
+            if (assumeLost || ended.capped || ended.lost()) saved = journalLostRemovals(ended.mirror, ended.mark)
         } catch (e: Exception) {
             Logger.w(tag, "Could not write down what ${ended.mirror.name} may have lost: ${e.javaClass.simpleName}")
         } finally {
-            ended.mark?.delete()
+            if (saved) ended.mark?.delete() else ended.mark?.let(::leaveMark)
             endedWatches.remove(ended)
             ended.settled.countDown()
             if (shutDown && endedWatches.isEmpty()) eventQueue?.stop()
@@ -2085,6 +2092,18 @@ class SafSyncEngine(internal val context: Context) {
         /** Whether [file] is at or under a name, below [root], where [replaces] says so. */
         fun underReplaced(file: File, root: File): Boolean =
             generateSequence(file) { it.parentFile }.takeWhile { it != root }.any(::replaces)
+
+        /**
+         * Whether the folder [dir], below [root], is or is in one whose making on the device is not the open's to do: made
+         * or moved in while the open ran, whose create the replay sends, found renamed or renamed before it, whose rename
+         * the rescan sends, or at a name a removal goes first from ([underReplaced]).
+         */
+        fun inFlux(dir: File, root: File): Boolean {
+            val path = dir.absolutePath
+            return listOf(placedDirectories, arrivedDirectories, renamedUnheard, renamedBefore).any { folders ->
+                folders.any { path == it || path.startsWith(it + File.separator) }
+            } || underReplaced(dir, root)
+        }
 
         /**
          * Has phase 2 leave on the device what [removals] cover: those pending from before the open that are sent

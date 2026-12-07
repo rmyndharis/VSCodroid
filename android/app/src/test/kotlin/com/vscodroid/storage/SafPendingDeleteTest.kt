@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -46,6 +47,9 @@ open class SafPendingDeleteTest {
     private lateinit var first: SafSyncEngine
     private val engines = mutableListOf<SafSyncEngine>()
 
+    /** The tags the folders carry once [withFolderTags] says they do, which a process that ends leaves where they are. */
+    private var tagged: FolderTags? = null
+
     /** The delivery of each directory the first engine watches, as the kernel would call it. */
     private val deliveries = mutableMapOf<String, (Int, String?) -> Unit>()
     private val kept = mutableListOf<String>()
@@ -77,7 +81,14 @@ open class SafPendingDeleteTest {
         unmockkAll()
     }
 
+    /** The folders carry tags from here on, in every process, as they do where the filesystem keeps extended attributes. */
+    private fun withFolderTags() = FakeFolderTags().also { tags ->
+        tagged = tags
+        engines.forEach { it.folderTags = tags }
+    }
+
     private fun prepare(engine: SafSyncEngine) = engine.apply {
+        tagged?.let { folderTags = it }
         // A process that ended writes nothing more: what the engines before were told of is handled first, or its lines
         // reached the journal after this one's open had read it.
         engines.forEach { it.dispatched() }
@@ -387,6 +398,56 @@ open class SafPendingDeleteTest {
 
         assertTrue(File(mirror, "deep/er/x.txt").delete())
         nextOpen()
+
+        assertFalse(device.exists("deep/er/x.txt"), "the file deleted past the watch cap was left on the device")
+        assertEquals("Y", device.text("deep/er/y.txt"))
+    }
+
+    /** Nothing can be added to the journal, as on a full device: a directory stands where it is kept. */
+    private fun journalBlocked(): File = first.deleteJournal().also {
+        it.delete()
+        assertTrue(File(it, "stays").mkdirs(), "precondition: nothing stands in the way of the journal")
+    }
+
+    @Test
+    fun `an open that cannot write down what a dead process left removed copies nothing, and a later one sends it`() {
+        device.addFile("a.txt", "A")
+        device.addFile("b.txt", "B")
+        watching()
+        // Unheard, as a removal whose event was lost with the process.
+        assertTrue(File(mirror, "a.txt").delete())
+        val journal = journalBlocked()
+
+        assertThrows(PendingRemovalsUnsavedException::class.java) { nextOpen() }
+        assertFalse(File(mirror, "a.txt").exists(), "the open copied the removed file back")
+
+        assertTrue(journal.deleteRecursively())
+        nextOpen()
+
+        assertFalse(device.exists("a.txt"), "the removed file was left on the device")
+        assertFalse(File(mirror, "a.txt").exists(), "the removed file came back")
+        assertEquals("B", device.text("b.txt"))
+        assertEquals(emptySet<String>(), pending())
+    }
+
+    @Test
+    fun `a removal a watch's end could not write down is kept for the next open of the folder in the same process`() {
+        pastTheCap()
+        watching(holding = false)
+        first.pauseWatching()
+        assertTrue(File(mirror, "deep/er/x.txt").delete())
+        val journal = journalBlocked()
+        // The switch lands, and the recording of this folder ends with nowhere to write.
+        first.dropPausedRecording()
+        fun reopen() = runBlocking { first.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+
+        assertThrows(PendingRemovalsUnsavedException::class.java) { reopen() }
+        assertFalse(File(mirror, "deep/er/x.txt").exists(), "the open copied the removed file back")
+
+        assertTrue(journal.deleteRecursively())
+        reopen()
+        first.replayChangesDuringOpen(checkNotNull(first.takeChangesDuringOpen(mirror)), mirror, device.treeUri)
+        first.runWriteBackLoop { false }
 
         assertFalse(device.exists("deep/er/x.txt"), "the file deleted past the watch cap was left on the device")
         assertEquals("Y", device.text("deep/er/y.txt"))
@@ -5902,7 +5963,7 @@ open class SafPendingDeleteTest {
     }
 
     @Test
-    fun `a folder renamed unheard with every file rewritten before the process died is left under both names`() {
+    fun `a folder renamed unheard with every file rewritten before the process died is left under both names where the folders carry no tag`() {
         device.addFile("dir/a.txt", "A")
         watching()
 
@@ -5914,6 +5975,59 @@ open class SafPendingDeleteTest {
         assertEquals(listOf("A", "rewritten"), settledOnDevice("dir/a.txt", "moved/a.txt"))
         assertEquals("A", File(mirror, "dir/a.txt").readText())
         assertEquals("rewritten", File(mirror, "moved/a.txt").readText())
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
+    }
+
+    @Test
+    fun `a folder renamed unheard with every file rewritten before the process died is renamed on the device where the folders carry a tag`() {
+        withFolderTags()
+        device.addFile("dir/a.txt", "A")
+        device.addFile("dir/.git/HEAD", "ref")
+        watching()
+
+        assertTrue(File(mirror, "dir").renameTo(File(mirror, "moved")))
+        File(mirror, "moved/a.txt").writeText("rewritten")
+
+        nextOpenWatching()
+
+        assertEquals(listOf("rewritten", "ref"), settledOnDevice("moved/a.txt", "moved/.git/HEAD"))
+        assertEquals(listOf("moved"), device.childNames(""))
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
+    }
+
+    @Test
+    fun `a folder holding only what the open never read, renamed unheard before the process died, is renamed on the device where the folders carry a tag`() {
+        withFolderTags()
+        device.addFile("repo/.git/HEAD", "ref")
+        device.addFile("keep.txt", "K")
+        watching()
+
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+
+        nextOpenWatching()
+
+        assertEquals(listOf("ref"), settledOnDevice("repo2/.git/HEAD"))
+        assertEquals(listOf("keep.txt", "repo2"), device.childNames("").sorted())
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
+        noNotices()
+    }
+
+    @Test
+    fun `a folder removed unheard, its number given to a folder made after, is not renamed where the folders carry a tag`() {
+        val tags = withFolderTags()
+        device.addFile("old/a.txt", "A")
+        device.addFile("keep.txt", "K")
+        watching()
+
+        // `rm -r old; mkdir new`, where the number `old` gave up is given to `new`: it carries no tag.
+        assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
+        tags.forget(File(mirror, "new"))
+        File(mirror, "new/a.txt").writeText("something else")
+
+        nextOpenWatching()
+
+        assertTrue(awaitTrue { engines.last().session.underway().isEmpty() }, "the engine was still sending")
+        assertEquals(listOf("A", "something else"), settledOnDevice("old/a.txt", "new/a.txt"))
         assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
     }
 

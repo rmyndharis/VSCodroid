@@ -19,6 +19,7 @@ import androidx.lifecycle.lifecycleScope
 import com.vscodroid.util.Environment
 import com.vscodroid.bridge.AndroidBridge
 import com.vscodroid.storage.FolderBusyException
+import com.vscodroid.storage.PendingRemovalsUnsavedException
 import com.vscodroid.storage.SafStorageManager
 import com.vscodroid.storage.SafSyncEngine
 import com.vscodroid.util.Logger
@@ -448,6 +449,15 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
             Logger.e(tag, "SAF permission revoked during sync: ${e.javaClass.simpleName}")
             reportSyncFailure(
                 getString(R.string.saf_sync_denied),
+                restoreWatcherAfterFailure(previouslyWatched, uri)
+            )
+        } catch (e: PendingRemovalsUnsavedException) {
+            // Guarded for the reason the handler above it is.
+            if (!isDestroyed) dialog.dismiss()
+            Logger.w(tag, "Could not save the pending removals; the folder was not opened")
+            // Its own resource: the exception's message is English and is for the log.
+            reportSyncFailure(
+                getString(R.string.saf_sync_removals_unsaved),
                 restoreWatcherAfterFailure(previouslyWatched, uri)
             )
         } catch (e: FolderBusyException) {

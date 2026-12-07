@@ -303,12 +303,21 @@ internal fun SafSyncEngine.noteRecorded(recorded: ChangesDuringOpen.Recorded, mi
  * ([noteMoved]): its own, and then those of it or of a folder above it. Null where none was written, or where the
  * folder was removed from there since.
  */
-internal fun heardDestination(line: PendingDelete, lines: List<PendingDelete>): String? {
+internal fun heardDestination(line: PendingDelete, lines: List<PendingDelete>): String? = heardNames(line, lines)?.last()
+
+/**
+ * Every name the folder of [line] was heard to take, in order, from the one the departure went to to the one it is at
+ * now ([heardDestination]); null where [heardDestination] is.
+ */
+internal fun heardNames(line: PendingDelete, lines: List<PendingDelete>): List<String>? {
     var at = line.movedTo ?: return null
+    val names = arrayListOf(at)
     for (later in lines.subList(lines.indexOfFirst { it === line } + 1, lines.size)) {
-        at = whereAfter(at, line.key, later) ?: return null
+        val now = whereAfter(at, line.key, later) ?: return null
+        if (now != at) names += now
+        at = now
     }
-    return at
+    return names
 }
 
 /** Where the folder of identity [key], at [at] until the departure [line] was written, is after it; null where that is not told. */
@@ -470,15 +479,27 @@ internal fun SafSyncEngine.noteIfRemoval(
  * would leave the device the folder's `.git`, which nothing writes back, without the files beside it. Such a folder is
  * written down as itself, which the next open sends as a rename where a file proves it ([renamesPending]). A path
  * already pending keeps its line, and a folder in [renaming], whose rename a rescan is sending, gets none.
+ *
+ * False where a removal found could not be saved, so that [mark] is to be kept for another try.
  */
-internal fun SafSyncEngine.journalLostRemovals(mirror: File, mark: File?, renaming: Collection<String> = emptyList()) {
-    if (mark == null || !writeLostRemovals(mirror, mark, renaming)) {
-        Logger.w(tag, "Not writing down what ${mirror.name} may have lost: nothing marks its record as complete")
+internal fun SafSyncEngine.journalLostRemovals(mirror: File, mark: File?, renaming: Collection<String> = emptyList()): Boolean {
+    try {
+        if (mark == null || !writeLostRemovals(mirror, mark, renaming)) {
+            Logger.w(tag, "Not writing down what ${mirror.name} may have lost: nothing marks its record as complete")
+        }
+    } catch (e: PendingRemovalsUnsavedException) {
+        Logger.w(tag, "Could not save what ${mirror.name} may have lost")
+        return false
     }
+    return true
 }
 
-/** [journalLostRemovals] from [mark]; false where it cannot be read. */
+/**
+ * [journalLostRemovals] from [mark]; false where it cannot be read. Throws [PendingRemovalsUnsavedException] where a
+ * removal it finds cannot be saved.
+ */
 private fun SafSyncEngine.writeLostRemovals(mirror: File, mark: File, renaming: Collection<String>): Boolean {
+    var unsaved = false
     try {
         // Read before the mark: a removal or rename that lands meanwhile is marked done before its line is cleared, so
         // one of the two holds it.
@@ -542,7 +563,7 @@ private fun SafSyncEngine.writeLostRemovals(mirror: File, mark: File, renaming: 
                 file.absolutePath in pendingNames || !shouldWriteBack(relative, isDirectory = false) || !nothingAt(file) ||
                 sending(file.absolutePath) || under(file.absolutePath, renamedPending)
             ) continue
-            appendDeleteLine(addLine(PendingDelete(file.absolutePath, false, wallClock(), 0, copy)))
+            if (appendDeleteLine(addLine(PendingDelete(file.absolutePath, false, wallClock(), 0, copy))) == null) unsaved = true
             written++
         }
         // A directory goes as the highest gone that takes it with it; what it held is written down above. Where something
@@ -568,13 +589,14 @@ private fun SafSyncEngine.writeLostRemovals(mirror: File, mark: File, renaming: 
                 departed.any { (above, aboveIdentity) -> takenWith(above, aboveIdentity, dir, identity) } ||
                 sending(dir.absolutePath) || !shouldWriteBack(relative, isDirectory = true)
             ) continue
-            appendDeleteLine(addLine(PendingDelete(dir.absolutePath, true, wallClock(), 0, identity)))
+            if (appendDeleteLine(addLine(PendingDelete(dir.absolutePath, true, wallClock(), 0, identity))) == null) unsaved = true
             written++
         }
-        if (written > 0) Logger.i(tag, "Wrote down $written removals ${mirror.name} may have lost with its events")
+        if (written > 0 && !unsaved) Logger.i(tag, "Wrote down $written removals ${mirror.name} may have lost with its events")
     } catch (e: Exception) {
         Logger.w(tag, "Could not write down what ${mirror.name} may have lost: ${e.javaClass.simpleName}")
     }
+    if (unsaved) throw PendingRemovalsUnsavedException()
     return true
 }
 
@@ -763,14 +785,24 @@ internal fun readMark(mark: File): WatchMark? {
  * Before an open of [mirror] reads the journal: each mark another process left of it ([markWatch]) is a process that
  * died while the folder was watched, so whatever its events were, what the copy no longer holds is written down
  * ([journalLostRemovals]) and the mark goes. A mark of this process belongs to a watch still running or settling,
- * which takes it away itself.
+ * which takes it away itself, or keeps it as a mark left where it could not save the removals ([leaveMark]).
+ *
+ * Throws [PendingRemovalsUnsavedException] where a removal cannot be saved, with the mark kept: the open must not go
+ * on to copy the removed file back.
  */
 internal fun SafSyncEngine.settleLeftMarks(mirror: File) {
     for (mark in watchMarks().listFiles { file -> file.name.startsWith("${mirror.name}.") }.orEmpty()) {
         if (mark.name.removePrefix("${mirror.name}.").substringBefore('.') == processToken) continue
-        Logger.w(tag, "${mirror.name} was watched when the app's process ended; writing down what its copy no longer holds")
+        Logger.w(tag, "${mirror.name} was watched when the app's process ended or a save failed; writing down what its copy no longer holds")
         if (!writeLostRemovals(mirror, mark, emptyList())) Logger.w(tag, "Could not read a mark of ${mirror.name}")
         mark.delete()
+    }
+}
+
+/** Keeps [mark], whose removals could not be saved, as a mark left, which the next open of its folder settles. */
+internal fun SafSyncEngine.leaveMark(mark: File) {
+    if (!mark.renameTo(File(mark.parentFile, mark.name.replace(".$processToken.", ".unsaved.")))) {
+        Logger.w(tag, "Could not keep a mark of a watch that ended")
     }
 }
 
@@ -796,7 +828,7 @@ internal fun SafSyncEngine.clearDeletePending(
         val directory = if (isDirectory) "D\t${key?.let(::escapeRecordPath).orEmpty()}\t" else ""
         appendDeleteLine("R\t${escapeRecordPath(path)}\t$directory.")
     }
-    if (!grown || !rewrite) return
+    if (grown != true || !rewrite) return
     try {
         rewriteDeleteJournal { it }
     } catch (e: Exception) {
@@ -848,8 +880,11 @@ private fun linesOf(entry: PendingDelete): String {
     return addLine(entry) + "\n" + movedLine(entry.path, moved, checkNotNull(entry.key), entry.seenAt)
 }
 
-/** Adds [line] to the journal, and answers whether the journal has grown past [compactAbove]. */
-private fun SafSyncEngine.appendDeleteLine(line: String): Boolean = synchronized(deleteJournalLock) {
+/**
+ * Adds [line] to the journal, and answers whether the journal has grown past [compactAbove], or null where the line
+ * could not be written.
+ */
+private fun SafSyncEngine.appendDeleteLine(line: String): Boolean? = synchronized(deleteJournalLock) {
     try {
         val journal = deleteJournal()
         val out = appender?.takeIf { appenderPath == journal.path && journal.isFile } ?: run {
@@ -867,7 +902,7 @@ private fun SafSyncEngine.appendDeleteLine(line: String): Boolean = synchronized
     } catch (e: Exception) {
         closeAppender()
         Logger.w(tag, "Could not write the pending-delete journal: ${e.message}")
-        false
+        null
     }
 }
 
@@ -1040,14 +1075,15 @@ internal fun SafSyncEngine.clearDeletesUnder(mirrorRoot: File, which: (PendingDe
 /**
  * Moves under [to] what the lines written under [from] before the departure from it, whose line is at [line] with the
  * identity [key], are of, where the rename that departure is has put them under [to] on the device. Left under [from],
- * a folder the device keeps there, or has still to rename, was no longer told apart.
+ * a folder the device keeps there, or has still to rename, was no longer told apart. True where the lines are under [to]
+ * now, or there were none to move; false where the journal could not be rewritten, so they are still under [from].
  */
-internal fun SafSyncEngine.carryDeletesUnder(line: String, key: String?, from: String, to: String) {
+internal fun SafSyncEngine.carryDeletesUnder(line: String, key: String?, from: String, to: String): Boolean {
     val below = from + File.separator
     fun moved(path: String) = if (path.startsWith(below)) to + File.separator + path.removePrefix(below) else path
     // Where what a kept folder was sent went moves too ([sentTo]).
     fun movedKey(key: String?) = sentTo(key).takeIf { it.isNotEmpty() }?.let { sentThereKey(it.map(::moved)) } ?: key
-    try {
+    return try {
         rewriteDeleteJournal { entries ->
             fun departure(identity: String?) =
                 entries.indexOfFirst { it.isDirectory && !it.kept && it.path == line && it.key == identity }
@@ -1059,40 +1095,76 @@ internal fun SafSyncEngine.carryDeletesUnder(line: String, key: String?, from: S
                 else entry.copy(path = moved(entry.path), movedTo = entry.movedTo?.let(::moved), key = movedKey(entry.key))
             }.takeIf { it != entries }
         }
+        true
     } catch (e: Exception) {
         Logger.w(tag, "Could not rewrite the pending-delete journal: ${e.message}")
+        false
     }
 }
 
 /**
- * [carryDeletesUnder] for each folder whose rename the listing shows landed on the device: nothing is held at the old
- * name, the folder of the departure is held at the new one, and the record still names a file under the old name, which
- * a name the device never held, as one a folder renamed away and back passes through, has none. The job that sent the
- * rename moves the lines once the device has renamed; a process that ended between the two left them under a name the
- * device no longer holds, where an open found no document, let them go, and the file the person had removed came back
- * from under the new name. A line with no copy of its own is weighed against the record's row at its name, which the
- * job moves after the lines, so a process that ended before that still lets such a line go; a folder with no file row
- * under it is not carried at all. True where a carry was tried, so the journal is to be read again. [recorded] answers
- * the record's paths, escaped, or null where it cannot be read.
+ * Finishes, for each folder whose rename the listing shows landed on the device, what the job that sent the rename does
+ * once the device has renamed: the journal's lines under the old name move under the new one ([carryDeletesUnder]), and
+ * so do the record's rows and the folders it holds ([moveRecordedUnder]). A process that ended between the device's
+ * rename and the end of that job left them under a name the device no longer holds, where an open found no document, let
+ * the lines go, and the file the person had removed came back from under the new name; a line with no copy of its own
+ * is weighed against the record's row at its name, so rows left behind had the same effect. Nothing is done twice: what
+ * has moved is not moved again.
+ *
+ * Landed means that nothing is held at the old name, that the device holds a folder at the name the departure went to,
+ * or at the first of the names a folder renamed again passes through that it holds, that the folder of the departure's
+ * identity is in the mirror where the renames written down leave it, and that the device held a folder at the old name,
+ * which a file the record names under it shows, or the tag the record keeps for it ([FolderTags]): a name the device
+ * never held, as one a folder renamed away and back passes through, has neither. A folder holding no file has only the
+ * tag to show it. True where a carry was tried, so the journal is to be read again. This reads the record itself and
+ * leaves what the open reads of it to be read after, so that it finds the rows where the device holds the files.
+ *
+ * Throws [PendingRemovalsUnsavedException] where the lines or the rows cannot be saved under the new name. The open
+ * must not go on then: it would copy back, from under the new name, what the person had removed, and write a record
+ * that no longer tells the next open the folder was renamed.
  */
 private fun SafSyncEngine.carryToLandedRenames(
-    prefix: String, lines: List<PendingDelete>, listed: Map<String, DocumentInfo>, known: (String) -> Boolean,
-    recorded: () -> Collection<String>?,
+    mirrorDir: File, lines: List<PendingDelete>, listed: Map<String, DocumentInfo>, known: (String) -> Boolean,
 ): Boolean {
+    val prefix = mirrorDir.absolutePath + File.separator
+    val record = File(mirrorDir.path + SYNCED_RECORD_SUFFIX)
     var tried = false
     for (line in lines) {
         if (!line.isDirectory || line.kept || !line.path.startsWith(prefix)) continue
-        val to = heardDestination(line, lines)?.takeIf { it.startsWith(prefix) } ?: continue
+        val names = heardNames(line, lines)?.takeIf { names -> names.all { it.startsWith(prefix) } } ?: continue
         val old = line.path.removePrefix(prefix)
-        if (known(old) && old !in listed && listed[to.removePrefix(prefix)]?.isDirectory == true &&
-            directoryKeyOf(File(to))?.toString() == line.key &&
-            recorded()?.any { unescapeRecordPath(it).startsWith("$old/") } == true
-        ) {
-            carryDeletesUnder(line.path, line.key, line.path, to)
+        // The folder is in the mirror where the renames written down leave it, which is the last of its names.
+        if (directoryKeyOf(File(names.last()))?.toString() != line.key) continue
+        // The hops up to the first the device holds a folder at: it took those renames and not the ones after.
+        val passed = ArrayList<Pair<String, String>>()
+        var from = line.path
+        for (to in names) {
+            val fromName = from.removePrefix(prefix)
+            if (!known(fromName) || fromName in listed) break
+            passed += from to to
+            if (listed[to.removePrefix(prefix)]?.isDirectory == true) break
+            from = to
+        }
+        if (passed.isEmpty() || listed[passed.last().second.removePrefix(prefix)]?.isDirectory != true) continue
+        if (!heldFolderAt(record, old, File(names.last()))) continue
+        for ((hopFrom, hopTo) in passed) {
+            if (!carryDeletesUnder(hopFrom, line.key, hopFrom, hopTo) || !moveRecordedUnder(File(hopFrom), File(hopTo))) {
+                throw PendingRemovalsUnsavedException()
+            }
             tried = true
         }
     }
     return tried
+}
+
+/**
+ * Whether the device held a folder at [old] when the record was last written, as it names a file under it or has the tag
+ * of [arrival] for the folder at [old]: the one now at [arrival].
+ */
+private fun SafSyncEngine.heldFolderAt(record: File, old: String, arrival: File): Boolean {
+    val rows = readSyncedRecord(record)?.takeIf { it.firstOrNull() == RECORD_HEADER }
+    if (rows?.drop(1)?.any { unescapeRecordPath(splitRecordLine(it).first.substringBefore('\t')).startsWith("$old/") } == true) return true
+    return folderTagProves(readDeviceFolders(record)?.tags, old, arrival)
 }
 
 /**
@@ -1158,14 +1230,14 @@ internal fun SafSyncEngine.feedPendingDeletes(
     // Whether the listing says what the device holds at [relative].
     fun known(relative: String) = unlisted.none { it.isEmpty() || relative == it || relative.startsWith("$it/") } &&
         (listingComplete || relative in listed)
-    val journal = try {
-        pendingRemovals().let {
-            if (carryToLandedRenames(prefix, it, listed, ::known) { lineFor()?.keys }) pendingRemovals() else it
-        }
+    val written = try {
+        pendingRemovals()
     } catch (e: Exception) {
         Logger.w(tag, "Could not read the pending-delete journal: ${e.message}")
         return
     }
+    // Outside the catch: where a rename's lines cannot follow it, the open fails rather than go on without them.
+    val journal = if (carryToLandedRenames(mirrorDir, written, listed, ::known)) pendingRemovals() else written
     val read = journal.filter { it.path.startsWith(prefix) }
     if (read.isEmpty()) return
     val gone = goneAfter(journal)

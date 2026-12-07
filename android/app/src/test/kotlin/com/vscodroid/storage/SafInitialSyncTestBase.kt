@@ -190,6 +190,9 @@ abstract class SafInitialSyncTestBase {
         }
     }
 
+    /** Where the engines [sync] makes keep the tags of mirror folders, when a case needs them; none otherwise. */
+    internal var folderTags: FolderTags? = null
+
     protected fun sync() = runBlocking {
         lost.clear()
         notCopied = 0
@@ -197,6 +200,7 @@ abstract class SafInitialSyncTestBase {
         keptInApp.clear()
         localCopies.clear()
         val engine = SafSyncEngine(context)
+        folderTags?.let { engine.folderTags = it }
         engine.onWriteBackFailed = { lost += it.name }
         engine.onDocumentsNotCopied = { count, _ -> notCopied = count }
         engine.onUploadIncomplete = { _, count, _ -> didNotReach += count }

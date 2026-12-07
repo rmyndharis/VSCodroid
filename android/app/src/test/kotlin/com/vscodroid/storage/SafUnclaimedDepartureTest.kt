@@ -494,6 +494,37 @@ open class SafUnclaimedDepartureTest {
     }
 
     @Test
+    fun `a folder holding no file, renamed with the second half lost, is kept for a rescan and not deleted`() {
+        engine.folderTags = FakeFolderTags()
+        device.addDir("old/inner")
+        watching()
+
+        assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
+        engine.handleMirrorEvent(
+            FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "old"), mirror, device.treeUri,
+        )
+        windowCloses()
+        Thread.sleep(600)
+
+        assertTrue(device.exists("old/inner"), "the folder moved was deleted on the device")
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent for a folder that was moved")
+    }
+
+    @Test
+    fun `a folder holding no file whose departure never reached the watcher is renamed on the device as it arrives`() {
+        engine.folderTags = FakeFolderTags()
+        device.addDir("old/inner")
+        watching()
+
+        assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
+        engine.handleMirrorEvent(
+            FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "new"), mirror, device.treeUri,
+        )
+
+        assertTrue(awaitTrue { device.exists("new/inner") && !device.exists("old") }, "the folder was not renamed on the device")
+    }
+
+    @Test
     fun `a departure that expired while the loop was busy is still sent`() {
         device.addFile("dir/a.txt", "A")
         watching()

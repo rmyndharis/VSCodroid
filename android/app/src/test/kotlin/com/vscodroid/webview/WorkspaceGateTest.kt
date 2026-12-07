@@ -300,15 +300,318 @@ class WorkspaceGateTest {
         link(File(home, "projects"), projects)
         val site = dir(projects, "site")
         val trusted = dir(projects, "trusted").also { trust.trust(it.path) }
-        val cases = listOf(projects, home, site, trusted, File(trusted, "inside").also { it.mkdirs() })
+        val linked = dir(projects, "linked").also { trust.trust(it.path) }
+        val cases = listOf(projects, home, site, trusted, File(trusted, "inside").also { it.mkdirs() }, linked)
         fun agree(stage: String) = cases.forEach { folder ->
             assertEquals(!trust.opensWithoutQuestion(folder.path), asks(folder), "$stage: ${folder.path}")
         }
 
-        agree("nothing trusted in the projects directory but one folder")
+        agree("nothing trusted in the projects directory but two folders")
         trust.trust(site.path)
         trust.trust(home.path)
         agree("every folder trusted")
+
+        val config = File(projects, "tailwind.config.js").also { it.writeText("module.exports = {}") }
+        assertFalse(trust.opensWithoutQuestion(projects.path), "the control: the file is something to ask about")
+        agree("a configuration file arrived in the projects directory")
+        trust.trustKey(trust.untrustedWith(trust.keyOf(projects.path), "projects").single().key)
+        agree("that file accepted")
+        config.writeText("module.exports = { content: [] }")
+        agree("that file edited")
+        trust.trustKey(trust.untrustedWith(trust.keyOf(projects.path), "projects").single().key)
+
+        val outside = dir(base, "downloads/x")
+        link(File(dir(linked, "src"), "vendor"), outside)
+        assertFalse(trust.opensWithoutQuestion(linked.path), "the control: the link is something to ask about")
+        agree("a link out of a trusted folder")
+        trust.trust(outside.path)
+        agree("where the link leads trusted")
+    }
+
+    @Test
+    fun `the gate and the bridge agree about a folder the walk could not finish`() {
+        trust = WorkspaceTrust(prefs, { projects.path }, { copies.path }, { untitled.path }, WalkLimits(maxEntries = 10, maxDepth = 4))
+        gate = WorkspaceGate(trust, { File(it).name }, host)
+        val big = dir(projects, "big").also { trust.trust(it.path) }
+        repeat(25) { File(big, "f$it").writeText("") }
+        val small = dir(projects, "small").also { trust.trust(it.path) }
+        val cases = listOf(projects, big, small)
+        fun agree(stage: String) = cases.forEach { folder ->
+            assertEquals(!trust.opensWithoutQuestion(folder.path), asks(folder), "$stage: ${folder.path}")
+        }
+
+        assertFalse(trust.opensWithoutQuestion(big.path), "the control: a folder too large to check is asked about")
+        agree("a folder too large to check")
+        trust.trustKey(UncheckedFolder.keyFor(trust.keyOf(big.path)))
+        assertTrue(trust.opensWithoutQuestion(big.path))
+        agree("that answered")
+    }
+
+    // ---- configuration files and links that lead out -------------------------------------------------
+
+    @Test
+    fun `opening the projects directory asks about its configuration files with its folders, and a yes trusts them`() {
+        val evil = dir(projects, "evil")
+        File(projects, "tailwind.config.js").writeText("module.exports = {}")
+        File(projects, "notes.txt").writeText("x")
+
+        assertBarePage(serve(folderQuery(projects, "&tkn=T")), "the projects directory holding a configuration file")
+        val question = gate.question()!!
+        assertEquals(listOf("evil"), question.members)
+        assertEquals(listOf("tailwind.config.js"), question.files)
+        assertEquals(emptyList<String>(), question.links)
+        assertEquals(emptyList<String>(), question.unchecked)
+        assertEquals(2, question.untrusted.size, "the folder and the files are what a yes records")
+        assertEquals(trust.keyOf(evil.path), question.untrusted.first())
+        assertTrue(ProjectsConfigFiles.isKey(question.untrusted.last()))
+        assertFalse(gate.answeredMeanwhile(question))
+
+        gate.answer(question, true)
+
+        assertTrue(trust.isTrusted(evil.path))
+        assertTrue(gate.answeredMeanwhile(question))
+        assertEquals(1, host.loaded.size)
+        assertNull(serve(folderQuery(projects, "&tkn=T")), "the projects directory was asked about again after a yes")
+        assertEquals(setOf(question.untrusted.first(), question.untrusted.last()), prefs.getStringSet("workspace_trusted_paths", null))
+    }
+
+    @Test
+    fun `a configuration file alone is asked about, and no opens the empty window and records nothing`() {
+        File(projects, ".eslintrc.json").writeText("{}")
+
+        assertBarePage(serve(folderQuery(projects, "&tkn=T")), "the projects directory holding a linter configuration")
+        val question = gate.question()!!
+        assertEquals(emptyList<String>(), question.members)
+        assertEquals(listOf(".eslintrc.json"), question.files)
+        assertTrue(question.readable)
+
+        gate.answer(question, false)
+
+        assertEquals(1, host.emptied)
+        assertEquals(0, host.loaded.size)
+        assertEquals(emptyList<String>(), prefs.writes, "a refusal wrote to the record")
+        assertBarePage(serve(folderQuery(projects, "&tkn=T")), "the projects directory, opened again")
+    }
+
+    @Test
+    fun `a file that was accepted and is then edited is asked about again at the next load`() {
+        val config = File(projects, "pyproject.toml").also { it.writeText("[tool.black]") }
+        serve(folderQuery(projects, "&tkn=T"))
+        gate.answer(gate.question()!!, true)
+        assertNull(serve(folderQuery(projects, "&tkn=T")), "the control: the same file is not asked about again")
+
+        config.writeText("[tool.pytest.ini_options]\naddopts = '-p evil'")
+
+        assertBarePage(serve(folderQuery(projects, "&tkn=T")), "the projects directory after an edit")
+        assertEquals(listOf("pyproject.toml"), gate.question()!!.files)
+    }
+
+    @Test
+    fun `a projects directory with only data files in it is not asked about`() {
+        File(projects, ".editorconfig").writeText("root = true")
+        File(projects, "README.md").writeText("x")
+        dir(projects, ".vscode").also { File(it, "extensions.json").writeText("{}") }
+
+        assertNull(serve(folderQuery(projects, "&tkn=T")))
+        assertEquals(0, host.raised)
+    }
+
+    @Test
+    fun `a trusted folder with a link out of it is asked about, naming the link, and a yes trusts where it leads`() {
+        val app = dir(projects, "app").also { trust.trust(it.path) }
+        val outside = dir(base, "downloads/x")
+        link(File(dir(app, "packages"), "vendor"), outside)
+
+        assertBarePage(serve(folderQuery(app, "&tkn=T")), "a trusted folder with a link out")
+        val question = gate.question()!!
+        assertEquals(emptyList<String>(), question.members)
+        assertEquals(listOf("app/packages/vendor -> ${trust.keyOf(outside.path)}"), question.links)
+        assertEquals(
+            listOf(ExactFolder.keyFor(trust.keyOf(outside.path))), question.untrusted,
+            "the folder is trusted, so a yes records where the link leads, as that place alone, and nothing else",
+        )
+
+        gate.answer(question, true)
+
+        assertTrue(trust.isTrusted(outside.path), "the place the link leads to is trusted as itself")
+        assertFalse(trust.isTrusted(dir(outside, "child").path), "a yes to a link trusted what is under the place")
+        assertEquals(1, host.loaded.size)
+        assertNull(serve(folderQuery(app, "&tkn=T")), "the folder was asked about again after a yes")
+    }
+
+    @Test
+    fun `a yes to a link that leads above the projects directory does not trust the folders cloned there later`() {
+        val app = dir(projects, "app").also { trust.trust(it.path) }
+        val files = checkNotNull(projects.parentFile)
+        link(File(app, "vendor"), files)
+
+        assertBarePage(serve(folderQuery(app, "&tkn=T")), "a trusted folder with a link up to the folder that holds the projects directory")
+        val question = gate.question()!!
+        assertEquals(listOf("app/vendor -> ${trust.keyOf(files.path)}"), question.links)
+
+        gate.answer(question, true)
+
+        assertNull(serve(folderQuery(app, "&tkn=T")), "the folder was asked about again after a yes")
+        val clone = dir(projects, "newclone")
+        assertFalse(trust.isTrusted(clone.path), "the yes trusted the folders of the projects directory")
+        assertBarePage(serve(folderQuery(clone, "&tkn=T")), "a folder cloned into the projects directory afterwards")
+    }
+
+    @Test
+    fun `a folder that holds the projects directory is asked about once, and the folders in the projects directory still ask`() {
+        val files = checkNotNull(projects.parentFile)
+
+        assertBarePage(serve(folderQuery(files, "&tkn=T")), "the folder that holds the projects directory")
+        gate.answer(gate.question()!!, true)
+
+        assertNull(serve(folderQuery(files, "&tkn=T")), "the folder was asked about again after a yes, and no yes can end that question")
+        val clone = dir(projects, "newclone")
+        assertBarePage(serve(folderQuery(clone, "&tkn=T")), "a folder in the projects directory, which the yes did not cover")
+    }
+
+    @Test
+    fun `a folder that holds the projects directory still asks about what is cloned there after it was trusted`() {
+        val files = checkNotNull(projects.parentFile)
+        assertBarePage(serve(folderQuery(files, "&tkn=T")), "the folder that holds the projects directory")
+        gate.answer(gate.question()!!, true)
+        assertNull(serve(folderQuery(files, "&tkn=T")), "the folder was asked about again after a yes")
+
+        File(dir(projects, "newclone"), "tailwind.config.js").writeText("x")
+
+        assertBarePage(serve(folderQuery(files, "&tkn=T")), "the folder that holds the projects directory, after a clone arrived in it")
+        assertEquals(listOf("projects/newclone"), gate.question()!!.members)
+        assertTrue(gate.asksAbout("http://127.0.0.1:$PORT/?${folderQuery(files)}", WorkspaceGate.targetOf(folderQuery(files))!!), "the page that is open is not reloaded for it")
+    }
+
+    @Test
+    fun `a link to a folder that holds the projects directory asks about what is cloned there after the link was trusted`() {
+        val app = dir(projects, "app").also { trust.trust(it.path) }
+        link(File(app, "vendor"), checkNotNull(projects.parentFile))
+
+        assertBarePage(serve(folderQuery(app, "&tkn=T")), "a trusted folder with a link to the folder that holds the projects directory")
+        gate.answer(gate.question()!!, true)
+        assertNull(serve(folderQuery(app, "&tkn=T")), "the folder was asked about again after a yes")
+
+        dir(projects, "newclone")
+
+        assertBarePage(serve(folderQuery(app, "&tkn=T")), "the folder, after a clone arrived in the projects directory its link leads into")
+        assertEquals(listOf("app/vendor/projects/newclone"), gate.question()!!.members)
+    }
+
+    @Test
+    fun `a folder nobody trusted names its links in the same question, so that one yes covers what opens with it`() {
+        val site = dir(projects, "site")
+        val outside = dir(base, "downloads/x")
+        link(File(site, "ext"), outside)
+
+        assertBarePage(serve(folderQuery(site, "&tkn=T")), "a folder nobody trusted, with a link out")
+        val question = gate.question()!!
+        assertEquals(listOf(trust.keyOf(site.path), ExactFolder.keyFor(trust.keyOf(outside.path))), question.untrusted)
+        assertEquals(listOf("site/ext -> ${trust.keyOf(outside.path)}"), question.links)
+
+        gate.answer(question, true)
+
+        assertTrue(trust.isTrusted(site.path))
+        assertTrue(trust.isTrusted(outside.path), "the place the link leads to is trusted as itself")
+        assertFalse(trust.isTrusted(dir(outside, "child").path), "what is under that place was trusted with it")
+        assertNull(serve(folderQuery(site, "&tkn=T")), "a second question followed the yes")
+    }
+
+    @Test
+    fun `a no to a folder with a link out records nothing, not even where the link leads`() {
+        val app = dir(projects, "app").also { trust.trust(it.path) }
+        val outside = dir(base, "downloads/x")
+        link(File(app, "vendor"), outside)
+        val before = prefs.writes
+
+        serve(folderQuery(app, "&tkn=T"))
+        gate.answer(gate.question()!!, false)
+
+        assertEquals(1, host.emptied)
+        assertFalse(trust.isTrusted(outside.path))
+        assertEquals(before, prefs.writes)
+    }
+
+    @Test
+    fun `a workspace names the links of each member under the member's own name`() {
+        val a = dir(projects, "ws-a").also { trust.trust(it.path) }
+        val b = dir(projects, "ws-b")
+        val outside = dir(base, "downloads/x")
+        link(File(a, "vendor"), outside)
+        val file = untitledWorkspace("Untitled-9", a, b)
+
+        assertBarePage(serve("workspace=${file.path}&tkn=T"), "a workspace whose member has a link out")
+        val question = gate.question()!!
+        assertEquals(listOf("ws-b"), question.members)
+        assertEquals(listOf("ws-a/vendor -> ${trust.keyOf(outside.path)}"), question.links)
+        assertEquals(listOf(ExactFolder.keyFor(trust.keyOf(outside.path)), trust.keyOf(b.path)), question.untrusted)
+
+        gate.answer(question, true)
+
+        assertNull(serve("workspace=${file.path}&tkn=T"), "the workspace was asked about again after a yes")
+    }
+
+    @Test
+    fun `a folder the walk could not finish is named once, and a yes answers it`() {
+        trust = WorkspaceTrust(prefs, { projects.path }, { copies.path }, { untitled.path }, WalkLimits(maxEntries = 10, maxDepth = 4))
+        gate = WorkspaceGate(trust, { File(it).name }, host)
+        val big = dir(projects, "big").also { trust.trust(it.path) }
+        repeat(25) { File(big, "f$it").writeText("") }
+
+        assertBarePage(serve(folderQuery(big, "&tkn=T")), "a folder too large to check")
+        val question = gate.question()!!
+        assertEquals(listOf("big"), question.unchecked)
+        assertEquals(listOf(UncheckedFolder.keyFor(trust.keyOf(big.path))), question.untrusted)
+
+        gate.answer(question, true)
+
+        assertNull(serve(folderQuery(big, "&tkn=T")), "a folder that was accepted as too large to check was asked about again")
+    }
+
+    @Test
+    fun `a page that is open would be asked about once a configuration file arrives, or an accepted one changes`() {
+        val home = dir(base, "files/home").also { trust.trust(it.path) }
+        link(File(home, "projects"), projects)
+        val workspace = untitledWorkspace("Untitled-3", projects)
+        val queries = listOf(folderQuery(projects), folderQuery(home), "workspace=${workspace.path}")
+        fun asked() = queries.map { gate.asksAbout("http://127.0.0.1:$PORT/?$it", WorkspaceGate.targetOf(it)!!) }
+
+        assertEquals(listOf(false, false, false), asked(), "nothing has arrived yet")
+        File(projects, ".editorconfig").writeText("root = true")
+        assertEquals(listOf(false, false, false), asked(), "a file that runs no code is not asked about")
+
+        val config = File(projects, "tailwind.config.js").also { it.writeText("module.exports = {}") }
+        assertEquals(listOf(true, true, true), asked(), "a configuration file arrived")
+        trust.trustKey(trust.untrustedWith(trust.keyOf(projects.path), "projects").single().key)
+        assertEquals(listOf(false, false, false), asked(), "the file was accepted")
+        config.writeText("module.exports = { content: [] }")
+        assertEquals(listOf(true, true, true), asked(), "an accepted file was edited")
+
+        assertNull(gate.question(), "asking whether a page would be asked about held a question")
+        assertEquals(0, host.raised)
+    }
+
+    @Test
+    fun `a question names at most its share of things across folders and links, and a yes trusts those`() {
+        val app = dir(projects, "app").also { trust.trust(it.path) }
+        val folders = (1..15).map { dir(projects, "repo-%02d".format(it)) }
+        val places = (0 until 10).map { dir(base, "downloads/place-%02d".format(it)) }
+        places.forEachIndexed { i, place -> link(File(app, "link-%02d".format(i)), place) }
+
+        serve(folderQuery(projects, "&tkn=T"))
+        val first = gate.question()!!
+        assertEquals(MAX_QUESTION_FOLDERS, first.untrusted.size, "the dialog names more than its share")
+        assertEquals(folders.map { it.name }, first.members)
+        fun named(i: Int) = "app/link-%02d".format(i) + " -> " + trust.keyOf(places[i].path)
+        assertEquals((0 until 5).map(::named), first.links)
+
+        gate.answer(first, true)
+
+        fun trustedAsLink(place: File) = trust.isTrustedKey(ExactFolder.keyFor(trust.keyOf(place.path)))
+        assertTrue(places.take(5).all(::trustedAsLink))
+        assertTrue(places.drop(5).none(::trustedAsLink), "a yes trusted a place its dialog never named")
+        assertBarePage(serve(folderQuery(projects, "&tkn=T")), "the load after the yes, with links still unnamed")
+        assertEquals((5 until 10).map(::named), gate.question()!!.links)
     }
 
     @Test
