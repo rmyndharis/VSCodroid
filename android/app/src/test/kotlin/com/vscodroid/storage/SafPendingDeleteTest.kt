@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -397,6 +398,56 @@ open class SafPendingDeleteTest {
 
         assertTrue(File(mirror, "deep/er/x.txt").delete())
         nextOpen()
+
+        assertFalse(device.exists("deep/er/x.txt"), "the file deleted past the watch cap was left on the device")
+        assertEquals("Y", device.text("deep/er/y.txt"))
+    }
+
+    /** Nothing can be added to the journal, as on a full device: a directory stands where it is kept. */
+    private fun journalBlocked(): File = first.deleteJournal().also {
+        it.delete()
+        assertTrue(File(it, "stays").mkdirs(), "precondition: nothing stands in the way of the journal")
+    }
+
+    @Test
+    fun `an open that cannot write down what a dead process left removed copies nothing, and a later one sends it`() {
+        device.addFile("a.txt", "A")
+        device.addFile("b.txt", "B")
+        watching()
+        // Unheard, as a removal whose event was lost with the process.
+        assertTrue(File(mirror, "a.txt").delete())
+        val journal = journalBlocked()
+
+        assertThrows(PendingRemovalsUnsavedException::class.java) { nextOpen() }
+        assertFalse(File(mirror, "a.txt").exists(), "the open copied the removed file back")
+
+        assertTrue(journal.deleteRecursively())
+        nextOpen()
+
+        assertFalse(device.exists("a.txt"), "the removed file was left on the device")
+        assertFalse(File(mirror, "a.txt").exists(), "the removed file came back")
+        assertEquals("B", device.text("b.txt"))
+        assertEquals(emptySet<String>(), pending())
+    }
+
+    @Test
+    fun `a removal a watch's end could not write down is kept for the next open of the folder in the same process`() {
+        pastTheCap()
+        watching(holding = false)
+        first.pauseWatching()
+        assertTrue(File(mirror, "deep/er/x.txt").delete())
+        val journal = journalBlocked()
+        // The switch lands, and the recording of this folder ends with nowhere to write.
+        first.dropPausedRecording()
+        fun reopen() = runBlocking { first.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+
+        assertThrows(PendingRemovalsUnsavedException::class.java) { reopen() }
+        assertFalse(File(mirror, "deep/er/x.txt").exists(), "the open copied the removed file back")
+
+        assertTrue(journal.deleteRecursively())
+        reopen()
+        first.replayChangesDuringOpen(checkNotNull(first.takeChangesDuringOpen(mirror)), mirror, device.treeUri)
+        first.runWriteBackLoop { false }
 
         assertFalse(device.exists("deep/er/x.txt"), "the file deleted past the watch cap was left on the device")
         assertEquals("Y", device.text("deep/er/y.txt"))

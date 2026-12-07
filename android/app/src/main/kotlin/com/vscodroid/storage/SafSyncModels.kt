@@ -44,12 +44,13 @@ import kotlin.concurrent.thread
 class FolderBusyException : IOException("The folder is still syncing; try opening it again")
 
 /**
- * Thrown by [SafSyncEngine.initialSync] when the pending removals of a folder the device had renamed cannot be saved
- * under its new name: the open stops before it copies anything, which would bring the removed files back.
+ * Thrown by [SafSyncEngine.initialSync] when removals still to be sent cannot be saved, those a process left behind
+ * or those of a folder the device had renamed: the open stops before it copies anything, which would bring the removed
+ * files back.
  *
  * Its own type so that the notice is a translated sentence; this message is English and is for the log.
  */
-class PendingRemovalsUnsavedException : IOException("The pending removals of a renamed folder could not be saved")
+class PendingRemovalsUnsavedException : IOException("Pending removals could not be saved")
 
 internal data class DocumentInfo(
     val uri: Uri,

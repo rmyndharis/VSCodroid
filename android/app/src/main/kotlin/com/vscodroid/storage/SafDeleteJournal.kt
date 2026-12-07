@@ -479,15 +479,27 @@ internal fun SafSyncEngine.noteIfRemoval(
  * would leave the device the folder's `.git`, which nothing writes back, without the files beside it. Such a folder is
  * written down as itself, which the next open sends as a rename where a file proves it ([renamesPending]). A path
  * already pending keeps its line, and a folder in [renaming], whose rename a rescan is sending, gets none.
+ *
+ * False where a removal found could not be saved, so that [mark] is to be kept for another try.
  */
-internal fun SafSyncEngine.journalLostRemovals(mirror: File, mark: File?, renaming: Collection<String> = emptyList()) {
-    if (mark == null || !writeLostRemovals(mirror, mark, renaming)) {
-        Logger.w(tag, "Not writing down what ${mirror.name} may have lost: nothing marks its record as complete")
+internal fun SafSyncEngine.journalLostRemovals(mirror: File, mark: File?, renaming: Collection<String> = emptyList()): Boolean {
+    try {
+        if (mark == null || !writeLostRemovals(mirror, mark, renaming)) {
+            Logger.w(tag, "Not writing down what ${mirror.name} may have lost: nothing marks its record as complete")
+        }
+    } catch (e: PendingRemovalsUnsavedException) {
+        Logger.w(tag, "Could not save what ${mirror.name} may have lost")
+        return false
     }
+    return true
 }
 
-/** [journalLostRemovals] from [mark]; false where it cannot be read. */
+/**
+ * [journalLostRemovals] from [mark]; false where it cannot be read. Throws [PendingRemovalsUnsavedException] where a
+ * removal it finds cannot be saved.
+ */
 private fun SafSyncEngine.writeLostRemovals(mirror: File, mark: File, renaming: Collection<String>): Boolean {
+    var unsaved = false
     try {
         // Read before the mark: a removal or rename that lands meanwhile is marked done before its line is cleared, so
         // one of the two holds it.
@@ -551,7 +563,7 @@ private fun SafSyncEngine.writeLostRemovals(mirror: File, mark: File, renaming: 
                 file.absolutePath in pendingNames || !shouldWriteBack(relative, isDirectory = false) || !nothingAt(file) ||
                 sending(file.absolutePath) || under(file.absolutePath, renamedPending)
             ) continue
-            appendDeleteLine(addLine(PendingDelete(file.absolutePath, false, wallClock(), 0, copy)))
+            if (appendDeleteLine(addLine(PendingDelete(file.absolutePath, false, wallClock(), 0, copy))) == null) unsaved = true
             written++
         }
         // A directory goes as the highest gone that takes it with it; what it held is written down above. Where something
@@ -577,13 +589,14 @@ private fun SafSyncEngine.writeLostRemovals(mirror: File, mark: File, renaming: 
                 departed.any { (above, aboveIdentity) -> takenWith(above, aboveIdentity, dir, identity) } ||
                 sending(dir.absolutePath) || !shouldWriteBack(relative, isDirectory = true)
             ) continue
-            appendDeleteLine(addLine(PendingDelete(dir.absolutePath, true, wallClock(), 0, identity)))
+            if (appendDeleteLine(addLine(PendingDelete(dir.absolutePath, true, wallClock(), 0, identity))) == null) unsaved = true
             written++
         }
-        if (written > 0) Logger.i(tag, "Wrote down $written removals ${mirror.name} may have lost with its events")
+        if (written > 0 && !unsaved) Logger.i(tag, "Wrote down $written removals ${mirror.name} may have lost with its events")
     } catch (e: Exception) {
         Logger.w(tag, "Could not write down what ${mirror.name} may have lost: ${e.javaClass.simpleName}")
     }
+    if (unsaved) throw PendingRemovalsUnsavedException()
     return true
 }
 
@@ -772,14 +785,24 @@ internal fun readMark(mark: File): WatchMark? {
  * Before an open of [mirror] reads the journal: each mark another process left of it ([markWatch]) is a process that
  * died while the folder was watched, so whatever its events were, what the copy no longer holds is written down
  * ([journalLostRemovals]) and the mark goes. A mark of this process belongs to a watch still running or settling,
- * which takes it away itself.
+ * which takes it away itself, or keeps it as a mark left where it could not save the removals ([leaveMark]).
+ *
+ * Throws [PendingRemovalsUnsavedException] where a removal cannot be saved, with the mark kept: the open must not go
+ * on to copy the removed file back.
  */
 internal fun SafSyncEngine.settleLeftMarks(mirror: File) {
     for (mark in watchMarks().listFiles { file -> file.name.startsWith("${mirror.name}.") }.orEmpty()) {
         if (mark.name.removePrefix("${mirror.name}.").substringBefore('.') == processToken) continue
-        Logger.w(tag, "${mirror.name} was watched when the app's process ended; writing down what its copy no longer holds")
+        Logger.w(tag, "${mirror.name} was watched when the app's process ended or a save failed; writing down what its copy no longer holds")
         if (!writeLostRemovals(mirror, mark, emptyList())) Logger.w(tag, "Could not read a mark of ${mirror.name}")
         mark.delete()
+    }
+}
+
+/** Keeps [mark], whose removals could not be saved, as a mark left, which the next open of its folder settles. */
+internal fun SafSyncEngine.leaveMark(mark: File) {
+    if (!mark.renameTo(File(mark.parentFile, mark.name.replace(".$processToken.", ".unsaved.")))) {
+        Logger.w(tag, "Could not keep a mark of a watch that ended")
     }
 }
 
@@ -805,7 +828,7 @@ internal fun SafSyncEngine.clearDeletePending(
         val directory = if (isDirectory) "D\t${key?.let(::escapeRecordPath).orEmpty()}\t" else ""
         appendDeleteLine("R\t${escapeRecordPath(path)}\t$directory.")
     }
-    if (!grown || !rewrite) return
+    if (grown != true || !rewrite) return
     try {
         rewriteDeleteJournal { it }
     } catch (e: Exception) {
@@ -857,8 +880,11 @@ private fun linesOf(entry: PendingDelete): String {
     return addLine(entry) + "\n" + movedLine(entry.path, moved, checkNotNull(entry.key), entry.seenAt)
 }
 
-/** Adds [line] to the journal, and answers whether the journal has grown past [compactAbove]. */
-private fun SafSyncEngine.appendDeleteLine(line: String): Boolean = synchronized(deleteJournalLock) {
+/**
+ * Adds [line] to the journal, and answers whether the journal has grown past [compactAbove], or null where the line
+ * could not be written.
+ */
+private fun SafSyncEngine.appendDeleteLine(line: String): Boolean? = synchronized(deleteJournalLock) {
     try {
         val journal = deleteJournal()
         val out = appender?.takeIf { appenderPath == journal.path && journal.isFile } ?: run {
@@ -876,7 +902,7 @@ private fun SafSyncEngine.appendDeleteLine(line: String): Boolean = synchronized
     } catch (e: Exception) {
         closeAppender()
         Logger.w(tag, "Could not write the pending-delete journal: ${e.message}")
-        false
+        null
     }
 }
 

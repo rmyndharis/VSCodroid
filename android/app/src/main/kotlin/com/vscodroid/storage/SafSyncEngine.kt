@@ -1108,12 +1108,13 @@ class SafSyncEngine(internal val context: Context) {
 
     private fun settleEnded(ended: EndedWatch, assumeLost: Boolean) {
         if (!ended.claimed.compareAndSet(false, true)) return
+        var saved = true
         try {
-            if (assumeLost || ended.capped || ended.lost()) journalLostRemovals(ended.mirror, ended.mark)
+            if (assumeLost || ended.capped || ended.lost()) saved = journalLostRemovals(ended.mirror, ended.mark)
         } catch (e: Exception) {
             Logger.w(tag, "Could not write down what ${ended.mirror.name} may have lost: ${e.javaClass.simpleName}")
         } finally {
-            ended.mark?.delete()
+            if (saved) ended.mark?.delete() else ended.mark?.let(::leaveMark)
             endedWatches.remove(ended)
             ended.settled.countDown()
             if (shutDown && endedWatches.isEmpty()) eventQueue?.stop()
