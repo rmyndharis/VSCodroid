@@ -224,16 +224,42 @@ nothing about the folder, so it asks again the next time.
   folders directly under `~/projects/`, the device folders you opened and the folder that was open
   last. A folder made in `~/projects/` afterwards, a repository you clone in the terminal for one,
   asks the first time you open it, and so does a link in `~/projects/` to a folder elsewhere.
-- `~/projects/` is trusted itself, but opening it opens every folder in it, so it asks first while
-  it holds a folder you have not trusted, or a link to one, and names them; **Trust and open**
-  trusts each of them. So does `~`, your home folder, whose `projects` link leads there. One
-  question names at most 20 folders, and it asks about the rest once you trust those.
-- A folder that arrives in `~/projects/` while it is open, such as a repository you clone in the
-  terminal or a folder you make in the Explorer, makes the editor reload and ask about it. So does
-  one that arrives while `~`, or a workspace that lists `~/projects/`, is open. While you are typing
-  in an editor, the reload waits until you pause for two seconds; after a minute of typing without
-  a pause it asks whether to leave the page, and if you stay it asks about the folder the next
-  time the editor loads.
+- `~/projects/` is trusted itself, but opening it opens every folder in it and runs the
+  configuration files that sit directly in it, so it asks first while it holds a folder you have
+  not trusted, or a link to one, or such a file you have not trusted, and names them; **Trust and
+  open** trusts each of them. So does `~`, your home folder, whose `projects` link leads there. One
+  question names at most 20 things (folders, files and links together), and it asks about the rest
+  once you trust those. A folder that holds `~/projects/`, such as the app's files folder, which a
+  link or a workspace can lead to, opens everything in `~/projects/` too, so it asks about the same
+  folders and files, and a link to it does as well. Trusting it is remembered for that folder only.
+- The files are the ones the linter, the formatter, Tailwind CSS and Python load from a folder:
+  `eslint.config.*`, `.eslintrc*`, `prettier.config.*`, `.prettierrc*`, `tailwind.config.*`,
+  `postcss.config.*`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `pytest.ini`, `.env`, and
+  `settings.json`, `tasks.json` and `launch.json` in a `.vscode` folder. They are asked about as one
+  item and trusted as they are now, so changing one asks again the next time the editor loads.
+  `.editorconfig` and `.vscode/extensions.json` hold no code and are not asked about. The files
+  inside the folders of `~/projects/` belong to those folders.
+- A link inside a folder asks too when it leads out of the folder to a place you have not trusted,
+  because the editor opens what is behind the link as part of the folder: a link to a folder, or a
+  link named like one of the files above. The question names the link by its path in the folder
+  and the place it leads to (`app/vendor -> /storage/emulated/0/Download`), and **Trust and open**
+  trusts that link as it is: the place it leads to, and not the folders inside that place, which
+  ask for themselves. A link that leads inside the folder or to a place you trusted does not ask.
+  The links are looked for in the folder's own subfolders, never behind a link, and not in the
+  folders that hold dependencies, caches and virtual environments (`node_modules`, `.git`, `venv`
+  and the like). A folder with more than 10,000 entries outside those, one nested deeper than 32
+  levels, or one with a subfolder VSCodroid cannot read, is named as a folder whose links could not
+  be checked, and **Trust and open** accepts it as it is. Opening `~/projects/`, or a folder that
+  holds it or links to it, looks through its folders together, up to 30,000 entries, and names the
+  folders it had no room left for in the same way. This includes folders you trusted earlier, which
+  ask once if they hold such a link.
+- A folder or a configuration file that arrives in `~/projects/` while it is open, such as a
+  repository you clone in the terminal or a folder you make in the Explorer, makes the editor reload
+  and ask about it. So does one that arrives while `~`, or a workspace that lists `~/projects/`, is
+  open. A file there that you edit in place, or a link you add inside a folder while it is open, asks
+  the next time the editor loads. While you are typing in an editor, the reload waits until you
+  pause for two seconds; after a minute of typing without a pause it asks whether to leave the page,
+  and if you stay it asks about the folder the next time the editor loads.
 - A device folder is asked about right after you pick it, before anything is copied, so Cancel
   leaves no copy of it and leaves the editor as it was.
 - A `.code-workspace` file asks about the folders it opens as well: the question names the ones you
@@ -247,11 +273,14 @@ nothing about the folder, so it asks again the next time.
   all.
 - To take a trust back, run **VSCodroid: Manage Trusted Folders** from the Command Palette, check
   the folders to forget and tap **Forget**. A device folder is listed by its own name while
-  VSCodroid still has access to it, and otherwise by the name of its copy. A folder that
-  is open stays open, and it asks again the next time it is opened; so do the folders inside it,
-  unless they were trusted on their own. A folder inside a listed one is not listed itself, because
-  the outer folder's trust covers it; it is listed once that folder is forgotten. `~/projects/`
-  itself is not listed: it is trusted as itself, and asks only about the folders in it.
+  VSCodroid still has access to it, and otherwise by the name of its copy. The configuration files
+  of `~/projects/` are listed as **~/projects (configuration files)** over their names, a folder
+  you accepted with its links not checked as its name followed by **(links not checked)**, and the
+  place a link led to that you trusted as that place. A folder that is open stays open, and it asks
+  again the next time it is opened; so do the folders inside it, unless they were trusted on their
+  own. A folder inside a listed one is not listed itself, because the outer folder's trust covers
+  it; it is listed once that folder is forgotten. `~/projects/` itself is not listed: it is trusted
+  as itself, and asks only about the folders, files and links in it.
 - It does not ask when you open a single file.
 
 ### Tabs
