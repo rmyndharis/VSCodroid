@@ -1092,6 +1092,10 @@ internal fun SafSyncEngine.carryDeletesUnder(line: String, key: String?, from: S
  * never held, as one a folder renamed away and back passes through, has neither. A folder holding no file has only the
  * tag to show it. True where a carry was tried, so the journal is to be read again. This reads the record itself and
  * leaves what the open reads of it to be read after, so that it finds the rows where the device holds the files.
+ *
+ * Throws [IOException] where the lines or the rows cannot be saved under the new name. The open must not go on then:
+ * it would copy back, from under the new name, what the person had removed, and write a record that no longer tells the
+ * next open the folder was renamed.
  */
 private fun SafSyncEngine.carryToLandedRenames(
     mirrorDir: File, lines: List<PendingDelete>, listed: Map<String, DocumentInfo>, known: (String) -> Boolean,
@@ -1118,8 +1122,9 @@ private fun SafSyncEngine.carryToLandedRenames(
         if (passed.isEmpty() || listed[passed.last().second.removePrefix(prefix)]?.isDirectory != true) continue
         if (!heldFolderAt(record, old, File(names.last()))) continue
         for ((hopFrom, hopTo) in passed) {
-            if (!carryDeletesUnder(hopFrom, line.key, hopFrom, hopTo)) break
-            moveRecordedUnder(File(hopFrom), File(hopTo))
+            if (!carryDeletesUnder(hopFrom, line.key, hopFrom, hopTo) || !moveRecordedUnder(File(hopFrom), File(hopTo))) {
+                throw IOException("the list of pending deletions could not be saved; free some storage and open it again")
+            }
             tried = true
         }
     }
@@ -1199,14 +1204,14 @@ internal fun SafSyncEngine.feedPendingDeletes(
     // Whether the listing says what the device holds at [relative].
     fun known(relative: String) = unlisted.none { it.isEmpty() || relative == it || relative.startsWith("$it/") } &&
         (listingComplete || relative in listed)
-    val journal = try {
-        pendingRemovals().let {
-            if (carryToLandedRenames(mirrorDir, it, listed, ::known)) pendingRemovals() else it
-        }
+    val written = try {
+        pendingRemovals()
     } catch (e: Exception) {
         Logger.w(tag, "Could not read the pending-delete journal: ${e.message}")
         return
     }
+    // Outside the catch: where a rename's lines cannot follow it, the open fails rather than go on without them.
+    val journal = if (carryToLandedRenames(mirrorDir, written, listed, ::known)) pendingRemovals() else written
     val read = journal.filter { it.path.startsWith(prefix) }
     if (read.isEmpty()) return
     val gone = goneAfter(journal)

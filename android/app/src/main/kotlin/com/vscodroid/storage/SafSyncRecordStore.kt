@@ -1060,21 +1060,22 @@ internal fun SafSyncEngine.writePendingReceipts(mirrorDir: File): Map<String, St
  * for a row without a digest of a copy that is there as it names it: one an open keeps
  * inside the app ([unprovenRows]) under the name a folder renamed while it ran took, which
  * dropped, left the copy to be sent to the device after the rename ([notVouchedUnder]).
+ * False only where there were rows to move and the record could not be rewritten.
  */
-internal fun SafSyncEngine.renameRecordRowsUnder(old: String, new: String) {
-    val root = mirrorGenerations.keys.firstOrNull { old.startsWith(it + File.separator) } ?: return
-    if (!new.startsWith(root + File.separator)) return
+internal fun SafSyncEngine.renameRecordRowsUnder(old: String, new: String): Boolean {
+    val root = mirrorGenerations.keys.firstOrNull { old.startsWith(it + File.separator) } ?: return true
+    if (!new.startsWith(root + File.separator)) return true
     val from = escapeRecordPath(old.removePrefix(root + File.separator))
     val to = escapeRecordPath(new.removePrefix(root + File.separator))
     fun under(line: String, path: String) =
         line.substringBefore('\t').let { it == path || it.startsWith("$path/") }
     val record = File(root + SYNCED_RECORD_SUFFIX)
     // A record that cannot be read is left as it is, as every other writer of it leaves it.
-    val lines = readSyncedRecord(record) ?: return
-    if (lines.firstOrNull() != RECORD_HEADER) return
+    val lines = readSyncedRecord(record) ?: return true
+    if (lines.firstOrNull() != RECORD_HEADER) return true
     // Receipts still waiting go in first, so the rows of saves under the old name move with the rest.
     val (rows, taken) = withPendingReceipts(root, lines.drop(1))
-    if (rows.none { under(it, from) }) return
+    if (rows.none { under(it, from) }) return true
     val moved = rows.filter { under(it, from) }.mapTo(HashSet()) { to + it.substringBefore('\t').removePrefix(from) }
     fun keptThere(line: String): Boolean {
         val (identity, digest) = splitRecordLine(line)
@@ -1091,6 +1092,7 @@ internal fun SafSyncEngine.renameRecordRowsUnder(old: String, new: String) {
         taken.forEach { (file, receipt) -> deliveredDuringSync.remove(file, receipt) }
         markListed(root, taken.keys + new)
     }
+    return written
 }
 
 

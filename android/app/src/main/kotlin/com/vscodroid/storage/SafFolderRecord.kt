@@ -187,11 +187,13 @@ private fun SafSyncEngine.mirrorRootOf(path: String): File? =
 
 /**
  * Takes what the record holds under [from], its rows and those of the folders the device holds, to [to], where the
- * rename of that folder has landed on the device.
+ * rename of that folder has landed on the device. False where the rows could not be rewritten: they stay under [from],
+ * and the folders with them.
  */
-internal fun SafSyncEngine.moveRecordedUnder(from: File, to: File) {
-    renameRecordRowsUnder(from.absolutePath, to.absolutePath)
+internal fun SafSyncEngine.moveRecordedUnder(from: File, to: File): Boolean {
+    if (!renameRecordRowsUnder(from.absolutePath, to.absolutePath)) return false
     if (Files.isDirectory(to.toPath(), LinkOption.NOFOLLOW_LINKS)) mirrorRootOf(from.absolutePath)?.let { noteDeviceFolderMoved(it, from, to) }
+    return true
 }
 
 /**

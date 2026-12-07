@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -242,7 +243,7 @@ class SafLandedRenameCarryTest {
      * own line and marks the old name done. Each of those replaces or adds to one file, so the files are those at the
      * device's rename with the steps before the end applied by the code that makes them.
      */
-    private fun lostRemovalThenRenamed(reached: RenameJobReached) {
+    private fun lostRemovalThenRenamed(reached: RenameJobReached, thenOpen: Boolean = true) {
         device.addFile("dir/a.txt", "A")
         device.addFile("dir/b.txt", "B")
         watching()
@@ -280,7 +281,23 @@ class SafLandedRenameCarryTest {
             }
         }
 
-        nextOpenWatching()
+        if (thenOpen) nextOpenWatching()
+    }
+
+    /**
+     * The open of the next process, with a directory standing where [file]'s rewrite writes: it fails, having copied
+     * nothing back, and the directory goes before the open after.
+     */
+    private fun openFailsWhileItCannotReplace(file: File) {
+        val blocker = File(file.path + SafSyncEngine.PARTIAL_SUFFIX)
+        assertTrue(blocker.mkdir(), "precondition: nothing stands in the way of the rewrite")
+        val blocked = prepare(SafSyncEngine(device.context))
+        assertThrows(IOException::class.java) {
+            runBlocking { blocked.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        }
+        assertFalse(File(mirror, "moved/a.txt").exists(), "the open copied the removed file back")
+        // The failed rewrite of the record clears what stands at its scratch name; the journal's does not.
+        assertTrue(!blocker.exists() || blocker.delete(), "precondition: the directory in the way of the rewrite stayed")
     }
 
     @Test
@@ -403,6 +420,60 @@ class SafLandedRenameCarryTest {
 
         assertStaysRemoved("moved/a.txt")
         assertEquals("B", device.text("moved/b.txt"))
+    }
+
+    @Test
+    fun `an open that cannot save where a pending removal went fails, and the open after sends it`() {
+        renamedWhileTheJournalCannotBeReplaced()
+        first.stopWatching()
+
+        openFailsWhileItCannotReplace(first.deleteJournal())
+        nextOpenWatching()
+
+        assertStaysRemoved("moved/a.txt")
+        assertEquals("B", device.text("moved/b.txt"))
+    }
+
+    @Test
+    fun `an open that cannot save the rows it moves fails, and the open after sends a removal that has no copy of its own`() {
+        lostRemovalThenRenamed(RenameJobReached.DEVICE_RENAMED, thenOpen = false)
+
+        openFailsWhileItCannotReplace(record)
+        nextOpenWatching()
+
+        assertStaysRemoved("moved/a.txt")
+        assertEquals("B", device.text("moved/b.txt"))
+    }
+
+    @Test
+    fun `a folder that keeps no identity is renamed on the device where a folder moved about inside it tells the rename`() {
+        device.addDir("o/i")
+        device.addFile("keep.txt", "K")
+        watching()
+        fakeTags.forget(File(mirror, "o"))
+        // Put there by another app: a rename carries it, and a delete and a create do not.
+        device.addFile("o/other.txt", "O")
+        assertTrue(File(mirror, "o").renameTo(File(mirror, "p")))
+        assertTrue(File(mirror, "p/i").renameTo(File(mirror, "p/j")))
+
+        nextOpenWatching()
+
+        assertEquals(listOf("keep.txt", "p"), device.childNames("").sorted(), "the folder was not renamed on the device")
+        assertEquals(listOf("j", "other.txt"), device.childNames("p").sorted())
+    }
+
+    @Test
+    fun `a folder renamed here and removed by another app before the rename was sent keeps its files in the editor`() {
+        device.addFile("d/a.txt", "A")
+        device.addFile("keep.txt", "K")
+        watching()
+        renamedUnsent("d", "d2")
+        device.removeElsewhere("d")
+
+        nextOpenWatching()
+
+        assertEquals("A", File(mirror, "d2/a.txt").takeIf { it.isFile }?.readText(), "the renamed folder lost its file in the editor")
+        assertEquals("K", device.text("keep.txt"))
     }
 
     @Test
