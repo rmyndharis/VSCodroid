@@ -410,9 +410,10 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
             changes?.let { watchMadeDuringOpen(it, localPath, mirrorDir) }
         } else {
             // A document at the name of a directory kept only inside the app, a `.git` or an environment the sync never
-            // sends: both stay, and the document is left on the device unread, told of as a name that cannot be used
-            // here. Set aside as any folder in a file's way is, the directory went to the device whole.
-            if (shouldSkip(localPath.name, isDir = true) && localPath.isDirectory && !isLink(localPath)) {
+            // sends, or of a link to a folder, which it never sends either: both stay, and the document is left on the
+            // device unread, told of as a name that cannot be used here. Set aside as any folder in a file's way is, the
+            // directory went to the device whole, and beside a link each open put one more copy of the document there.
+            if (localPath.isDirectory && (isLink(localPath) || shouldSkip(localPath.name, isDir = true))) {
                 unfetched.add(localPath.absolutePath)
                 listingGaps.unusableNames++
                 filesDone++

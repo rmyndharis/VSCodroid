@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -379,6 +380,39 @@ open class SafKindChangeSkippedTest {
         assertEquals(listOf(aside), localCopies, state())
         assertEquals(emptyList<Int>(), notReached, state())
         assertNextOpenSettled(".env")
+    }
+
+    @Test
+    fun `a link at the name of a device folder the open skips is left as it is`() {
+        device.addFile(".env/pyvenv.cfg", "home = /usr")
+        device.addFile("keep.txt", "K")
+        open()
+        Files.createSymbolicLink(File(mirror, ".env").toPath(), File(mirror, "keep.txt").toPath())
+
+        nextOpen()
+
+        assertTrue(Files.isSymbolicLink(File(mirror, ".env").toPath()), state())
+        assertEquals(emptyList<String>(), aside(".env"), state())
+        assertEquals("home = /usr", device.text(".env/pyvenv.cfg"), state())
+    }
+
+    /** A link is never sent, so nothing of the device's may be put beside it either: each open added one more copy. */
+    @ParameterizedTest
+    @ValueSource(strings = ["conf", ".git"])
+    fun `a device file at the name of a link to a folder is left on the device and no copy of it is made`(name: String) {
+        device.addFile("lib/a.txt", "A")
+        open()
+        Files.createSymbolicLink(File(mirror, name).toPath(), File(mirror, "lib").toPath())
+        device.addFile(name, "another app's file")
+
+        nextOpen()
+        assertEquals(listOf("0/0/1"), leftOut, "not told: ${state()}")
+        nextOpen()
+
+        assertEquals(listOf(name, "lib"), device.childNames("").sorted(), state())
+        assertEquals("another app's file", device.text(name), state())
+        assertEquals(listOf("a.txt"), device.childNames("lib"), state())
+        assertTrue(Files.isSymbolicLink(File(mirror, name).toPath()), state())
     }
 
     @Test
