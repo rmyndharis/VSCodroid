@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -648,6 +649,23 @@ class SafLandedRenameCarryTest {
 
         assertFalse(device.exists("empty"), "an empty folder another app removed came back on the device")
         assertFalse(File(mirror, "empty").exists(), "an empty folder another app removed stands in the editor")
+        assertEquals("K", device.text("keep.txt"))
+    }
+
+    @Test
+    fun `a folder copied in by an open that ended before its record was written is not made again after another app removed it`() {
+        device.addFile("keep.txt", "K")
+        watching()
+        device.addDir("added")
+        val ended = prepare(SafSyncEngine(device.context))
+        ended.beforeOpenRecord = { throw IOException("the process ends here") }
+        runCatching { runBlocking { ended.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } } }
+        assertTrue(File(mirror, "added").isDirectory, "precondition: the open did not copy the folder in")
+        device.removeElsewhere("added")
+
+        nextOpenWatching()
+
+        assertFalse(device.exists("added"), "a folder another app removed was made again on the device")
         assertEquals("K", device.text("keep.txt"))
     }
 
