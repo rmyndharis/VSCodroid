@@ -144,6 +144,11 @@ open class SafKindChangeSkippedTest {
         return condition()
     }
 
+    /** Whether the journal of removals still to be sent names [path]. */
+    private fun journaled(path: String) = synchronized(SafSyncEngine.deleteJournalLock) {
+        engine.readDeleteJournal().any { File(it.path).toRelativeString(mirror) == path }
+    }
+
     /** An event the watch of the folder holding [path] delivers, as the kernel's would. */
     private fun fire(type: Int, path: String) {
         val file = File(mirror, path)
@@ -308,6 +313,9 @@ open class SafKindChangeSkippedTest {
         watchingHeld()
 
         folderReplacedByFile("out", heard, ::fire)
+        if (heard) {
+            assertTrue(awaitTrue { "out" in kept || journaled("out") }, "precondition: the removal was never heard")
+        }
         nextOpenWatching()
 
         assertEquals("history", device.text("out/.git/config"), state())
@@ -436,6 +444,13 @@ open class SafKindChangeSkippedTest {
 
         assertTrue(File(mirror, ".env").delete())
         fire(FileObserver.DELETE, ".env")
+        assertTrue(
+            awaitTrue {
+                journaled(".env") &&
+                    engine.session.underway().any { it.type == SyncType.DELETE && it.localPath == File(mirror, ".env").path }
+            },
+            "precondition: the removal was never queued",
+        )
         File(mirror, ".env/bin").mkdirs()
         File(mirror, ".env/pyvenv.cfg").writeText("home = /usr")
         fire(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, ".env")
