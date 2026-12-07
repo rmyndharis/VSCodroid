@@ -1045,6 +1045,16 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         }
     }
 
+    // A file at the name of a folder the device holds and this open skips, a `.env` file here and a `.env` environment
+    // there: the device keeps its folder, as wherever the two kinds meet. Left at the name, phase 2b sent it at every
+    // open and the device refused it every time. Only the path and the kind of the document are read.
+    for (relative in skippedDirs) {
+        val localPath = File(mirrorDir, relative)
+        if (relative.isEmpty() || !localPath.isFile || isLink(localPath)) continue
+        val folder = DocumentInfo(safUri, "", relative, isDirectory = true, size = 0)
+        clearKindConflict(folder, localPath, mirrorDir, { previousRecord }) { unplaced += it }
+    }
+
     // Phase 2b: put onto the device what only the mirror has.
     //
     // Guarded by the same two facts [reconcileDeletions] needs, and for a mirrored
