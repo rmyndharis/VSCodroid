@@ -434,7 +434,9 @@ internal fun SafSyncEngine.digestKeptCopies(
  * without a digest in either branch, and [onKept] is given those rows, once: the rows are
  * what keep later opens quiet about them. [unlisted] names the folders the listing could not
  * read (`""` for the whole folder); over a listing that proved nothing, a file under one of
- * them is not kept and gets no row, since the listing says nothing of it.
+ * them is not kept and gets no row, since the listing says nothing of it. [folderNotesFrom] is where the mark of the
+ * device's folders ended when the listing was taken ([folderLogEnd]), so that what the open noted of them since is
+ * written after the listing's folders and does not take part in what is removed.
  *
  * @return how many files were removed.
  */
@@ -451,6 +453,7 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
     unlisted: Collection<String> = emptyList(),
     onBaseline: (absent: List<String>) -> Unit = {},
     onUnread: () -> Unit = {},
+    folderNotesFrom: Long? = null,
 ): Int {
     if (recordUnreadable) {
         Logger.w(tag, "The record of ${mirrorDir.name} could not be read; leaving it and the mirror as they are")
@@ -495,6 +498,7 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
             // it: one that holds files is explained by an earlier open, and an empty answer from a
             // volume that is gone must not turn them all into files to send.
             if (writeSyncedRecordImpl(record, emptyList())) {
+                writeDeviceFolders(record, mirrorDir, emptyList())
                 onWritten()
                 onBaseline(emptyList())
             }
@@ -566,10 +570,10 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
         if (awaitsRemovalCopy(mirrorDir, path, line, holdsRemovalCopy)) carried += line
     }
 
-    removeEmptiedFolders(mirrorDir, record, documents, entries)
+    removeEmptiedFolders(mirrorDir, record, documents, entries, folderNotesFrom)
     val kept = keptRows(mirrorDir, documents, usable, unplaced, settled)
     if (writeSyncedRecordImpl(record, recorded + carried + kept, sorted = true)) {
-        writeDeviceFolders(record, documents)
+        writeDeviceFolders(record, mirrorDir, documents, folderNotesFrom)
         onWritten()
         onBaseline(absentCopies(mirrorDir, carried + kept))
     }
@@ -585,23 +589,19 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
  * Removes from [mirrorDir] each folder the device had at the last open, one that a row of [rows] with the digest of a
  * device copy names a file in or that [record]'s sorted mark lists ([writeDeviceFolders]), that this complete listing
  * ([documents]) no longer has and that is empty: left behind, it stood in the editor as if the device still had it.
- * Deepest first and never with what is in it, so a file or a skipped folder in one keeps it.
+ * Deepest first and never with what is in it, so a file or a skipped folder in one keeps it. The mark is read as it stood
+ * when that listing was taken ([notesFrom], from [folderLogEnd]): a folder this open made on the device since is not in
+ * the listing and is the one thing it must not remove.
  */
 internal fun SafSyncEngine.removeEmptiedFolders(
     mirrorDir: File,
     record: File,
     documents: List<DocumentInfo>,
     rows: List<String>,
+    notesFrom: Long? = null,
 ) {
     val had = HashSet<String>()
-    val mark = sortedMark(record)
-    if (mark.isFile) {
-        try {
-            mark.readLines().filter { it.isNotEmpty() }.forEach { had += unescapeRecordPath(it) }
-        } catch (e: IOException) {
-            Logger.w(tag, "Could not read the folders ${mirrorDir.name} had: ${e.javaClass.simpleName}")
-        }
-    }
+    readDeviceFolders(record, notesFrom)?.let { had += it.names }
     for (row in rows) {
         val (identity, digest) = splitRecordLine(row)
         if (digest == null) continue
@@ -622,15 +622,6 @@ internal fun SafSyncEngine.removeEmptiedFolders(
                 Logger.w(tag, "Could not remove a folder ${mirrorDir.name} no longer has on the device: ${e.javaClass.simpleName}")
             }
         }
-}
-
-/** Writes into [record]'s sorted mark the folders [documents], a complete listing, names ([removeEmptiedFolders]). */
-internal fun SafSyncEngine.writeDeviceFolders(record: File, documents: List<DocumentInfo>) {
-    try {
-        sortedMark(record).writeText(documents.filter { it.isDirectory }.joinToString("") { escapeRecordPath(it.relativePath) + "\n" })
-    } catch (e: IOException) {
-        Logger.w(tag, "Could not record the folders of the synced set: ${e.javaClass.simpleName}")
-    }
 }
 
 
@@ -1069,21 +1060,22 @@ internal fun SafSyncEngine.writePendingReceipts(mirrorDir: File): Map<String, St
  * for a row without a digest of a copy that is there as it names it: one an open keeps
  * inside the app ([unprovenRows]) under the name a folder renamed while it ran took, which
  * dropped, left the copy to be sent to the device after the rename ([notVouchedUnder]).
+ * False only where there were rows to move and the record could not be rewritten.
  */
-internal fun SafSyncEngine.renameRecordRowsUnder(old: String, new: String) {
-    val root = mirrorGenerations.keys.firstOrNull { old.startsWith(it + File.separator) } ?: return
-    if (!new.startsWith(root + File.separator)) return
+internal fun SafSyncEngine.renameRecordRowsUnder(old: String, new: String): Boolean {
+    val root = mirrorGenerations.keys.firstOrNull { old.startsWith(it + File.separator) } ?: return true
+    if (!new.startsWith(root + File.separator)) return true
     val from = escapeRecordPath(old.removePrefix(root + File.separator))
     val to = escapeRecordPath(new.removePrefix(root + File.separator))
     fun under(line: String, path: String) =
         line.substringBefore('\t').let { it == path || it.startsWith("$path/") }
     val record = File(root + SYNCED_RECORD_SUFFIX)
     // A record that cannot be read is left as it is, as every other writer of it leaves it.
-    val lines = readSyncedRecord(record) ?: return
-    if (lines.firstOrNull() != RECORD_HEADER) return
+    val lines = readSyncedRecord(record) ?: return true
+    if (lines.firstOrNull() != RECORD_HEADER) return true
     // Receipts still waiting go in first, so the rows of saves under the old name move with the rest.
     val (rows, taken) = withPendingReceipts(root, lines.drop(1))
-    if (rows.none { under(it, from) }) return
+    if (rows.none { under(it, from) }) return true
     val moved = rows.filter { under(it, from) }.mapTo(HashSet()) { to + it.substringBefore('\t').removePrefix(from) }
     fun keptThere(line: String): Boolean {
         val (identity, digest) = splitRecordLine(line)
@@ -1100,6 +1092,7 @@ internal fun SafSyncEngine.renameRecordRowsUnder(old: String, new: String) {
         taken.forEach { (file, receipt) -> deliveredDuringSync.remove(file, receipt) }
         markListed(root, taken.keys + new)
     }
+    return written
 }
 
 

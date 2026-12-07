@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">要打开工作区 %1$s 吗？</string>
     <string name="workspace_trust_members">它还会打开以下尚未信任的文件夹：%1$s</string>
     <string name="workspace_trust_inside">其中包含以下尚未信任的文件夹，它们会随之一起打开：%1$s</string>
+    <string name="workspace_trust_files">它还会运行 ~/projects 中以下尚未信任的配置文件：%1$s</string>
+    <string name="workspace_trust_links">其中包含以下指向尚未信任位置的链接：%1$s</string>
+    <string name="workspace_trust_unchecked">以下文件夹过大或无法读取，因此无法检查其中的链接：%1$s</string>
     <string name="workspace_trust_unreadable">无法读取此工作区文件，因此无法检查它打开的文件夹。请修正该文件后再打开。</string>
     <string name="workspace_trust_title">要打开文件夹 %1$s 吗？</string>
     <string name="workspace_trust_message">打开文件夹可能会运行其中文件的代码，例如编辑器和 linter 的配置。请只打开来自可信来源的文件夹。</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">取消信任不会关闭文件夹；下次打开时，VSCodroid 会再次询问。</string>
     <string name="trusted_folders_none">您还没有信任任何文件夹。~/projects 本身不会列出：打开它时，会询问其中尚未信任的文件夹。</string>
     <string name="trusted_folders_forget">取消信任</string>
+    <string name="trusted_folders_files">~/projects（配置文件）</string>
+    <string name="trusted_folders_unchecked">%1$s（链接未检查）</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">您用什么语言编程？</string>
@@ -527,6 +532,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">文件夹仍在同步。请稍后再次尝试打开。</string>
+    <string name="saf_sync_removals_unsaved">无法打开文件夹：无法保存已删除文件的列表。请释放一些空间后重新打开。</string>
     <string name="saf_sync_failed">无法打开文件夹：%1$s。</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s已打开的文件夹不受影响。</string>
     <string name="saf_sync_failed_no_write_back">%1$s在您再次打开该文件夹之前，更改不会同步到其中。</string>
@@ -536,7 +542,8 @@
          folder (%2$s). Folders that could not be read are the provider not having finished
          or not answering, and opening the folder again is the way back. A file over the
          size limit (50 MiB) and an item whose name cannot be used here, a name with a
-         slash or a name the folder lists twice, are permanent conditions of the device
+         slash, a name the folder lists twice or a file named like a folder the editor
+         keeps only for itself (.git, .env), are permanent conditions of the device
          folder, told only while they are news. The opposite of saf_write_back_failed on
          purpose: all three are unchanged in the device folder, where the device holds them. -->
     <plurals name="saf_open_folders_unread">

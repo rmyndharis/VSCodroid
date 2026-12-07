@@ -124,6 +124,20 @@ class SyncFailureNoticeTest {
         assertTrue(".message" !in branch) { "the busy branch reports the exception's own message" }
     }
 
+    @Test
+    fun `an open that could not save pending removals is reported from a resource and not from the exception message`() {
+        val source = safCoordinator.readText()
+        val start = source.indexOf("catch (e: PendingRemovalsUnsavedException)")
+        assertTrue(start >= 0) { "the branch is gone or renamed, so this measures nothing" }
+        val end = source.indexOf("} catch (e: FolderBusyException)", start)
+        assertTrue(end > start) { "could not bound the branch" }
+        val branch = source.substring(start, end).lines()
+            .filterNot { it.trimStart().startsWith("//") }.joinToString("\n")
+
+        assertTrue("R.string.saf_sync_removals_unsaved" in branch) { "the branch no longer names its own resource" }
+        assertTrue(".message" !in branch) { "the branch reports the exception's own English message" }
+    }
+
     /**
      * The cause half, which each caller supplies.
      *

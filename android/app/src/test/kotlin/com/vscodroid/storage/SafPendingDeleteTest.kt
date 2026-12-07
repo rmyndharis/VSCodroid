@@ -46,6 +46,9 @@ open class SafPendingDeleteTest {
     private lateinit var first: SafSyncEngine
     private val engines = mutableListOf<SafSyncEngine>()
 
+    /** The tags the folders carry once [withFolderTags] says they do, which a process that ends leaves where they are. */
+    private var tagged: FolderTags? = null
+
     /** The delivery of each directory the first engine watches, as the kernel would call it. */
     private val deliveries = mutableMapOf<String, (Int, String?) -> Unit>()
     private val kept = mutableListOf<String>()
@@ -77,7 +80,14 @@ open class SafPendingDeleteTest {
         unmockkAll()
     }
 
+    /** The folders carry tags from here on, in every process, as they do where the filesystem keeps extended attributes. */
+    private fun withFolderTags() = FakeFolderTags().also { tags ->
+        tagged = tags
+        engines.forEach { it.folderTags = tags }
+    }
+
     private fun prepare(engine: SafSyncEngine) = engine.apply {
+        tagged?.let { folderTags = it }
         // A process that ended writes nothing more: what the engines before were told of is handled first, or its lines
         // reached the journal after this one's open had read it.
         engines.forEach { it.dispatched() }
@@ -5902,7 +5912,7 @@ open class SafPendingDeleteTest {
     }
 
     @Test
-    fun `a folder renamed unheard with every file rewritten before the process died is left under both names`() {
+    fun `a folder renamed unheard with every file rewritten before the process died is left under both names where the folders carry no tag`() {
         device.addFile("dir/a.txt", "A")
         watching()
 
@@ -5914,6 +5924,59 @@ open class SafPendingDeleteTest {
         assertEquals(listOf("A", "rewritten"), settledOnDevice("dir/a.txt", "moved/a.txt"))
         assertEquals("A", File(mirror, "dir/a.txt").readText())
         assertEquals("rewritten", File(mirror, "moved/a.txt").readText())
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
+    }
+
+    @Test
+    fun `a folder renamed unheard with every file rewritten before the process died is renamed on the device where the folders carry a tag`() {
+        withFolderTags()
+        device.addFile("dir/a.txt", "A")
+        device.addFile("dir/.git/HEAD", "ref")
+        watching()
+
+        assertTrue(File(mirror, "dir").renameTo(File(mirror, "moved")))
+        File(mirror, "moved/a.txt").writeText("rewritten")
+
+        nextOpenWatching()
+
+        assertEquals(listOf("rewritten", "ref"), settledOnDevice("moved/a.txt", "moved/.git/HEAD"))
+        assertEquals(listOf("moved"), device.childNames(""))
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
+    }
+
+    @Test
+    fun `a folder holding only what the open never read, renamed unheard before the process died, is renamed on the device where the folders carry a tag`() {
+        withFolderTags()
+        device.addFile("repo/.git/HEAD", "ref")
+        device.addFile("keep.txt", "K")
+        watching()
+
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+
+        nextOpenWatching()
+
+        assertEquals(listOf("ref"), settledOnDevice("repo2/.git/HEAD"))
+        assertEquals(listOf("keep.txt", "repo2"), device.childNames("").sorted())
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
+        noNotices()
+    }
+
+    @Test
+    fun `a folder removed unheard, its number given to a folder made after, is not renamed where the folders carry a tag`() {
+        val tags = withFolderTags()
+        device.addFile("old/a.txt", "A")
+        device.addFile("keep.txt", "K")
+        watching()
+
+        // `rm -r old; mkdir new`, where the number `old` gave up is given to `new`: it carries no tag.
+        assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
+        tags.forget(File(mirror, "new"))
+        File(mirror, "new/a.txt").writeText("something else")
+
+        nextOpenWatching()
+
+        assertTrue(awaitTrue { engines.last().session.underway().isEmpty() }, "the engine was still sending")
+        assertEquals(listOf("A", "something else"), settledOnDevice("old/a.txt", "new/a.txt"))
         assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
     }
 

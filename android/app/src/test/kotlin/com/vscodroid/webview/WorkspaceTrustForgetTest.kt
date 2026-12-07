@@ -63,6 +63,25 @@ class WorkspaceTrustForgetTest {
     }
 
     @Test
+    fun `a folder under one that holds the projects directory is listed on its own, since that one passes nothing down`() {
+        val files = checkNotNull(projects.parentFile)
+        val home = dir(files, "home")
+        trust.trust(files.path)
+        trust.trust(home.path)
+
+        assertEquals(
+            listOf(trust.keyOf(files.path), trust.keyOf(home.path)).sorted(),
+            trust.trustedKeys(),
+            "a folder trusted by its own answer is hidden behind one that does not cover it, and cannot be forgotten",
+        )
+
+        trust.forget(listOf(trust.keyOf(files.path)))
+
+        assertTrue(trust.isTrusted(home.path), "forgetting the folder above took the other one with it")
+        assertFalse(trust.isTrusted(files.path))
+    }
+
+    @Test
     fun `a forgotten folder is asked about again and the others stay`() {
         val one = dir(projects, "one")
         val two = dir(projects, "two")
@@ -157,6 +176,44 @@ class WorkspaceTrustForgetTest {
 
         assertEquals(emptyList<String>(), trust.trustedKeys())
         assertFalse(trust.isTrusted("vscode-remote://127.0.0.1:1/a/b"))
+    }
+
+    @Test
+    fun `the projects directory's files and a folder's unchecked answer are listed beside the folders, and forgetting one asks again`() {
+        File(projects, "pytest.ini").writeText("[pytest]")
+        val app = dir(projects, "app")
+        trust.trust(app.path)
+        val files = trust.untrustedWith(trust.keyOf(projects.path), "projects").single()
+        val unchecked = UncheckedFolder.keyFor(trust.keyOf(app.path))
+        trust.trustKey(files.key)
+        trust.trustKey(unchecked)
+
+        assertEquals(listOf(trust.keyOf(app.path), files.key, unchecked).sorted(), trust.trustedKeys())
+
+        trust.forget(listOf(files.key))
+        assertEquals(listOf(files), trust.untrustedWith(trust.keyOf(projects.path), "projects"), "the files were not asked about again")
+        assertTrue(trust.isTrustedKey(unchecked), "forgetting the files took another answer with it")
+
+        trust.forget(listOf(unchecked))
+        assertFalse(trust.isTrustedKey(unchecked))
+        assertTrue(trust.isTrusted(app.path), "forgetting the answer for a folder's links forgot the folder")
+    }
+
+    @Test
+    fun `an answer to new content replaces the one for the old, in one write of the list`() {
+        val config = File(projects, "tailwind.config.js").also { it.writeText("module.exports = {}") }
+        val old = trust.untrustedWith(trust.keyOf(projects.path), "projects").single()
+        trust.trustKey(old.key)
+        config.writeText("module.exports = { content: [] }")
+        val new = trust.untrustedWith(trust.keyOf(projects.path), "projects").single()
+        val before = prefs.transactions.size
+
+        trust.trustKey(new.key)
+
+        assertEquals(before + 1, prefs.transactions.size)
+        assertEquals(setOf("workspace_trusted_paths"), prefs.transactions.last().keys)
+        assertEquals(listOf(new.key), trust.trustedKeys())
+        assertFalse(trust.isTrustedKey(old.key), "the key of the content that was replaced is still trusted")
     }
 
     @Test

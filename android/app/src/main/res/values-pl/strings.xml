@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Otworzyć obszar roboczy %1$s?</string>
     <string name="workspace_trust_members">Otwiera też te foldery, którym jeszcze nie zaufano: %1$s</string>
     <string name="workspace_trust_inside">Zawiera te foldery, którym jeszcze nie zaufano, i otwierają się razem z nim: %1$s</string>
+    <string name="workspace_trust_files">Uruchamia też te pliki konfiguracyjne z ~/projects, którym jeszcze nie zaufano: %1$s</string>
+    <string name="workspace_trust_links">Zawiera te dowiązania, które prowadzą do miejsc, którym jeszcze nie zaufano: %1$s</string>
+    <string name="workspace_trust_unchecked">Te foldery są zbyt duże lub nie można ich odczytać, więc nie da się sprawdzić ich dowiązań: %1$s</string>
     <string name="workspace_trust_unreadable">Nie można odczytać tego pliku obszaru roboczego, więc nie da się sprawdzić folderów, które otwiera. Popraw plik i otwórz go ponownie.</string>
     <string name="workspace_trust_title">Otworzyć folder %1$s?</string>
     <string name="workspace_trust_message">Otwarcie folderu może uruchomić kod z plików w nim zawartych, na przykład konfigurację edytora i lintera. Otwieraj tylko foldery z zaufanych źródeł.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Zapomnienie folderu go nie zamyka; VSCodroid zapyta ponownie, gdy następnym razem go otworzysz.</string>
     <string name="trusted_folders_none">Żaden folder nie jest jeszcze zaufany. Sam folder ~/projects nie jest wymieniony: przy jego otwarciu pojawia się pytanie o foldery w nim, którym jeszcze nie zaufano.</string>
     <string name="trusted_folders_forget">Zapomnij</string>
+    <string name="trusted_folders_files">~/projects (pliki konfiguracyjne)</string>
+    <string name="trusted_folders_unchecked">%1$s (dowiązania niesprawdzone)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">W czym programujesz?</string>
@@ -551,6 +556,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">Folder jest jeszcze synchronizowany. Spróbuj otworzyć go ponownie za chwilę.</string>
+    <string name="saf_sync_removals_unsaved">Nie udało się otworzyć folderu: nie można było zapisać listy usuniętych plików. Zwolnij miejsce i otwórz go ponownie.</string>
     <string name="saf_sync_failed">Nie udało się otworzyć folderu: %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s Folder, który jest już otwarty, pozostaje bez zmian.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Zmiany nie będą synchronizowane z tym folderem, dopóki nie otworzysz go ponownie.</string>
@@ -560,7 +566,8 @@
          folder (%2$s). Folders that could not be read are the provider not having finished
          or not answering, and opening the folder again is the way back. A file over the
          size limit (50 MiB) and an item whose name cannot be used here, a name with a
-         slash or a name the folder lists twice, are permanent conditions of the device
+         slash, a name the folder lists twice or a file named like a folder the editor
+         keeps only for itself (.git, .env), are permanent conditions of the device
          folder, told only while they are news. The opposite of saf_write_back_failed on
          purpose: all three are unchanged in the device folder, where the device holds them. -->
     <plurals name="saf_open_folders_unread">

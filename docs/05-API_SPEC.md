@@ -440,11 +440,15 @@ fun claimWorkspacePaths(authToken: String, pathsJson: String): Boolean
 
 @JavascriptInterface
 fun workspaceFoldersTrusted(authToken: String, pathsJson: String): Boolean
-// Whether every absolute path in the list is a folder the person has trusted, asked by
-// patch 0056 before folders join an open workspace in place. False reloads the page, and
-// the load asks; in a page entering another workspace, whose load follows and asks, false
-// keeps the folders out instead. Malformed input, a relative path and a stale session all
-// answer false.
+// Whether every absolute path in the list opens without a question: a folder the person
+// has trusted, with nothing that opens with it left untrusted (the projects directory's
+// folders and configuration files, a link that leads out of it, a part of it that could
+// not be checked). Asked by patch 0056 before folders join an open workspace in place.
+// False reloads the page, and the load asks; in a page entering another workspace, whose
+// load follows and asks, false keeps the folders out instead. Malformed input, a relative
+// path and a stale session all answer false. It reads the disk while the page waits, at
+// most 10,000 entries of a folder (30,000 where it brings the projects directory's
+// folders with it).
 
 @JavascriptInterface
 fun publishWorkspaceRoots(authToken: String, pageGeneration: Long, pathsJson: String): Boolean
@@ -790,9 +794,10 @@ fun showAboutDialog(authToken: String)
 ```kotlin
 @JavascriptInterface
 fun manageTrustedFolders(authToken: String)
-// Shows the native list of folders the person trusted (WorkspaceTrust), each one no
-// other trusted folder covers, to forget any of them; a forgotten folder is asked
-// about again the next time it is opened.
+// Shows the native list of what the person trusted (WorkspaceTrust): folders, the
+// projects directory's configuration files, places that links lead to and folders
+// accepted with their links not checked, each one no other trusted folder covers, to
+// forget any of them; a forgotten one is asked about again the next time it is opened.
 // Changes nothing on its own. Reachable over the relay as `manageTrustedFolders`;
 // the bundled saf-bridge extension sends it from VSCodroid: Manage Trusted Folders.
 ```

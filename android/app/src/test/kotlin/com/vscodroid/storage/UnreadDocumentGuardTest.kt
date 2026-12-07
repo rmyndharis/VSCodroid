@@ -94,8 +94,8 @@ class UnreadDocumentGuardTest {
     }
 
     /**
-     * Six branches end with the device holding something this sync did not read.
-     * The count is the assertion: naming lines would pass while a seventh arrived
+     * Seven branches end with the device holding something this sync did not read.
+     * The count is the assertion: naming lines would pass while an eighth arrived
      * unrecorded, which is exactly how the three that were missing went unnoticed.
      */
     @Test
@@ -104,11 +104,12 @@ class UnreadDocumentGuardTest {
             .findAll(engine()).count()
 
         assertEquals(
-            6, adds,
-            "phase 2 has six branches that leave a device document unread: the confine " +
-                "refusal, the size skip, a failed copy, the two refusals over a device " +
-                "copy that could not be set aside, and the sync that lost the copy to " +
-                "another engine. Found $adds recording it",
+            7, adds,
+            "phase 2 has seven branches that leave a device document unread: the confine " +
+                "refusal, a document at the name of a directory kept inside the app, the " +
+                "size skip, a failed copy, the two refusals over a device copy that could " +
+                "not be set aside, and the sync that lost the copy to another engine. " +
+                "Found $adds recording it",
         )
     }
 }

@@ -1054,6 +1054,11 @@ class AndroidBridge(
      * place. Patch 0056 asks here first and, on false, reloads the page instead, so that the load asks
      * about the folder the way it asks about any other. False for anything that is not a list of
      * absolute paths, so a malformed question is asked about too.
+     *
+     * The answer is the gate's: [folderIsTrusted] walks each folder for links that lead out of it, at most
+     * `WalkLimits.maxEntries` entries of a folder (`maxTotal` in all for one that brings the projects
+     * directory's folders with it), while the page waits for this call, and the folders are read one
+     * after another until one asks.
      */
     @JavascriptInterface
     fun workspaceFoldersTrusted(authToken: String, pathsJson: String): Boolean {

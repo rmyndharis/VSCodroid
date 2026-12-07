@@ -147,6 +147,9 @@
     <string name="workspace_trust_title_workspace">Open workspace %1$s?</string>
     <string name="workspace_trust_members">It also opens these folders, which have not been trusted yet: %1$s</string>
     <string name="workspace_trust_inside">It holds these folders, which have not been trusted yet and open with it: %1$s</string>
+    <string name="workspace_trust_files">It also runs these configuration files from ~/projects, which have not been trusted yet: %1$s</string>
+    <string name="workspace_trust_links">It holds these links, which lead to places that have not been trusted yet: %1$s</string>
+    <string name="workspace_trust_unchecked">These folders are too large, or could not be read, to check their links: %1$s</string>
     <string name="workspace_trust_unreadable">This workspace file cannot be read, so the folders it opens cannot be checked. Correct the file, then open it again.</string>
     <string name="workspace_trust_title">Open folder %1$s?</string>
     <string name="workspace_trust_message">Opening a folder can run code from the files inside it, such as editor and linter configuration. Open only folders from sources you trust.</string>
@@ -193,6 +196,8 @@
     <string name="trusted_folders_note">Forgetting a folder does not close it; VSCodroid asks again the next time you open it.</string>
     <string name="trusted_folders_none">You have not trusted any folder. ~/projects itself is not listed: opening it asks about the folders in it that have not been trusted.</string>
     <string name="trusted_folders_forget">Forget</string>
+    <string name="trusted_folders_files">~/projects (configuration files)</string>
+    <string name="trusted_folders_unchecked">%1$s (links not checked)</string>
 
     <!-- Toolchain picker (first-run) -->
     <string name="picker_title">What do you code in?</string>
@@ -535,6 +540,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">The folder is still syncing. Try opening it again in a moment.</string>
+    <string name="saf_sync_removals_unsaved">Failed to open folder: the list of deleted files could not be saved. Free some storage space and open it again.</string>
     <string name="saf_sync_failed">Failed to open folder: %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s The folder already open is unaffected.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Changes will not sync to this folder until you open it again.</string>
@@ -544,7 +550,8 @@
          folder (%2$s). Folders that could not be read are the provider not having finished
          or not answering, and opening the folder again is the way back. A file over the
          size limit (50 MiB) and an item whose name cannot be used here, a name with a
-         slash or a name the folder lists twice, are permanent conditions of the device
+         slash, a name the folder lists twice or a file named like a folder the editor
+         keeps only for itself (.git, .env), are permanent conditions of the device
          folder, told only while they are news. The opposite of saf_write_back_failed on
          purpose: all three are unchanged in the device folder, where the device holds them. -->
     <plurals name="saf_open_folders_unread">

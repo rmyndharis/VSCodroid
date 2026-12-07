@@ -83,6 +83,9 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
     /** The names of the documents `deleteDocument` refuses as [refuseDeletes] does, whatever folder holds them. */
     @Volatile var refusedNames: Set<String> = emptySet()
 
+    /** The names of the documents whose own row a query does not give back, as a provider that cannot say what it stored. */
+    @Volatile var unnamed: Set<String> = emptySet()
+
     /**
      * Runs once a listing of the children of a parent id has been read and before it is answered, outside the device's
      * lock: what a provider answers when the folder changes while it lists.
@@ -305,6 +308,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             synchronized(lock) {
                 createCalls += parentId to arg<String>(3)
                 if (pathIds && parentId !in nodes || arg<String>(3) in refusedCreates) return@synchronized null
+                if (nodes[parentId]?.isDirectory == false) return@synchronized null
                 val name = freeName(parentId, arg(3))
                 val id = newId(parentId, name)
                 nodes[id] = Node(id, parentId, name, isDirectory)
@@ -367,7 +371,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
                     listings += parentId
                     nodes.values.filter { it.parentId == parentId }.toList()
                 } else {
-                    listOfNotNull(nodes[raw])
+                    listOfNotNull(nodes[raw]?.takeUnless { it.name in unnamed })
                 }
             }
             cursorFor(rows).also { if (parentId != null) onListed?.invoke(parentId) }
@@ -377,6 +381,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             val docId = firstArg<Uri>().toString().removePrefix("doc-uri:")
             synchronized(lock) {
                 if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
+                if (nodes[docId]?.isDirectory == true) throw IOException("$docId is a directory")
             }
             onRead?.invoke(docId)
             ByteArrayInputStream(synchronized(lock) { nodes[docId]?.bytes ?: ByteArray(0) })
@@ -386,6 +391,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             val docId = firstArg<Uri>().toString().removePrefix("doc-uri:")
             synchronized(lock) {
                 if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
+                if (nodes[docId]?.isDirectory == true) throw FileNotFoundException("$docId is a directory")
                 if (nodes[docId]?.name in refusedWrites) throw IOException("write refused")
                 writeCalls += docId
             }

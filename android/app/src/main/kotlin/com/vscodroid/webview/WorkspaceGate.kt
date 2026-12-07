@@ -8,12 +8,15 @@ import com.vscodroid.workbenchSelection
  * and all: kept in memory for the load that follows a yes, never logged.
  *
  * [key] names the question: the address's own folder or workspace file. [untrusted] is every key a yes
- * records, worked out off the main thread: the target when it is not trusted, and the folders that open
- * with it and are not, a workspace's members or the folders in the projects directory
- * ([WorkspaceTrust.untrustedIn]). [members] are the names of those folders, for the question to say what
- * a yes trusts: at most [MAX_QUESTION_FOLDERS] of them, and the load that a yes permits asks about the
- * rest. A workspace file that cannot be read ([readable] false) cannot be checked and is not offered:
- * the only answer is no.
+ * records, worked out off the main thread: the target when it is not trusted, and what opens with it and
+ * is not ([WorkspaceTrust.untrustedWith]): a workspace's members, the folders in the projects directory,
+ * the projects directory's configuration files, the links that lead out of a folder, and the folders the
+ * walk for links could not finish. [members], [files], [links] and [unchecked] are the names of those, for
+ * the question to say what a yes trusts: at most [MAX_QUESTION_FOLDERS] of them in all, and the load that
+ * a yes permits asks about the rest. A link is named by its path in the folder and the place it leads to
+ * (`app/vendor -> /storage/emulated/0/Download`), which is what a yes trusts and nothing under it. A
+ * workspace file that cannot be read ([readable] false) cannot be checked and is not offered: the only
+ * answer is no.
  */
 internal class WorkspaceQuestion(
     val key: String,
@@ -24,6 +27,9 @@ internal class WorkspaceQuestion(
     val members: List<String> = emptyList(),
     val workspace: Boolean = false,
     val readable: Boolean = true,
+    val files: List<String> = emptyList(),
+    val links: List<String> = emptyList(),
+    val unchecked: List<String> = emptyList(),
 )
 
 /**
@@ -106,11 +112,12 @@ class WorkspaceGate internal constructor(
     /**
      * The question opening [target] needs, or null when it needs none.
      *
-     * A folder needs one when it is not trusted, or when a folder that opens with it is not
-     * ([WorkspaceTrust.untrustedIn]: the projects directory, which is trusted as itself, opens every
-     * folder in it): exactly when [WorkspaceTrust.opensWithoutQuestion] is false. A workspace needs one
-     * when its file (unless it is an untitled workspace's, [WorkspaceTrust.isUntitledWorkspaceFile]) or
-     * any folder it opens is not trusted, a trusted member counting what opens with it: the workbench
+     * A folder needs one when it is not trusted, or when something that opens with it is not
+     * ([WorkspaceTrust.untrustedWith]: the projects directory, which is trusted as itself, opens every
+     * folder in it and runs its configuration files, and a link deeper in any folder that leads out of it
+     * opens what it leads to): exactly when [WorkspaceTrust.opensWithoutQuestion] is false. A workspace
+     * needs one when its file (unless it is an untitled workspace's, [WorkspaceTrust.isUntitledWorkspaceFile])
+     * or any folder it opens is not trusted, each member counting what opens with it: the workbench
      * starts every member with the page, so answering for the file alone would let a folder nobody was
      * asked about run its configuration. A workspace file that cannot be read needs one whatever the
      * record says, and that question has no yes. Works out every key here, on the interceptor's thread,
@@ -123,7 +130,7 @@ class WorkspaceGate internal constructor(
         // An untitled workspace's file is the workbench's own; the folders it opens are still asked about.
         if (!trust.isTrustedKey(key) && !trust.isUntitledWorkspaceFile(key)) untrusted += key
         // What opens with the target and is not trusted, by the name the question gives it and its key.
-        var opened = emptyList<Pair<String, String>>()
+        var opened = emptyList<Opened>()
         var readable = true
         if (workspace) {
             val members = try {
@@ -136,26 +143,32 @@ class WorkspaceGate internal constructor(
             } else {
                 opened = members.flatMap { member ->
                     val memberKey = trust.keyOf(member)
-                    if (trust.isTrustedKey(memberKey)) trust.untrustedIn(memberKey) else listOf(displayName(member) to memberKey)
+                    val memberName = displayName(member)
+                    val itself = if (trust.isTrustedKey(memberKey)) emptyList() else listOf(Opened(memberName, memberKey))
+                    itself + trust.untrustedWith(memberKey, memberName)
                 }
             }
         } else {
-            opened = trust.untrustedIn(key)
+            opened = trust.untrustedWith(key, displayName(target.value))
         }
-        // A yes records what the question names and nothing more, so every folder is named in full, up to a
+        // A yes records what the question names and nothing more, so everything is named in full, up to a
         // number that keeps the dialog a dialog; the load the yes permits asks about the rest.
-        val named = opened.distinctBy { it.second }.filter { it.second !in untrusted }.take(MAX_QUESTION_FOLDERS)
-        untrusted += named.map { it.second }
+        val named = opened.distinctBy { it.key }.filter { it.key !in untrusted }.take(MAX_QUESTION_FOLDERS)
+        untrusted += named.map { it.key }
         if (readable && untrusted.isEmpty()) return null
+        fun namesOf(kind: OpenedKind) = named.filter { it.kind == kind }
         return WorkspaceQuestion(
             key = key,
             path = target.value,
             name = displayName(target.value),
             url = url,
             untrusted = untrusted,
-            members = named.map { it.first },
+            members = namesOf(OpenedKind.FOLDER).map { it.name },
             workspace = workspace,
             readable = readable,
+            files = namesOf(OpenedKind.FILES).flatMap { ProjectsConfigFiles.namesIn(it.key) },
+            links = namesOf(OpenedKind.LINK).map { "${it.name} -> ${ExactFolder.pathOf(it.key)}" },
+            unchecked = namesOf(OpenedKind.UNCHECKED).map { it.name },
         )
     }
 
@@ -273,7 +286,10 @@ internal fun questionAction(
 /** The longest folder name a question carries, in characters. */
 internal const val MAX_QUESTION_NAME = 80
 
-/** The most folders one question names, and so the most one yes trusts besides its target. */
+/**
+ * The most things one question names (folders, files, links and unchecked folders together), and so the
+ * most one yes trusts besides its target.
+ */
 internal const val MAX_QUESTION_FOLDERS = 20
 
 /**
