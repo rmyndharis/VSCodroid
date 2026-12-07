@@ -55,6 +55,7 @@ class BridgeTokenUniformityTest {
         val onOpenRecentFolder: (Uri) -> Unit = mockk(relaxed = true)
         val onShowAbout: () -> Unit = mockk(relaxed = true)
         val onManageTrustedFolders: () -> Unit = mockk(relaxed = true)
+        val onRequestAllFilesAccess: () -> Unit = mockk(relaxed = true)
         val onToggleExtraKeyRow: () -> Boolean = mockk(relaxed = true)
         val onSetFullScreen: (Boolean) -> Unit = mockk(relaxed = true)
         val safManager: SafStorageManager = mockk(relaxed = true)
@@ -110,6 +111,7 @@ class BridgeTokenUniformityTest {
             onOpenRecentFolder = onOpenRecentFolder,
             onShowAbout = onShowAbout,
             onManageTrustedFolders = onManageTrustedFolders,
+            onRequestAllFilesAccess = onRequestAllFilesAccess,
             onToggleExtraKeyRow = onToggleExtraKeyRow,
             onSetFullScreen = onSetFullScreen,
             safManager = safManager,
@@ -128,7 +130,8 @@ class BridgeTokenUniformityTest {
         /** Everything the bridge can reach except the validator it is allowed to consult. */
         val collaborators = listOf(
             context, clipboard, onBackPressed, onMinimize,
-            onOpenFolderPicker, onOpenRecentFolder, onShowAbout, onManageTrustedFolders, onToggleExtraKeyRow,
+            onOpenFolderPicker, onOpenRecentFolder, onShowAbout, onManageTrustedFolders, onRequestAllFilesAccess,
+            onToggleExtraKeyRow,
             onSetFullScreen,
             safManager,
             onDownloadNamed, onDownloadChunk, onDownloadComplete,
