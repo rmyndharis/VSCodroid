@@ -361,6 +361,48 @@ class SafWriterTurnTest {
         assertEquals("A1", text("a.txt"))
     }
 
+    /**
+     * The delete waits behind the other drain's write as a save does, and past the same ceiling it is told as a delete
+     * the busy storage did not take, kept in the journal of pending deletes for the next open, not as a document the
+     * device kept because it changed: nothing read the device.
+     */
+    @Test
+    fun `a delete that waits longer than the ceiling is told as busy and kept for the next open`() {
+        engine.outboundTurnWaitMs = 400
+        val busy = CopyOnWriteArrayList<String>()
+        val kept = CopyOnWriteArrayList<String>()
+        engine.onDeleteBusy = { busy += it.name }
+        engine.onKeptOnDevice = { file, _, _ -> kept += file.name }
+        bothSidesHold("a.txt", "A0", "A1")
+        bothSidesHold("b.txt", "B0", "B0")
+        val closing = sessionHolding("a.txt")
+        // Deleted in the editor and heard as the watcher hears it: written to the journal, then queued.
+        val deleted = File(mirror, "b.txt").apply { delete() }
+        engine.noteIfRemoval(FileObserver.DELETE, deleted, mirror) { null }
+        engine.handleMirrorEvent(FileObserver.DELETE, deleted, mirror, treeUri)
+        val restored = WatchSession(mirror).apply {
+            queue.add(checkNotNull(engine.session.queue.poll()) { "no job was queued for the delete" })
+        }
+        holding.set("a.txt")
+        val oldDrain = drain(closing).also { it.start() }
+        assertTrue(holdingInside.await(5, TimeUnit.SECONDS), "the first drain never reached its write")
+
+        val newDrain = drain(restored).also { it.start() }
+        newDrain.join(5_000)
+
+        assertFalse(newDrain.isAlive, "the second drain waited past its ceiling")
+        assertEquals(listOf("b.txt"), busy.toList(), "the delete the busy storage did not take was not told of")
+        assertEquals(emptyList<String>(), kept.toList(), "a delete nobody compared was told as a changed device copy")
+        assertEquals("B0", text("b.txt"))
+        assertTrue(
+            synchronized(SafSyncEngine.deleteJournalLock) { engine.readDeleteJournal().any { it.path == deleted.absolutePath } },
+            "the delete the busy storage did not take was not kept for the next open",
+        )
+
+        release.countDown()
+        oldDrain.join(5_000)
+    }
+
     @Test
     fun `a stop that arrives while a write waits for its turn does not drop it`() {
         val (_, restored, oldDrain) = twoDrainsOneHeld()

@@ -171,6 +171,11 @@ class ProcessManager internal constructor(
     private companion object {
         // Old service cleanup must finish before its replacement can adopt the same child.
         val startLock = Any()
+
+        // A start that gives up a survivor and a stop that lands meanwhile reap the same editor. The
+        // last look at the note and its removal are one step under this, so only one of them takes
+        // it and signals. Held for that step alone: a stop must not wait out another reap's SIGTERM.
+        val noteLock = Any()
     }
     private var stopGeneration = 0L
 
@@ -746,7 +751,10 @@ class ProcessManager internal constructor(
                 releaseOriginOfRefusedStart(gateway, listenersAtStart)
                 return false
             }
-            if (recordedServerIsServing(editorNote, origin)) {
+            val stopped = {
+                synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }
+            }
+            if (recordedServerIsServing(editorNote, origin, stopped)) {
                 synchronized(readinessLock) {
                     if (isShuttingDown || generation != stopGeneration || !canStart()) {
                         gateway.withdrawBackend(owner)
@@ -1151,8 +1159,10 @@ class ProcessManager internal constructor(
         } catch (e: Exception) {
             null
         }
-        if (capturedNote != null && runCatching { note.readText() }.getOrNull() != capturedNote) return false
-        note.delete()
+        synchronized(noteLock) {
+            if (capturedNote != null && runCatching { note.readText() }.getOrNull() != capturedNote) return false
+            note.delete()
+        }
         if (cmdline == null) {
             Logger.i(tag, "Editor server $pid is already gone; nothing to reap ($reason)")
             return false
@@ -1204,7 +1214,11 @@ class ProcessManager internal constructor(
      * and a live recorded process alone do not establish ownership of a socket.
      * Older servers without the proof route decline adoption and are restarted.
      */
-    private fun recordedServerIsServing(editorNote: String, origin: Int = _port): Boolean {
+    private fun recordedServerIsServing(
+        editorNote: String,
+        origin: Int = _port,
+        stopped: () -> Boolean,
+    ): Boolean {
         // Answered first, because a build that cannot say what it is cannot
         // recognise itself on a port either. That is the fail-closed direction:
         // adoption is an optimisation, and declining it costs a spawn.
@@ -1218,13 +1232,16 @@ class ProcessManager internal constructor(
             return false
         }
 
-        // Asked twice before a recorded editor is given up on. This is reached only for a live process
-        // whose command line names the editor, and the answer decides whether the survivor, with the
-        // open editor and the terminals it keeps, is ended. One missed probe is not that: the watch of a
-        // running editor needs two, and a survivor that is busy for two seconds as the app starts would
-        // otherwise be reaped on the first. A different build is a definite answer and is not asked again.
-        repeat(ADOPTION_PROBES) { attempt ->
-            if (attempt > 0) {
+        // Asked as a running editor is watched before a recorded editor is given up on. This is reached
+        // only for a live process whose command line names the editor, and the answer decides whether
+        // the survivor, with the open editor and the terminals it keeps, is ended. A survivor is most
+        // often busy, since what ends a bootstrap and not its editor is load, so silence is asked again
+        // for up to SILENT_SERVER_LIMIT_MS while the process lives. An answer without the proof, or a
+        // process that is gone, is given up after ADOPTION_PROBES asks, and a different build at once.
+        val silentSince = nanoClock()
+        var asked = 0
+        while (true) {
+            if (asked > 0) {
                 try {
                     Thread.sleep(ADOPTION_PROBE_PAUSE_MS)
                 } catch (_: InterruptedException) {
@@ -1233,9 +1250,9 @@ class ProcessManager internal constructor(
                     return false
                 }
             }
+            asked++
             val served = probeVersion(origin)
-            if (served == null) return@repeat
-            if (served != expected) {
+            if (served != null && served != expected) {
                 Logger.w(
                     tag,
                     "Port $origin is held by something reporting \"$served\" rather than this " +
@@ -1243,7 +1260,17 @@ class ProcessManager internal constructor(
                 )
                 return false
             }
-            if (provesRecordedRun(editorNote, origin)) return true
+            if (served != null && provesRecordedRun(editorNote, origin)) return true
+            if (asked < ADOPTION_PROBES) continue
+            // A stop withdraws the backend, which a probe cannot tell from silence.
+            if (served != null || stopped() || !portHeldByOurEditorServer(editorNote, origin)) break
+            if (nanoClock() - silentSince >= TimeUnit.MILLISECONDS.toNanos(SILENT_SERVER_LIMIT_MS)) break
+            if (asked == ADOPTION_PROBES) {
+                Logger.w(
+                    tag,
+                    "The recorded editor on port $origin missed $asked asks while its process lives; waiting",
+                )
+            }
         }
         Logger.w(
             tag,
@@ -2184,9 +2211,10 @@ class ProcessManager internal constructor(
      *
      * Two consecutive failures rather than one, because a single refused
      * connection is not evidence of death, the same reasoning [probeReadiness]
-     * gives for not clearing readiness on one bad answer. The cost of being wrong
-     * in this direction is a restart the user did not need; in the other it is an
-     * editor that stopped working with nothing said.
+     * gives for not clearing readiness on one bad answer. Two are enough once the
+     * note no longer names a live editor; while it does, the editor is given up
+     * only after [SILENT_SERVER_LIMIT_MS] without an answer, because giving it up
+     * reaps it, and with it the terminals adoption kept.
      *
      * Reports through [onServerCrashed] rather than a channel of its own, so the
      * recovery uses the existing restart policy even if another listener holds
@@ -2198,6 +2226,7 @@ class ProcessManager internal constructor(
             "adopted-watch",
             owned = { !isShuttingDown && adopted },
             answering = { portHeldByOurEditorServer(editorNote) && isServerHealthy() && provesRecordedRun(editorNote) },
+            alive = { portHeldByOurEditorServer(editorNote) },
         ) {
             val exitEpoch = synchronized(readinessLock) {
                 if (isShuttingDown || !adopted || readinessEpoch.get() != epoch) return@watchServing
@@ -2225,8 +2254,10 @@ class ProcessManager internal constructor(
      * business, `NodeService.awaitLateReadiness` waits for those and never gives up, so it starts at
      * the moment the run becomes ready, once per run.
      *
-     * Two consecutive misses, as for an adopted server, and for the same reason. What it does about
-     * them is end the process and nothing more. The watchdog then sees the exit, withdraws readiness
+     * It gives the server up only after [SILENT_SERVER_LIMIT_MS] without an answer, and never on fewer
+     * than two misses: ending a server that was only busy ends every terminal with it. A process that
+     * exits is the watchdog's to report, so this has no quicker path. What it does then is end the
+     * process and nothing more. The watchdog then sees the exit, withdraws readiness
      * and reports the crash through [onServerCrashed], so the restart goes through the same backoff
      * and budget as any other death. Withdrawing readiness here first would be wrong: the watchdog
      * compares the epoch it captured with the current one and returns without reporting when it has
@@ -2250,17 +2281,20 @@ class ProcessManager internal constructor(
     }
 
     /**
-     * The loop both watches run: every [watchIntervalMs], while [owned], ask [answering]; after
-     * [ADOPTED_WATCH_MISSES] answers in a row that are no, hand over to [lost] and end. One loop for
-     * both so that the count and the order of its checks cannot drift apart.
+     * The loop both watches run: every [watchIntervalMs], while [owned], ask [answering]. After
+     * [ADOPTED_WATCH_MISSES] answers in a row that are no, hand over to [lost] and end, once [alive]
+     * says the process behind the server is gone or the silence has lasted [SILENT_SERVER_LIMIT_MS].
+     * One loop for both so that the count and the order of its checks cannot drift apart.
      */
     private fun watchServing(
         name: String,
         owned: () -> Boolean,
         answering: () -> Boolean,
+        alive: () -> Boolean = { true },
         lost: () -> Unit,
     ): Thread = thread(name = name, isDaemon = true) {
         var misses = 0
+        var silentSince = 0L
         try {
             while (owned()) {
                 Thread.sleep(watchIntervalMs)
@@ -2269,7 +2303,15 @@ class ProcessManager internal constructor(
                     misses = 0
                     continue
                 }
-                if (++misses < ADOPTED_WATCH_MISSES) continue
+                misses++
+                if (misses == 1) silentSince = nanoClock()
+                if (misses < ADOPTED_WATCH_MISSES) continue
+                if (alive() && nanoClock() - silentSince < TimeUnit.MILLISECONDS.toNanos(SILENT_SERVER_LIMIT_MS)) {
+                    if (misses == ADOPTED_WATCH_MISSES) {
+                        Logger.w(tag, "$name: the server has missed $misses asks while its process lives; waiting")
+                    }
+                    continue
+                }
                 lost()
                 return@thread
             }
@@ -2428,20 +2470,34 @@ internal const val READY_POLL_TIMEOUT_MS = 30_000L
 internal const val ADOPTED_WATCH_INTERVAL_MS = 5_000L
 
 /**
- * How many consecutive unanswered probes count as gone.
+ * How many consecutive unanswered probes count as gone when the process behind the server
+ * is gone too, and the fewest that ever do.
  *
  * Two rather than one, for the reason [ProcessManager.probeReadiness] gives for
  * not clearing readiness on a single failure: one refused connection is not
- * evidence of death. Being wrong this way costs a restart nobody needed; being
- * wrong the other way costs an editor that stopped working with nothing said.
+ * evidence of death. A server whose process lives must also have been silent
+ * for [SILENT_SERVER_LIMIT_MS].
  */
 internal const val ADOPTED_WATCH_MISSES = 2
 
 /**
- * How many times a recorded editor is asked before it is declared not serving and ended, and the
- * pause between the asks. The count is the watch's own, for the same reason; the pause is a second
- * where the watch's is five, because a start is waiting and the editor asked about is, in the
- * case this is for, alive.
+ * How long a server whose process lives may go without answering before it is given up.
+ *
+ * A busy editor is not a dead one: a burst of file events, a long garbage collection or a
+ * phone short of memory keeps its main thread from answering for seconds, and giving it up
+ * ends every terminal and the program running in each. Two misses in a row, about ten
+ * seconds, did that to editors that were only busy. The workbench's own connection waits
+ * twenty seconds without data before it calls the server gone, and then reconnects rather
+ * than ending anything; a minute is three of those.
+ */
+internal const val SILENT_SERVER_LIMIT_MS = 60_000L
+
+/**
+ * The fewest times a recorded editor is asked before it is declared not serving and ended, and
+ * the pause between the asks. The count is the watch's own, for the same reason, and a silent
+ * editor whose process lives is asked for up to [SILENT_SERVER_LIMIT_MS] as the watch waits; the
+ * pause is a second where the watch's is five, because a start is waiting and the editor asked
+ * about is, in the case this is for, alive.
  */
 internal const val ADOPTION_PROBES = ADOPTED_WATCH_MISSES
 internal const val ADOPTION_PROBE_PAUSE_MS = 1_000L

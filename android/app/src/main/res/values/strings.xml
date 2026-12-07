@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">Open folder %1$s?</string>
     <string name="workspace_trust_message">Opening a folder can run code from the files inside it, such as editor and linter configuration. Open only folders from sources you trust.</string>
     <string name="workspace_trust_open">Trust and open</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">A folder that has not been trusted yet arrived in ~/projects. The editor reloads to ask about it as soon as nothing holds it back, such as unsaved changes. To be asked now, save your changes or reload the window.</string>
     <string name="tls_blocked_hostname">Blocked %1$s: its certificate is issued for a different host name.</string>
     <string name="tls_blocked_date">Blocked %1$s: its certificate is expired or not yet valid.</string>
     <string name="tls_blocked_invalid">Blocked %1$s: its certificate could not be validated.</string>
@@ -277,9 +282,9 @@
         <item quantity="other">%1$s and %2$d other files did not reach the device folder. The only copies are inside VSCodroid.</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again. -->
-    <string name="saf_watch_limit_reached">%1$s has more folders than VSCodroid can watch. Saves in the deeper ones reach the device folder only when you open it again.</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">%1$s has more folders than VSCodroid can watch. Changes in the deeper ones, deletions included, reach the device folder only when you open it again.</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->
@@ -321,12 +326,15 @@
     <!-- A directory deleted in the editor that holds such a file, and no file the editor
          never had, which is what saf_directory_kept says. -->
     <string name="saf_directory_changed_kept">%1$s was kept in the device folder: another app may have changed a file in it since the editor last read or saved that file. Delete it there if you no longer need it.</string>
-    <string name="saf_delete_refused">%1$s could not be deleted from the device folder, so it comes back the next time the folder is opened. Delete it in the file manager on your device.</string>
+    <!-- The device folder refused a delete. The next open of the folder tries it again, so
+         the file may stay away, but it comes back once those tries are used up: "may" is
+         the point of the first sentence. -->
+    <string name="saf_delete_refused">%1$s could not be deleted from the device folder, so it may come back the next time the folder is opened. Delete it in the file manager on your device.</string>
     <!-- A delete that waited out another write to the same storage and gave up. Worded
          apart from saf_delete_refused, which says the device folder refused and sends the
-         user to delete the file in their file manager: nothing refused here, and deleting
-         it again once the folder has been opened again works. -->
-    <string name="saf_delete_busy">%1$s was not deleted from the device folder because another write to the same storage was still running. It comes back the next time the folder is opened; delete it again then.</string>
+         user to delete the file in their file manager: nothing refused here. The next open
+         tries the delete again, and if the file does come back, deleting it again works. -->
+    <string name="saf_delete_busy">%1$s was not deleted from the device folder because another write to the same storage was still running. It may come back the next time the folder is opened; if it does, delete it again then.</string>
     <!-- Device and app edits kept beside their file instead of being overwritten -->
     <string name="saf_device_copy_preserved">Device edit kept beside file: %1$s.</string>
     <plurals name="saf_device_copies_preserved">
@@ -429,15 +437,16 @@
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it
-         did not make. The folder already open, whose watcher a failed switch to another
+         did not make. The next open tries such a deletion again, so the file may stay away;
+         "may" matters. The folder already open, whose watcher a failed switch to another
          folder put back, has a sentence of its own, saf_switch_changes_unsent: it did not
          open then. -->
-    <string name="saf_open_changes_unsent">%1$s: not every change made while it was opening reached the device folder. A file saved then is sent when you save it again. A file deleted then comes back at the next open, and a folder renamed then keeps its old name on the device.</string>
+    <string name="saf_open_changes_unsent">%1$s: not every change made while it was opening reached the device folder. A file saved then is sent when you save it again. A file deleted then may come back at the next open, and a folder renamed then keeps its old name on the device.</string>
     <!-- The same, shown once for the folder already open when opening another device folder
          failed and sending what a program changed in it meanwhile stopped partway. That
          folder did not open then: the notice of the failed switch has just called it
          unaffected, and sending these changes is what keeps that true. -->
-    <string name="saf_switch_changes_unsent">%1$s: not every change made while another folder was opening reached the device folder. A file saved then is sent when you save it again. A file deleted then comes back at the next open, and a folder renamed then keeps its old name on the device.</string>
+    <string name="saf_switch_changes_unsent">%1$s: not every change made while another folder was opening reached the device folder. A file saved then is sent when you save it again. A file deleted then may come back at the next open, and a folder renamed then keeps its old name on the device.</string>
     <!-- A save made into a file just as a folder's open put the device's newer copy in its
          place, which could not be copied out of the replaced file in full: a full disk, a quota
          or an I/O error. The file now holds the device's version, and what was written of the

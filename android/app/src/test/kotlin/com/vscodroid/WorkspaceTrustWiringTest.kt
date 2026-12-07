@@ -177,7 +177,7 @@ class WorkspaceTrustWiringTest {
         }
         // Typing in an editor puts the reload off: its edit is not backed up yet, and a refusal stops the page
         // and leaves its terminals unrecorded.
-        val typing = check.indexOf("if (waits && editorTypedWithin(PROJECTS_IDLE_MS))")
+        val typing = check.indexOf("if (editorTypedWithin(PROJECTS_IDLE_MS))")
         assertTrue(asks in 0 until typing && typing < reload) {
             "the reload does not wait for typing in an editor to pause, or asks about typing before the gate's rule: $check"
         }
@@ -190,11 +190,19 @@ class WorkspaceTrustWiringTest {
             "the page notes the last key under one name and the app reads another, so the reload never waits: $query"
         }
 
-        // Tried again while the page would still ask, each try waiting out a veto but the last, which is
-        // the person's: the platform's dialog.
+        // Every reload the app starts is marked, so a veto keeps the page with no dialog and the reload is
+        // tried again; an unmarked one meets the platform's leave dialog, and after a Stay nothing tried again.
+        assertTrue("projectsReload.mark(SystemClock.elapsedRealtime())" in check && "projectsReload.clear()" !in check) {
+            "a reload of the projects check is not marked: $check"
+        }
+        // The checks are the ones checkProjectsUntilSettled paces (ProjectsReloadChecksTest), a screen in the
+        // background is not tried, and the person is told why the editor will reload.
         val loop = squash(code("internal fun MainActivity.projectsDirectoryChanged("))
-        assertTrue("reloadIfOpenPageAsks(waits = tries > 0)" in loop && "while (projectsChanged || left > 0)" in loop) {
-            "a refused reload is not tried again, or every try waits and the person is never asked: $loop"
+        assertTrue(
+            "checkProjectsUntilSettled(" in loop && "check = { reloadIfOpenPageAsks() }" in loop &&
+                "wait = { delay(it); withStarted { } }" in loop && "R.string.projects_reload_waits" in loop,
+        ) {
+            "the projects checks are not paced, not held while the screen is in the background, or never explained: $loop"
         }
     }
 

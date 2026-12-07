@@ -151,6 +151,11 @@
     <string name="workspace_trust_title">Otevřít složku %1$s?</string>
     <string name="workspace_trust_message">Otevření složky může spustit kód ze souborů v ní, například konfiguraci editoru a linteru. Otevírejte jen složky z důvěryhodných zdrojů.</string>
     <string name="workspace_trust_open">Důvěřovat a otevřít</string>
+    <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
+         trusted arrived in `~/projects` while the editor had it open and a minute of tries could
+         not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
+         confirm before it closes, hold the page until the person acts. The tries go on. -->
+    <string name="projects_reload_waits">Do ~/projects přibyla složka, které jste zatím nedůvěřovali. Editor se znovu načte a zeptá se na ni, jakmile mu v tom nic nebrání, například neuložené změny. Chcete-li dotaz hned, uložte změny nebo znovu načtěte okno.</string>
     <string name="tls_blocked_hostname">Blokováno: %1$s. Certifikát patří jinému názvu hostitele.</string>
     <string name="tls_blocked_date">Blokováno: %1$s. Certifikát vypršel nebo ještě neplatí.</string>
     <string name="tls_blocked_invalid">Blokováno: %1$s. Certifikát se nepodařilo ověřit.</string>
@@ -279,9 +284,9 @@
         <item quantity="other">Soubor %1$s a %2$d dalších souborů se nedostaly do složky v zařízení. Jediné kopie jsou uvnitř aplikace VSCodroid.</item>
     </plurals>
     <!-- Told once per folder open when more directories exist than the watch cap lets VSCodroid
-         watch: a save in an unwatched one is not seen, so it reaches the device folder only when
-         the folder is opened again. -->
-    <string name="saf_watch_limit_reached">Složka %1$s obsahuje více podsložek, než kolik jich VSCodroid dokáže sledovat. Uložení v hlubších složkách se dostanou do složky v zařízení až po jejím dalším otevření.</string>
+         watch: a change in an unwatched one is not seen, so it reaches the device folder only
+         when the folder is opened again, a deletion included. -->
+    <string name="saf_watch_limit_reached">Složka %1$s obsahuje více podsložek, než kolik jich VSCodroid dokáže sledovat. Změny v hlubších složkách, včetně smazání, se dostanou do složky v zařízení až po jejím dalším otevření.</string>
     <!-- Told once per folder open when the rescan that follows lost file events could not read what
          the device folder holds, so some changes may be inside VSCodroid only until the folder is
          opened again. -->
@@ -327,12 +332,15 @@
     <!-- A directory deleted in the editor that holds such a file, and no file the editor
          never had, which is what saf_directory_kept says. -->
     <string name="saf_directory_changed_kept">Adresář %1$s zůstal ve složce v zařízení: jiná aplikace mohla změnit soubor v něm od chvíle, kdy ho editor naposledy načetl nebo uložil. Pokud ho už nepotřebujete, odstraňte ho tam.</string>
-    <string name="saf_delete_refused">%1$s se nepodařilo smazat ze složky v zařízení, takže se při příštím otevření složky objeví znovu. Smažte tuto položku ve správci souborů v zařízení.</string>
+    <!-- The device folder refused a delete. The next open of the folder tries it again, so
+         the file may stay away, but it comes back once those tries are used up: "may" is
+         the point of the first sentence. -->
+    <string name="saf_delete_refused">%1$s se nepodařilo smazat ze složky v zařízení, takže se při příštím otevření složky může objevit znovu. Smažte tuto položku ve správci souborů v zařízení.</string>
     <!-- A delete that waited out another write to the same storage and gave up. Worded
          apart from saf_delete_refused, which says the device folder refused and sends the
-         user to delete the file in their file manager: nothing refused here, and deleting
-         it again once the folder has been opened again works. -->
-    <string name="saf_delete_busy">Položka %1$s nebyla ze složky v zařízení smazána, protože do stejného úložiště ještě probíhal jiný zápis. Při příštím otevření složky se objeví znovu; potom ji smažte znovu.</string>
+         user to delete the file in their file manager: nothing refused here. The next open
+         tries the delete again, and if the file does come back, deleting it again works. -->
+    <string name="saf_delete_busy">Položka %1$s nebyla ze složky v zařízení smazána, protože do stejného úložiště ještě probíhal jiný zápis. Při příštím otevření složky se může objevit znovu; pokud ano, smažte ji znovu.</string>
     <!-- Device and app edits kept beside their file instead of being overwritten -->
     <string name="saf_device_copy_preserved">Změna ze zařízení vedle souboru: %1$s.</string>
     <plurals name="saf_device_copies_preserved">
@@ -443,15 +451,16 @@
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it
-         did not make. The folder already open, whose watcher a failed switch to another
+         did not make. The next open tries such a deletion again, so the file may stay away;
+         "may" matters. The folder already open, whose watcher a failed switch to another
          folder put back, has a sentence of its own, saf_switch_changes_unsent: it did not
          open then. -->
-    <string name="saf_open_changes_unsent">%1$s: ne všechny změny provedené během otevírání se dostaly do složky v zařízení. Soubor uložený v té době se odešle, až ho znovu uložíte. Soubor smazaný v té době se při příštím otevření složky objeví znovu a složka přejmenovaná v té době si v zařízení ponechá původní název.</string>
+    <string name="saf_open_changes_unsent">%1$s: ne všechny změny provedené během otevírání se dostaly do složky v zařízení. Soubor uložený v té době se odešle, až ho znovu uložíte. Soubor smazaný v té době se při příštím otevření složky může objevit znovu a složka přejmenovaná v té době si v zařízení ponechá původní název.</string>
     <!-- The same, shown once for the folder already open when opening another device folder
          failed and sending what a program changed in it meanwhile stopped partway. That
          folder did not open then: the notice of the failed switch has just called it
          unaffected, and sending these changes is what keeps that true. -->
-    <string name="saf_switch_changes_unsent">%1$s: ne všechny změny provedené během otevírání jiné složky se dostaly do složky v zařízení. Soubor uložený v té době se odešle, až ho znovu uložíte. Soubor smazaný v té době se při příštím otevření složky objeví znovu a složka přejmenovaná v té době si v zařízení ponechá původní název.</string>
+    <string name="saf_switch_changes_unsent">%1$s: ne všechny změny provedené během otevírání jiné složky se dostaly do složky v zařízení. Soubor uložený v té době se odešle, až ho znovu uložíte. Soubor smazaný v té době se při příštím otevření složky může objevit znovu a složka přejmenovaná v té době si v zařízení ponechá původní název.</string>
     <!-- A save made into a file just as a folder's open put the device's newer copy in its
          place, which could not be copied out of the replaced file in full: a full disk, a quota
          or an I/O error. The file now holds the device's version, and what was written of the

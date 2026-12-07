@@ -158,8 +158,9 @@ npm ci
 #    would undo the intent:// relay and put the stripped logo back.
 
 # 5b. Tests the patches add: the cases patch 0024 adds to cursor.test.ts and the
-#    suite patch 0037 adds are bundled with the tree's esbuild and run under its
-#    mocha in Node. One that fails, or does not run, stops the build.
+#    suites patches 0037, 0056, 0057 and 0062 add are bundled with the tree's
+#    esbuild and run under its mocha in Node. One that fails, or does not run,
+#    stops the build.
 
 # 6. Build.
 npm run gulp core-ci
@@ -1753,6 +1754,11 @@ flowchart TD
   P --> P55["0055 worker iframe: restrict connect-src off wildcard 127.0.0.1 ports"]
   P --> P56["0056 ask the app before a folder joins an open workspace in place"]
   P --> P57["0057 untitled workspaces kept on the remote, where the app can read them"]
+  P --> P58["0058 the remote extension host told to terminate when the page shuts down"]
+  P --> P59["0059 shutdown state taken back when a web unload is vetoed"]
+  P --> P60["0060 connections disposed once a newer one of their kind supersedes them"]
+  P --> P61["0061 file watcher: deleted paths coalesced in linear time"]
+  P --> P62["0062 a tap on a control in the title bar's agent status, the search box among them, clicks it"]
 ```
 
 Five of these are load-bearing in ways their titles understate:
