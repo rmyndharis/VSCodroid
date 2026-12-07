@@ -617,6 +617,24 @@ class SafLandedRenameCarryTest {
     // Empty folders made or removed on one side only.
 
     @Test
+    fun `a folder made again in the editor where it removed one, not sent before the process ended, is kept and reaches the device`() {
+        device.addDir("d")
+        device.addFile("keep.txt", "K")
+        watching(holding = false)
+        removed("d", isDirectory = true)
+        first.dispatched()
+        sentOut()
+        assertFalse(device.exists("d"), "precondition: the removal was not sent")
+        first.session.holdLiveJobs()
+        madeUnsent("d")
+
+        nextOpenWatching()
+
+        assertTrue(File(mirror, "d").isDirectory, "the folder made again was taken out of the editor")
+        assertTrue(device.find("d")?.isDirectory == true, "the folder made again never reached the device")
+    }
+
+    @Test
     fun `an empty folder made in the editor reaches the device at the next open when the process ended before its create was sent`() {
         device.addFile("keep.txt", "K")
         watching()
