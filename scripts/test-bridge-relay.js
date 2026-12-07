@@ -1534,7 +1534,10 @@ async function main() {
             [[['getAllFilesAccessRoot', 'test-token'], ['requestAllFilesAccess', 'test-token']], []],
             'Continue did not show Android\'s switch, with the session token',
         );
-        // One turn without the access, then the person switches it on.
+        // One turn without the access, then the person switches it on, with a
+        // folder on shared storage open whose files were hidden.
+        const foldersBefore = workspaceFolders;
+        workspaceFolders = [{ uri: uriOf('vscode-remote', '127.0.0.1:13337', '/sdcard/Documents/hidden'), name: 'hidden' }];
         await pause(1700);
         assert.deepStrictEqual([asks() >= 2, refreshes()], [true, 0], 'the Explorer was read again before the access was on');
         accessRoot = '/storage/emulated/0';
@@ -1543,6 +1546,21 @@ async function main() {
         const asksAfter = asks();
         await pause(1700);
         assert.deepStrictEqual([refreshes(), asks()], [1, asksAfter], 'the asking went on after the access was on');
+
+        // With no folder on shared storage open there is nothing to read again,
+        // and the Explorer is not brought forward.
+        accessRoot = ''; executed.length = 0;
+        workspaceFolders = [{ uri: uriOf('vscode-remote', '127.0.0.1:13337', '/data/user/0/com.vscodroid/files/home/projects'), name: 'projects' }];
+        await runInline('vscodroid.allowAllFilesAccess');
+        accessRoot = '/storage/emulated/0';
+        await pause(1700);
+        const asksIdle = asks();
+        await pause(1700);
+        assert.deepStrictEqual(
+            [refreshes(), asks()], [0, asksIdle],
+            'the Explorer was brought forward with no shared-storage folder open, or the asking went on',
+        );
+        workspaceFolders = foldersBefore;
 
         infoChoice = null;
         const already = await runInline('vscodroid.allowAllFilesAccess');

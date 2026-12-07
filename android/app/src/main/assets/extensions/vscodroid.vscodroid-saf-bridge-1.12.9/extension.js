@@ -125,8 +125,9 @@ const ACCESS_POLL_TRIES = 120;
 let accessWait = 0;
 
 /**
- * Reads the Explorer again once All files access is on, and gives up after
- * [ACCESS_POLL_TRIES] turns or when [current] says the wait is over.
+ * Reads the Explorer again once All files access is on, when a folder on
+ * shared storage is open, and gives up after [ACCESS_POLL_TRIES] turns or when
+ * [current] says the wait is over.
  * @param {() => boolean} current
  */
 async function refreshOnceAccessIsGiven(current) {
@@ -141,7 +142,11 @@ async function refreshOnceAccessIsGiven(current) {
         }
         if (!current()) return;
         if (root) {
-            vscode.commands.executeCommand('workbench.files.action.refreshFilesExplorer');
+            // Only for a folder whose files were hidden: the command also brings
+            // the Explorer forward, which nobody asked for with no such folder open.
+            const hidden = (vscode.workspace.workspaceFolders || [])
+                .some((folder) => sharedStorageFolder(folder.uri.path));
+            if (hidden) vscode.commands.executeCommand('workbench.files.action.refreshFilesExplorer');
             return;
         }
     }

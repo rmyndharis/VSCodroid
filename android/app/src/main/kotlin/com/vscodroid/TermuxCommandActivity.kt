@@ -16,6 +16,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.appbar.MaterialToolbar
 import com.vscodroid.termux.TermuxCommand
@@ -187,6 +188,8 @@ class TermuxCommandActivity : AppCompatActivity() {
 
     private fun send(command: TermuxCommand) {
         val id = board.begin(command) ?: return
+        // What becomes of the command is said under the fields, which is where the keyboard is.
+        WindowCompat.getInsetsController(window, status).hide(WindowInsetsCompat.Type.ime())
         TermuxSender.send(applicationContext, command, id)?.let { (why, detail) -> board.notSent(id, why, detail) }
     }
 
