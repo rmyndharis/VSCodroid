@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A triple tap selects the line, and a selection made by touch has a handle at each end to drag it longer or shorter, scrolling at the edge of the editor.
+
 ### Fixed
 
 - A folder that an open could not make on the device and made later no longer sends back files the device had deleted.

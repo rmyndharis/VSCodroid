@@ -1450,7 +1450,14 @@ expects, but nothing on screen says so. These are the ones that work.
 
 In a file:
 
-- Tap to place the caret. **Double-tap** to select the word under your finger.
+- Tap to place the caret. **Double-tap** to select the word under your finger,
+  **triple-tap** to select the line.
+- **Drag a selection by its handles.** A selection made by touch shows a handle
+  below each end. Drag one and that end follows your finger, a line above it so
+  the text stays in view, and past the other end the two change places. Hold a
+  handle near the edge of the editor and the text scrolls. A handle whose end is
+  scrolled out of view is hidden until it comes back. Shift with the trackpad of
+  the Extra Key Row still extends a selection as before.
 - **Drag the caret**: put a finger on it or just under it and drag sideways. The
   caret follows, at the distance your finger started from it. Push the finger
   toward the top or bottom edge of the editor and the text scrolls; a finger that
