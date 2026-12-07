@@ -454,7 +454,7 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
         } catch (e: PendingRemovalsUnsavedException) {
             // Guarded for the reason the handler above it is.
             if (!isDestroyed) dialog.dismiss()
-            Logger.w(tag, "Could not save where pending removals went; the folder was not opened")
+            Logger.w(tag, "Could not save the pending removals; the folder was not opened")
             // Its own resource: the exception's message is English and is for the log.
             reportSyncFailure(
                 getString(R.string.saf_sync_removals_unsaved),
