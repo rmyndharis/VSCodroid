@@ -532,6 +532,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">フォルダーはまだ同期中です。しばらくしてから、もう一度開いてください。</string>
+    <string name="saf_sync_removals_unsaved">フォルダーを開けませんでした: 削除したファイルの一覧を保存できませんでした。空き容量を確保して、もう一度開いてください。</string>
     <string name="saf_sync_failed">フォルダーを開けませんでした: %1$s。</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s 既に開いているフォルダーには影響ありません。</string>
     <string name="saf_sync_failed_no_write_back">%1$s このフォルダーをもう一度開くまで、変更は同期されません。</string>

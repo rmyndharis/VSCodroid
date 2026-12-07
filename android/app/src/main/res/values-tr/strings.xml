@@ -540,6 +540,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">Klasör hâlâ eşitleniyor. Birazdan yeniden açmayı deneyin.</string>
+    <string name="saf_sync_removals_unsaved">Klasör açılamadı: silinen dosyaların listesi kaydedilemedi. Biraz yer açıp yeniden açın.</string>
     <string name="saf_sync_failed">Klasör açılamadı: %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s Zaten açık olan klasör bundan etkilenmedi.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Bu klasörü yeniden açana kadar değişiklikler ona eşitlenmeyecek.</string>

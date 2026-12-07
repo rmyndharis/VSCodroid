@@ -532,6 +532,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">文件夹仍在同步。请稍后再次尝试打开。</string>
+    <string name="saf_sync_removals_unsaved">无法打开文件夹：无法保存已删除文件的列表。请释放一些空间后重新打开。</string>
     <string name="saf_sync_failed">无法打开文件夹：%1$s。</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s已打开的文件夹不受影响。</string>
     <string name="saf_sync_failed_no_write_back">%1$s在您再次打开该文件夹之前，更改不会同步到其中。</string>

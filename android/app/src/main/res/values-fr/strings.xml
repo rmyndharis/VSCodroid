@@ -548,6 +548,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">Le dossier est encore en cours de synchronisation. Réessayez de l\'ouvrir dans un instant.</string>
+    <string name="saf_sync_removals_unsaved">Impossible d\'ouvrir le dossier : la liste des fichiers supprimés n\'a pas pu être enregistrée. Libérez de l\'espace et rouvrez-le.</string>
     <string name="saf_sync_failed">Impossible d\'ouvrir le dossier : %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s Le dossier déjà ouvert n\'est pas affecté.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Les modifications ne seront pas synchronisées vers ce dossier tant que vous ne l\'aurez pas rouvert.</string>

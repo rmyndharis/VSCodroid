@@ -1480,14 +1480,15 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                             if (storedName != null) {
                                 val actualFile = File(localFile.parentFile, storedName)
                                 val actualMirror = mirrorNamedAsStoredImpl(storedUri, localFile, storedName, mirrorRoot)
-                                job.previousPath?.let {
+                                val rowsFollowed = job.previousPath?.let {
                                     renameDeviceMemoryUnder(File(it), actualFile, rows = carried)
-                                }
+                                } ?: true
+                                val followed = carried && rowsFollowed
                                 job.mirrorRoot?.let { markHeld(it, actualMirror) }
                                 // Last of what the rename leaves written down: the departure's line tells a process that
                                 // ended before here, from the rows and the lines under the old name, that the device took
-                                // the rename.
-                                if (carried) departureDone(session, queued, job)
+                                // the rename. It stays where either could not follow, for the next open to finish.
+                                if (followed) departureDone(session, queued, job)
                                 if (job.safTreeUri != null && job.mirrorRoot != null) {
                                     val actualPath = actualFile.relativeTo(job.mirrorRoot).path
                                     forgetCachedSubtree(job.safTreeUri, job.relativePath)
@@ -1507,7 +1508,7 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                         } else emptyList()
                                         // With the rows still under the old name none is vouched for here, and the next open,
                                         // which finishes the move, sends what it finds the device lacks.
-                                        val unvouched = if (carried) notVouchedUnder(session, actualMirror, job) else emptyList()
+                                        val unvouched = if (followed) notVouchedUnder(session, actualMirror, job) else emptyList()
                                         replayRenamedWrites(session, job, actualMirror, replay + following + unvouched, mutation)
                                     } else {
                                         // The device stored another name and the mirror could not take it too,

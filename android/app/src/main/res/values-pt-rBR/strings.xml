@@ -548,6 +548,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">A pasta ainda está sendo sincronizada. Tente abri-la de novo em instantes.</string>
+    <string name="saf_sync_removals_unsaved">Não foi possível abrir a pasta: não foi possível salvar a lista de arquivos excluídos. Libere espaço e abra-a novamente.</string>
     <string name="saf_sync_failed">Não foi possível abrir a pasta: %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s A pasta que já estava aberta não foi afetada.</string>
     <string name="saf_sync_failed_no_write_back">%1$s As alterações não serão sincronizadas com essa pasta até você abri-la de novo.</string>

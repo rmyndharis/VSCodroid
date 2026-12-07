@@ -540,6 +540,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">The folder is still syncing. Try opening it again in a moment.</string>
+    <string name="saf_sync_removals_unsaved">Failed to open folder: the list of deleted files could not be saved. Free some storage space and open it again.</string>
     <string name="saf_sync_failed">Failed to open folder: %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s The folder already open is unaffected.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Changes will not sync to this folder until you open it again.</string>

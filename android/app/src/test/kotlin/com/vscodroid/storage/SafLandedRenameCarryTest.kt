@@ -234,16 +234,10 @@ class SafLandedRenameCarryTest {
     private enum class RenameJobReached { DEVICE_RENAMED, LINES_MOVED, ROWS_MOVED }
 
     /**
-     * `rm dir/a.txt`, unheard before the process ended: the next process writes its removal down from the mark the first
-     * left, with no copy of the device's file, and the device refuses its delete. Then `mv dir moved` in that process,
-     * which the device takes, and that process ends where [reached] says.
-     *
-     * A process ending between the steps of the rename's job is put together from what each file held then: the job moves
-     * the journal's lines under the new name, then the record's rows and the folders it names, then finishes the rename's
-     * own line and marks the old name done. Each of those replaces or adds to one file, so the files are those at the
-     * device's rename with the steps before the end applied by the code that makes them.
+     * `rm dir/a.txt`, unheard before the process ended: the next process, which this answers watching and hearing, writes
+     * its removal down from the mark the first left, with no copy of the device's file, and the device refuses its delete.
      */
-    private fun lostRemovalThenRenamed(reached: RenameJobReached, thenOpen: Boolean = true) {
+    private fun lostRemovalRefused(): SafSyncEngine {
         device.addFile("dir/a.txt", "A")
         device.addFile("dir/b.txt", "B")
         watching()
@@ -254,6 +248,40 @@ class SafLandedRenameCarryTest {
         device.refuseDeletes = false
         assertEquals(setOf("dir/a.txt"), pending(), "precondition: the removal found after the process ended was not kept")
         assertNull(journal().getValue("dir/a.txt").deviceCopy(), "precondition: the removal's line carries a copy of its own")
+        return second
+    }
+
+    @Test
+    fun `a rename whose rows cannot be saved leaves its line for the next open, which sends a removal with no copy of its own`() {
+        val second = lostRemovalRefused()
+        // Not empty, so that it outlasts the failed rewrites, which clear what stands at their scratch name.
+        val blocker = File(record.path + SafSyncEngine.PARTIAL_SUFFIX)
+        assertTrue(File(blocker, "stays").mkdirs(), "precondition: nothing stands in the way of the record's rewrite")
+        renamedUnsent("dir", "moved")
+        second.dispatched()
+        sentOut(second)
+        assertEquals("A", device.text("moved/a.txt"), "precondition: the device did not rename the folder")
+        assertTrue(recordNames("dir/b.txt"), "precondition: the record's rows followed the rename")
+        assertTrue(blocker.deleteRecursively())
+
+        nextOpenWatching()
+
+        assertStaysRemoved("moved/a.txt")
+        assertEquals("B", device.text("moved/b.txt"))
+    }
+
+    /**
+     * `rm dir/a.txt`, unheard before the process ended: the next process writes its removal down from the mark the first
+     * left, with no copy of the device's file, and the device refuses its delete. Then `mv dir moved` in that process,
+     * which the device takes, and that process ends where [reached] says.
+     *
+     * A process ending between the steps of the rename's job is put together from what each file held then: the job moves
+     * the journal's lines under the new name, then the record's rows and the folders it names, then finishes the rename's
+     * own line and marks the old name done. Each of those replaces or adds to one file, so the files are those at the
+     * device's rename with the steps before the end applied by the code that makes them.
+     */
+    private fun lostRemovalThenRenamed(reached: RenameJobReached, thenOpen: Boolean = true) {
+        val second = lostRemovalRefused()
 
         var atRename: Map<File, ByteArray?>? = null
         device.onRename = { if (atRename == null) atRename = appFiles() }
@@ -292,7 +320,7 @@ class SafLandedRenameCarryTest {
         val blocker = File(file.path + SafSyncEngine.PARTIAL_SUFFIX)
         assertTrue(blocker.mkdir(), "precondition: nothing stands in the way of the rewrite")
         val blocked = prepare(SafSyncEngine(device.context))
-        assertThrows(IOException::class.java) {
+        assertThrows(PendingRemovalsUnsavedException::class.java) {
             runBlocking { blocked.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
         }
         assertFalse(File(mirror, "moved/a.txt").exists(), "the open copied the removed file back")

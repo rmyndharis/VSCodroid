@@ -556,6 +556,7 @@
     <!-- The reason when a save or another sync still holds the folder. A whole sentence,
          like the one above, because it is joined to the consequence sentences below. -->
     <string name="saf_sync_busy">Папка ещё синхронизируется. Попробуйте открыть её снова чуть позже.</string>
+    <string name="saf_sync_removals_unsaved">Не удалось открыть папку: не удалось сохранить список удалённых файлов. Освободите место и откройте её снова.</string>
     <string name="saf_sync_failed">Не удалось открыть папку: %1$s.</string>
     <string name="saf_sync_failed_other_folder_watched">%1$s Уже открытая папка не затронута.</string>
     <string name="saf_sync_failed_no_write_back">%1$s Изменения не будут синхронизироваться с этой папкой, пока вы не откроете её снова.</string>

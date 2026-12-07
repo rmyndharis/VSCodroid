@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Changes in folders past the number VSCodroid can watch, deletions and renames included, reach the device folder at the next open, and the notice says so.
 - A folder renamed in VSCodroid while the app was stopped, or while watcher events were lost, is renamed on the device with its history also when every file in it changed or it holds only empty folders, where VSCodroid's own storage keeps file attributes.
 - An empty folder made in VSCodroid reaches the device folder at the next open when the app stopped before sending it, instead of only once a file is put in it.
-- Deletes waiting for a renamed folder are kept through a second rename, a folder that holds no file, and a pending list that cannot be rewritten.
+- Deletes waiting for a renamed folder are kept through a second rename, a folder that holds no file, and a record or pending list that cannot be rewritten.
 - Opening a device folder fails with a notice, instead of bringing deleted files back, when the deletes pending in a renamed folder still cannot be saved.
 - A file deleted while watcher events were lost no longer comes back at the next open when the device folder had renamed its folder first.
 - A folder replaced by a file while watcher events were lost no longer reports a failed save and leaves an emptied folder on the device.
