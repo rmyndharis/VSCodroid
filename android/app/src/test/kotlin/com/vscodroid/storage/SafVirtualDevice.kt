@@ -305,6 +305,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             synchronized(lock) {
                 createCalls += parentId to arg<String>(3)
                 if (pathIds && parentId !in nodes || arg<String>(3) in refusedCreates) return@synchronized null
+                if (nodes[parentId]?.isDirectory == false) return@synchronized null
                 val name = freeName(parentId, arg(3))
                 val id = newId(parentId, name)
                 nodes[id] = Node(id, parentId, name, isDirectory)
@@ -377,6 +378,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             val docId = firstArg<Uri>().toString().removePrefix("doc-uri:")
             synchronized(lock) {
                 if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
+                if (nodes[docId]?.isDirectory == true) throw IOException("$docId is a directory")
             }
             onRead?.invoke(docId)
             ByteArrayInputStream(synchronized(lock) { nodes[docId]?.bytes ?: ByteArray(0) })
@@ -386,6 +388,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             val docId = firstArg<Uri>().toString().removePrefix("doc-uri:")
             synchronized(lock) {
                 if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
+                if (nodes[docId]?.isDirectory == true) throw FileNotFoundException("$docId is a directory")
                 if (nodes[docId]?.name in refusedWrites) throw IOException("write refused")
                 writeCalls += docId
             }

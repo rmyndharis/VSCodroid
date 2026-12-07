@@ -928,6 +928,10 @@ private fun SafSyncEngine.rescanMirror(
     val gone = HashMap<String, Boolean>()
     fun absent(relative: String) =
         gone.getOrPut(relative) { nothingAt(File(rootDir, relative)) }
+    // A folder whose name a file has taken, as `rm -r out; echo > out` leaves it, has left the mirror as a folder: it is
+    // removed as any folder below, and the file is sent after it as the new file it is. Read as a save, the file was
+    // written into the device's folder document.
+    fun folderGone(relative: String) = absent(relative) || File(rootDir, relative).let { it.isFile && !isLink(it) }
     val missingFiles = ArrayList<String>()
     val missingTops = LinkedHashSet<String>()
     // A row under a renamed folder names a document the rename carries to the folder's new name, and one whose copy
@@ -948,7 +952,7 @@ private fun SafSyncEngine.rescanMirror(
         var folder = ""
         for (part in path.split('/').dropLast(1)) {
             folder = if (folder.isEmpty()) part else "$folder/$part"
-            if (absent(folder)) {
+            if (folderGone(folder)) {
                 missingTops += folder
                 break
             }
@@ -967,12 +971,13 @@ private fun SafSyncEngine.rescanMirror(
         var folder = ""
         for (part in path.split('/')) {
             folder = if (folder.isEmpty()) part else "$folder/$part"
-            if (absent(folder)) {
+            if (folderGone(folder)) {
                 missingTops += folder
                 break
             }
         }
     }
+    val tookNames = missingTops.map { File(rootDir, it) }.filter { it.isFile && !isLink(it) }
     val deletedFiles = missingFiles.map { File(rootDir, it) }.filter { it.absolutePath !in sending }
     val deletedFolders = missingTops.filter { top ->
         val folder = File(rootDir, top)
@@ -1038,7 +1043,7 @@ private fun SafSyncEngine.rescanMirror(
             inside = parent.absolutePath in createdDirs
             parent = parent.parentFile
         }
-        if (inside) continue
+        if (inside || entry in tookNames) continue
         // In a renamed folder, what the record names unchanged under the old name is carried by the rename and is
         // not sent again; the folder itself went with its rename above.
         val before = if (steps.isEmpty()) null else movedFrom(entry.toRelativeString(rootDir))
@@ -1065,6 +1070,10 @@ private fun SafSyncEngine.rescanMirror(
             FileObserver.DELETE or IN_ISDIR, File(rootDir, top), rootDir, safTreeUri, owner, lineKey = key?.toString(),
             movedOut = true,
         )
+    }
+    for (file in tookNames) {
+        if (ended()) throw RescanEnded()
+        handleMirrorEvent(FileObserver.CREATE, file, rootDir, safTreeUri, owner)
     }
 }
 

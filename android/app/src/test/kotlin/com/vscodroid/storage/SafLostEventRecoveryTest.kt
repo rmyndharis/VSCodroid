@@ -418,6 +418,7 @@ open class SafLostEventRecoveryTest {
             File(mirror, "out").writeText("F")
         }
 
+        assertEquals(false, device.find("out")?.isDirectory, "the device still holds the folder")
         assertEquals("F", device.text("out"))
     }
 
