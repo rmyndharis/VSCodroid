@@ -291,13 +291,14 @@ internal fun SafSyncEngine.renameUploadsUnderImpl(from: File, to: File) {
  * valid; what they were waiting to send is not lost with them: the rename's job takes the
  * holds under the old name before it calls this and sends them at the new one
  * ([processWriteBack]), and a directory made under the name the device stored has its
- * children sent right after ([createInSaf]).
+ * children sent right after ([createInSaf]). The record's rows move too, unless [rows] says the lines of
+ * the journal could not follow: the next open finishes the move from the rows where they were.
  */
-internal fun SafSyncEngine.renameDeviceMemoryUnder(from: File, to: File) {
+internal fun SafSyncEngine.renameDeviceMemoryUnder(from: File, to: File, rows: Boolean = true) {
     val old = from.absolutePath
     val new = to.absolutePath
     if (old == new) return
-    renameRecordRowsUnder(old, new)
+    if (rows) moveRecordedUnder(from, to)
     fun movedTo(path: String): String? = when {
         path == old -> new
         path.startsWith(old + File.separator) -> new + path.removePrefix(old)

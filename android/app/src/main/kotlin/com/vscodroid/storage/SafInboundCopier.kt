@@ -117,6 +117,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // What the walk could not read or leave in, which the open says at its end ([announceOpenLeftOut]).
     val listingGaps = ListingGaps()
     val enumerationComplete = walkTreeImpl(safUri, rootDocId, "", documents, skippedDirs, gaps = listingGaps)
+    // The mark of the device's folders as this listing leaves it: what the open notes of them after this is of what it
+    // does next, and is kept when the mark is written anew ([writeDeviceFolders]).
+    val folderNotesFrom = folderLogEnd(File(mirrorDir.path + SYNCED_RECORD_SUFFIX))
     // Device content this sync deliberately did not read, which is what
     // `unfetched` means. An unread directory guards its descendants as well
     // as deletion of itself or an ancestor. Scrubbed with the rest of the mirror's
@@ -399,6 +402,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         if (doc.isDirectory) {
             clearKindConflict(doc, localPath, mirrorDir, { previousRecord }) { unplaced += it }
             localPath.mkdirs()
+            // A folder the device holds is tagged from here on, so that none the mirror holds untagged was ever the
+            // device's ([putMirrorOnlyFolders]), whether or not this open gets to write the mark of the folders.
+            folderTags.ensure(localPath)
             // Before anything is put in it: a folder the device gained since the last open is new to the mirror,
             // and none of the watches this open began with covers it.
             changes?.let { watchMadeDuringOpen(it, localPath, mirrorDir) }
@@ -1077,6 +1083,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     var capped = false
     val keptFiles = ArrayList<String>()
     val putBack = if (enumerationComplete && (documents.isNotEmpty() || previousRecord?.isEmpty() == true)) {
+        // Folders first, so that a folder with nothing in it is made too, which a file's create does only for the folders
+        // above that file.
+        putMirrorOnlyFolders(safUri, mirrorDir, documents.mapTo(HashSet()) { it.relativePath }, folderNotesFrom)
         uploadMirrorOnlyDocuments(
             safUri,
             mirrorDir,
@@ -1143,6 +1152,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 path.startsWith(mirrorDir.absolutePath + File.separator) && held.docUri == null && File(path).isDirectory
             }
         },
+        folderNotesFrom = folderNotesFrom,
     )
     // The names listed are done with here.
     changes?.forgetListedNames()

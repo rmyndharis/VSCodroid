@@ -1279,6 +1279,8 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
             if (!busyRefusal && !reopened && !refused) {
                 val line = queued.linePath ?: queued.localPath
                 val keptFolder = declined && job.isDirectory
+                // The device holds no folder there now, nor under it, which the record of its folders says.
+                if (job.isDirectory && !keptFolder && !replacedLocally) mirrorRoot?.let { noteDeviceFolderGone(it, File(job.localPath)) }
                 if (keptFolder) keepDeletePending(line, queued.lineKey, job.localPath)
                 if (replacedLocally || markDone(session, queued.localPath, job.localPath)) {
                     if (!keptFolder) clearDeletePending(line, queued.isDirectory, queued.lineKey)
@@ -1452,11 +1454,17 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                     job.safTreeUri?.let { holdsOnly(it, parentPathOf(job.relativePath), storedName, access) } == true
                                 }
                             }
-                            // Before the departure's line goes, which tells what was written before the rename.
-                            if (job.isDirectory && storedName != null) job.previousPath?.let {
-                                carryUnder(session, job, it, File(localFile.parentFile, storedName).absolutePath)
+                            // Before the departure's line goes, which tells what was written before the rename. Where the
+                            // lines cannot follow, as when the journal cannot be rewritten, the record's rows stay under
+                            // the old name with them and so does the departure: the next open finishes the move from
+                            // what they say, where a departure gone and rows moved left nothing to tell it by.
+                            val carried = when {
+                                !job.isDirectory -> true
+                                storedName == null -> false
+                                else -> job.previousPath?.let {
+                                    carryUnder(session, job, it, File(localFile.parentFile, storedName).absolutePath)
+                                } ?: true
                             }
-                            departureDone(session, queued, job)
                             // A save held for a document under the old name goes to the new one with the rest:
                             // the replay finds the document there by name and asks [keepsDeviceEdit] again, so
                             // the URI the hold captured, which a provider whose ids are paths hands to whatever
@@ -1473,9 +1481,13 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                 val actualFile = File(localFile.parentFile, storedName)
                                 val actualMirror = mirrorNamedAsStoredImpl(storedUri, localFile, storedName, mirrorRoot)
                                 job.previousPath?.let {
-                                    renameDeviceMemoryUnder(File(it), actualFile)
+                                    renameDeviceMemoryUnder(File(it), actualFile, rows = carried)
                                 }
                                 job.mirrorRoot?.let { markHeld(it, actualMirror) }
+                                // Last of what the rename leaves written down: the departure's line tells a process that
+                                // ended before here, from the rows and the lines under the old name, that the device took
+                                // the rename.
+                                if (carried) departureDone(session, queued, job)
                                 if (job.safTreeUri != null && job.mirrorRoot != null) {
                                     val actualPath = actualFile.relativeTo(job.mirrorRoot).path
                                     forgetCachedSubtree(job.safTreeUri, job.relativePath)
@@ -1493,7 +1505,9 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                                     it.localPath.startsWith(localFile.absolutePath + File.separator)
                                             }.map { it.relativePath }
                                         } else emptyList()
-                                        val unvouched = notVouchedUnder(session, actualMirror, job)
+                                        // With the rows still under the old name none is vouched for here, and the next open,
+                                        // which finishes the move, sends what it finds the device lacks.
+                                        val unvouched = if (carried) notVouchedUnder(session, actualMirror, job) else emptyList()
                                         replayRenamedWrites(session, job, actualMirror, replay + following + unvouched, mutation)
                                     } else {
                                         // The device stored another name and the mirror could not take it too,
@@ -1504,6 +1518,7 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                 }
                             } else {
                                 // The provider moved, but its new path cannot be verified yet.
+                                if (carried) departureDone(session, queued, job)
                                 unfetched.add(localFile.parentFile.absolutePath)
                                 announceDroppedRename(localFile, replay, mirrorRoot)
                             }
@@ -1700,14 +1715,15 @@ private fun WatchSession.identityGone(key: String) {
 
 /**
  * Takes what is known under [from] to [to], where the rename [job] carries has put it on the device: the folders left
- * standing there, and the journal's lines written before the departure ([carryDeletesUnder]).
+ * standing there, and the journal's lines written before the departure ([carryDeletesUnder]). True where those lines
+ * are under [to] now.
  */
-private fun SafSyncEngine.carryUnder(session: WatchSession, job: SyncJob, from: String, to: String) {
+private fun SafSyncEngine.carryUnder(session: WatchSession, job: SyncJob, from: String, to: String): Boolean {
     val below = from + File.separator
     for (name in session.leftStanding.keys.filter { it.startsWith(below) }) {
         session.leftStanding.remove(name)?.let { session.leftStanding[to + File.separator + name.removePrefix(below)] = it }
     }
-    carryDeletesUnder(job.linePath ?: from, job.lineKey, from, to)
+    return carryDeletesUnder(job.linePath ?: from, job.lineKey, from, to)
 }
 
 /**

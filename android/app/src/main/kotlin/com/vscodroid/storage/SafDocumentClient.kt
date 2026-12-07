@@ -837,7 +837,13 @@ internal fun SafSyncEngine.createOneInSaf(
                 cacheDocId(treeUri, relPath, DocumentsContract.getDocumentId(docUri))
             }
         }
-        if (file.isDirectory) markHeld(mirrorRoot, file)
+        if (file.isDirectory) {
+            markHeld(mirrorRoot, file)
+            // The device holds this folder now, which the record of the folders it holds says, so that a process that ends
+            // before the next open does not leave a folder with nothing in it for another app to remove and this app to
+            // make again.
+            noteDeviceFolder(mirrorRoot, file)
+        }
         CreatedDocument(docUri, file, delivered)
     } catch (e: Exception) {
         // The class rather than the message, for the reason [copyDocumentToLocal]

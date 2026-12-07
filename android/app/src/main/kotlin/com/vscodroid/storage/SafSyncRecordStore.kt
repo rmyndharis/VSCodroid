@@ -434,7 +434,9 @@ internal fun SafSyncEngine.digestKeptCopies(
  * without a digest in either branch, and [onKept] is given those rows, once: the rows are
  * what keep later opens quiet about them. [unlisted] names the folders the listing could not
  * read (`""` for the whole folder); over a listing that proved nothing, a file under one of
- * them is not kept and gets no row, since the listing says nothing of it.
+ * them is not kept and gets no row, since the listing says nothing of it. [folderNotesFrom] is where the mark of the
+ * device's folders ended when the listing was taken ([folderLogEnd]), so that what the open noted of them since is
+ * written after the listing's folders and does not take part in what is removed.
  *
  * @return how many files were removed.
  */
@@ -451,6 +453,7 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
     unlisted: Collection<String> = emptyList(),
     onBaseline: (absent: List<String>) -> Unit = {},
     onUnread: () -> Unit = {},
+    folderNotesFrom: Long? = null,
 ): Int {
     if (recordUnreadable) {
         Logger.w(tag, "The record of ${mirrorDir.name} could not be read; leaving it and the mirror as they are")
@@ -495,6 +498,7 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
             // it: one that holds files is explained by an earlier open, and an empty answer from a
             // volume that is gone must not turn them all into files to send.
             if (writeSyncedRecordImpl(record, emptyList())) {
+                writeDeviceFolders(record, mirrorDir, emptyList())
                 onWritten()
                 onBaseline(emptyList())
             }
@@ -566,10 +570,10 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
         if (awaitsRemovalCopy(mirrorDir, path, line, holdsRemovalCopy)) carried += line
     }
 
-    removeEmptiedFolders(mirrorDir, record, documents, entries)
+    removeEmptiedFolders(mirrorDir, record, documents, entries, folderNotesFrom)
     val kept = keptRows(mirrorDir, documents, usable, unplaced, settled)
     if (writeSyncedRecordImpl(record, recorded + carried + kept, sorted = true)) {
-        writeDeviceFolders(record, documents)
+        writeDeviceFolders(record, mirrorDir, documents, folderNotesFrom)
         onWritten()
         onBaseline(absentCopies(mirrorDir, carried + kept))
     }
@@ -585,23 +589,19 @@ internal fun SafSyncEngine.reconcileDeletionsImpl(
  * Removes from [mirrorDir] each folder the device had at the last open, one that a row of [rows] with the digest of a
  * device copy names a file in or that [record]'s sorted mark lists ([writeDeviceFolders]), that this complete listing
  * ([documents]) no longer has and that is empty: left behind, it stood in the editor as if the device still had it.
- * Deepest first and never with what is in it, so a file or a skipped folder in one keeps it.
+ * Deepest first and never with what is in it, so a file or a skipped folder in one keeps it. The mark is read as it stood
+ * when that listing was taken ([notesFrom], from [folderLogEnd]): a folder this open made on the device since is not in
+ * the listing and is the one thing it must not remove.
  */
 internal fun SafSyncEngine.removeEmptiedFolders(
     mirrorDir: File,
     record: File,
     documents: List<DocumentInfo>,
     rows: List<String>,
+    notesFrom: Long? = null,
 ) {
     val had = HashSet<String>()
-    val mark = sortedMark(record)
-    if (mark.isFile) {
-        try {
-            mark.readLines().filter { it.isNotEmpty() }.forEach { had += unescapeRecordPath(it) }
-        } catch (e: IOException) {
-            Logger.w(tag, "Could not read the folders ${mirrorDir.name} had: ${e.javaClass.simpleName}")
-        }
-    }
+    readDeviceFolders(record, notesFrom)?.let { had += it.names }
     for (row in rows) {
         val (identity, digest) = splitRecordLine(row)
         if (digest == null) continue
@@ -622,15 +622,6 @@ internal fun SafSyncEngine.removeEmptiedFolders(
                 Logger.w(tag, "Could not remove a folder ${mirrorDir.name} no longer has on the device: ${e.javaClass.simpleName}")
             }
         }
-}
-
-/** Writes into [record]'s sorted mark the folders [documents], a complete listing, names ([removeEmptiedFolders]). */
-internal fun SafSyncEngine.writeDeviceFolders(record: File, documents: List<DocumentInfo>) {
-    try {
-        sortedMark(record).writeText(documents.filter { it.isDirectory }.joinToString("") { escapeRecordPath(it.relativePath) + "\n" })
-    } catch (e: IOException) {
-        Logger.w(tag, "Could not record the folders of the synced set: ${e.javaClass.simpleName}")
-    }
 }
 
 

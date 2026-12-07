@@ -533,7 +533,7 @@ open class SafLostEventRecoveryTest {
     }
 
     @Test
-    fun `a folder holding only what the open never read, renamed while events were lost, is kept and said so`() {
+    fun `a folder holding only what the open never read, renamed while events were lost, is kept and said so where the folders carry no tag`() {
         device.addFile("repo/.git/config", "history")
         device.addFile("keep.txt", "K")
         open()
@@ -816,7 +816,7 @@ open class SafLostEventRecoveryTest {
     }
 
     @Test
-    fun `a folder renamed with every file edited while events were lost keeps what the open never read, and says so`() {
+    fun `a folder renamed with every file edited while events were lost keeps what the open never read, and says so, where the folders carry no tag`() {
         device.addFile("repo/a.txt", "A")
         device.addFile("repo/b.txt", "B")
         device.addFile("repo/.git/config", "history")
@@ -838,6 +838,47 @@ open class SafLostEventRecoveryTest {
         assertFalse(device.exists("repo/a.txt") || device.exists("repo/b.txt"), "a file the record vouched for stayed")
         assertEquals(listOf("repo" to true), kept, "the folder kept for what the open never read was not told of")
         assertTrue(incomplete.isEmpty())
+    }
+
+    @Test
+    fun `a folder renamed with every file edited while events were lost is renamed on the device with what the open never read where the folders carry a tag`() {
+        engine.folderTags = FakeFolderTags()
+        device.addFile("repo/a.txt", "A")
+        device.addFile("repo/b.txt", "B")
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        // The folder's tag proves the rename where no file under the new name has its row's time and length.
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+        File(mirror, "repo2/a.txt").writeText("A edited")
+        File(mirror, "repo2/b.txt").writeText("B edited")
+
+        rescan()
+        drain()
+
+        assertEquals("history", device.text("repo2/.git/config"), "what the open never read stayed with the old name")
+        assertEquals("A edited", device.text("repo2/a.txt"))
+        assertEquals("B edited", device.text("repo2/b.txt"))
+        assertFalse(device.exists("repo"), "the old name stayed on the device")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told of a kept folder or an incomplete rescan: $kept $incomplete")
+    }
+
+    @Test
+    fun `a folder holding only what the open never read, renamed while events were lost, is renamed on the device where the folders carry a tag`() {
+        engine.folderTags = FakeFolderTags()
+        device.addFile("repo/.git/config", "history")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
+
+        rescan()
+        drain()
+
+        assertEquals("history", device.text("repo2/.git/config"), "what the open never read stayed with the old name")
+        assertFalse(device.exists("repo"), "the old name stayed on the device")
+        assertTrue(kept.isEmpty() && incomplete.isEmpty(), "told of a kept folder or an incomplete rescan: $kept $incomplete")
     }
 
     /**

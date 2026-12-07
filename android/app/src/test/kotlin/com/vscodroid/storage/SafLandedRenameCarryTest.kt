@@ -39,6 +39,10 @@ class SafLandedRenameCarryTest {
     private lateinit var first: SafSyncEngine
     private val engines = mutableListOf<SafSyncEngine>()
 
+    /** The tags the folders carry on the filesystem, which a process that ends leaves where they are. */
+    private val fakeTags = FakeFolderTags()
+    private var tags: FolderTags = fakeTags
+
     /** The delivery of each directory the watching engine watches, as the kernel would call it. */
     private val deliveries = mutableMapOf<String, (Int, String?) -> Unit>()
     private val refused = mutableListOf<String>()
@@ -70,6 +74,7 @@ class SafLandedRenameCarryTest {
     }
 
     private fun prepare(engine: SafSyncEngine) = engine.apply {
+        folderTags = tags
         // A process that ended writes nothing more: what the engines before were told of is handled first.
         engines.forEach { it.dispatched() }
         directoryWatchFactory = { _, _ ->
@@ -142,9 +147,12 @@ class SafLandedRenameCarryTest {
         assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "precondition: what the open recorded was never sent")
     }
 
-    /** What the journal, the record and the marks hold now, which [putBack] leaves as a process ending now would. */
+    /**
+     * What the journal, the record, the folders it names beside it and the marks hold now, which [putBack] leaves as a
+     * process ending now would.
+     */
     private fun appFiles(): Map<File, ByteArray?> =
-        (listOf(first.deleteJournal(), record) + markDir.listFiles().orEmpty())
+        (listOf(first.deleteJournal(), record, File(mirror.path + SafSyncEngine.SORTED_RECORD_SUFFIX)) + markDir.listFiles().orEmpty())
             .associateWith { file -> file.takeIf { it.isFile }?.readBytes() }
 
     private fun putBack(files: Map<File, ByteArray?>) {
@@ -205,7 +213,7 @@ class SafLandedRenameCarryTest {
     // A file removal whose line carries no copy of the device's file, in a folder the device then renamed.
 
     /** How far the job of a rename the device took had gone when the process ended. */
-    private enum class RenameJobReached { DEVICE_RENAMED, LINES_MOVED, RENAME_DONE }
+    private enum class RenameJobReached { DEVICE_RENAMED, LINES_MOVED, ROWS_MOVED }
 
     /**
      * `rm dir/a.txt`, unheard before the process ended: the next process writes its removal down from the mark the first
@@ -213,9 +221,9 @@ class SafLandedRenameCarryTest {
      * which the device takes, and that process ends where [reached] says.
      *
      * A process ending between the steps of the rename's job is put together from what each file held then: the job moves
-     * the journal's lines under the new name, then finishes the rename's own line and marks the old name done, then moves
-     * the record's rows. Each of those replaces or adds to one file, so the files are those at the device's rename with the
-     * steps before the end applied by the code that makes them.
+     * the journal's lines under the new name, then the record's rows and the folders it names, then finishes the rename's
+     * own line and marks the old name done. Each of those replaces or adds to one file, so the files are those at the
+     * device's rename with the steps before the end applied by the code that makes them.
      */
     private fun lostRemovalThenRenamed(reached: RenameJobReached) {
         device.addFile("dir/a.txt", "A")
@@ -236,28 +244,24 @@ class SafLandedRenameCarryTest {
         sentOut(second)
         device.onRename = null
         assertEquals("A", device.text("moved/a.txt"), "precondition: the device did not rename the folder")
-        val afterJob = appFiles().getValue(first.deleteJournal())
         putBack(checkNotNull(atRename))
-        val dir = File(mirror, "dir").path
-        when (reached) {
-            RenameJobReached.DEVICE_RENAMED ->
-                assertEquals(setOf("dir/a.txt", "dir"), pending(), "precondition: the journal moved on before the device renamed")
-            RenameJobReached.LINES_MOVED -> {
-                val departure = journal().getValue("dir")
-                second.carryDeletesUnder(departure.path, departure.key, departure.path, File(mirror, "moved").path)
-                assertEquals(setOf("moved/a.txt", "dir"), pending(), "precondition: the removal's line did not follow the rename")
-            }
-            RenameJobReached.RENAME_DONE -> {
-                first.deleteJournal().writeBytes(checkNotNull(afterJob))
-                second.markDone(second.session, dir)
-                assertEquals(setOf("moved/a.txt"), pending(), "precondition: the rename's job did not move the line and finish its own")
+        assertEquals(setOf("dir/a.txt", "dir"), pending(), "precondition: the journal moved on before the device renamed")
+        assertTrue(recordNames("dir/b.txt") && !recordNames("moved/b.txt"), "precondition: the record's rows followed the rename")
+        if (reached != RenameJobReached.DEVICE_RENAMED) {
+            val departure = journal().getValue("dir")
+            val moved = File(mirror, "moved")
+            assertTrue(second.carryDeletesUnder(departure.path, departure.key, departure.path, moved.path))
+            assertEquals(setOf("moved/a.txt", "dir"), pending(), "precondition: the removal's line did not follow the rename")
+            if (reached == RenameJobReached.ROWS_MOVED) {
+                second.moveRecordedUnder(File(mirror, "dir"), moved)
                 assertTrue(
-                    markDir.listFiles().orEmpty().any { "D\tdir" in it.readText().lines() },
-                    "precondition: the old name was not marked done",
+                    recordNames("moved/b.txt") && !recordNames("dir/b.txt"),
+                    "precondition: the record's rows did not follow the rename",
                 )
+            } else {
+                assertTrue(recordNames("dir/b.txt") && !recordNames("moved/b.txt"), "precondition: the record's rows followed the rename")
             }
         }
-        assertTrue(recordNames("dir/b.txt") && !recordNames("moved/b.txt"), "precondition: the record's rows followed the rename")
 
         nextOpenWatching()
     }
@@ -281,8 +285,8 @@ class SafLandedRenameCarryTest {
     }
 
     @Test
-    fun `a file removal found after the process ended, in a folder then renamed on the device, is sent at the next open when the process ended after the rename was done with and before its row followed`() {
-        lostRemovalThenRenamed(RenameJobReached.RENAME_DONE)
+    fun `a file removal found after the process ended, in a folder then renamed on the device, is sent at the next open when the process ended after its line and row followed and before the rename was done with`() {
+        lostRemovalThenRenamed(RenameJobReached.ROWS_MOVED)
 
         assertStaysRemoved("moved/a.txt")
         assertEquals("B", device.text("moved/b.txt"))
@@ -329,12 +333,36 @@ class SafLandedRenameCarryTest {
         assertFalse(device.exists("dir"))
     }
 
+    @Test
+    fun `a rename a rescan after lost events sends is not taken before the removal that rescan found is written down`() {
+        device.addFile("dir/a.txt", "A")
+        device.addFile("dir/b.txt", "B")
+        // Rows the rescan has to look at, so that working out what was removed takes it longer than the device takes to rename.
+        repeat(1500) { device.addFile("pad/f$it.txt", "p$it") }
+        watching(holding = false)
+        assertTrue(File(mirror, "dir").renameTo(File(mirror, "moved")))
+        assertTrue(File(mirror, "moved/a.txt").delete())
+        var writtenAtRename: Boolean? = null
+        // Not waited for: a process that ends once the device has renamed leaves what is written by then and nothing else.
+        device.onRename = { if (writtenAtRename == null) writtenAtRename = "moved/a.txt" in pending() }
+
+        first.reconcileAfterOverflow(mirror, device.treeUri, first.session)
+        first.dispatched()
+        sentOut()
+        device.onRename = null
+
+        assertEquals(true, writtenAtRename, "the device renamed the folder before the removal was written down")
+        assertStaysRemoved("moved/a.txt")
+        assertEquals("B", device.text("moved/b.txt"))
+        assertFalse(device.exists("dir"))
+    }
+
     // A file removal in a folder the device renamed, whose line the app could not move after it.
 
     /**
      * `rm dir/a.txt`, which the device refuses, then `mv dir moved`, which the device takes, while the journal cannot be
-     * replaced: a directory stands where its rewrite writes. The job goes on and moves the record's rows; the removal's
-     * line stays under the old name.
+     * replaced: a directory stands where its rewrite writes. The removal's line stays under the old name, and with it the
+     * record's rows and the rename's own line, which tell the next open that the device took the rename.
      */
     private fun renamedWhileTheJournalCannotBeReplaced() {
         refusedRemoval()
@@ -345,8 +373,8 @@ class SafLandedRenameCarryTest {
         sentOut()
         assertTrue(blocker.delete(), "precondition: the directory in the way of the journal's rewrite stayed")
         assertEquals("A", device.text("moved/a.txt"), "precondition: the device did not rename the folder")
-        assertEquals(setOf("dir/a.txt"), pending(), "precondition: the removal's line followed the rename")
-        assertTrue(recordNames("moved/b.txt") && !recordNames("dir/b.txt"), "precondition: the record's rows did not follow the rename")
+        assertEquals(setOf("dir/a.txt", "dir"), pending(), "precondition: the removal's line followed the rename")
+        assertTrue(recordNames("dir/b.txt") && !recordNames("moved/b.txt"), "precondition: the record's rows followed the rename")
     }
 
     @Test
@@ -427,9 +455,10 @@ class SafLandedRenameCarryTest {
         watching()
 
         // `rm -r e; mkdir n`, where `/data` gives the number `e` gave up to `n`: written as a rename of the emptied folder,
-        // as the host's filesystem never reuses one.
+        // as the host's filesystem never reuses one. A folder made there has no tag, whatever number it is given.
         assertTrue(File(mirror, "e/f").delete() && File(mirror, "e/g").delete())
         assertTrue(File(mirror, "e").renameTo(File(mirror, "n")))
+        fakeTags.forget(File(mirror, "n"))
         File(mirror, "n/new.txt").writeText("N")
         nextOpenWatching()
 
@@ -543,6 +572,47 @@ class SafLandedRenameCarryTest {
         assertFalse(device.exists("dir"))
     }
 
+    // Renamed unheard after the folder was made or renamed in this session, so only the identity noted then can tell:
+    // a file another app puts in it is what a rename carries and a delete and a create do not.
+
+    @Test
+    fun `a folder the editor made and the device took, then renamed unheard before the process ended, is renamed on the device`() {
+        device.addFile("keep.txt", "K")
+        watching(holding = false)
+        assertTrue(File(mirror, "made").mkdir())
+        fire(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, "made")
+        first.dispatched()
+        sentOut()
+        assertTrue(device.find("made")?.isDirectory == true, "precondition: the folder made was not sent")
+        device.addFile("made/other.txt", "O")
+        assertTrue(File(mirror, "made").renameTo(File(mirror, "made2")))
+
+        nextOpenWatching()
+
+        assertEquals(listOf("keep.txt", "made2"), device.childNames("").sorted(), "the folder was not renamed on the device")
+        assertEquals("O", device.text("made2/other.txt"))
+        assertFalse(File(mirror, "made").exists(), "the next open took the folder back under its old name")
+    }
+
+    @Test
+    fun `a folder renamed on the device and then renamed unheard before the process ended is renamed on the device again`() {
+        device.addDir("d")
+        device.addFile("keep.txt", "K")
+        watching(holding = false)
+        renamedUnsent("d", "d2")
+        first.dispatched()
+        sentOut()
+        assertTrue(device.find("d2")?.isDirectory == true, "precondition: the first rename was not sent")
+        device.addFile("d2/other.txt", "O")
+        assertTrue(File(mirror, "d2").renameTo(File(mirror, "d3")))
+
+        nextOpenWatching()
+
+        assertEquals(listOf("d3", "keep.txt"), device.childNames("").sorted(), "the folder was not renamed on the device once more")
+        assertEquals("O", device.text("d3/other.txt"))
+        assertFalse(File(mirror, "d2").exists(), "the next open took the folder back under the name it had passed through")
+    }
+
     // Empty folders made or removed on one side only.
 
     @Test
@@ -579,5 +649,93 @@ class SafLandedRenameCarryTest {
         assertFalse(device.exists("empty"), "an empty folder another app removed came back on the device")
         assertFalse(File(mirror, "empty").exists(), "an empty folder another app removed stands in the editor")
         assertEquals("K", device.text("keep.txt"))
+    }
+
+    @Test
+    fun `an empty folder another app removed from the device is not made again where the folder could not keep its identity`() {
+        device.addDir("empty")
+        device.addFile("keep.txt", "K")
+        watching()
+        // As a filesystem with no room left for the attribute leaves it.
+        fakeTags.forget(File(mirror, "empty"))
+        device.removeElsewhere("empty")
+
+        nextOpenWatching()
+
+        assertFalse(device.exists("empty"), "an empty folder another app removed came back on the device")
+        assertEquals("K", device.text("keep.txt"))
+    }
+
+    /** `mkdir fresh` heard, which the process then ended without sending. */
+    private fun madeUnsent(name: String) {
+        assertTrue(File(mirror, name).mkdir())
+        fire(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, name)
+        assertTrue(
+            awaitTrue { first.session.underway().any { it.type == SyncType.CREATE && it.localPath == File(mirror, name).path } },
+            "precondition: the create of the folder was not queued",
+        )
+    }
+
+    @Test
+    fun `an empty folder the next open put on the device is not made again there after another app removed it`() {
+        device.addFile("keep.txt", "K")
+        watching()
+        madeUnsent("fresh")
+        nextOpenWatching()
+        assertTrue(device.find("fresh")?.isDirectory == true, "precondition: the open did not put the folder on the device")
+        device.removeElsewhere("fresh")
+
+        nextOpenWatching()
+
+        assertFalse(device.exists("fresh"), "an empty folder another app removed came back on the device")
+        assertFalse(File(mirror, "fresh").exists(), "an empty folder another app removed stands in the editor")
+        assertEquals("K", device.text("keep.txt"))
+    }
+
+    @Test
+    fun `a folder another app removed is not made again by a later open while the mirror still holds what the device never had in it`() {
+        device.addDir("proj")
+        device.addFile("keep.txt", "K")
+        watching(holding = false)
+        // Skipped content, which no open sends and which keeps the folder in the mirror when the device loses it.
+        assertTrue(File(mirror, "proj/node_modules").mkdirs())
+        File(mirror, "proj/node_modules/x.js").writeText("x")
+        device.removeElsewhere("proj")
+
+        nextOpenWatching()
+        nextOpenWatching()
+
+        assertFalse(device.exists("proj"), "a folder another app removed came back on the device")
+        assertTrue(File(mirror, "proj/node_modules/x.js").isFile, "what the device never had was taken out of the mirror")
+    }
+
+    @Test
+    fun `an empty folder made in the editor is not put on the device where the filesystem keeps no folder tags`() {
+        tags = NoFolderTags
+        first.folderTags = NoFolderTags
+        device.addFile("keep.txt", "K")
+        watching()
+        madeUnsent("fresh")
+
+        nextOpenWatching()
+
+        assertTrue(File(mirror, "fresh").isDirectory, "the folder made in the editor was taken out of it")
+        assertFalse(device.exists("fresh"), "a folder nothing could tell from one the device removed was made there")
+    }
+
+    @Test
+    fun `an empty folder made in the editor is put on the device over a mark of folders an earlier build wrote only by the open after`() {
+        device.addFile("keep.txt", "K")
+        watching()
+        madeUnsent("fresh")
+        // What an earlier build left: the names of the folders and no rows, which say nothing of a folder made since.
+        File(mirror.path + SafSyncEngine.SORTED_RECORD_SUFFIX).writeText("")
+
+        nextOpenWatching()
+        assertTrue(File(mirror, "fresh").isDirectory, "the folder made in the editor was taken out of it")
+        assertFalse(device.exists("fresh"), "a folder was made over a mark that says nothing of the folders")
+
+        nextOpenWatching()
+        assertTrue(device.find("fresh")?.isDirectory == true, "the empty folder made in the editor never reached the device")
     }
 }
