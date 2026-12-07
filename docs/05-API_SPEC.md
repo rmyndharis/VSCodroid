@@ -377,9 +377,10 @@ fun openFolderPicker(authToken: String)
 
 There is no `openFilePicker` and no `requestStoragePermission`. Individual files are
 not opened through a picker at all: a `content://` URI has no POSIX path and the
-server only ever sees POSIX paths. And there is no `MANAGE_EXTERNAL_STORAGE` in the
-manifest to request: external storage is reached through SAF, one user-granted folder
-at a time.
+server only ever sees POSIX paths. External storage is reached through SAF, one
+user-granted folder at a time, unless the person has switched on All files access
+(`MANAGE_EXTERNAL_STORAGE`), with which a folder there opens by its path: see
+**All files access** below.
 
 #### Saving a Download
 

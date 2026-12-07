@@ -341,8 +341,20 @@ Native responses on the workbench origin require `EditorGateway` to own the clie
 | `FOREGROUND_SERVICE`             | Keep Node.js alive in background                | Install time   |
 | `FOREGROUND_SERVICE_SPECIAL_USE` | Dev server foreground service type              | Install time   |
 | `POST_NOTIFICATIONS`             | Foreground Service notification (API 33+)       | Runtime        |
+| `MANAGE_EXTERNAL_STORAGE`        | All files access, so a folder on shared storage opens in place, by its path (`AllFilesAccess`). The app works without it, through SAF and a copy | Only when the person turns its switch on in the system settings; **VSCodroid: Allow All Files Access** explains it first and then shows that switch |
+| `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion` 29) | The same on Android 10, which has no All files access; with `requestLegacyExternalStorage` it opens shared storage by path there | Runtime, Android 10 only, from the same command |
+| `com.termux.permission.RUN_COMMAND` | Termux's own permission for its `RunCommandService`, which the Run in Termux screen sends a command to (`TermuxSender`) | Runtime, from that screen, and only when Termux is installed |
 
-Those four are what **this app's own** `AndroidManifest.xml` declares. The **installed** app holds
+Those seven are what **this app's own** `AndroidManifest.xml` declares. The last three are held
+only once the person gives them, and what each then opens is wide, so it is written down here.
+All files access lets the editor server, every terminal and every extension read and change any
+file on shared storage, where other apps keep theirs; the app's own files, its tokens and keys
+among them, are not on shared storage and are no more reachable than before. A folder opened in
+place is asked about by the same trust question as any other folder. Termux's permission lets
+this app hand Termux a command, which Termux runs with its own files and permissions. The command
+is typed and confirmed by the person on a native screen that takes nothing from the page
+(`TermuxCommandWiringTest`), so a page or an extension can open that screen and cannot decide
+what runs; Termux also refuses until the person has set `allow-external-apps` inside it. The **installed** app holds
 more, because the manifest merger adds permissions from libraries, and a Play Store listing shows
 the merged set rather than ours:
 
@@ -356,14 +368,13 @@ is, and reading it is the step that catches a library adding a permission nobody
 
 ### 4.2 Permissions this app does not hold
 
-Nothing below is declared. The first two were listed in this document as though they were held,
-until 2026-08-20; the rest have never been in scope.
+Nothing below is declared. `WAKE_LOCK` was listed in this document as though it were held, until
+2026-08-20; the rest have never been in scope.
 
 | Permission                                              | Why not                                                                                                                                                                                                                                                          |
 | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MANAGE_EXTERNAL_STORAGE`                               | It would pull in a Play declaration process the app has no need of. Folders outside app storage are reached through SAF, which is a per-folder user grant rather than a permission, and which has the sync engine that makes write-back work                       |
 | `WAKE_LOCK`                                             | A consequence worth knowing: a foreground service raises process priority but does not keep the CPU awake, so a long build or test run in the terminal can stall when the screen goes off. Holding a wake lock is a product decision nobody has made yet           |
-| `READ_EXTERNAL_STORAGE`                                 | SAF is used instead, which grants one folder at a time rather than the whole of shared storage                                                                                                                                                                    |
+| `READ_EXTERNAL_STORAGE`                                 | Not declared by name. On Android 10 the write permission above carries reading with it, and later releases use All files access or SAF                                                                                                                                                                    |
 | `REQUEST_INSTALL_PACKAGES`                              | Not needed. The app installs no APKs; toolchains land in `filesDir` as plain files                                                                                                                                                                                |
 | `CAMERA`, `MICROPHONE`, `LOCATION`, `CONTACTS`, `PHONE` | Not needed by a code editor                                                                                                                                                                                                                                      |
 

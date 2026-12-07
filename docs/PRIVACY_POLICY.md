@@ -1,7 +1,7 @@
 # VSCodroid Privacy Policy
 
 **Effective Date: February 13, 2026**
-**Last Updated: November 22, 2026**
+**Last Updated: December 8, 2026**
 
 ## Summary
 
@@ -23,12 +23,25 @@ VSCodroid runs a local code editor server entirely on your Android device. The e
 
 All code execution -- whether Node.js, Python, Bash, or any other bundled runtime -- happens 100% on your device.
 
-The app asks for four Android permissions of its own. `INTERNET` covers the
+The app asks for seven Android permissions of its own. `INTERNET` covers the
 connections listed under **Network Access** below, and the loopback
 traffic between the editor page and the local server. `FOREGROUND_SERVICE` and
 `FOREGROUND_SERVICE_SPECIAL_USE` keep that local server alive while you are
 working. `POST_NOTIFICATIONS` is for the notification showing the server's
 status.
+
+The other three do nothing until you turn them on yourself, and the app works
+without them. `MANAGE_EXTERNAL_STORAGE` is Android's All files access, which
+only a switch in the system settings gives. With it a folder in your device
+storage opens in place, by its path, and the editor and the terminal can then
+read and change every file on shared storage; without it such a folder is
+opened through Android's own picker and worked on as a copy (see **Data Stored
+on Your Device**). Android 10 has no such access, so there
+`WRITE_EXTERNAL_STORAGE`, which that release asks you about in a dialog, does
+the same; the app does not hold it on Android 11 or later.
+`com.termux.permission.RUN_COMMAND` is a permission the Termux app defines. It
+lets VSCodroid hand Termux a command you typed and confirmed (see **Running a
+Command in Termux**), and it means nothing on a device without Termux.
 
 Two more are added by libraries the app is built with, and the Play listing
 shows that merged set rather than ours, so they are named here as well.
@@ -115,7 +128,7 @@ Some extensions you install carry a program of their own inside the extension pa
 
 An extension can also download its program from its own publisher when it first starts, as the Google Antigravity extension does with its engine. VSCodroid holds back the extension's starts of that engine until you turn it on in Settings, because while the engine runs, other apps on your device can reach it on a local port and use the account you signed in to it with. Of those starts, the only one VSCodroid lets through until then is the engine's version check, which runs the downloaded program with the single argument `--version` so the extension can confirm what it downloaded. The setting governs what an extension is allowed to start by a call that spells the engine out; it is not a barrier against a program or a task that is told what to run, which can start the engine whatever the setting says. The extension's own privacy policy applies to what it downloads and to what it sends.
 
-Programs you compile, install or write yourself run on your device, inside this app's own sandbox and with only this app's permissions. VSCodroid does not upload them, does not start them unless you do, and downloads no program of its own beyond the toolchains you pick (see Toolchain Downloads above).
+Programs you compile, install or write yourself run on your device, inside this app's own sandbox and with only this app's permissions, which include All files access if you have switched it on. VSCodroid does not upload them, does not start them unless you do, and downloads no program of its own beyond the toolchains you pick (see Toolchain Downloads above).
 
 ### SSH Connections (User-Initiated)
 
@@ -124,6 +137,10 @@ If you use the bundled SSH client to connect to remote servers, those connection
 ### Internal Communication (Localhost Only)
 
 The VS Code editor UI communicates with the local server process over `localhost` (127.0.0.1). This traffic never leaves your device. The server listens on the loopback interface only, so nothing on your network can reach it, and almost every route requires a token held in the app’s private storage before it will answer a request.
+
+## Running a Command in Termux (User-Initiated)
+
+If the Termux app is installed and you use **VSCodroid: Run a Command in Termux**, the program, the arguments and the directory you typed are handed to Termux on your device once you confirm them, and Termux runs the command as itself, with its own files and permissions. Termux sends back the command's output and exit status, which VSCodroid shows you and keeps only in memory: neither the command nor its output is written to storage, logged or sent anywhere by VSCodroid. Nothing is handed over without a permission you grant in an Android dialog and a setting you turn on inside Termux. What the command does once it runs, including any network access, is the command's and Termux's doing.
 
 ## Android Backup (On by Default)
 
@@ -155,6 +172,7 @@ The following data is stored locally on your device:
 
 - **Your project files**: Stored in the app's private internal storage on a new install (which other apps cannot read and which Clear Data wipes), or in a folder you granted access to. An install that already kept its projects in the app's own area of shared storage (`Android/data/com.vscodroid/files/projects`) keeps them there; new installs no longer use that location because shared storage cannot hold the symbolic links that tools such as `npm install` write
 - **Copies of folders you open from device storage**: When you open a folder through the Android file picker, VSCodroid does not edit it in place. It copies the folder into the app's own storage, works on that copy, and writes your changes back to the original. Closing a folder or revoking its permission retains the local copy and pending saves. You can remove an unused copy through the app; uninstalling or clearing app data also removes it. Nothing about the copy leaves the device (it is excluded from backup), but you should know it is made
+- **Folders you open in place**: With All files access switched on, a folder in your device storage can open by its path instead. Then there is no copy: the editor, the terminal and the extensions you install read and write the folder's own files, and can reach every other file on shared storage as well. Nothing is uploaded by this; the access only decides what on the device the app can read and change, and you can switch it off in Android's settings at any time
 - **Editor settings and preferences**: Stored locally as JSON configuration files
 - **Installed extensions**: Downloaded from Open VSX and stored locally
 - **SSH keys**: If you generate SSH keys using the built-in tool, they are stored in the app's private `~/.ssh/` directory. They never leave your device unless you explicitly copy or use them

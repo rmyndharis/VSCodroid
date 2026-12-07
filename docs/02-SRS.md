@@ -98,6 +98,7 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 | FR-FS-05 | System SHALL support multi-root workspaces. A `.code-workspace` opens, survives a relaunch and is written back when it sits in a device folder (`workbenchTarget`, `workbenchUrl`, `MainActivity`). Two limits are deliberate and neither is a defect to file: the Android picker cannot select one, because it is `ACTION_OPEN_DOCUMENT_TREE` and that returns a directory only; and roots spanning two device folders are not synchronised simultaneously, because exactly one folder is watched at a time (`watchedSafFolder`, `SafSyncEngine.startWatching`). A root outside any copied device folder does not resolve, and the workbench draws it in the warning colour with a `!`; a root inside a second previously copied device folder resolves in `saf-mirrors/`, so `MainActivity` shows `saf_workspace_multiple_folders` once per workspace generation when `publishWorkspaceRoots` spans two or more device-folder copies, telling the user that edits in the unwatched copies stay inside VSCodroid until those folders are opened directly. This row read as unqualified until 2026-08-30, when the shell could not name a workspace at all | P2 | M2 |
 | FR-FS-06 | System SHOULD support accessing files from external storage via SAF | P2 | M4 |
 | FR-FS-07 | System SHALL handle file watching for external changes | P1 | M1 |
+| FR-FS-08 | System SHALL let the user open a folder on shared storage in place, by its path, once the user has given the app Android's All files access, and SHALL work without that access through FR-FS-06 (`AllFilesAccess`, the saf-bridge commands `vscodroid.openFolderFromDevice` and `vscodroid.allowAllFilesAccess`). Only the user can give the access, in the system settings, or on Android 10 by the storage permission question | P2 | Post-release |
 
 ### 3.3 Terminal (FR-TERM)
 
@@ -111,6 +112,7 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 | FR-TERM-06 | System SHALL provide Git accessible from terminal | P0 | M1 |
 | FR-TERM-07 | Terminal SHALL support copy/paste via Android clipboard | P1 | M2 |
 | FR-TERM-08 | Terminal SHALL support resizing when screen orientation changes | P1 | M2 |
+| FR-TERM-09 | System SHOULD let the user run one command in an installed Termux app, typed and confirmed on a native screen that takes nothing from the page, through Termux's `RunCommandService`, and SHALL show its output and exit status as text (`TermuxCommandActivity`, `TermuxSender`, the saf-bridge command `vscodroid.runInTermux`) | P2 | Post-release |
 
 ### 3.4 Extensions (FR-EXT)
 

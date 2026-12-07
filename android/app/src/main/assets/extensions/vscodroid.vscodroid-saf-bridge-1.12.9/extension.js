@@ -906,8 +906,8 @@ function activate(context) {
 
     // -- Shared storage opened by path --
 
-    // The app holds no storage permission, so Android lets it list every
-    // directory on shared storage and hides every file another app saved there.
+    // Without All files access, Android lets the app list every directory on
+    // shared storage and hides every file another app saved there.
     // The workbench's own Open Folder and Add Folder to Workspace dialogs reach
     // those directories by path, and the folder then opens with its subfolders
     // and none of its files, with nothing on screen to say why. Run once here,
