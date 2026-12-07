@@ -211,6 +211,22 @@ class SafLandedRenameCarryTest {
         assertFalse(File(mirror, path).exists(), "the file removed came back in the editor")
     }
 
+    @Test
+    fun `a refused removal in a folder renamed where the device does not give the new name back stays removed`() {
+        refusedRemoval()
+        device.unnamed = setOf("moved")
+        renamedUnsent("dir", "moved")
+        first.dispatched()
+        sentOut()
+        device.unnamed = emptySet()
+        assertTrue(device.find("moved")?.isDirectory == true, "precondition: the device did not rename the folder")
+
+        nextOpenWatching()
+
+        assertStaysRemoved("moved/a.txt")
+        assertEquals("B", device.text("moved/b.txt"))
+    }
+
     // A file removal whose line carries no copy of the device's file, in a folder the device then renamed.
 
     /** How far the job of a rename the device took had gone when the process ended. */

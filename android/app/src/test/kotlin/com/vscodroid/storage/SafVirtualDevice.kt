@@ -83,6 +83,9 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
     /** The names of the documents `deleteDocument` refuses as [refuseDeletes] does, whatever folder holds them. */
     @Volatile var refusedNames: Set<String> = emptySet()
 
+    /** The names of the documents whose own row a query does not give back, as a provider that cannot say what it stored. */
+    @Volatile var unnamed: Set<String> = emptySet()
+
     /**
      * Runs once a listing of the children of a parent id has been read and before it is answered, outside the device's
      * lock: what a provider answers when the folder changes while it lists.
@@ -368,7 +371,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
                     listings += parentId
                     nodes.values.filter { it.parentId == parentId }.toList()
                 } else {
-                    listOfNotNull(nodes[raw])
+                    listOfNotNull(nodes[raw]?.takeUnless { it.name in unnamed })
                 }
             }
             cursorFor(rows).also { if (parentId != null) onListed?.invoke(parentId) }
