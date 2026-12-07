@@ -211,10 +211,13 @@
             android:parentActivityName=".MainActivity"
             android:theme="@style/Theme.VSCodroid" />
 
-        <!-- Run in Termux: the one screen a command for Termux is typed and confirmed on -->
+        <!-- Run in Termux: the one screen a command for Termux is typed and
+             confirmed on. singleTop, so asking for it again while it is up
+             does not stack a second one on it. -->
         <activity
             android:name=".TermuxCommandActivity"
             android:exported="false"
+            android:launchMode="singleTop"
             android:parentActivityName=".MainActivity"
             android:theme="@style/Theme.VSCodroid" />
 

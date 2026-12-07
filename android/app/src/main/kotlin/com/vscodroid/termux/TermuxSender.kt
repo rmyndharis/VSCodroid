@@ -40,8 +40,11 @@ internal object TermuxSender {
     fun send(context: Context, command: TermuxCommand, id: Long): Pair<SendFailure, String?>? {
         // Termux adds its result to this intent, so it has to be changeable. It
         // names this app's own receiver, which is not exported, and is good once.
+        // One left over under the same request code, from a process that is gone,
+        // is cancelled and not handed out again: it carries that run's number.
         val answer = PendingIntentCompat.getBroadcast(
-            context, id.toInt(), TermuxResultReceiver.intentFor(context, id), PendingIntent.FLAG_ONE_SHOT, true,
+            context, id.toInt(), TermuxResultReceiver.intentFor(context, id),
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_CANCEL_CURRENT, true,
         )
         val failure = try {
             // Termux's service puts itself in the foreground as soon as it starts.

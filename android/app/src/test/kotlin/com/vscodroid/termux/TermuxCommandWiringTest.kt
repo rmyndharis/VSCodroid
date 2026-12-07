@@ -86,7 +86,12 @@ class TermuxCommandWiringTest {
     fun `Termux's service is named outright and its answer comes to a receiver that is not exported`() {
         val sender = code("src/main/kotlin/com/vscodroid/termux/TermuxSender.kt")
         assertTrue("setClassName(TermuxCommand.TERMUX_PACKAGE, TermuxCommand.RUN_COMMAND_SERVICE)" in sender)
-        assertTrue("PendingIntent.FLAG_ONE_SHOT" in sender)
+        assertTrue("PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_CANCEL_CURRENT" in sender) {
+            "the answer's PendingIntent is not good once only, or one left by an earlier process is handed out again"
+        }
+        assertTrue("firstId = System.currentTimeMillis()" in code("src/main/kotlin/com/vscodroid/termux/TermuxRuns.kt")) {
+            "run numbers start over with every process, so an answer to an earlier process's command can be taken for a new one"
+        }
 
         val manifest = File("src/main/AndroidManifest.xml").readText()
         val receiver = Regex("""<receiver[^>]*TermuxResultReceiver[^>]*>""", RegexOption.DOT_MATCHES_ALL).find(manifest)?.value

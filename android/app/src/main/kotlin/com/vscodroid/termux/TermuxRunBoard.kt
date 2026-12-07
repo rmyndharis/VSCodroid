@@ -12,7 +12,7 @@ package com.vscodroid.termux
  * Read and changed on the main thread only: the screen and the receiver of
  * Termux's answer both run there.
  */
-internal class TermuxRunBoard(private val now: () -> Long) {
+internal class TermuxRunBoard(firstId: Long = 0L, private val now: () -> Long) {
 
     sealed interface State {
         /** Nothing has been sent since the app started, or the last outcome was put away. */
@@ -40,7 +40,13 @@ internal class TermuxRunBoard(private val now: () -> Long) {
     /** Told of every change, for the screen that is showing. */
     var onChange: (() -> Unit)? = null
 
-    private var lastId = 0L
+    /**
+     * The number of the last command. It starts where the process says, which is
+     * later for every new process: Termux may still be holding the answer of a
+     * command an earlier process sent, and that answer must not carry a number
+     * this one hands out.
+     */
+    private var lastId = firstId
 
     /** Notes that [command] is about to be sent and returns the number its answer has to carry, or null while another is waited on. */
     fun begin(command: TermuxCommand): Long? {

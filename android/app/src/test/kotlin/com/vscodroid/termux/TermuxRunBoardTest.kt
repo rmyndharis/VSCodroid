@@ -78,6 +78,20 @@ class TermuxRunBoardTest {
     }
 
     @Test
+    fun `a later process hands out numbers an earlier one never did`() {
+        val earlier = TermuxRunBoard(firstId = 1_000L) { clock }
+        val first = earlier.begin(echo)!!
+        earlier.stopWaiting()
+        val second = earlier.begin(echo)!!
+        val later = TermuxRunBoard(firstId = 5_000L) { clock }
+        val third = later.begin(other)!!
+        assertEquals(listOf(1_001L, 1_002L, 5_001L), listOf(first, second, third))
+        // The answer Termux still holds for the earlier process's command is not this one's.
+        assertFalse(later.answer(second, fine))
+        assertTrue(later.state is State.Waiting)
+    }
+
+    @Test
     fun `every change is told once`() {
         var told = 0
         board.onChange = { told++ }
