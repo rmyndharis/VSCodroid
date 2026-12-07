@@ -62,10 +62,11 @@ internal data class DocumentInfo(
  * directories it skips on purpose ([SafSyncEngine.SKIP_DIRECTORIES]). [unusableNames] counts the documents it left
  * out because their names cannot stand as one path segment or are listed twice in one folder. [waitedMs] is the
  * time already paused for listings the provider said were still loading, against one budget for the whole walk
- * ([SafSyncEngine.listingRetryBudgetMs]).
+ * ([SafSyncEngine.listingRetryBudgetMs]). [skippedFolders] holds the directories it skips on purpose, by relative path.
  */
 internal class ListingGaps {
     val unreadFolders = LinkedHashSet<String>()
+    val skippedFolders = ArrayList<String>()
     var unusableNames = 0
     var waitedMs = 0L
 }

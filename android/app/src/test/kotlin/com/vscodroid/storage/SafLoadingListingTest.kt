@@ -172,4 +172,24 @@ class SafLoadingListingTest : SafInitialSyncTestBase() {
         assertEquals(emptyList<Pair<String, String>>(), created, "the next open created a document for the repeated name")
         assertTrue(written.isEmpty(), "the next open uploaded over one of the two documents: $written")
     }
+
+    /** The name the open skips as a folder is no reason to take a file of it for one: the device holds two files there. */
+    @Test
+    fun `two files under the name of a folder the open skips leave the file of the mirror at its name`() {
+        mirror.mkdirs()
+        mirrorFile(".env").writeText("my edit")
+        deviceTree(
+            mapOf(
+                "root" to listOf(
+                    Child(".env", contents = "older document", id = "older-env"),
+                    Child(".env", contents = "newer document", id = "newer-env"),
+                ),
+            )
+        )
+
+        sync()
+
+        assertEquals("my edit", mirrorFile(".env").readText(), "the file was set aside for a folder the device does not hold")
+        assertEquals(listOf(".env"), mirror.list()?.toList())
+    }
 }

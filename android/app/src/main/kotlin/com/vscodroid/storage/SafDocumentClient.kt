@@ -412,6 +412,7 @@ internal fun SafSyncEngine.walkTreeImpl(
         answer = again
     }
     skipped.addAll(answer.skippedOnPurpose)
+    gaps.skippedFolders.addAll(answer.skippedOnPurpose)
 
     // Cursor is closed before caching or descending so at most one CursorWindow is held open
     // at any depth, and duplicated names are filtered out before populating docIdCache.

@@ -107,6 +107,15 @@ class SafFolderRecordTest : SafInitialSyncTestBase() {
     }
 
     @Test
+    fun `a folder whose name only starts like another's is not under it`() {
+        val dropped = checkNotNull(parseDeviceFolders("$FOLDERS_HEADER\na\tt1\nab\tt2\n#end 2\n-\ta\n"))
+        assertEquals(setOf("ab"), dropped.names)
+
+        val moved = checkNotNull(parseDeviceFolders("$FOLDERS_HEADER\na\tt1\nab\tt2\n#end 2\n>\ta\te\n"))
+        assertEquals(setOf("e", "ab"), moved.names)
+    }
+
+    @Test
     fun `a change noted to a mark with no folder section of this build is not written`() {
         deviceTree(mapOf("root" to listOf(Child("a.txt", contents = "A"))))
         val engine = sync()
@@ -115,6 +124,46 @@ class SafFolderRecordTest : SafInitialSyncTestBase() {
         engine.noteDeviceFolderGone(mirror, File(mirror, "src"))
 
         assertEquals("src\n", sortedMark.readText())
+    }
+
+    @Test
+    fun `a folder made after a mark of names an earlier build wrote is not noted in it`() {
+        deviceTree(mapOf("root" to listOf(Child("a.txt", contents = "A"))))
+        val engine = sync()
+        sortedMark.writeText("src\n")
+        File(mirror, "fresh").mkdirs()
+
+        engine.noteDeviceFolder(mirror, File(mirror, "fresh"))
+
+        assertEquals("src\n", sortedMark.readText())
+    }
+
+    @Test
+    fun `a folder gone or moved that the mark does not hold is not noted`() {
+        deviceTree(sourceTree)
+        val engine = sync()
+        val before = sortedMark.readText()
+
+        engine.noteDeviceFolderGone(mirror, File(mirror, "elsewhere"))
+        engine.noteDeviceFolderMoved(mirror, File(mirror, "elsewhere"), File(mirror, "else"))
+
+        assertEquals(before, sortedMark.readText())
+    }
+
+    @Test
+    fun `a note still being written when the mark is written anew is not carried into it`() {
+        deviceTree(sourceTree)
+        val engine = sync()
+        val end = checkNotNull(engine.folderLogEnd(record))
+        File(mirror, "fresh").mkdirs()
+        engine.noteDeviceFolder(mirror, File(mirror, "fresh"))
+        sortedMark.appendText("+\ttorn")
+
+        engine.writeDeviceFolders(record, mirror, emptyList(), end)
+
+        File(mirror, "next").mkdirs()
+        engine.noteDeviceFolder(mirror, File(mirror, "next"))
+        assertEquals(setOf("fresh", "next"), engine.readDeviceFolders(record)?.names, "the unfinished note spoiled the next one")
     }
 
     @Test
