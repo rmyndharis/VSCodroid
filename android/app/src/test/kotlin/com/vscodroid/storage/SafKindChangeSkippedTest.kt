@@ -17,6 +17,8 @@ import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * A name that changes kind, a file for a folder or a folder for a file, where something under it, or the name itself,
@@ -38,6 +40,7 @@ open class SafKindChangeSkippedTest {
     private val device = SafVirtualDevice(pathIds = pathIds)
     private lateinit var engine: SafSyncEngine
     private val engines = mutableListOf<SafSyncEngine>()
+    private val deliveries = ConcurrentHashMap<String, (Int, String?) -> Unit>()
 
     private val kept = mutableListOf<String>()
     private val lost = mutableListOf<String>()
@@ -62,7 +65,8 @@ open class SafKindChangeSkippedTest {
     }
 
     private fun prepare(next: SafSyncEngine) = next.apply {
-        directoryWatchFactory = { _, _ ->
+        directoryWatchFactory = { dir, deliver ->
+            deliveries[dir.absolutePath] = deliver
             object : OpenWatch {
                 override fun start() = Unit
                 override fun stop() = Unit
@@ -94,6 +98,56 @@ open class SafKindChangeSkippedTest {
         notReached.clear()
         notCopied.clear()
         open(prepare(SafSyncEngine(device.context)))
+    }
+
+    /** Opened and watched as the app does, with the live jobs held: what is heard is queued and never sent. */
+    private fun watchingHeld() {
+        runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        engine.startWatching(mirror, device.treeUri)
+        assertTrue(awaitTrue { engine.replayOver() }, "precondition: what the open recorded was never sent")
+        engine.session.holdLiveJobs()
+    }
+
+    /** The next process opens and watches the folder as the app does, and sends what that open found. */
+    private fun nextOpenWatching() {
+        listOf(kept, lost, localCopies, leftOut).forEach { it.clear() }
+        notReached.clear()
+        notCopied.clear()
+        val next = prepare(SafSyncEngine(device.context))
+        runBlocking { next.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        next.startWatching(mirror, device.treeUri)
+        assertTrue(
+            awaitTrue { next.replayOver() && next.session.owed == null && !next.session.overflowPending.get() },
+            "precondition: what the open found was never rescanned",
+        )
+        next.dispatched()
+        assertTrue(awaitTrue { next.session.underway().isEmpty() }, "precondition: what the open found was never sent")
+    }
+
+    /** The thread that sent what the open recorded is past it and in its loop, having asked for every rescan. */
+    private fun SafSyncEngine.replayOver() =
+        !session.rescanWaitsForReplay && session.worker?.stackTrace?.any { it.methodName.startsWith("runWriteBackLoop") } == true
+
+    /** Waits until the watcher's thread has handled what was told. */
+    private fun SafSyncEngine.dispatched() {
+        val handled = CountDownLatch(1)
+        session.dispatchObserverEvent(observerQueueCapacity) { handled.countDown() }
+        assertTrue(handled.await(10, TimeUnit.SECONDS), "precondition: what was told was never handled")
+    }
+
+    private fun awaitTrue(condition: () -> Boolean): Boolean {
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (System.nanoTime() < deadline) {
+            if (condition()) return true
+            Thread.sleep(10)
+        }
+        return condition()
+    }
+
+    /** An event the watch of the folder holding [path] delivers, as the kernel's would. */
+    private fun fire(type: Int, path: String) {
+        val file = File(mirror, path)
+        deliveries.getValue(file.parentFile.absolutePath)(type, file.name)
     }
 
     private fun event(type: Int, path: String) =
@@ -166,17 +220,17 @@ open class SafKindChangeSkippedTest {
         every { device.resolver.openInputStream(match { it.toString() == "doc-uri:$id" }) } throws IOException("unreadable")
     }
 
-    /** `rm -r [path]; echo F > [path]` in the editor; with [heard], every event comes, deepest first. */
-    private fun folderReplacedByFile(path: String, heard: Boolean) {
+    /** `rm -r [path]; echo F > [path]` in the editor; with [heard], every event comes, deepest first, through [send]. */
+    private fun folderReplacedByFile(path: String, heard: Boolean, send: (Int, String) -> Unit = ::event) {
         val before = File(mirror, path).walkBottomUp().map { it.isDirectory to it.toRelativeString(mirror) }.toList()
         assertTrue(File(mirror, path).deleteRecursively(), "precondition: $path was not removed")
         File(mirror, path).writeText("F")
         if (!heard) return
         for ((isDirectory, relative) in before) {
-            event(if (isDirectory) FileObserver.DELETE or SafSyncEngine.IN_ISDIR else FileObserver.DELETE, relative)
+            send(if (isDirectory) FileObserver.DELETE or SafSyncEngine.IN_ISDIR else FileObserver.DELETE, relative)
         }
-        event(FileObserver.CREATE, path)
-        event(FileObserver.CLOSE_WRITE, path)
+        send(FileObserver.CREATE, path)
+        send(FileObserver.CLOSE_WRITE, path)
     }
 
     // A folder holding what the open left unread, replaced by a file in the editor.
@@ -239,16 +293,22 @@ open class SafKindChangeSkippedTest {
         assertNextOpenSettled("out")
     }
 
-    /** Unheard: the process ended before the events came, or the folder was past the watch cap. */
-    @Test
-    fun `a folder holding a skipped directory replaced by a file no event told of keeps the folder`() {
+    /**
+     * The process ends before anything is sent: unheard, as when it ended before the events came or the folder was past
+     * the watch cap, or heard and still queued.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `a folder holding a skipped directory replaced by a file before the process sent anything keeps the folder`(
+        heard: Boolean,
+    ) {
         device.addFile("out/a.txt", "A")
         device.addFile("out/.git/config", "history")
         device.addFile("keep.txt", "K")
-        openWatched()
+        watchingHeld()
 
-        folderReplacedByFile("out", heard = false)
-        nextOpen()
+        folderReplacedByFile("out", heard, ::fire)
+        nextOpenWatching()
 
         assertEquals("history", device.text("out/.git/config"), state())
         val aside = aside("out").single()
@@ -368,6 +428,47 @@ open class SafKindChangeSkippedTest {
         assertNextOpenSettled(".env")
     }
 
+    @Test
+    fun `a file replaced by a skipped directory before the process sent its removal is removed from the device`() {
+        device.addFile(".env", "KEY=1")
+        device.addFile("keep.txt", "K")
+        watchingHeld()
+
+        assertTrue(File(mirror, ".env").delete())
+        fire(FileObserver.DELETE, ".env")
+        File(mirror, ".env/bin").mkdirs()
+        File(mirror, ".env/pyvenv.cfg").writeText("home = /usr")
+        fire(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, ".env")
+        nextOpenWatching()
+
+        assertEquals(null, device.find(".env"), state())
+        assertEquals("home = /usr", File(mirror, ".env/pyvenv.cfg").readText())
+        assertTrue(kept.isEmpty() && lost.isEmpty() && leftOut.isEmpty(), "told: ${state()}")
+        assertNextOpenSettled(".env")
+    }
+
+    @Test
+    fun `a file replaced by a skipped directory while events were lost is removed from the device`() {
+        device.addFile(".env", "KEY=1")
+        device.addFile("keep.txt", "K")
+        open()
+        rescan()
+        drain()
+
+        assertTrue(File(mirror, ".env").delete())
+        File(mirror, ".env/bin").mkdirs()
+        File(mirror, ".env/pyvenv.cfg").writeText("home = /usr")
+        rescan()
+        drain()
+
+        assertEquals(null, device.find(".env"), state())
+        assertTrue(kept.isEmpty() && lost.isEmpty(), "told: ${state()}")
+        nextOpen()
+        assertEquals("home = /usr", File(mirror, ".env/pyvenv.cfg").readText())
+        assertTrue(leftOut.isEmpty(), "told: ${state()}")
+        assertNextOpenSettled(".env")
+    }
+
     /**
      * Another app replaced a folder by a file while the mirror's folder holds a directory the sync keeps inside the app.
      * The folder is set aside whole; what the sync skips stays inside the app.
@@ -391,6 +492,39 @@ open class SafKindChangeSkippedTest {
         assertFalse(deviceTree().any { "node_modules" in it }, state())
         assertEquals(listOf(aside), localCopies, state())
         assertNextOpenSettled("proj")
+    }
+
+    /**
+     * A device file at the name of a directory the sync keeps only inside the app, as a `.env` another app wrote beside
+     * an environment made in the editor. Neither side is the other's to replace, and the directory is never sent.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = [".env", ".git"])
+    fun `a device file at the name of a directory kept inside the app is left on the device and the directory stays`(
+        name: String,
+    ) {
+        device.addFile("keep.txt", "K")
+        openWatched()
+        File(mirror, "$name/bin").mkdirs()
+        File(mirror, "$name/cfg").writeText("app only")
+        File(mirror, "$name/bin/tool").writeText("tool")
+        event(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, name)
+        drain()
+        device.addFile(name, "another app's file")
+
+        val created = device.createCalls.size
+        nextOpen()
+        assertEquals("another app's file", device.text(name), state())
+        assertEquals("app only", File(mirror, "$name/cfg").readText(), state())
+        assertEquals(emptyList<String>(), aside(name) + deviceAside(name), state())
+        assertEquals(emptyList<Pair<String, String>>(), device.createCalls.drop(created), state())
+        assertEquals(listOf("0/0/1"), leftOut, "not told: ${state()}")
+        assertNextOpenSettled(name)
+
+        // Once the directory is gone from the app, the device's file comes in.
+        assertTrue(File(mirror, name).deleteRecursively())
+        nextOpen()
+        assertEquals("another app's file", File(mirror, name).readText(), state())
     }
 }
 
