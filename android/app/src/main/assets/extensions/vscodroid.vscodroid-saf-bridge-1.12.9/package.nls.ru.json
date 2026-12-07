@@ -10,6 +10,7 @@
   "command.manageDeviceFolders": "VSCodroid: Управление памятью папок устройства",
   "command.manageTrustedFolders": "VSCodroid: Управление доверенными папками",
   "command.clearCaches": "VSCodroid: Очистить кэши",
+  "command.allowAllFilesAccess": "VSCodroid: Разрешить доступ ко всем файлам",
   "command.manageToolchains": "VSCodroid: Наборы инструментов",
   "command.runInTermux": "VSCodroid: Выполнить команду в Termux",
   "command.toggleExtraKeyRow": "VSCodroid: Показать или скрыть ряд дополнительных клавиш",

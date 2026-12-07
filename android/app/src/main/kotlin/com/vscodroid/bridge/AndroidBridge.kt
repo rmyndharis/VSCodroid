@@ -18,6 +18,7 @@ import com.vscodroid.callbackSecretMatches
 import com.vscodroid.isExtensionCallback
 import com.vscodroid.setup.ToolchainManager
 import com.vscodroid.setup.ToolchainRegistry
+import com.vscodroid.storage.AllFilesAccess
 import com.vscodroid.storage.SafStorageManager
 import com.vscodroid.util.CrashReporter
 import com.vscodroid.util.Logger
@@ -605,6 +606,7 @@ class AndroidBridge(
     private val onShowAbout: () -> Unit = {},
     /** Shows the list of trusted folders, where the person can forget any of them. */
     private val onManageTrustedFolders: () -> Unit = {},
+    private val onRequestAllFilesAccess: () -> Unit = {},
     /** Flips and persists whether the Extra Key Row is hidden, answering the new state. */
     private val onToggleExtraKeyRow: () -> Boolean = { false },
     /** Records and applies whether the status and navigation bars are hidden. */
@@ -1307,6 +1309,32 @@ class AndroidBridge(
         val intent = Intent(context, com.vscodroid.ToolchainActivity::class.java)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
+    }
+
+    // -- All files access --
+
+    /**
+     * The top of the device's shared storage, as a path, when the person has
+     * given this app Android's All files access, and an empty string when not.
+     * With it a folder there opens in place, and the path is where the dialog
+     * that picks one starts.
+     */
+    @JavascriptInterface
+    fun getAllFilesAccessRoot(authToken: String): String {
+        if (!security.validateToken(authToken)) return ""
+        return AllFilesAccess.rootIfGranted(context)
+    }
+
+    /**
+     * Shows Android's own surface for giving All files access: this app's
+     * switch in the system settings, or the permission question on Android 10.
+     * Nothing is given by the call; only the person can switch it on there.
+     */
+    @JavascriptInterface
+    fun requestAllFilesAccess(authToken: String) {
+        if (!security.validateToken(authToken)) return
+        Logger.i(tag, "Showing the All files access setting")
+        onRequestAllFilesAccess()
     }
 
     // -- Termux --

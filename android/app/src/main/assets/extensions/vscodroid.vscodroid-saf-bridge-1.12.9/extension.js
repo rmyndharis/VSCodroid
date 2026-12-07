@@ -11,7 +11,8 @@
  * forwards commands to the AndroidBridge JavascriptInterface.
  *
  * Commands:
- * - vscodroid.openFolderFromDevice : Opens SAF folder picker
+ * - vscodroid.openFolderFromDevice : Opens SAF folder picker, or with All files access a folder in place
+ * - vscodroid.allowAllFilesAccess  : Explains All files access and shows Android's switch for it
  * - vscodroid.openRecentFolder     : Shows Quick Pick of recently opened folders
  * - vscodroid.openInBrowser        : Opens a URL in the device browser
  * - vscodroid.generateSshKey       : Creates ~/.ssh/id_ed25519
@@ -106,6 +107,46 @@ function sendBridgeCommand(cmd, extra = {}, timeoutMs = BRIDGE_TIMEOUT_MS) {
     });
 }
 
+/**
+ * The top of the device's shared storage when the person has given the app
+ * Android's All files access, and '' when not. Asked each time: the switch is
+ * in Android's settings and can change while the editor is open.
+ * @returns {Promise<string>}
+ */
+async function allFilesAccessRoot() {
+    const root = await sendBridgeCommand('getAllFilesAccessRoot');
+    return typeof root === 'string' ? root : '';
+}
+
+/** How often, and how many times, the app is asked about the access after Android's switch was shown. */
+const ACCESS_POLL_MS = 1500;
+const ACCESS_POLL_TRIES = 120;
+/** Moved by every run of Allow All Files Access, so an earlier wait stops. */
+let accessWait = 0;
+
+/**
+ * Reads the Explorer again once All files access is on, and gives up after
+ * [ACCESS_POLL_TRIES] turns or when [current] says the wait is over.
+ * @param {() => boolean} current
+ */
+async function refreshOnceAccessIsGiven(current) {
+    for (let turn = 0; turn < ACCESS_POLL_TRIES; turn++) {
+        await new Promise((resolve) => setTimeout(resolve, ACCESS_POLL_MS));
+        if (!current()) return;
+        let root = '';
+        try {
+            root = await allFilesAccessRoot();
+        } catch (_) {
+            // No answer this turn: asked again at the next.
+        }
+        if (!current()) return;
+        if (root) {
+            vscode.commands.executeCommand('workbench.files.action.refreshFilesExplorer');
+            return;
+        }
+    }
+}
+
 /** Moved by every activation and deactivation: work begun for an older page stops. */
 let actionGeneration = 0;
 /**
@@ -164,14 +205,102 @@ function activate(context) {
 
     // -- Open Folder from Device --
 
+    // With All files access a device folder has two ways to open: in place, by its
+    // path, or as before through Android's picker, as a copy this app keeps in
+    // step. The question is asked only once the access is given, so a person who
+    // never gave it gets the picker exactly as before.
     const openFolderCmd = vscode.commands.registerCommand(
         'vscodroid.openFolderFromDevice',
         async () => {
+            let root = '';
+            try {
+                root = await allFilesAccessRoot();
+            } catch (_) {
+                // No answer about the access: the picker needs none.
+            }
+            if (root) {
+                // A dialog and not a pick list: a list shows one line of each choice
+                // and cuts it at the width of a phone, where the difference is said.
+                const inPlace = vscode.l10n.t('Open in Place');
+                const copy = vscode.l10n.t('Open a Copy');
+                const pick = await vscode.window.showInformationMessage(
+                    vscode.l10n.t('How should the folder open?'),
+                    {
+                        modal: true,
+                        detail: vscode.l10n.t("In place opens the folder itself, by its path: programs in it cannot be run directly, and it cannot hold links. A copy goes through Android's folder picker: VSCodroid works on a copy in the app and writes your changes back."),
+                    },
+                    inPlace, copy
+                );
+                if (!pick) return;
+                if (pick === inPlace) {
+                    try {
+                        const picked = await vscode.window.showOpenDialog({
+                            canSelectFolders: true,
+                            canSelectFiles: false,
+                            canSelectMany: false,
+                            defaultUri: context.extensionUri.with({ path: root }),
+                            openLabel: inPlace,
+                            title: vscode.l10n.t('Open Device Folder in Place'),
+                        });
+                        if (picked && picked.length) {
+                            await vscode.commands.executeCommand(
+                                'vscode.openFolder', picked[0], { forceReuseWindow: true }
+                            );
+                        }
+                    } catch (/** @type {*} */ err) {
+                        vscode.window.showErrorMessage(
+                            vscode.l10n.t('Failed to open the folder in place: {0}', err.message)
+                        );
+                    }
+                    return;
+                }
+            }
             try {
                 await sendBridgeCommand('openFolderPicker');
             } catch (/** @type {*} */ err) {
                 vscode.window.showWarningMessage(
                     vscode.l10n.t('Failed to open folder picker: {0}', err.message)
+                );
+            }
+        }
+    );
+
+    // -- All files access --
+
+    // Says what the access is for and what it lets the app do before Android's
+    // own switch is shown. The switch is Android's and only the person can turn
+    // it: the bridge call puts that screen up and gives nothing. Once the access
+    // is on, the Explorer is read again, so a folder on shared storage that is
+    // open shows the files it was hiding. The app is asked every so often for a
+    // few minutes, because nothing tells the page that the person is back: with
+    // Android's screen in front it is hidden and shown, and never loses the
+    // focus, measured on an API 36 emulator.
+    const allFilesAccessCmd = vscode.commands.registerCommand(
+        'vscodroid.allowAllFilesAccess',
+        async () => {
+            try {
+                if (await allFilesAccessRoot()) {
+                    vscode.window.showInformationMessage(
+                        vscode.l10n.t('All files access is on. Open Folder from Device now offers to open a folder in place.')
+                    );
+                    return;
+                }
+                const go = vscode.l10n.t('Continue');
+                const action = await vscode.window.showInformationMessage(
+                    vscode.l10n.t('Allow VSCodroid to open device folders in place?'),
+                    {
+                        modal: true,
+                        detail: vscode.l10n.t("With Android's All files access, a folder in Documents, Download or on an SD card opens by its path, with no copy inside the app. VSCodroid can then read and change every file on shared storage. Android asks you next, and you can switch the access off in its settings at any time."),
+                    },
+                    go
+                );
+                if (action !== go) return;
+                const wait = ++accessWait;
+                refreshOnceAccessIsGiven(() => wait === accessWait && activation === actionGeneration);
+                await sendBridgeCommand('requestAllFilesAccess');
+            } catch (/** @type {*} */ err) {
+                vscode.window.showErrorMessage(
+                    vscode.l10n.t('Could not show the All files access setting: {0}', err.message)
                 );
             }
         }
@@ -832,9 +961,20 @@ function activate(context) {
     const silencedSharedStorage = () =>
         /** @type {string[]} */ (context.globalState.get(SILENCED_SHARED_STORAGE, []));
     const warnSharedStorage = async () => {
+        // Asked once per run of this, and only when a folder on shared storage turns up.
+        /** @type {Promise<boolean> | undefined} */
+        let filesShow;
         for (const folder of vscode.workspace.workspaceFolders || []) {
             const where = sharedStorageFolder(folder.uri.path);
             if (!where || silencedSharedStorage().includes(where.key)) continue;
+            // With All files access the files show, and the folder is open in place
+            // on purpose. Not in the folders Android keeps private to one app each,
+            // which no access opens.
+            const canShow = where.picker !== 'none';
+            if (canShow) {
+                filesShow = filesShow || allFilesAccessRoot().then((root) => !!root, () => false);
+                if (await filesShow) continue;
+            }
             const warned = await (warnedThisServer = warnedThisServer || readWarnedThisServer());
             if (warned.folders.has(where.key)) continue;
             // Marked before the dialog, which stays up for as long as the user
@@ -846,13 +986,15 @@ function activate(context) {
                     SHOWN_SHARED_STORAGE, { server: warned.server, folders: [...warned.folders] }
                 );
             }
-            const { message, detail, buttons, openFromDevice, dontShowAgain } =
+            const { message, detail, buttons, openFromDevice, allowAllFiles, dontShowAgain } =
                 sharedStorageWarning(where, folder.name);
             const action = await vscode.window.showWarningMessage(
                 message, { modal: true, detail }, ...buttons
             );
             if (action === openFromDevice) {
                 vscode.commands.executeCommand('vscodroid.openFolderFromDevice');
+            } else if (action === allowAllFiles) {
+                vscode.commands.executeCommand('vscodroid.allowAllFilesAccess');
             } else if (action === dontShowAgain) {
                 context.globalState.update(
                     SILENCED_SHARED_STORAGE, [...silencedSharedStorage(), where.key]
@@ -1057,6 +1199,7 @@ function activate(context) {
     context.subscriptions.push(
         workspaceFoldersListener,
         openFolderCmd,
+        allFilesAccessCmd,
         recentFolderCmd,
         openInBrowserCmd,
         generateSshKeyCmd,
@@ -1169,10 +1312,15 @@ function sharedStorageFolder(folderPath) {
  * card or a USB drive covers both, since the path cannot say which it is.
  * @param {{ below: string, removable: boolean, picker: string }} where
  * @param {string} folderName
- * @returns {{ message: string, detail: string, buttons: string[], openFromDevice: string, dontShowAgain: string }}
+ *
+ * Allow All Files Access is offered beside it: with that access the files show
+ * in the folder as it is open now. Not in those three folders, which no access
+ * opens.
+ * @returns {{ message: string, detail: string, buttons: string[], openFromDevice: string, allowAllFiles: string, dontShowAgain: string }}
  */
 function sharedStorageWarning(where, folderName) {
     const openFromDevice = vscode.l10n.t('Open Folder from Device');
+    const allowAllFiles = vscode.l10n.t('Allow All Files Access');
     const dontShowAgain = vscode.l10n.t("Don't Show Again");
     const message = where.below
         ? vscode.l10n.t('Android hides the files other apps saved in {0}.', folderName)
@@ -1187,6 +1335,7 @@ function sharedStorageWarning(where, folderName) {
             ),
             buttons: [dontShowAgain],
             openFromDevice,
+            allowAllFiles,
             dontShowAgain,
         };
     }
@@ -1201,7 +1350,10 @@ function sharedStorageWarning(where, folderName) {
             : vscode.l10n.t(
                 'They do not show here and cannot be opened. Android does not let an app open this folder itself from the device, so pick a folder inside it with Open Folder from Device, which shows them, apart from files over 50 MB and folders such as .git and node_modules.'
             );
-    return { message, detail, buttons: [openFromDevice, dontShowAgain], openFromDevice, dontShowAgain };
+    return {
+        message, detail, buttons: [openFromDevice, allowAllFiles, dontShowAgain],
+        openFromDevice, allowAllFiles, dontShowAgain,
+    };
 }
 
 /** The globalState key holding the copies whose move to a named path was declined. */

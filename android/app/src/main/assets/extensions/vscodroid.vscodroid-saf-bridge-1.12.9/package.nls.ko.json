@@ -10,6 +10,7 @@
   "command.manageDeviceFolders": "VSCodroid: 기기 폴더 저장 공간 관리",
   "command.manageTrustedFolders": "VSCodroid: 신뢰하는 폴더 관리",
   "command.clearCaches": "VSCodroid: 캐시 지우기",
+  "command.allowAllFilesAccess": "VSCodroid: 모든 파일에 대한 액세스 허용",
   "command.manageToolchains": "VSCodroid: 툴체인 관리",
   "command.runInTermux": "VSCodroid: Termux에서 명령 실행",
   "command.toggleExtraKeyRow": "VSCodroid: 추가 키 행 표시 전환",

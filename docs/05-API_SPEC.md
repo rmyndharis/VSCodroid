@@ -213,13 +213,14 @@ workbench page, so anything running in that page's own realm can call them direc
 extension cannot: it runs in the web extension host, which does not see objects added by
 `addJavascriptInterface`. Extensions reach the bridge over the BroadcastChannel relay
 that `MainActivity.injectBridgeRelay` opens, and that relay dispatches a hand-written
-list of **19** command names. Grep `d.cmd ===` in `MainActivityPageScripts.kt` for the current set:
+list of **21** command names. Grep `d.cmd ===` in `MainActivityPageScripts.kt` for the current set:
 
-> `clearCaches`, `generateBugReport`, `generateSshKey`, `getRecentFolders`,
+> `clearCaches`, `generateBugReport`, `generateSshKey`, `getAllFilesAccessRoot`, `getRecentFolders`,
 > `getSshPublicKey`, `getStorageBreakdown`, `getUiScale`, `listSafMirrors`,
 > `listSshKeys`, `manageTrustedFolders`, `openExternalUrl`, `openFolderPicker`,
 > `openRecentFolder`, `openTermuxCommand`, `openToolchainSettings`,
-> `reclaimSafMirror`, `setUiScale`, `showAboutDialog`, `toggleExtraKeyRow`
+> `reclaimSafMirror`, `requestAllFilesAccess`, `setUiScale`, `showAboutDialog`,
+> `toggleExtraKeyRow`
 
 Two of them reach no bridge method. `getUiScale` and `setUiScale` are answered by the
 page itself, since the UI scale is the page's own viewport kept in its localStorage:
@@ -779,6 +780,29 @@ fun openToolchainSettings(authToken: String)
 // "VSCodroid: Manage Toolchains". The launcher long-press shortcut that
 // SplashActivity.publishToolchainShortcut publishes is the other route.
 // ToolchainActivity is still not exported, so those two are all of them.
+```
+
+#### All files access
+
+```kotlin
+@JavascriptInterface
+fun getAllFilesAccessRoot(authToken: String): String
+// The top of the device's shared storage (`/storage/emulated/0` for the first
+// user) when the person has given the app Android's All files access, and ""
+// when not, or for a bad token. With the access a folder on shared storage
+// opens in place, by its path, and this is where the dialog that picks one
+// starts. Reachable over the relay; the bundled saf-bridge extension asks it
+// before "VSCodroid: Open Folder from Device" and before its warning about a
+// folder on shared storage that was opened by path.
+
+@JavascriptInterface
+fun requestAllFilesAccess(authToken: String)
+// Shows Android's own surface for giving the access: this app's switch under
+// Settings > Apps > Special app access > All files access from Android 11, the
+// storage permission question on Android 10. The call gives nothing; only the
+// person can switch it on there. Reachable over the relay; sent by
+// "VSCodroid: Allow All Files Access" after a dialog that says what the access
+// lets the app do.
 ```
 
 #### Termux

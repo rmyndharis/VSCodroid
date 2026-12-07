@@ -15,6 +15,18 @@
     <!-- Notifications: server status in notification shade -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- All files access, which only the person can switch on, in the system
+         settings: with it a folder on shared storage opens in place, by its
+         path, and without it everything works as before, through the system
+         picker and a copy. Android 10 has no such access; there the storage
+         permission and the legacy view below do the same. -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+
     <!-- Termux's own permission for its RunCommandService. Asked for at runtime,
          and only from the Run in Termux screen: without it, and without the
          allow-external-apps property the person sets inside Termux, nothing is
@@ -59,6 +71,7 @@
     <application
         android:name=".VSCodroidApp"
         android:allowBackup="true"
+        android:requestLegacyExternalStorage="true"
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"

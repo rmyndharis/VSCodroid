@@ -10,6 +10,7 @@
   "command.manageDeviceFolders": "VSCodroid: Administrar el almacenamiento de las carpetas del dispositivo",
   "command.manageTrustedFolders": "VSCodroid: Administrar las carpetas de confianza",
   "command.clearCaches": "VSCodroid: Vaciar las cachés",
+  "command.allowAllFilesAccess": "VSCodroid: Permitir el acceso a todos los archivos",
   "command.manageToolchains": "VSCodroid: Administrar cadenas de herramientas",
   "command.runInTermux": "VSCodroid: Ejecutar un comando en Termux",
   "command.toggleExtraKeyRow": "VSCodroid: Mostrar u ocultar la fila de teclas extra",

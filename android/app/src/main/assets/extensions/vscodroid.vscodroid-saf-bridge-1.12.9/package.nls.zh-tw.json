@@ -10,6 +10,7 @@
   "command.manageDeviceFolders": "VSCodroid: 管理裝置資料夾的儲存空間",
   "command.manageTrustedFolders": "VSCodroid: 管理受信任的資料夾",
   "command.clearCaches": "VSCodroid: 清除快取",
+  "command.allowAllFilesAccess": "VSCodroid: 允許存取所有檔案",
   "command.manageToolchains": "VSCodroid: 管理工具鏈",
   "command.runInTermux": "VSCodroid: 在 Termux 中執行命令",
   "command.toggleExtraKeyRow": "VSCodroid: 切換額外按鍵列",

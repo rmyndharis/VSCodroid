@@ -54,6 +54,10 @@
         "title": "%command.clearCaches%"
       },
       {
+        "command": "vscodroid.allowAllFilesAccess",
+        "title": "%command.allowAllFilesAccess%"
+      },
+      {
         "command": "vscodroid.manageToolchains",
         "title": "%command.manageToolchains%"
       },

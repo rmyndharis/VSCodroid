@@ -10,6 +10,7 @@
   "command.manageDeviceFolders": "VSCodroid: Speicher der Geräteordner verwalten",
   "command.manageTrustedFolders": "VSCodroid: Vertrauenswürdige Ordner verwalten",
   "command.clearCaches": "VSCodroid: Zwischenspeicher leeren",
+  "command.allowAllFilesAccess": "VSCodroid: Zugriff auf alle Dateien erlauben",
   "command.manageToolchains": "VSCodroid: Toolchains verwalten",
   "command.runInTermux": "VSCodroid: Befehl in Termux ausführen",
   "command.toggleExtraKeyRow": "VSCodroid: Zusatztastenleiste ein- oder ausblenden",

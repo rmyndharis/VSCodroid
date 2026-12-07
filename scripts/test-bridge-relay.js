@@ -207,6 +207,8 @@ const reportCalls = [];
 let clearAnswer = '';
 const clearCalls = [];
 let recentAnswer = '[]';
+// What the app answers about All files access: the top of shared storage, or '' without the access.
+let accessRoot = '';
 let sshKeyAnswer = '';
 let publicKeyAnswer = '';
 const inlineCalls = [];
@@ -245,6 +247,8 @@ const AndroidBridge = {
     openRecentFolder(token, uriString) { inlineCalls.push(['openRecentFolder', token, uriString]); },
     openToolchainSettings(token) { inlineCalls.push(['openToolchainSettings', token]); },
     openTermuxCommand(token) { inlineCalls.push(['openTermuxCommand', token]); },
+    getAllFilesAccessRoot(token) { inlineCalls.push(['getAllFilesAccessRoot', token]); return accessRoot; },
+    requestAllFilesAccess(token) { inlineCalls.push(['requestAllFilesAccess', token]); },
     showAboutDialog(token) { inlineCalls.push(['showAboutDialog', token]); },
     manageTrustedFolders(token) { inlineCalls.push(['manageTrustedFolders', token]); },
     generateSshKey(token, comment) { inlineCalls.push(['generateSshKey', token, comment]); return sshKeyAnswer; },
@@ -269,6 +273,9 @@ let serverNote = null;
 // What the user does at each prompt of the device-folder flow. Null is the
 // dismissal, which is what every case that does not reach a removal wants.
 let quickPickChoice = null;
+// The folder dialog an extension opens: what it was asked for, and what the person picked in it.
+const openDialogs = [];
+let openDialogAnswer;
 let warningChoice = null;
 // What the user picks from an information message's buttons, given them.
 let infoChoice = null;
@@ -342,6 +349,7 @@ const vscodeStub = {
             return rest.includes(warningChoice) ? warningChoice : undefined;
         },
         showQuickPick: async (items) => (quickPickChoice ? quickPickChoice(items) : undefined),
+        showOpenDialog: async (options) => { openDialogs.push(options); return openDialogAnswer; },
         createStatusBarItem: (...args) => {
             const item = { args, shown: false, show() { this.shown = true; }, hide() { this.shown = false; }, dispose() {} };
             statusItems.push(item);
@@ -536,11 +544,11 @@ async function main() {
     };
     const noteName = /const val EDITOR_PID_FILE = "([^"]+)"/.exec(fs.readFileSync(PROCESS_MANAGER, 'utf8'));
     assert.ok(noteName, 'EDITOR_PID_FILE is gone from ProcessManager.kt; point this at the note\'s name');
-    const extensionUri = {
-        scheme: 'vscode-remote',
-        authority: '127.0.0.1:13337',
-        path: `${FILES}${filesSubdir('getExtensionsDir')}/${path.basename(path.dirname(bridgeExtension()))}`,
-    };
+    // With the one method the extension calls on it: Open in place starts its dialog at another path of the same server.
+    const extensionUri = uriOf(
+        'vscode-remote', '127.0.0.1:13337',
+        `${FILES}${filesSubdir('getExtensionsDir')}/${path.basename(path.dirname(bridgeExtension()))}`,
+    );
     serverNotePath = `${FILES}${filesSubdir('getServerDir')}/${noteName[1]}`;
 
     // Extension state as the workbench keeps it, which outlives a page load,
@@ -571,6 +579,7 @@ async function main() {
     const warnedNames = () => warnings.map((w) => (/saved (?:in|on) (.+)\.$/.exec(w.message) || [, w.message])[1]);
 
     const OPEN = 'Open Folder from Device';
+    const ALLOW = 'Allow All Files Access';
     const QUIET = 'Don\'t Show Again';
     const notes = folder('/storage/emulated/0/Documents/notes');
     const openedFolders = [
@@ -621,8 +630,8 @@ async function main() {
         '12 seconds: ' + JSON.stringify(warnings[0]),
     );
     assert.deepStrictEqual(
-        warnings[0].items, [OPEN, QUIET],
-        'the warning must offer Open Folder from Device and Don\'t Show Again: ' +
+        warnings[0].items, [OPEN, ALLOW, QUIET],
+        'the warning must offer Open Folder from Device, Allow All Files Access and Don\'t Show Again: ' +
         JSON.stringify(warnings[0].items),
     );
     assert.deepStrictEqual(
@@ -704,7 +713,7 @@ async function main() {
             return /Android\/obb/.test(d) && /cannot open them either/.test(d) && !/50 MB/.test(d)
                 ? 'not in the picker' : 'no button, no reason';
         }
-        if (w.items.join() !== [OPEN, QUIET].join() || !d.includes('50 MB') || !d.includes('.git')) {
+        if (w.items.join() !== [OPEN, ALLOW, QUIET].join() || !d.includes('50 MB') || !d.includes('.git')) {
             return 'button or the files left out missing';
         }
         if (d.includes('pick a folder inside it')) {
@@ -734,6 +743,38 @@ async function main() {
         [warnings.length, executed, state.get('sharedStorageWarning.silenced')],
         [1, [], ['primary:documents/silenced', 'primary:documents/mine']],
         'Don\'t Show Again did not silence the folder by its key for later sessions',
+    );
+
+    // Allow All Files Access runs the command that explains the access and shows
+    // Android's switch, and silences nothing.
+    warnings.length = 0; executed.length = 0; warningChoice = ALLOW;
+    workspaceFolders = [...workspaceFolders, folder('/sdcard/Documents/theirs')];
+    folderListeners[0]();
+    await settle();
+    assert.deepStrictEqual(
+        [warnedNames(), executed, state.get('sharedStorageWarning.silenced')],
+        [['theirs'], ['vscodroid.allowAllFilesAccess'], ['primary:documents/silenced', 'primary:documents/mine']],
+        'the warning\'s Allow All Files Access button did not run that command, or silenced the folder',
+    );
+
+    // With All files access the files show, so a folder opened in place is not
+    // warned about, on the device's storage or on a card. The three folders
+    // Android keeps private to one app each stay hidden with it, and are.
+    warnings.length = 0; executed.length = 0; warningChoice = null;
+    accessRoot = '/storage/emulated/0';
+    workspaceFolders = [
+        ...workspaceFolders,
+        folder('/sdcard/Documents/in-place'),
+        folder('/storage/1A2B-3C4D/Code/on-card'),
+        folder('/storage/emulated/0/Android/obb/com.example.other'),
+    ];
+    folderListeners[0]();
+    await settle();
+    accessRoot = '';
+    assert.deepStrictEqual(
+        [warnedNames(), warnings.map((w) => w.items)], [['com.example.other'], [[QUIET]]],
+        'with All files access a folder whose files show was warned about, or one Android ' +
+        'still keeps private was not: ' + JSON.stringify(warnings),
     );
 
     // A new editor server is a new start of the app: the folders it has not
@@ -1389,8 +1430,131 @@ async function main() {
             info: [...shown.info], error: [...shown.error], warnings: warnings.map((w) => w.message),
         };
     }
+    // Open Folder from Device asks whether All files access is given, and without
+    // it goes to Android's picker with no question, as it always did.
+    assert.deepStrictEqual(
+        await runInline('vscodroid.openFolderFromDevice'),
+        { calls: [['getAllFilesAccessRoot', 'test-token'], ['openFolderPicker', 'test-token']], info: [], error: [], warnings: [] },
+        'without All files access, Open Folder from Device did not go straight to the picker',
+    );
+
+    // With the access it asks how the folder should open, in a dialog that says
+    // what each way means. In place starts the folder dialog at the top of
+    // shared storage and opens what is picked in this window; a copy goes to
+    // the picker; a dismissed question does neither.
+    {
+        accessRoot = '/storage/emulated/0';
+        const asked = [];
+        const answer = (label) => (items) => {
+            asked.push({ options: items[0], buttons: items.slice(1) });
+            return items.includes(label) ? label : undefined;
+        };
+        const picked = uriOf('vscode-remote', 'localhost:13337', '/storage/emulated/0/Documents/site');
+        const QUESTION = 'How should the folder open?';
+
+        openDialogs.length = 0; ranWith.length = 0; openDialogAnswer = [picked]; infoChoice = answer('Open in Place');
+        const inPlace = await runInline('vscodroid.openFolderFromDevice');
+        const question = asked.pop();
+        assert.deepStrictEqual(
+            [inPlace, question.buttons, question.options.modal,
+                openDialogs.map((o) => [o.canSelectFolders, o.canSelectFiles, o.canSelectMany, o.defaultUri.path, o.defaultUri.scheme])],
+            [
+                { calls: [['getAllFilesAccessRoot', 'test-token']], info: [QUESTION], error: [], warnings: [] },
+                ['Open in Place', 'Open a Copy'], true,
+                [[true, false, false, '/storage/emulated/0', 'vscode-remote']],
+            ],
+            'Open in Place did not ask for a folder starting at the top of shared storage, or reached the picker',
+        );
+        assert.ok(
+            /cannot be run directly/.test(question.options.detail) && /writes your changes back/.test(question.options.detail),
+            'the question does not say what each way of opening means: ' + JSON.stringify(question.options),
+        );
+        assert.deepStrictEqual(
+            ranWith.filter((run) => run[0] === 'vscode.openFolder'),
+            [['vscode.openFolder', picked, { forceReuseWindow: true }]],
+            'the folder picked in place was not opened in this window by its path',
+        );
+
+        openDialogs.length = 0; ranWith.length = 0; openDialogAnswer = undefined;
+        await runInline('vscodroid.openFolderFromDevice');
+        assert.deepStrictEqual(
+            [openDialogs.length, ranWith.filter((run) => run[0] === 'vscode.openFolder')], [1, []],
+            'a folder dialog that was dismissed opened something',
+        );
+
+        openDialogs.length = 0; infoChoice = answer('Open a Copy');
+        assert.deepStrictEqual(
+            [await runInline('vscodroid.openFolderFromDevice'), openDialogs.length],
+            [{ calls: [['getAllFilesAccessRoot', 'test-token'], ['openFolderPicker', 'test-token']], info: [QUESTION], error: [], warnings: [] }, 0],
+            'Open a Copy did not go to Android\'s picker',
+        );
+
+        infoChoice = answer(undefined);
+        assert.deepStrictEqual(
+            [await runInline('vscodroid.openFolderFromDevice'), openDialogs.length],
+            [{ calls: [['getAllFilesAccessRoot', 'test-token']], info: [QUESTION], error: [], warnings: [] }, 0],
+            'a dismissed question opened the picker or the folder dialog',
+        );
+        infoChoice = null; accessRoot = '';
+    }
+
+    // Allow All Files Access explains first, in a dialog, and shows Android's
+    // switch only when the person goes on. With the access already given it says
+    // so and shows nothing. After the switch was shown the app is asked again
+    // every so often, and once the access is on the Explorer is read again, one
+    // time, and the asking stops.
+    {
+        const infoOptions = [];
+        const answerInfo = (label) => (items) => {
+            infoOptions.push(items[0]);
+            return items.includes(label) ? label : undefined;
+        };
+        const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+        const refreshes = () => executed.filter((id) => id === 'workbench.files.action.refreshFilesExplorer').length;
+        const asks = () => inlineCalls.filter((call) => call[0] === 'getAllFilesAccessRoot').length;
+
+        infoChoice = answerInfo(undefined);
+        const declined = await runInline('vscodroid.allowAllFilesAccess');
+        assert.deepStrictEqual(
+            [declined.calls, declined.info, infoOptions[0] && infoOptions[0].modal],
+            [[['getAllFilesAccessRoot', 'test-token']], ['Allow VSCodroid to open device folders in place?'], true],
+            'the access was asked for without the person going on, or was not explained in a dialog first',
+        );
+        assert.ok(
+            /read and change every file on shared storage/.test(infoOptions[0].detail || ''),
+            'the dialog does not say what the access lets the app do: ' + JSON.stringify(infoOptions[0]),
+        );
+        await pause(1700);
+        assert.strictEqual(asks(), 1, 'a declined question went on asking the app about the access');
+
+        infoChoice = answerInfo('Continue'); executed.length = 0;
+        const asked = await runInline('vscodroid.allowAllFilesAccess');
+        assert.deepStrictEqual(
+            [asked.calls, asked.error],
+            [[['getAllFilesAccessRoot', 'test-token'], ['requestAllFilesAccess', 'test-token']], []],
+            'Continue did not show Android\'s switch, with the session token',
+        );
+        // One turn without the access, then the person switches it on.
+        await pause(1700);
+        assert.deepStrictEqual([asks() >= 2, refreshes()], [true, 0], 'the Explorer was read again before the access was on');
+        accessRoot = '/storage/emulated/0';
+        await pause(1700);
+        assert.strictEqual(refreshes(), 1, 'the Explorer was not read again once the access was on');
+        const asksAfter = asks();
+        await pause(1700);
+        assert.deepStrictEqual([refreshes(), asks()], [1, asksAfter], 'the asking went on after the access was on');
+
+        infoChoice = null;
+        const already = await runInline('vscodroid.allowAllFilesAccess');
+        accessRoot = '';
+        assert.deepStrictEqual(
+            [already.calls, already.info.length, /is on/.test(already.info[0] || '')],
+            [[['getAllFilesAccessRoot', 'test-token']], 1, true],
+            'with the access already given the command asked for it again, or said nothing',
+        );
+    }
+
     for (const [id, method] of [
-        ['vscodroid.openFolderFromDevice', 'openFolderPicker'],
         ['vscodroid.manageToolchains', 'openToolchainSettings'],
         ['vscodroid.runInTermux', 'openTermuxCommand'],
         ['vscodroid.about', 'showAboutDialog'],
@@ -1998,9 +2162,10 @@ async function main() {
             globalState: { get: (_, fallback) => fallback, update: async () => {} },
         });
 
-        // 1. A normal reply must clear its timeout handle immediately.
-        const openPromise = localCommands.get('vscodroid.openFolderFromDevice')();
-        assert.strictEqual(posted.length, 1, 'openFolderFromDevice did not post to BroadcastChannel');
+        // 1. A normal reply must clear its timeout handle immediately. A command of one
+        // bridge call: Open Folder from Device makes two, the second after the first is answered.
+        const openPromise = localCommands.get('vscodroid.manageToolchains')();
+        assert.strictEqual(posted.length, 1, 'manageToolchains did not post to BroadcastChannel');
         assert.strictEqual(activeTimers.size, 1, 'pending bridge command did not register a timeout timer');
         channelInstance.onmessage({ data: { id: posted[0].id, ok: true, data: '' } });
         await openPromise;
@@ -2083,7 +2248,9 @@ async function main() {
                 warnings[0].message,
                 deBundle['Android hides the files other apps saved in {0}.'].replace('{0}', 'de-notes'),
             );
-            assert.deepStrictEqual(warnings[0].items, [deOpenBtn, deDontShowBtn]);
+            assert.deepStrictEqual(
+                warnings[0].items, [deOpenBtn, deBundle['Allow All Files Access'], deDontShowBtn],
+            );
             assert.deepStrictEqual(executed, ['vscodroid.openFolderFromDevice']);
         } finally {
             bridgeLocale = 'en';
@@ -2101,8 +2268,11 @@ async function main() {
         'and a removal each hand back before their work is done and are answered by reply ' +
         'id, and a refusal on either road reaches the user in the bridge\'s own words; ' +
         'a shared-storage folder opened by path is warned about in a dialog once per editor ' +
-        'server, with a button to Open Folder from Device and one that silences it for ' +
-        'later sessions; the bug report opens in an editor before Copy takes what it holds; ' +
+        'server, with buttons to Open Folder from Device, to Allow All Files Access and to ' +
+        'silence it for later sessions, and is not warned about once that access shows its ' +
+        'files; with the access, Open Folder from Device asks whether to open in place or a ' +
+        'copy, and the access is explained before Android\'s switch is shown; ' +
+        'the bug report opens in an editor before Copy takes what it holds; ' +
         'a page on a device folder copy\'s hash is offered the folder\'s name and moved there ' +
         'only with nothing unsaved and no terminal, its editors following, and a run while the offer is up ' +
         'leaves it answerable; clearing the caches is answered by reply id and the commands answered ' +

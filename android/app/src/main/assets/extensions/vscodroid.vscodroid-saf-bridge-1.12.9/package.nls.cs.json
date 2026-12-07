@@ -10,6 +10,7 @@
   "command.manageDeviceFolders": "VSCodroid: Spravovat úložiště složek v zařízení",
   "command.manageTrustedFolders": "VSCodroid: Spravovat důvěryhodné složky",
   "command.clearCaches": "VSCodroid: Vymazat mezipaměti",
+  "command.allowAllFilesAccess": "VSCodroid: Povolit přístup ke všem souborům",
   "command.manageToolchains": "VSCodroid: Spravovat sady nástrojů",
   "command.runInTermux": "VSCodroid: Spustit příkaz v Termuxu",
   "command.toggleExtraKeyRow": "VSCodroid: Zobrazit nebo skrýt řádek doplňkových kláves",
