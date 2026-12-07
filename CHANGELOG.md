@@ -36,10 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A folder renamed in VSCodroid while the app was stopped, or while watcher events were lost, is renamed on the device with its history also when every file in it changed or it holds only empty folders, where VSCodroid's own storage keeps file attributes.
 - An empty folder made in VSCodroid reaches the device folder at the next open when the app stopped before sending it, instead of only once a file is put in it.
 - Deletes waiting for a renamed folder are kept through a second rename, a folder that holds no file, and a pending list that cannot be rewritten.
+- Opening a device folder fails with a notice, instead of bringing deleted files back, when the deletes pending in a renamed folder still cannot be saved.
 - A file deleted while watcher events were lost no longer comes back at the next open when the device folder had renamed its folder first.
 - A folder replaced by a file while watcher events were lost no longer reports a failed save and leaves an emptied folder on the device.
 - A file made in VSCodroid at the name of a device folder the open skips, such as `.env`, is kept beside it as `<name>.local-<time>` instead of being refused at every open.
 - A folder that stays inside VSCodroid, such as `.git`, is no longer renamed or sent whole when another app made a file at its name; the file is left alone and named in the notice about unusable names.
+- A device file at the name of a link to a folder is left alone and named in that notice, instead of one more copy of it appearing in the device folder at every open.
 - An editor that stops answering while its process runs is restarted after a minute instead of ten seconds, so a busy editor keeps its terminals.
 - Creating and deleting thousands of files directly in an open folder no longer keeps the editor from answering for seconds.
 - A folder that arrives in `~/projects` while the editor cannot reload, such as with unsaved changes, is asked about once it can, with a notice saying why, instead of a leave-page dialog after a minute.
