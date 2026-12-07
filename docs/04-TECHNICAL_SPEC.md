@@ -465,7 +465,8 @@ payload to `/system/bin/linker64` the same way the bash functions do. So a bare 
 still does not reach is an absolute-path invocation such as `$JAVA_HOME/bin/java`, a toolchain
 forking its own helper by absolute path (the JDK's `lib/jspawnhelper`), and direct execution of a
 shebang script under `filesDir`, whose own inode is refused before its interpreter is consulted.
-All three hold outside a preloaded shell only: under the exec interceptor described below they run.
+All three hold outside a preloaded shell only: under the exec interceptor described below they run,
+and a program started there by its path is given the options of the row that is about that file.
 The extension host's own starts carry no preload but one: an Android program under the data
 directory started by its absolute path without a shell, which `platform-fix.js` hands to the linker
 with the interceptor (below). So a command it starts by name still goes through the table, and a script it
@@ -497,7 +498,16 @@ settings file this app owns (`Environment.getExecPreloadPath`, written by
 only once the library is on disk, so a build whose assets lack it writes no line). The library is
 termux-exec, built from source by `scripts/build-termux-exec.sh` with the repository's patch, and it
 rewrites each `exec*` of a file under the data directory into `/system/bin/linker64 <path>`, which
-is what the Termux build on Google Play does. Three things about the wiring are load-bearing, all
+is what the Termux build on Google Play does. A file it starts that way also gets the options
+`toolchain-exec.tsv` carries for it, between the file and the caller's arguments (P7 in
+`scripts/termux-exec.patch`, with the row found by `scripts/exec-table-row.c`): a row is about a
+file when its command is the file's own name and its target is that file, compared by device and
+inode as well as by spelling. So `$JAVA_HOME/bin/java`, which is how a Gradle wrapper starts Java
+and how a JVM starts a Gradle daemon or a test worker, is told `-XX:UseSVE=0` and its home and
+temporary directories as `java` is; without them the wrapper stopped with `Could not create parent
+directory for lock file` under `/data/data/com.termux` (measured on API 29 and 36 emulators,
+2026-12-07, where `./gradlew build` and `run` then pass). A start that names the linker itself gets
+none, since the trampoline and the shell functions add the options before they exec it. Three things about the wiring are load-bearing, all
 measured on API 33 and 36 emulators, 2026-09-22/23. The value must be a real file under `filesDir`,
 never a bare name and never a path into `nativeLibraryDir`: Bionic treats a missing or dangling
 `LD_PRELOAD` entry as a missing `DT_NEEDED` and aborts every exec with `CANNOT LINK EXECUTABLE`, so

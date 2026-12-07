@@ -52,7 +52,8 @@ their own source's licence: musl's loader is an Alpine package
 (`scripts/download-musl-loader.sh`), `libripgrep.so` is the `rg` the Code - OSS
 server tree ships, copied into `jniLibs` by `scripts/fetch-vscode-oss.sh`, and
 `libtermux-exec.so` is compiled here from termux-exec's own repositories
-(`scripts/build-termux-exec.sh`).
+(`scripts/build-termux-exec.sh`), with one source file of this repository's
+own, `scripts/exec-table-row.c`.
 `scripts/check-library-attribution.py` fails the build
 when a shipped binary is attributed nowhere in this file, when it is missing from
 `docs/LEGAL_NOTICES.md`, when a copyleft component is missing from the source

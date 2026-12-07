@@ -1207,7 +1207,7 @@ beyond that differs a great deal, and this is the whole of it, so you can pick w
 | JavaScript and TypeScript (bundled) | `node file` | Yes, the editor's own | js-debug | npm; see the TypeScript note below |
 | Python (bundled) | Yes | Completion and hover from Jedi; no type checking | None | pip, including wheels built for Android (numpy installs and runs) |
 | Ruby | `ruby file` | None | None | gem and bundler; a gem with a compiled part needs the C/C++ toolchain as well (`bcrypt` builds) |
-| Java 25 | `java file` (a single source file) | None | None | None: no Maven or Gradle |
+| Java 25 | `java file` (a single source file) | None | None | None bundled; a project's own Gradle or Maven wrapper runs in a terminal (see [Using Installed Toolchains](#using-installed-toolchains)) |
 | C and C++ | Compiles to a temporary file and runs it | clangd, through its extension (see [C and C++](#c-and-c)) | None | None: no CMake or Ninja; `make` works |
 
 **Java here is for compiling and running programs, not an IDE.** The Language
@@ -1269,6 +1269,13 @@ javac -version
 javac Main.java
 java Main
 ```
+
+A Java project that brings its own build tool runs it from a terminal.
+`./gradlew build` downloads Gradle on first use and then builds, tests and runs
+the project. Maven's wrapper is started as `bash ./mvnw`: Android's own `sh`,
+which runs a `#!/bin/sh` script here, cannot hold the numbers that script
+computes with and stops with `zero divisor`. The two keep what they download
+under `~/.gradle` and `~/.m2`.
 
 A command a gem installs (`rubocop`, `rails`) lands in a folder that is not on
 the terminal's `PATH`, so by its bare name it is reachable after you switch away
@@ -1689,7 +1696,11 @@ itself:
 - a script under the app's storage run by its own path: Android refuses the script file itself, before its `#!` line is ever read. Run it as `ruby script.rb` instead
 
 In a terminal, in a shell task, and in whatever a process task's command starts,
-an absolute path, a forked helper and a script run by its own path all work.
+an absolute path, a forked helper and a script run by its own path all work. A
+toolchain program started by its path there is given what the command of its
+name is given, so `$JAVA_HOME/bin/java` knows its home and temporary folders
+as `java` does. A Gradle or Maven wrapper starts Java that way, and so does
+Gradle for every helper it starts.
 
 `npm` and `npx` are reached the same two ways: a bash function in a shell, and a
 program on `PATH` for everything else. So `sh -c 'npm -v'`, `timeout 60 npm install`
@@ -1988,6 +1999,10 @@ If `npm install` fails with errors:
 - **node-gyp / compilation errors**: the package requires native compilation. Use a pure JS alternative (see [Known Limitations](#native-npm-packages)).
 - **Unsupported platform errors** come from a package whose prebuilt binaries have no Android build, so there is nothing to install (see [Known Limitations](#packages-with-prebuilt-binaries)).
 - **Network timeout**: check your internet connection. npm uses `--prefer-offline` by default, so cached packages install without network.
+
+### Java: a Build Tool Stops
+
+- **`zero divisor` from `./mvnw`**: start Maven's wrapper as `bash ./mvnw`. The script is written for a `sh` with larger numbers than Android's own; see [Using Installed Toolchains](#using-installed-toolchains).
 
 ### Python: Installed, and Then Something Fails
 

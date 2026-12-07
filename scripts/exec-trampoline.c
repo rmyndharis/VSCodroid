@@ -74,6 +74,10 @@
 // unless -XX:UseSVE=0 is given, and takes its home and temporary directories
 // from Termux's prefix unless told otherwise). They go between the target and
 // the caller's own arguments, in the order the row lists them.
+//
+// Where a terminal preloads the exec interceptor, a start by absolute path does
+// run, through the interceptor, and it reads the same row for the same options
+// (exec-table-row.c), so $JAVA_HOME/bin/java is started as `java` is.
 
 #include <errno.h>
 #include <limits.h>
