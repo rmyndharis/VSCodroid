@@ -209,6 +209,8 @@ const clearCalls = [];
 let recentAnswer = '[]';
 // What the app answers about All files access: the top of shared storage, or '' without the access.
 let accessRoot = '';
+// Whether showing Android's switch fails, as on a device with no such screen.
+let accessRequestFails = false;
 let sshKeyAnswer = '';
 let publicKeyAnswer = '';
 const inlineCalls = [];
@@ -248,7 +250,10 @@ const AndroidBridge = {
     openToolchainSettings(token) { inlineCalls.push(['openToolchainSettings', token]); },
     openTermuxCommand(token) { inlineCalls.push(['openTermuxCommand', token]); },
     getAllFilesAccessRoot(token) { inlineCalls.push(['getAllFilesAccessRoot', token]); return accessRoot; },
-    requestAllFilesAccess(token) { inlineCalls.push(['requestAllFilesAccess', token]); },
+    requestAllFilesAccess(token) {
+        inlineCalls.push(['requestAllFilesAccess', token]);
+        if (accessRequestFails) throw new Error('no settings screen');
+    },
     showAboutDialog(token) { inlineCalls.push(['showAboutDialog', token]); },
     manageTrustedFolders(token) { inlineCalls.push(['manageTrustedFolders', token]); },
     generateSshKey(token, comment) { inlineCalls.push(['generateSshKey', token, comment]); return sshKeyAnswer; },
@@ -1561,6 +1566,19 @@ async function main() {
             'the Explorer was brought forward with no shared-storage folder open, or the asking went on',
         );
         workspaceFolders = foldersBefore;
+
+        // A switch that could not be shown is said, and nothing waits for an
+        // access nobody was asked for.
+        accessRoot = ''; accessRequestFails = true;
+        const failed = await runInline('vscodroid.allowAllFilesAccess');
+        accessRequestFails = false;
+        const asksFailed = asks();
+        await pause(1700);
+        assert.deepStrictEqual(
+            [failed.error.length, /All files access/.test(failed.error[0] || ''), asks()], [1, true, asksFailed],
+            'a switch that could not be shown was not said, or the app was asked about the access all the same',
+        );
+        accessRoot = '/storage/emulated/0';
 
         infoChoice = null;
         const already = await runInline('vscodroid.allowAllFilesAccess');
