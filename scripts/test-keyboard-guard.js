@@ -1273,6 +1273,19 @@ check('a tap in an open context menu asks nothing',
         flushTimers(p);
     },
     []);
+// A handle of a touch selection is inside the editor, and a touch on it moves
+// an end of the selection. Read as a tap on text, it raised the keyboard that
+// a tap outside text had just asked down.
+check('a tap on a handle of a touch selection asks nothing',
+    typing({ composing: false }), (p) => {
+        const layer = new El(p, 'layer', 'div', ['touch-selection-layer'], p.editor);
+        const handle = new El(p, 'handle', 'div', ['touch-selection-handle'], layer);
+        touch(p, p.explorer, 100);
+        flushTimers(p);
+        log = [];
+        touch(p, handle, 100);
+    },
+    []);
 check('with the keyboard already down a tap outside text asks nothing',
     typing({ composing: false }), (p) => { p.window.__vscodroidImeVisible = false; touch(p, p.explorer, 100); flushTimers(p); },
     ['host inputmode=none']);

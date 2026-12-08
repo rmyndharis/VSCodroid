@@ -967,6 +967,15 @@ internal fun MainActivity.injectKeyboardGuard() {
                     pendingTap = null;
                     return;
                 }
+                // Nor does a touch on a handle of a touch selection, which moves
+                // an end of the selection and asks for nothing else. The handles
+                // are inside the editor, so the test below took one for a tap on
+                // the text and raised the keyboard, with a blur and a refocus
+                // that took the handles away for a moment.
+                if (target && target.closest && target.closest('.touch-selection-handle')) {
+                    pendingTap = null;
+                    return;
+                }
                 if (target && target.closest && target.closest(TEXT)) {
                     // Undecided, and that is the point. Dragging inside the
                     // editor is how a phone scrolls a file, and it goes down
