@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-08
+
 ### Added
 
 - A triple tap selects the line, and a selection made by touch has a handle at each end to drag it longer or shorter, scrolling at the edge of the editor.
@@ -1806,7 +1808,8 @@ This release represents the cumulative work across milestones M0 through M5, bri
 - Health check polling for server readiness
 - Android intent handling for "Open with VSCodroid"
 
-[Unreleased]: https://github.com/rmyndharis/VSCodroid/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/rmyndharis/VSCodroid/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.10.1...v1.11.0
 [1.10.1]: https://github.com/rmyndharis/VSCodroid/compare/v1.10.0...v1.10.1
