@@ -12,6 +12,7 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 
 /**
  * Android's "All files access" for this app: whether the person has given it,
@@ -96,7 +97,7 @@ internal object AllFilesAccess {
                     Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null))
                 )
             } else {
-                asked.edit().putBoolean(KEY_ASKED, true).apply()
+                asked.edit { putBoolean(KEY_ASKED, true) }
                 ActivityCompat.requestPermissions(activity, arrayOf(permission), REQUEST_STORAGE_PERMISSION)
             }
             return
