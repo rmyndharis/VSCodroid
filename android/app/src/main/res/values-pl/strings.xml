@@ -814,6 +814,7 @@
     <string name="termux_exit_status">Kod wyjścia %1$d</string>
     <string name="termux_no_exit_status">Termux odpowiedział bez kodu wyjścia.</string>
     <string name="termux_error">Termux nie uruchomił polecenia (błąd %1$d).</string>
+    <string name="termux_error_unnumbered">Termux nie uruchomił polecenia.</string>
     <string name="termux_output_heading">Wyjście</string>
     <string name="termux_errors_heading">Wyjście błędów</string>
     <string name="termux_output_cut">Termux skrócił to wyjście.</string>

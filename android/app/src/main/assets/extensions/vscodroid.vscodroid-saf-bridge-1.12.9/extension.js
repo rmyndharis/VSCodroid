@@ -118,20 +118,22 @@ async function allFilesAccessRoot() {
     return typeof root === 'string' ? root : '';
 }
 
-/** How often, and how many times, the app is asked about the access after Android's switch was shown. */
+/** How often, and for how long, the app is asked about the access after Android's switch was shown. */
 const ACCESS_POLL_MS = 1500;
-const ACCESS_POLL_TRIES = 120;
+const ACCESS_WAIT_MS = 3 * 60 * 1000;
 /** Moved by every run of Allow All Files Access, so an earlier wait stops. */
 let accessWait = 0;
 
 /**
  * Reads the Explorer again once All files access is on, when a folder on
- * shared storage is open, and gives up after [ACCESS_POLL_TRIES] turns or when
- * [current] says the wait is over.
+ * shared storage is open, and gives up after [ACCESS_WAIT_MS] or when [current]
+ * says the wait is over. Never rejects: nobody waits for it.
  * @param {() => boolean} current
  */
 async function refreshOnceAccessIsGiven(current) {
-    for (let turn = 0; turn < ACCESS_POLL_TRIES; turn++) {
+    // By the clock and not by turns: a turn is as long as the app takes to answer.
+    const until = Date.now() + ACCESS_WAIT_MS;
+    while (Date.now() < until) {
         await new Promise((resolve) => setTimeout(resolve, ACCESS_POLL_MS));
         if (!current()) return;
         let root = '';
@@ -146,7 +148,13 @@ async function refreshOnceAccessIsGiven(current) {
             // the Explorer forward, which nobody asked for with no such folder open.
             const hidden = (vscode.workspace.workspaceFolders || [])
                 .some((folder) => sharedStorageFolder(folder.uri.path));
-            if (hidden) vscode.commands.executeCommand('workbench.files.action.refreshFilesExplorer');
+            if (hidden) {
+                try {
+                    await vscode.commands.executeCommand('workbench.files.action.refreshFilesExplorer');
+                } catch (_) {
+                    // The Explorer shows the files at its next refresh.
+                }
+            }
             return;
         }
     }
@@ -300,9 +308,10 @@ function activate(context) {
                     go
                 );
                 if (action !== go) return;
+                await sendBridgeCommand('requestAllFilesAccess');
+                // Only once Android's screen is up: there is nothing to wait for otherwise.
                 const wait = ++accessWait;
                 refreshOnceAccessIsGiven(() => wait === accessWait && activation === actionGeneration);
-                await sendBridgeCommand('requestAllFilesAccess');
             } catch (/** @type {*} */ err) {
                 vscode.window.showErrorMessage(
                     vscode.l10n.t('Could not show the All files access setting: {0}', err.message)
@@ -1007,9 +1016,12 @@ function activate(context) {
             }
         }
     };
-    warnSharedStorage();
+    // Nobody waits for it, here or from the event: a failure, of the extension's
+    // storage say, leaves the folder to be warned about another time.
+    const warnAboutSharedStorage = () => { warnSharedStorage().catch(() => {}); };
+    warnAboutSharedStorage();
     const workspaceFoldersListener =
-        vscode.workspace.onDidChangeWorkspaceFolders(warnSharedStorage);
+        vscode.workspace.onDidChangeWorkspaceFolders(warnAboutSharedStorage);
 
     // -- A device folder shown by its copy's hash --
 

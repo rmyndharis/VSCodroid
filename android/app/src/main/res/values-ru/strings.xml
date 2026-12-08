@@ -814,6 +814,7 @@
     <string name="termux_exit_status">Код завершения %1$d</string>
     <string name="termux_no_exit_status">Termux ответил без кода завершения.</string>
     <string name="termux_error">Termux не выполнил команду (ошибка %1$d).</string>
+    <string name="termux_error_unnumbered">Termux не выполнил команду.</string>
     <string name="termux_output_heading">Вывод</string>
     <string name="termux_errors_heading">Вывод ошибок</string>
     <string name="termux_output_cut">Termux сократил этот вывод.</string>

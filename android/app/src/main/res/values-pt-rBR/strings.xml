@@ -803,6 +803,7 @@
     <string name="termux_exit_status">Código de saída %1$d</string>
     <string name="termux_no_exit_status">O Termux respondeu sem código de saída.</string>
     <string name="termux_error">O Termux não executou o comando (erro %1$d).</string>
+    <string name="termux_error_unnumbered">O Termux não executou o comando.</string>
     <string name="termux_output_heading">Saída</string>
     <string name="termux_errors_heading">Saída de erros</string>
     <string name="termux_output_cut">O Termux encurtou esta saída.</string>

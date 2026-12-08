@@ -15,6 +15,17 @@ class AllFilesAccessTest {
     }
 
     @Test
+    fun `Android 10's question counts as gone only after it was asked and Android gives no reason to show`() {
+        // Never asked: Android gives no reason to show yet, and the question still comes.
+        assertEquals(false, AllFilesAccess.questionNoLongerShown(askedBefore = false, rationale = false))
+        // Refused once: the question comes again, with the choice to refuse for good.
+        assertEquals(false, AllFilesAccess.questionNoLongerShown(askedBefore = true, rationale = true))
+        // Refused for good: a request is answered no with nothing shown.
+        assertEquals(true, AllFilesAccess.questionNoLongerShown(askedBefore = true, rationale = false))
+        assertEquals(false, AllFilesAccess.questionNoLongerShown(askedBefore = false, rationale = true))
+    }
+
+    @Test
     fun `Android 11 and later are answered by the special access, whatever the storage permission says`() {
         for (sdk in listOf(30, 33, 36)) {
             for (manager in listOf(true, false)) {

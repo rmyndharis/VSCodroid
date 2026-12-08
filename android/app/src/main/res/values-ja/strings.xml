@@ -781,6 +781,7 @@
     <string name="termux_exit_status">終了ステータス %1$d</string>
     <string name="termux_no_exit_status">Termux は終了ステータスなしで応答しました。</string>
     <string name="termux_error">Termux はコマンドを実行しませんでした (エラー %1$d)。</string>
+    <string name="termux_error_unnumbered">Termux はコマンドを実行しませんでした。</string>
     <string name="termux_output_heading">出力</string>
     <string name="termux_errors_heading">エラー出力</string>
     <string name="termux_output_cut">Termux がこの出力を短くしました。</string>

@@ -792,6 +792,7 @@
     <string name="termux_exit_status">Exit-Status %1$d</string>
     <string name="termux_no_exit_status">Termux hat ohne Exit-Status geantwortet.</string>
     <string name="termux_error">Termux hat den Befehl nicht ausgeführt (Fehler %1$d).</string>
+    <string name="termux_error_unnumbered">Termux hat den Befehl nicht ausgeführt.</string>
     <string name="termux_output_heading">Ausgabe</string>
     <string name="termux_errors_heading">Fehlerausgabe</string>
     <string name="termux_output_cut">Termux hat diese Ausgabe gekürzt.</string>

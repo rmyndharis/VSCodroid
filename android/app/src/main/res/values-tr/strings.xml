@@ -792,6 +792,7 @@
     <string name="termux_exit_status">Çıkış durumu %1$d</string>
     <string name="termux_no_exit_status">Termux çıkış durumu olmadan yanıt verdi.</string>
     <string name="termux_error">Termux komutu çalıştırmadı (hata %1$d).</string>
+    <string name="termux_error_unnumbered">Termux komutu çalıştırmadı.</string>
     <string name="termux_output_heading">Çıktı</string>
     <string name="termux_errors_heading">Hata çıktısı</string>
     <string name="termux_output_cut">Termux bu çıktıyı kısalttı.</string>

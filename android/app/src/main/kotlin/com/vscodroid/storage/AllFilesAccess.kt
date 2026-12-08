@@ -12,6 +12,7 @@ import android.os.Environment
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 
 /**
  * Android's "All files access" for this app: whether the person has given it,
@@ -31,6 +32,20 @@ import androidx.core.content.ContextCompat
 internal object AllFilesAccess {
 
     const val REQUEST_STORAGE_PERMISSION = 7707
+
+    /** Where it is kept that Android 10's question was asked once, and under which key. */
+    private const val PREFERENCES = "all_files_access"
+    private const val KEY_ASKED = "storage_permission_asked"
+
+    /**
+     * Whether Android 10 has stopped showing its question about storage, after
+     * "Deny & don't ask again": a request is then answered no with nothing on
+     * the screen, and the app's page in the settings is the way left. Android
+     * says a reason should be shown ([rationale]) from the first refusal until
+     * that one, and not before the first question either, which is why it has to
+     * be known that the question was [askedBefore].
+     */
+    fun questionNoLongerShown(askedBefore: Boolean, rationale: Boolean): Boolean = askedBefore && !rationale
 
     /**
      * Whether shared storage is open to this app by path, on a release [sdkInt].
@@ -71,9 +86,20 @@ internal object AllFilesAccess {
      */
     fun request(activity: Activity) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            ActivityCompat.requestPermissions(
-                activity, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), REQUEST_STORAGE_PERMISSION,
+            val permission = Manifest.permission.WRITE_EXTERNAL_STORAGE
+            val asked = activity.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+            val questionGone = questionNoLongerShown(
+                askedBefore = asked.getBoolean(KEY_ASKED, false),
+                rationale = ActivityCompat.shouldShowRequestPermissionRationale(activity, permission),
             )
+            if (questionGone) {
+                activity.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null))
+                )
+            } else {
+                asked.edit { putBoolean(KEY_ASKED, true) }
+                ActivityCompat.requestPermissions(activity, arrayOf(permission), REQUEST_STORAGE_PERMISSION)
+            }
             return
         }
         try {

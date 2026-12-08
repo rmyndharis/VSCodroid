@@ -781,6 +781,7 @@
     <string name="termux_exit_status">退出状态 %1$d</string>
     <string name="termux_no_exit_status">Termux 的应答中没有退出状态。</string>
     <string name="termux_error">Termux 没有运行该命令（错误 %1$d）。</string>
+    <string name="termux_error_unnumbered">Termux 没有运行该命令。</string>
     <string name="termux_output_heading">输出</string>
     <string name="termux_errors_heading">错误输出</string>
     <string name="termux_output_cut">Termux 缩短了此输出。</string>

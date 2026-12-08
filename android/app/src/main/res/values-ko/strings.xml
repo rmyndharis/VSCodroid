@@ -781,6 +781,7 @@
     <string name="termux_exit_status">종료 상태 %1$d</string>
     <string name="termux_no_exit_status">Termux가 종료 상태 없이 응답했습니다.</string>
     <string name="termux_error">Termux가 명령을 실행하지 않았습니다(오류 %1$d).</string>
+    <string name="termux_error_unnumbered">Termux가 명령을 실행하지 않았습니다.</string>
     <string name="termux_output_heading">출력</string>
     <string name="termux_errors_heading">오류 출력</string>
     <string name="termux_output_cut">Termux가 이 출력을 줄였습니다.</string>

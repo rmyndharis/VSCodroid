@@ -699,6 +699,7 @@ const FILES = [
             'a third tap counts three and the one after it starts over',
             'a tap that comes late counts one whatever came before',
             'a handle shows only while its end of the selection is inside the text',
+            'a handle hangs below its line, above it where the editor ends, and nowhere in an input of one line',
             'a held handle scrolls only near an edge, faster the nearer it is',
             'a text shorter than its two bands does not scroll',
             'a point is kept inside the text',
