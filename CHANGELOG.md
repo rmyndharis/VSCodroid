@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After the editor page crashes, the previous session's extension host and file watcher end when the page comes back instead of five minutes later.
 - A tap on the search box in the title bar opens Quick Open; it opened nothing.
 - A double tap on a file selects the word also when the first tap is still bringing the keyboard up; the second tap was counted as a first.
+- On Android 10 with the Termux app installed, a new terminal no longer starts with `bash: /data/data/com.termux/files/usr/etc/bash.bashrc: Permission denied`.
 - The terminal uses GNU `xargs` so Gradle wrappers can pass quoted JVM options to Java on Android.
 - A project's Gradle wrapper (`./gradlew`) runs in the terminal: Java started by its path, as `$JAVA_HOME/bin/java`, is told its home and temporary folders like `java` is.
 
