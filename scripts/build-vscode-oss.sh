@@ -519,7 +519,7 @@ step "Tests the patches add"
 #
 # A file that loads and registers nothing is no pass: every test the patches add must have run and passed, by
 # title, as well as the rest of each file. The cases that run are upstream's whole cursor suite (all of it
-# exercises the CompositionOperation that 0024 rewrote), the suites 0037, 0056, 0057 and 0062 add, the server
+# exercises the CompositionOperation that 0024 rewrote), the suites 0037, 0056, 0057, 0062 and 0063 add, the server
 # suites 0004 adds, upstream's extension service suite, where 0058 adds one, the remote extension host and remote
 # agent service suites 0058 adds, upstream's terminal service suite, where 0059 adds two, the lifecycle and task
 # service suites 0059 adds, the management connection suite 0060 adds, and upstream's watcher suite, where 0061
@@ -545,7 +545,7 @@ const scratch = path.resolve(process.argv[3]);
 // of extensionHostConnection.test.ts and remoteExtensionHostAgentServer.test.ts, where 0060 adds four and three;
 // 0059 adds two to terminalService.test.ts and the suites of lifecycleService.test.ts and taskService.test.ts;
 // 0060 adds the suite of remoteExtensionManagement.test.ts; 0061 adds two to watcher.test.ts; 0062 adds the suite
-// of agentTitleBarStatusTap.test.ts.
+// of agentTitleBarStatusTap.test.ts; 0063 adds the suite of touchSelection.test.ts.
 const FILES = [
     {
         file: 'src/vs/editor/test/browser/controller/cursor.test.ts',
@@ -691,6 +691,17 @@ const FILES = [
             'a tap that a control inside took is not clicked again',
             'a tap on something that is not an element clicks nothing',
             'a click still runs the item',
+        ],
+    },
+    {
+        file: 'src/vs/editor/contrib/touchSelection/test/browser/touchSelection.test.ts',
+        titles: [
+            'a third tap counts three and the one after it starts over',
+            'a tap that comes late counts one whatever came before',
+            'a handle shows only while its end of the selection is inside the text',
+            'a held handle scrolls only near an edge, faster the nearer it is',
+            'a text shorter than its two bands does not scroll',
+            'a point is kept inside the text',
         ],
     },
 ];

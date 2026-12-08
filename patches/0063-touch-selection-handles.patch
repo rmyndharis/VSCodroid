@@ -1,0 +1,580 @@
+Give a touch a third tap and handles to drag a selection with.
+
+A finger could select a word in the editor with a double tap and nothing
+more: a third tap counted as a second, so it selected the word again, and a
+selection could be made longer or shorter only with Shift and the arrow
+keys.
+
+The gesture recogniser now counts a third close tap as three (touch.ts),
+which the editor already takes for a triple click and answers by selecting
+the line: pointerHandler.ts hands the count to the view controller. The tap
+after a third counts one again, so a fourth does not select the whole file
+as a fourth click does. The two other readers of the count, both in the
+editor tabs, act on two only.
+
+A selection the editor holds after a finger touched it gets a handle below
+each end (contrib/touchSelection). A handle that is dragged takes its end
+to the character on the line it hangs from, past the other end too, where
+the two change places, and near the edge of the text it scrolls. Positions
+come from the editor (getScrolledVisiblePosition, getTargetAtClientPoint)
+and not from the rendered lines, so an end that is scrolled out of view has
+no handle and gets it back when it returns. Android only, and only after a
+finger: a mouse or a pen gets none.
+
+diff --git a/src/vs/base/browser/touch.ts b/src/vs/base/browser/touch.ts
+index 9aecb365..3ff7154e 100644
+--- a/src/vs/base/browser/touch.ts
++++ b/src/vs/base/browser/touch.ts
+@@ -66,6 +66,15 @@ interface TouchEvent extends Event {
+ 	changedTouches: TouchList;
+ }
+ 
++/**
++ * The count a tap carries: one, two and three for taps that follow each other closely, and one again for the
++ * tap after a third, as for a tap that comes late. A third tap used to count two, like the second, so no
++ * touch could do what a triple click does, which in an editor is to select the line.
++ */
++export function nextTapCount(previous: number, late: boolean): number {
++	return late || previous >= 3 ? 1 : previous + 1;
++}
++
+ export class Gesture extends Disposable {
+ 
+ 	private static readonly SCROLL_FRICTION = -0.005;
+@@ -80,6 +89,7 @@ export class Gesture extends Disposable {
+ 	private readonly activeTouches: { [id: number]: TouchData };
+ 
+ 	private _lastSetTapCountTime: number;
++	private _lastSetTapCount: number;
+ 
+ 	private static readonly CLEAR_TAP_COUNT_TIME = 400; // ms
+ 
+@@ -90,6 +100,7 @@ export class Gesture extends Disposable {
+ 		this.activeTouches = {};
+ 		this.handle = null;
+ 		this._lastSetTapCountTime = 0;
++		this._lastSetTapCount = 0;
+ 
+ 		this._register(EventUtils.runAndSubscribe(DomUtils.onDidRegisterWindow, ({ window, disposables }) => {
+ 			disposables.add(DomUtils.addDisposableListener(window.document, 'touchstart', (e: TouchEvent) => this.onTouchStart(e), { passive: false }));
+@@ -270,14 +281,10 @@ export class Gesture extends Disposable {
+ 	private dispatchEvent(event: GestureEvent): void {
+ 		if (event.type === EventType.Tap) {
+ 			const currentTime = (new Date()).getTime();
+-			let setTapCount = 0;
+-			if (currentTime - this._lastSetTapCountTime > Gesture.CLEAR_TAP_COUNT_TIME) {
+-				setTapCount = 1;
+-			} else {
+-				setTapCount = 2;
+-			}
++			const setTapCount = nextTapCount(this._lastSetTapCount, currentTime - this._lastSetTapCountTime > Gesture.CLEAR_TAP_COUNT_TIME);
+ 
+ 			this._lastSetTapCountTime = currentTime;
++			this._lastSetTapCount = setTapCount;
+ 			event.tapCount = setTapCount;
+ 		} else if (event.type === EventType.Change || event.type === EventType.Contextmenu) {
+ 			// tap is canceled by scrolling or context menu
+diff --git a/src/vs/editor/contrib/touchSelection/browser/touchSelection.css b/src/vs/editor/contrib/touchSelection/browser/touchSelection.css
+new file mode 100644
+index 00000000..ab7afe5b
+--- /dev/null
++++ b/src/vs/editor/contrib/touchSelection/browser/touchSelection.css
+@@ -0,0 +1,49 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++.monaco-editor .touch-selection-handle {
++	position: absolute;
++	/* The finger's target, larger than the drop it shows. */
++	width: 44px;
++	height: 44px;
++	z-index: 5;
++	touch-action: none;
++	-webkit-tap-highlight-color: transparent;
++}
++
++.monaco-editor .touch-selection-handle.hidden {
++	display: none;
++}
++
++.monaco-editor .touch-selection-handle.unhittable {
++	pointer-events: none;
++}
++
++.monaco-editor .touch-selection-handle::before {
++	content: '';
++	position: absolute;
++	top: 0;
++	width: 20px;
++	height: 20px;
++	box-sizing: border-box;
++	background-color: var(--vscode-focusBorder, #0078d4);
++	border: 1px solid var(--vscode-editor-background, transparent);
++}
++
++/* The start of the selection: the drop hangs to the left, its point on the first character. */
++.monaco-editor .touch-selection-handle.start {
++	transform: translateX(-100%);
++}
++
++.monaco-editor .touch-selection-handle.start::before {
++	right: 0;
++	border-radius: 50% 0 50% 50%;
++}
++
++/* The end: the drop hangs to the right, its point after the last character. */
++.monaco-editor .touch-selection-handle.end::before {
++	left: 0;
++	border-radius: 0 50% 50% 50%;
++}
+diff --git a/src/vs/editor/contrib/touchSelection/browser/touchSelectionGeometry.ts b/src/vs/editor/contrib/touchSelection/browser/touchSelectionGeometry.ts
+new file mode 100644
+index 00000000..ecc429d3
+--- /dev/null
++++ b/src/vs/editor/contrib/touchSelection/browser/touchSelectionGeometry.ts
+@@ -0,0 +1,55 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++/**
++ * Where a position is drawn, as `ICodeEditor.getScrolledVisiblePosition` reports it: from the editor's own
++ * top left corner, also for a position that is scrolled out of view.
++ */
++export interface IHandleAnchor {
++	readonly top: number;
++	readonly left: number;
++	readonly height: number;
++}
++
++/** The part of the editor that shows text, from the editor's own top left corner. */
++export interface ITextArea {
++	readonly left: number;
++	readonly width: number;
++	readonly height: number;
++}
++
++/**
++ * Whether the end of a selection drawn at `anchor` is on screen, so that its handle is shown. The editor
++ * reports a position that is scrolled out as where it would be drawn, above, below or beside the text, and
++ * a handle left there would sit on the line numbers or on another part of the window.
++ */
++export function isHandleOnScreen(anchor: IHandleAnchor, area: ITextArea): boolean {
++	return anchor.top + anchor.height > 0 && anchor.top < area.height &&
++		anchor.left >= area.left && anchor.left <= area.left + area.width;
++}
++
++/**
++ * How far the text scrolls in one 60 Hz frame while a handle is held at `at`, between `start` and `end` of
++ * the text along one axis: nothing in the middle, and more the nearer the finger is to an end, up to
++ * `maxSpeed` at the end and beyond. Negative toward `start`.
++ */
++export function edgeScrollSpeed(at: number, start: number, end: number, edge: number, maxSpeed: number): number {
++	// A text shorter than its two bands has no middle to rest in.
++	if (end - start < 2 * edge) {
++		return 0;
++	}
++	if (at < start + edge) {
++		return -maxSpeed * Math.min(1, (start + edge - at) / edge);
++	}
++	if (at > end - edge) {
++		return maxSpeed * Math.min(1, (at - (end - edge)) / edge);
++	}
++	return 0;
++}
++
++/** `value` kept within `min` and `max`, and `min` when the two cross. */
++export function clamp(value: number, min: number, max: number): number {
++	return Math.max(min, Math.min(max, value));
++}
+diff --git a/src/vs/editor/contrib/touchSelection/browser/touchSelectionHandles.ts b/src/vs/editor/contrib/touchSelection/browser/touchSelectionHandles.ts
+new file mode 100644
+index 00000000..dcf42803
+--- /dev/null
++++ b/src/vs/editor/contrib/touchSelection/browser/touchSelectionHandles.ts
+@@ -0,0 +1,293 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { $, addDisposableListener, getWindow, scheduleAtNextAnimationFrame } from '../../../../base/browser/dom.js';
++import { Disposable, IDisposable } from '../../../../base/common/lifecycle.js';
++import { isAndroid } from '../../../../base/common/platform.js';
++import { ICodeEditor } from '../../../browser/editorBrowser.js';
++import { EditorContributionInstantiation, registerEditorContribution } from '../../../browser/editorExtensions.js';
++import { EditorOption } from '../../../common/config/editorOptions.js';
++import { Position } from '../../../common/core/position.js';
++import { Selection } from '../../../common/core/selection.js';
++import { IEditorContribution } from '../../../common/editorCommon.js';
++import { clamp, edgeScrollSpeed, isHandleOnScreen } from './touchSelectionGeometry.js';
++import './touchSelection.css';
++
++/** Within this many pixels of the text's edge a held handle scrolls it. */
++const EDGE = 32;
++/** The most the text scrolls in one 60 Hz frame while a handle is held at its edge, in pixels. */
++const EDGE_SPEED = 12;
++
++interface IHandleDrag {
++	readonly pointerId: number;
++	/** The end of the selection that stays where it is. */
++	readonly anchor: Position;
++	/** From the finger to the point it aims at: the middle of the line the handle hangs from. */
++	readonly dx: number;
++	readonly dy: number;
++	/** Where the finger is, in client coordinates. */
++	x: number;
++	y: number;
++	frame: IDisposable | undefined;
++	/** When this drag last scrolled the text, and the part of a pixel each axis still owes. */
++	scrolledAt: number | undefined;
++	owedX: number;
++	owedY: number;
++}
++
++/**
++ * A handle at each end of a selection made by touch, to drag that end with.
++ *
++ * A finger selects a word with a double tap and a line with a triple tap, and had no way to make that
++ * selection longer or shorter but Shift and the arrow keys. The handles hang below the line, clear of the
++ * text and of the finger, and one that is dragged takes its end of the selection to the character under the
++ * line it hangs from, past the other end too, where the two change places. Near the edge of the text it
++ * scrolls. They show for a selection the editor holds after a finger touched it, and not for one a mouse or
++ * a pen made, which need none.
++ *
++ * Android only: it is where this editor is used by touch with nothing else to select with.
++ */
++export class TouchSelectionHandles extends Disposable implements IEditorContribution {
++
++	public static readonly ID = 'editor.contrib.touchSelectionHandles';
++
++	private readonly _start: HTMLElement | undefined;
++	private readonly _end: HTMLElement | undefined;
++	/** Whether the last pointer that went down on the editor was a finger. */
++	private _touch = false;
++	private _drag: IHandleDrag | undefined;
++
++	constructor(private readonly _editor: ICodeEditor) {
++		super();
++
++		if (!isAndroid) {
++			return;
++		}
++
++		this._start = this._createHandle('start');
++		this._end = this._createHandle('end');
++
++		// On the node the editor was given, which it keeps: the node it draws in is made anew for every model.
++		// In the capture phase: the editor's own listeners are on nodes inside, and one of them may stop the event.
++		this._register(addDisposableListener(this._editor.getContainerDomNode(), 'pointerdown', (e: PointerEvent) => {
++			this._touch = e.pointerType === 'touch';
++			this._layout();
++		}, true));
++
++		this._register(this._editor.onDidChangeCursorSelection(() => this._layout()));
++		this._register(this._editor.onDidScrollChange(() => this._layout()));
++		this._register(this._editor.onDidLayoutChange(() => this._layout()));
++		this._register(this._editor.onDidChangeModel(() => this._layout()));
++		this._register(this._editor.onDidFocusEditorText(() => this._layout()));
++		this._register(this._editor.onDidBlurEditorText(() => this._layout()));
++		this._register(this._editor.onDidChangeConfiguration(() => this._layout()));
++	}
++
++	public override dispose(): void {
++		this._endDrag();
++		this._start?.remove();
++		this._end?.remove();
++		super.dispose();
++	}
++
++	private _createHandle(which: 'start' | 'end'): HTMLElement {
++		const handle = $(`div.touch-selection-handle.${which}.hidden`);
++		handle.setAttribute('aria-hidden', 'true');
++
++		this._register(addDisposableListener(handle, 'pointerdown', (e: PointerEvent) => this._beginDrag(handle, which, e)));
++		this._register(addDisposableListener(handle, 'pointermove', (e: PointerEvent) => this._moveDrag(e)));
++		this._register(addDisposableListener(handle, 'pointerup', (e: PointerEvent) => this._endDrag(e)));
++		this._register(addDisposableListener(handle, 'pointercancel', (e: PointerEvent) => this._endDrag(e)));
++		// A touch on a handle is a drag and nothing else: no click on what lies under it, no menu.
++		this._register(addDisposableListener(handle, 'touchstart', (e: TouchEvent) => e.preventDefault(), { passive: false }));
++		this._register(addDisposableListener(handle, 'contextmenu', (e: MouseEvent) => {
++			e.preventDefault();
++			e.stopPropagation();
++		}));
++		return handle;
++	}
++
++	/** Shows each handle below the end it marks, or hides both. */
++	private _layout(): void {
++		if (!this._start || !this._end) {
++			return;
++		}
++
++		const selections = this._editor.getSelections();
++		const selection = selections && selections.length === 1 ? selections[0] : null;
++		// A handle that is held stays, whatever the editor's focus does meanwhile.
++		const shown = !!selection && !selection.isEmpty() && this._touch && (this._editor.hasTextFocus() || !!this._drag);
++		this._place(this._start, shown ? selection.getStartPosition() : null);
++		this._place(this._end, shown ? selection.getEndPosition() : null);
++	}
++
++	private _place(handle: HTMLElement, position: Position | null): void {
++		const container = this._editor.getDomNode();
++		const anchor = position ? this._editor.getScrolledVisiblePosition(position) : null;
++		const layoutInfo = this._editor.getOption(EditorOption.layoutInfo);
++		const area = { left: layoutInfo.contentLeft, width: layoutInfo.contentWidth, height: layoutInfo.height };
++		if (!container || !anchor || !isHandleOnScreen(anchor, area)) {
++			handle.classList.add('hidden');
++			return;
++		}
++		// Into the node the editor draws in now, which is where the position is measured from.
++		if (handle.parentElement !== container) {
++			container.appendChild(handle);
++		}
++		handle.style.left = `${anchor.left}px`;
++		handle.style.top = `${anchor.top + anchor.height}px`;
++		handle.classList.remove('hidden');
++	}
++
++	private _beginDrag(handle: HTMLElement, which: 'start' | 'end', e: PointerEvent): void {
++		const selection = this._editor.getSelection();
++		const container = this._editor.getDomNode();
++		if (this._drag || !selection || selection.isEmpty() || !container) {
++			return;
++		}
++
++		const moving = which === 'start' ? selection.getStartPosition() : selection.getEndPosition();
++		const at = this._editor.getScrolledVisiblePosition(moving);
++		if (!at) {
++			return;
++		}
++
++		// The editor and the page see nothing of this touch: no caret move, no scroll, no focus change.
++		e.preventDefault();
++		e.stopPropagation();
++		handle.setPointerCapture(e.pointerId);
++
++		const rect = container.getBoundingClientRect();
++		this._drag = {
++			pointerId: e.pointerId,
++			anchor: which === 'start' ? selection.getEndPosition() : selection.getStartPosition(),
++			dx: rect.left + at.left - e.clientX,
++			dy: rect.top + at.top + at.height / 2 - e.clientY,
++			x: e.clientX,
++			y: e.clientY,
++			frame: undefined,
++			scrolledAt: undefined,
++			owedX: 0,
++			owedY: 0,
++		};
++	}
++
++	private _moveDrag(e: PointerEvent): void {
++		const drag = this._drag;
++		if (!drag || drag.pointerId !== e.pointerId) {
++			return;
++		}
++		e.preventDefault();
++		e.stopPropagation();
++		drag.x = e.clientX;
++		drag.y = e.clientY;
++		this._extend(drag);
++		this._scrollAtEdge(drag);
++	}
++
++	private _endDrag(e?: PointerEvent): void {
++		const drag = this._drag;
++		if (!drag || (e && drag.pointerId !== e.pointerId)) {
++			return;
++		}
++		e?.preventDefault();
++		e?.stopPropagation();
++		drag.frame?.dispose();
++		this._drag = undefined;
++		this._layout();
++	}
++
++	/** Takes the held end of the selection to the character the finger aims at. */
++	private _extend(drag: IHandleDrag): void {
++		const container = this._editor.getDomNode();
++		if (!container) {
++			return;
++		}
++
++		// Kept inside the text, so that a finger past its edge still aims at the nearest character there.
++		const rect = container.getBoundingClientRect();
++		const layoutInfo = this._editor.getOption(EditorOption.layoutInfo);
++		const left = rect.left + layoutInfo.contentLeft;
++		const x = clamp(drag.x + drag.dx, left + 1, left + layoutInfo.contentWidth - 1);
++		const y = clamp(drag.y + drag.dy, rect.top + 1, rect.top + layoutInfo.height - 1);
++
++		// The handles hang over the text below the selection, and the editor finds a position by what is drawn
++		// at the point: for that moment they are not there.
++		this._start?.classList.add('unhittable');
++		this._end?.classList.add('unhittable');
++		const position = this._editor.getTargetAtClientPoint(x, y)?.position;
++		this._start?.classList.remove('unhittable');
++		this._end?.classList.remove('unhittable');
++		// A selection of nothing would take the handles away from under the finger.
++		if (!position || position.equals(drag.anchor)) {
++			return;
++		}
++		const selection = Selection.fromPositions(drag.anchor, position);
++		if (!selection.equalsSelection(this._editor.getSelection()!)) {
++			this._editor.setSelection(selection, TouchSelectionHandles.ID);
++		}
++	}
++
++	/** Scrolls the text while the finger holds a handle near its edge, a frame at a time. */
++	private _scrollAtEdge(drag: IHandleDrag): void {
++		const container = this._editor.getDomNode();
++		if (drag.frame || !container) {
++			return;
++		}
++
++		const speed = this._edgeSpeed(drag, container);
++		if (speed.x === 0 && speed.y === 0) {
++			// Out of the bands: the next scroll starts afresh.
++			drag.scrolledAt = undefined;
++			drag.owedX = 0;
++			drag.owedY = 0;
++			return;
++		}
++
++		drag.frame = scheduleAtNextAnimationFrame(getWindow(container), () => {
++			drag.frame = undefined;
++			if (this._drag !== drag) {
++				return;
++			}
++			// By the time since the last step, so that a 120 Hz screen does not scroll twice as fast, and one
++			// frame for the first: the frame comes within a millisecond or two of the move that asked for it.
++			const now = Date.now();
++			const frames = drag.scrolledAt === undefined ? 1 : clamp((now - drag.scrolledAt) / (1000 / 60), 0, 4);
++			drag.scrolledAt = now;
++			const next = this._edgeSpeed(drag, container);
++			// The editor scrolls by whole pixels, so what is less than one waits for the next frame.
++			const x = next.x * frames + drag.owedX;
++			const y = next.y * frames + drag.owedY;
++			const stepX = Math.trunc(x);
++			const stepY = Math.trunc(y);
++			drag.owedX = x - stepX;
++			drag.owedY = y - stepY;
++
++			const top = this._editor.getScrollTop();
++			const left = this._editor.getScrollLeft();
++			if (stepX !== 0 || stepY !== 0) {
++				this._editor.setScrollPosition({ scrollTop: top + stepY, scrollLeft: left + stepX });
++				this._extend(drag);
++			}
++			// Rests when the text has no further to go, until the finger moves again.
++			const moved = this._editor.getScrollTop() !== top || this._editor.getScrollLeft() !== left;
++			if (moved || (stepX === 0 && stepY === 0)) {
++				this._scrollAtEdge(drag);
++			}
++		});
++	}
++
++	private _edgeSpeed(drag: IHandleDrag, container: HTMLElement): { x: number; y: number } {
++		const rect = container.getBoundingClientRect();
++		const layoutInfo = this._editor.getOption(EditorOption.layoutInfo);
++		const left = rect.left + layoutInfo.contentLeft;
++		return {
++			x: edgeScrollSpeed(drag.x + drag.dx, left, left + layoutInfo.contentWidth, EDGE, EDGE_SPEED),
++			y: edgeScrollSpeed(drag.y + drag.dy, rect.top, rect.top + layoutInfo.height, EDGE, EDGE_SPEED),
++		};
++	}
++}
++
++registerEditorContribution(TouchSelectionHandles.ID, TouchSelectionHandles, EditorContributionInstantiation.AfterFirstRender);
+diff --git a/src/vs/editor/contrib/touchSelection/test/browser/touchSelection.test.ts b/src/vs/editor/contrib/touchSelection/test/browser/touchSelection.test.ts
+new file mode 100644
+index 00000000..59f6b25f
+--- /dev/null
++++ b/src/vs/editor/contrib/touchSelection/test/browser/touchSelection.test.ts
+@@ -0,0 +1,71 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { nextTapCount } from '../../../../../base/browser/touch.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
++import { clamp, edgeScrollSpeed, isHandleOnScreen } from '../../browser/touchSelectionGeometry.js';
++
++suite('Touch selection', () => {
++
++	ensureNoDisposablesAreLeakedInTestSuite();
++
++	test('a third tap counts three and the one after it starts over', () => {
++		const counts: number[] = [];
++		let count = 0;
++		for (let tap = 0; tap < 7; tap++) {
++			count = nextTapCount(count, tap === 0);
++			counts.push(count);
++		}
++		assert.deepStrictEqual(counts, [1, 2, 3, 1, 2, 3, 1]);
++	});
++
++	test('a tap that comes late counts one whatever came before', () => {
++		assert.deepStrictEqual([0, 1, 2, 3].map(previous => nextTapCount(previous, true)), [1, 1, 1, 1]);
++	});
++
++	test('a handle shows only while its end of the selection is inside the text', () => {
++		const area = { left: 60, width: 300, height: 400 };
++		const line = { top: 100, left: 120, height: 20 };
++		assert.strictEqual(isHandleOnScreen(line, area), true);
++		// The first and the last pixel of the text, and a line that is cut by an edge.
++		assert.strictEqual(isHandleOnScreen({ ...line, left: 60 }, area), true);
++		assert.strictEqual(isHandleOnScreen({ ...line, left: 360 }, area), true);
++		assert.strictEqual(isHandleOnScreen({ ...line, top: -19 }, area), true);
++		assert.strictEqual(isHandleOnScreen({ ...line, top: 399 }, area), true);
++		// Scrolled out above, below, under the line numbers and past the right edge.
++		assert.strictEqual(isHandleOnScreen({ ...line, top: -20 }, area), false);
++		assert.strictEqual(isHandleOnScreen({ ...line, top: 400 }, area), false);
++		assert.strictEqual(isHandleOnScreen({ ...line, left: 59 }, area), false);
++		assert.strictEqual(isHandleOnScreen({ ...line, left: 361 }, area), false);
++	});
++
++	test('a held handle scrolls only near an edge, faster the nearer it is', () => {
++		const speed = (at: number) => edgeScrollSpeed(at, 100, 500, 32, 12);
++		assert.strictEqual(speed(300), 0);
++		assert.strictEqual(speed(132), 0);
++		assert.strictEqual(speed(468), 0);
++		assert.strictEqual(speed(116), -6);
++		assert.strictEqual(speed(484), 6);
++		assert.strictEqual(speed(100), -12);
++		assert.strictEqual(speed(500), 12);
++		// Past the edge it scrolls no faster.
++		assert.strictEqual(speed(20), -12);
++		assert.strictEqual(speed(900), 12);
++	});
++
++	test('a text shorter than its two bands does not scroll', () => {
++		assert.strictEqual(edgeScrollSpeed(101, 100, 160, 32, 12), 0);
++		assert.strictEqual(edgeScrollSpeed(159, 100, 160, 32, 12), 0);
++		assert.strictEqual(edgeScrollSpeed(101, 100, 164, 32, 12) < 0, true);
++	});
++
++	test('a point is kept inside the text', () => {
++		assert.strictEqual(clamp(5, 10, 20), 10);
++		assert.strictEqual(clamp(15, 10, 20), 15);
++		assert.strictEqual(clamp(25, 10, 20), 20);
++		assert.strictEqual(clamp(15, 20, 10), 20);
++	});
++});
+diff --git a/src/vs/editor/editor.all.ts b/src/vs/editor/editor.all.ts
+index 4802aeb1..47f23438 100644
+--- a/src/vs/editor/editor.all.ts
++++ b/src/vs/editor/editor.all.ts
+@@ -56,6 +56,7 @@ import './contrib/stickyScroll/browser/stickyScrollContribution.js';
+ import './contrib/suggest/browser/suggestController.js';
+ import './contrib/suggest/browser/suggestInlineCompletions.js';
+ import './contrib/tokenization/browser/tokenization.js';
++import './contrib/touchSelection/browser/touchSelectionHandles.js';
+ import './contrib/toggleTabFocusMode/browser/toggleTabFocusMode.js';
+ import './contrib/unicodeHighlighter/browser/unicodeHighlighter.js';
+ import './contrib/unusualLineTerminators/browser/unusualLineTerminators.js';

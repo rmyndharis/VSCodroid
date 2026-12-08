@@ -744,4 +744,44 @@
     <string name="about_version_unknown">不明</string>
     <string name="saf_folder_unavailable">此裝置資料夾的本機副本已無法使用。請從裝置重新開啟該資料夾。</string>
     <string name="saf_workspace_multiple_folders">此工作區包含多個裝置資料夾。每次僅同步一個裝置資料夾；其他資料夾中的修改會保留在 VSCodroid 內，直到直接開啟這些資料夾。</string>
+
+    <!-- Run in Termux: one command the person types on that screen, run by the
+         Termux app under its own user. "Termux" and the file and property names
+         are not translated. -->
+    <string name="termux_title">在 Termux 中執行</string>
+    <string name="termux_intro">在 Termux 應用程式中以 Termux 的身分執行一個命令，使用 Termux 擁有的程式和檔案。在你確認之前不會傳送任何內容，VSCodroid 也不會保存命令及其輸出。</string>
+    <string name="termux_setup_hint">Termux 必須先允許其他應用程式：在 Termux 中，將 allow-external-apps=true 這一行加入 ~/.termux/termux.properties。</string>
+    <string name="termux_not_installed">此裝置未安裝 Termux。</string>
+    <string name="termux_permission_needed">VSCodroid 需要你的許可才能在 Termux 中執行命令。</string>
+    <string name="termux_permission_allow">允許</string>
+    <string name="termux_permission_refused">Android 不再詢問。請在 VSCodroid 應用程式設定的「權限」中允許。</string>
+    <string name="termux_permission_settings">開啟應用程式設定</string>
+    <string name="termux_program_label">程式</string>
+    <string name="termux_program_hint">Termux 中的名稱（如 pkg）或完整路徑</string>
+    <string name="termux_arguments_label">引數，每行一個</string>
+    <string name="termux_directory_label">目錄</string>
+    <string name="termux_directory_hint">留空則為 Termux 的主資料夾</string>
+    <string name="termux_run">在 Termux 中執行</string>
+    <string name="termux_stop_waiting">停止等待</string>
+    <string name="termux_confirm_title">要在 Termux 中執行它嗎？</string>
+    <string name="termux_confirm_message">程式：\n%1$s\n\n引數：\n%2$s\n\n目錄：\n%3$s</string>
+    <string name="termux_confirm_no_arguments">（無）</string>
+    <string name="termux_confirm_home">Termux 的主資料夾</string>
+    <string name="termux_refused_no_program">請輸入程式。</string>
+    <string name="termux_refused_program_path">程式必須是名稱或以 / 開頭的路徑。</string>
+    <string name="termux_refused_directory_path">目錄必須是以 / 開頭的路徑。</string>
+    <string name="termux_refused_character">某個欄位含有無法傳送的字元。</string>
+    <string name="termux_refused_too_long">某個欄位過長。</string>
+    <string name="termux_refused_too_many">引數過多。</string>
+    <string name="termux_waiting">正在等待 Termux…</string>
+    <string name="termux_gave_up">已停止等待。命令可能仍在 Termux 中執行。</string>
+    <string name="termux_timed_out">Termux 未及時回應。命令可能仍在那裡執行。</string>
+    <string name="termux_not_sent_no_service">Termux 沒有接收該命令：找不到它的命令服務。</string>
+    <string name="termux_not_sent_denied">Android 不允許 VSCodroid 傳送該命令。%1$s</string>
+    <string name="termux_exit_status">結束狀態 %1$d</string>
+    <string name="termux_no_exit_status">Termux 的回應中沒有結束狀態。</string>
+    <string name="termux_error">Termux 沒有執行該命令（錯誤 %1$d）。</string>
+    <string name="termux_output_heading">輸出</string>
+    <string name="termux_errors_heading">錯誤輸出</string>
+    <string name="termux_output_cut">Termux 縮短了此輸出。</string>
 </resources>

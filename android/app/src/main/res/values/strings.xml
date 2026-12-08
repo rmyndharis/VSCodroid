@@ -755,4 +755,44 @@
     <string name="about_version_unknown">unknown</string>
     <string name="saf_folder_unavailable">The local copy of this device folder is no longer available. Open the folder from the device again.</string>
     <string name="saf_workspace_multiple_folders">This workspace spans more than one device folder. Only one device folder is synced at a time; edits in the others stay inside VSCodroid until those folders are opened directly.</string>
+
+    <!-- Run in Termux: one command the person types on that screen, run by the
+         Termux app under its own user. "Termux" and the file and property names
+         are not translated. -->
+    <string name="termux_title">Run in Termux</string>
+    <string name="termux_intro">Runs one command in the Termux app, as Termux, with the programs and files Termux has. Nothing is sent until you confirm, and VSCodroid keeps neither the command nor its output.</string>
+    <string name="termux_setup_hint">Termux must allow other apps first: in Termux, add the line allow-external-apps=true to ~/.termux/termux.properties.</string>
+    <string name="termux_not_installed">Termux is not installed on this device.</string>
+    <string name="termux_permission_needed">VSCodroid needs your permission to run commands in Termux.</string>
+    <string name="termux_permission_allow">Allow</string>
+    <string name="termux_permission_refused">Android no longer asks. Allow it under Permissions in the app settings of VSCodroid.</string>
+    <string name="termux_permission_settings">Open app settings</string>
+    <string name="termux_program_label">Program</string>
+    <string name="termux_program_hint">A name in Termux, such as pkg, or a full path</string>
+    <string name="termux_arguments_label">Arguments, one per line</string>
+    <string name="termux_directory_label">Directory</string>
+    <string name="termux_directory_hint">Empty for the home folder of Termux</string>
+    <string name="termux_run">Run in Termux</string>
+    <string name="termux_stop_waiting">Stop waiting</string>
+    <string name="termux_confirm_title">Run this in Termux?</string>
+    <string name="termux_confirm_message">Program:\n%1$s\n\nArguments:\n%2$s\n\nDirectory:\n%3$s</string>
+    <string name="termux_confirm_no_arguments">(none)</string>
+    <string name="termux_confirm_home">The home folder of Termux</string>
+    <string name="termux_refused_no_program">Enter a program.</string>
+    <string name="termux_refused_program_path">The program must be a name or a path that starts with /.</string>
+    <string name="termux_refused_directory_path">The directory must be a path that starts with /.</string>
+    <string name="termux_refused_character">A field holds a character that cannot be sent.</string>
+    <string name="termux_refused_too_long">A field is too long.</string>
+    <string name="termux_refused_too_many">There are too many arguments.</string>
+    <string name="termux_waiting">Waiting for Termux…</string>
+    <string name="termux_gave_up">Stopped waiting. The command may still be running in Termux.</string>
+    <string name="termux_timed_out">Termux did not answer in time. The command may still be running there.</string>
+    <string name="termux_not_sent_no_service">Termux did not take the command: its command service was not found.</string>
+    <string name="termux_not_sent_denied">Android did not let VSCodroid send the command. %1$s</string>
+    <string name="termux_exit_status">Exit status %1$d</string>
+    <string name="termux_no_exit_status">Termux answered without an exit status.</string>
+    <string name="termux_error">Termux did not run the command (error %1$d).</string>
+    <string name="termux_output_heading">Output</string>
+    <string name="termux_errors_heading">Error output</string>
+    <string name="termux_output_cut">Termux shortened this output.</string>
 </resources>

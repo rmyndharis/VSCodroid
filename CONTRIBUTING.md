@@ -289,6 +289,8 @@ VSCodroid/
 | `service/EditorGateway.kt` | Owns the editor's origin, `127.0.0.1:PORT`, for the life of the app process and relays each connection to the editor server's private Unix socket; answers 503 while no server is selected |
 | `setup/FirstRunSetup.kt` | Asset extraction, symlink creation, settings, .bashrc |
 | `setup/ToolchainManager.kt` | Toolchain install, uninstall and env vars over **two** delivery paths chosen at runtime by install source: Play Asset Delivery, and `downloadViaHttp()` fetching ZIPs for every non-Play install, from this build's own release first and from `releases/latest` when that cannot be resolved. Both converge on `installFromDirectory()`. Work only the Play path and you break sideload users, who are the ones testing |
+| `storage/AllFilesAccess.kt` | Whether the person has given Android's All files access (the storage permission and the legacy view on Android 10), and the way to ask; with it a folder on shared storage opens in place |
+| `TermuxCommandActivity.kt`, `termux/` | The Run in Termux screen and what it sends: a command typed and confirmed there (`TermuxCommand`), handed to Termux's `RunCommandService` (`TermuxSender`), and the answer read back (`TermuxResultReceiver`, `TermuxResult`, `TermuxRunBoard`) |
 | `util/Environment.kt` | PATH, HOME, LD_LIBRARY_PATH, all env vars for Node.js process |
 | `webview/VSCodroidWebViewClient.kt` | CDN URL interception, vscode-resource serving, crash recovery |
 

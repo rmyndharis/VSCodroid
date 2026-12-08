@@ -744,4 +744,44 @@
     <string name="about_version_unknown">不明</string>
     <string name="saf_folder_unavailable">このデバイスフォルダーのローカルコピーは利用できなくなりました。デバイスからフォルダーをもう一度開いてください。</string>
     <string name="saf_workspace_multiple_folders">このワークスペースには複数のデバイスフォルダーが含まれています。同時に同期されるデバイスフォルダーは 1 つだけです。他のフォルダーでの変更は、そのフォルダーを直接開くまで VSCodroid 内に留まります。</string>
+
+    <!-- Run in Termux: one command the person types on that screen, run by the
+         Termux app under its own user. "Termux" and the file and property names
+         are not translated. -->
+    <string name="termux_title">Termux で実行</string>
+    <string name="termux_intro">Termux アプリで、Termux として、Termux にあるプログラムとファイルを使ってコマンドを 1 つ実行します。確認するまで何も送信されず、VSCodroid はコマンドも出力も保存しません。</string>
+    <string name="termux_setup_hint">先に Termux 側で他のアプリを許可する必要があります。Termux で ~/.termux/termux.properties に allow-external-apps=true の行を追加してください。</string>
+    <string name="termux_not_installed">このデバイスに Termux がインストールされていません。</string>
+    <string name="termux_permission_needed">Termux でコマンドを実行するには、VSCodroid への許可が必要です。</string>
+    <string name="termux_permission_allow">許可</string>
+    <string name="termux_permission_refused">Android はもう確認を表示しません。VSCodroid のアプリ設定の「権限」で許可してください。</string>
+    <string name="termux_permission_settings">アプリの設定を開く</string>
+    <string name="termux_program_label">プログラム</string>
+    <string name="termux_program_hint">Termux 内の名前 (例: pkg) またはフルパス</string>
+    <string name="termux_arguments_label">引数 (1 行に 1 つ)</string>
+    <string name="termux_directory_label">ディレクトリ</string>
+    <string name="termux_directory_hint">空欄の場合は Termux のホームフォルダー</string>
+    <string name="termux_run">Termux で実行</string>
+    <string name="termux_stop_waiting">待機をやめる</string>
+    <string name="termux_confirm_title">これを Termux で実行しますか?</string>
+    <string name="termux_confirm_message">プログラム:\n%1$s\n\n引数:\n%2$s\n\nディレクトリ:\n%3$s</string>
+    <string name="termux_confirm_no_arguments">(なし)</string>
+    <string name="termux_confirm_home">Termux のホームフォルダー</string>
+    <string name="termux_refused_no_program">プログラムを入力してください。</string>
+    <string name="termux_refused_program_path">プログラムは、名前か / で始まるパスにしてください。</string>
+    <string name="termux_refused_directory_path">ディレクトリは / で始まるパスにしてください。</string>
+    <string name="termux_refused_character">送信できない文字を含む欄があります。</string>
+    <string name="termux_refused_too_long">長すぎる欄があります。</string>
+    <string name="termux_refused_too_many">引数が多すぎます。</string>
+    <string name="termux_waiting">Termux を待っています…</string>
+    <string name="termux_gave_up">待機をやめました。コマンドは Termux でまだ実行中の可能性があります。</string>
+    <string name="termux_timed_out">Termux から時間内に応答がありませんでした。コマンドはまだ実行中の可能性があります。</string>
+    <string name="termux_not_sent_no_service">Termux はコマンドを受け取りませんでした。コマンド用のサービスが見つかりません。</string>
+    <string name="termux_not_sent_denied">Android が VSCodroid からのコマンド送信を許可しませんでした。%1$s</string>
+    <string name="termux_exit_status">終了ステータス %1$d</string>
+    <string name="termux_no_exit_status">Termux は終了ステータスなしで応答しました。</string>
+    <string name="termux_error">Termux はコマンドを実行しませんでした (エラー %1$d)。</string>
+    <string name="termux_output_heading">出力</string>
+    <string name="termux_errors_heading">エラー出力</string>
+    <string name="termux_output_cut">Termux がこの出力を短くしました。</string>
 </resources>

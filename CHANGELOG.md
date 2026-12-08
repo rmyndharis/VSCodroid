@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A triple tap selects the line, and a selection made by touch has a handle at each end to drag it longer or shorter, scrolling at the edge of the editor.
+- **VSCodroid: Run a Command in Termux** opens a screen where a command for the Termux app is typed, confirmed and sent, and shows its output and exit status. It needs Termux's own permission and its `allow-external-apps` setting.
+- With Android's All files access, which **VSCodroid: Allow All Files Access** explains and only you can switch on, **Open Folder from Device** offers to open a device folder in place, by its path, instead of as a copy. The app works as before without it.
+
 ### Fixed
 
 - A folder that an open could not make on the device and made later no longer sends back files the device had deleted.

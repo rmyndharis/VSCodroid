@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/termuxRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <com.google.android.material.appbar.MaterialToolbar
+        android:id="@+id/toolbar"
+        android:layout_width="match_parent"
+        android:layout_height="?attr/actionBarSize"
+        android:background="@color/colorSurface"
+        app:navigationIcon="?attr/homeAsUpIndicator"
+        app:navigationContentDescription="@string/toolchain_navigate_up"
+        app:navigationIconTint="@color/colorOnSurface"
+        app:title="@string/termux_title"
+        app:titleTextColor="@color/colorOnSurface" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/termux_intro"
+                android:textColor="@color/colorOnSurface"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/termux_setup_hint"
+                android:textColor="@color/colorOnSurface"
+                android:textIsSelectable="true"
+                android:textSize="12sp" />
+
+            <!-- What stands between this screen and Termux, when something does. -->
+            <TextView
+                android:id="@+id/termuxReadiness"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:textColor="@color/colorError"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/termuxReadinessAction"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:textColor="@color/colorPrimaryText"
+                android:visibility="gone" />
+
+            <!-- The program and the directory are named to a screen reader by their
+                 hints, which lint does not allow beside a labelFor; the arguments
+                 have no hint and are named by their label. -->
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/termux_program_label"
+                android:textColor="@color/colorOnSurface"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/termuxProgram"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:hint="@string/termux_program_hint"
+                android:importantForAutofill="no"
+                android:inputType="textNoSuggestions|textVisiblePassword"
+                android:minHeight="48dp"
+                android:textColor="@color/colorOnSurface"
+                android:textColorHint="@color/colorGestureTrackpadCrosshair"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:labelFor="@+id/termuxArguments"
+                android:text="@string/termux_arguments_label"
+                android:textColor="@color/colorOnSurface"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/termuxArguments"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:gravity="top|start"
+                android:importantForAutofill="no"
+                android:inputType="textMultiLine|textNoSuggestions|textVisiblePassword"
+                android:minLines="3"
+                android:textColor="@color/colorOnSurface"
+                android:textSize="14sp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/termux_directory_label"
+                android:textColor="@color/colorOnSurface"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/termuxDirectory"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:hint="@string/termux_directory_hint"
+                android:importantForAutofill="no"
+                android:inputType="textNoSuggestions|textVisiblePassword"
+                android:minHeight="48dp"
+                android:textColor="@color/colorOnSurface"
+                android:textColorHint="@color/colorGestureTrackpadCrosshair"
+                android:textSize="14sp" />
+
+            <!-- The tint is one colour for every state, so a disabled button is dimmed
+                 in code: Material's own disabled colours are dark on this dark window. -->
+            <Button
+                android:id="@+id/termuxRun"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:backgroundTint="@color/colorPrimary"
+                android:minHeight="48dp"
+                android:text="@string/termux_run"
+                android:textAllCaps="false"
+                android:textColor="@android:color/white" />
+
+            <Button
+                android:id="@+id/termuxStop"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/termux_stop_waiting"
+                android:textColor="@color/colorPrimaryText"
+                android:visibility="gone" />
+
+            <!-- What became of the last command. Announced, since it changes without a touch. -->
+            <TextView
+                android:id="@+id/termuxStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:accessibilityLiveRegion="polite"
+                android:textColor="@color/colorOnSurface"
+                android:textIsSelectable="true"
+                android:textSize="14sp"
+                android:visibility="gone" />
+
+            <!-- What Termux sent back, as text and nothing else. -->
+            <TextView
+                android:id="@+id/termuxOutput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:fontFamily="monospace"
+                android:textColor="@color/colorOnSurface"
+                android:textIsSelectable="true"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

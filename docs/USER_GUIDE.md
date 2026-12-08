@@ -53,13 +53,14 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   whether the folder is **On the device** or **In the app's storage**. Choose the
   second for projects inside the app: it opens a dialog that takes a path.
   Typing a path such as `/storage/emulated/0/...` or `/sdcard/...` into that
-  dialog reaches Documents, Downloads or an SD card, but VSCodroid holds no
-  storage permission, so Android shows it the folders there and hides every file
-  another app saved in them. Such a folder opens with its subfolders and none of
-  those files; the editor then says so in a dialog, once per folder each time its
-  server starts rather than on every reload, and offers the route below.
+  dialog reaches Documents, Downloads or an SD card, but unless you have given
+  VSCodroid All files access (see **Open a device folder in place** below),
+  Android shows it the folders there and hides every file another app saved in
+  them. Such a folder opens with its subfolders and none of those files; the
+  editor then says so in a dialog, once per folder each time its server starts
+  rather than on every reload, and offers the route below and the access.
   Android 10 is stricter and denies the listing outright, so there the dialog
-  says the folder does not exist and offers to create it: use the route below.
+  says the folder does not exist and offers to create it: use one of the two.
 - For a folder anywhere else on the device, choose **On the device** in that
   question, or run **VSCodroid: Open Folder from Device**: tap the remote
   indicator at the left end of the status bar, tap the button in the empty
@@ -76,7 +77,37 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   can be granted whole. **VSCodroid: Open Recent Folder**, in the same menu,
   lists the folders you have granted, with **Browse device...** at the end to
   add another.
-- A device folder is edited as a copy inside the app. The copy is read from the
+- **Open a device folder in place.** A device folder can also open as itself,
+  by its path, with no copy. Run **VSCodroid: Allow All Files Access**, read
+  what it says, and switch the access on in the Android screen that follows; on
+  Android 10, which has no such switch, answer Android's question about files
+  instead. The app works without the access, and you can switch it off again
+  under Android's Settings > Apps > Special app access > All files access.
+  With it, **Open Folder from Device** asks how the folder should open:
+  **Open in Place** starts a dialog at the top of the device storage, where you
+  pick or type the folder, and **Open a Copy** is the picker described above.
+  A folder open in place is the one other apps see. Nothing is copied when it
+  opens, `.git`, `node_modules` and large files are all there, and a change
+  another app makes shows in the Explorer within seconds. With the access on,
+  the editor, the terminal and every extension can read and change any file on
+  shared storage, not only the folder that is open. Shared storage has limits
+  of its own, which a copy inside the app does not have:
+  - A program or script in the folder cannot be started by its path:
+    `./gradlew` answers `Permission denied`. Start it through its interpreter,
+    as in `sh gradlew` or `bash build.sh`.
+  - It cannot hold symbolic links, so `npm install` stops with
+    `EACCES ... symlink` for a package that brings a command; install with
+    `npm install --no-bin-links`.
+  - File modes are not kept, and names that differ only in case are one name.
+  - Git asks once whether the repository is safe, because Android reports the
+    folder as owned by someone else. In Source Control choose
+    **Manage Unsafe Repositories** and pick it, or run the
+    `git config --global --add safe.directory` line that git prints in a
+    terminal.
+  - `Android/data`, `Android/obb` and `Android/sandbox` stay closed: Android
+    keeps each app's folder there to that app, with or without the access.
+- A device folder opened through the picker is edited as a copy inside the app.
+  The copy is read from the
   device when you open the folder, and each save is written back to the device
   as you make it. It leaves out files the device folder reports as over 50 MiB,
   and the directories `.git`, `node_modules`, `.gradle`, `.idea`, `venv`,
@@ -659,6 +690,43 @@ keep both, put your library after the path VSCodroid wrote, separated by a
 colon. VSCodroid leaves a value like that as you wrote it, so if a backup
 brings it to another Android user, such as a work profile, terminals there
 fail to start until you correct the paths in it.
+
+### Running a Command in Termux
+
+VSCodroid and Termux are separate apps, and neither can read the other's
+files or start the other's programs. If you use both, VSCodroid can hand
+Termux one command at a time, which Termux runs as itself, with the packages
+and files Termux has.
+
+Set it up once:
+
+1. Install the Termux app.
+2. In Termux, add the line `allow-external-apps=true` to
+   `~/.termux/termux.properties`.
+3. In VSCodroid, run **VSCodroid: Run a Command in Termux** and tap **Allow**
+   where the screen says it needs your permission. Android then asks in its
+   own words.
+
+On that screen, type the program, its arguments with one on each line, and
+the directory to run in, or leave the directory empty for Termux's home. A
+program named without a path, such as `pkg`, is the one of that name in
+Termux; anything else needs its full path. **Run in Termux** shows the command
+as it will be sent, and nothing leaves VSCodroid until you confirm it there.
+Each line is one argument exactly as you typed it, so spaces, quotes and `;`
+need no escaping and no shell reads them. To run a shell line, make the
+program `sh` and the arguments `-c` and the line.
+
+The output, the error output and the exit status come back as text. A command
+that has not answered after ten minutes is no longer waited for, and
+**Stop waiting** ends the wait sooner; either way it may still be running in
+Termux. VSCodroid keeps neither the command nor its output once the app
+closes, and the screen opens empty every time: an extension can open it and
+cannot fill it in or run anything.
+
+The directory has to be one Termux can reach, which VSCodroid's own projects
+folder is not. A folder on shared storage is reachable from both apps once
+each has been given access to it (see **Open a device folder in place** under
+[Opening Files and Folders](#opening-files-and-folders)).
 
 ---
 
@@ -1450,7 +1518,14 @@ expects, but nothing on screen says so. These are the ones that work.
 
 In a file:
 
-- Tap to place the caret. **Double-tap** to select the word under your finger.
+- Tap to place the caret. **Double-tap** to select the word under your finger,
+  **triple-tap** to select the line.
+- **Drag a selection by its handles.** A selection made by touch shows a handle
+  below each end. Drag one and that end follows your finger, a line above it so
+  the text stays in view, and past the other end the two change places. Hold a
+  handle near the edge of the editor and the text scrolls. A handle whose end is
+  scrolled out of view is hidden until it comes back. Shift with the trackpad of
+  the Extra Key Row still extends a selection as before.
 - **Drag the caret**: put a finger on it or just under it and drag sideways. The
   caret follows, at the distance your finger started from it. Push the finger
   toward the top or bottom edge of the editor and the text scrolls; a finger that
@@ -1968,9 +2043,10 @@ When `~/.bashrc`, `~/.bash_profile`, `~/.tmux.conf` or `~/.ssh/config` is a link
 `cp`, `cat` and other terminal commands answer `Permission denied` for a file
 the browser or another app saved in Downloads, Documents or elsewhere in shared
 storage. `cp` names the destination in that message, which makes the project
-folder look like the problem; it is the file being read. VSCodroid holds no
-storage permission, so in the terminal `ls /sdcard/Download` lists only the
-files VSCodroid saved there itself.
+folder look like the problem; it is the file being read. Unless you have given
+VSCodroid All files access, Android hides those files from it, so in the
+terminal `ls /sdcard/Download` lists only the files VSCodroid saved there
+itself.
 
 Bring the file inside instead:
 
@@ -1981,6 +2057,9 @@ Bring the file inside instead:
   the files, as [Opening Files and Folders](#opening-files-and-folders)
   describes. A terminal opened there copies in both directions:
   `cp name.txt ~/projects/` and `cp ~/projects/name.txt .`.
+- Or switch on All files access with **VSCodroid: Allow All Files Access**, as
+  [Opening Files and Folders](#opening-files-and-folders) describes. The
+  terminal then reads and writes shared storage itself.
 
 Android has no `/tmp` either, so a command that writes there answers the same
 way; use `$TMPDIR`.

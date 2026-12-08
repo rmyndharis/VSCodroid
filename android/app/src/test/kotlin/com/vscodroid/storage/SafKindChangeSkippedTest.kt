@@ -318,6 +318,11 @@ open class SafKindChangeSkippedTest {
             assertTrue(awaitTrue { "out" in kept || journaled("out") }, "precondition: the removal was never heard")
         }
         nextOpenWatching()
+        // What the open found is settled on the watcher's and the sender's threads, and every wait of
+        // nextOpenWatching() reads where they are at one moment: all of them have passed before the file was
+        // set aside (one run in a loaded build). So this waits for what is asserted, and a copy that never
+        // comes still fails below.
+        awaitTrue { aside("out").size == 1 && deviceAside("out").size == 1 && localCopies.size == 1 }
 
         assertEquals("history", device.text("out/.git/config"), state())
         val aside = aside("out").single()

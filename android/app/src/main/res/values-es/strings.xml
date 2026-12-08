@@ -766,4 +766,44 @@
     <string name="about_version_unknown">desconocida</string>
     <string name="saf_folder_unavailable">La copia local de esta carpeta del dispositivo ya no está disponible. Vuelve a abrir la carpeta desde el dispositivo.</string>
     <string name="saf_workspace_multiple_folders">Este espacio de trabajo abarca más de una carpeta del dispositivo. Solo se sincroniza una carpeta del dispositivo a la vez; los cambios en las demás permanecen en VSCodroid hasta que abras esas carpetas directamente.</string>
+
+    <!-- Run in Termux: one command the person types on that screen, run by the
+         Termux app under its own user. "Termux" and the file and property names
+         are not translated. -->
+    <string name="termux_title">Ejecutar en Termux</string>
+    <string name="termux_intro">Ejecuta un comando en la aplicación Termux, como Termux, con los programas y archivos que tiene Termux. No se envía nada hasta que confirmes, y VSCodroid no guarda el comando ni su salida.</string>
+    <string name="termux_setup_hint">Antes, Termux debe permitir otras aplicaciones: en Termux, agrega la línea allow-external-apps=true a ~/.termux/termux.properties.</string>
+    <string name="termux_not_installed">Termux no está instalado en este dispositivo.</string>
+    <string name="termux_permission_needed">VSCodroid necesita tu permiso para ejecutar comandos en Termux.</string>
+    <string name="termux_permission_allow">Permitir</string>
+    <string name="termux_permission_refused">Android ya no pregunta. Permítelo en Permisos, en la configuración de la aplicación VSCodroid.</string>
+    <string name="termux_permission_settings">Abrir la configuración de la aplicación</string>
+    <string name="termux_program_label">Programa</string>
+    <string name="termux_program_hint">Un nombre en Termux, como pkg, o una ruta completa</string>
+    <string name="termux_arguments_label">Argumentos, uno por línea</string>
+    <string name="termux_directory_label">Directorio</string>
+    <string name="termux_directory_hint">Vacío para la carpeta de inicio de Termux</string>
+    <string name="termux_run">Ejecutar en Termux</string>
+    <string name="termux_stop_waiting">Dejar de esperar</string>
+    <string name="termux_confirm_title">¿Ejecutar esto en Termux?</string>
+    <string name="termux_confirm_message">Programa:\n%1$s\n\nArgumentos:\n%2$s\n\nDirectorio:\n%3$s</string>
+    <string name="termux_confirm_no_arguments">(ninguno)</string>
+    <string name="termux_confirm_home">La carpeta de inicio de Termux</string>
+    <string name="termux_refused_no_program">Escribe un programa.</string>
+    <string name="termux_refused_program_path">El programa debe ser un nombre o una ruta que empiece por /.</string>
+    <string name="termux_refused_directory_path">El directorio debe ser una ruta que empiece por /.</string>
+    <string name="termux_refused_character">Un campo contiene un carácter que no se puede enviar.</string>
+    <string name="termux_refused_too_long">Un campo es demasiado largo.</string>
+    <string name="termux_refused_too_many">Hay demasiados argumentos.</string>
+    <string name="termux_waiting">Esperando a Termux…</string>
+    <string name="termux_gave_up">Se dejó de esperar. Es posible que el comando siga ejecutándose en Termux.</string>
+    <string name="termux_timed_out">Termux no respondió a tiempo. Es posible que el comando siga ejecutándose allí.</string>
+    <string name="termux_not_sent_no_service">Termux no recibió el comando: no se encontró su servicio de comandos.</string>
+    <string name="termux_not_sent_denied">Android no permitió que VSCodroid enviara el comando. %1$s</string>
+    <string name="termux_exit_status">Código de salida %1$d</string>
+    <string name="termux_no_exit_status">Termux respondió sin código de salida.</string>
+    <string name="termux_error">Termux no ejecutó el comando (error %1$d).</string>
+    <string name="termux_output_heading">Salida</string>
+    <string name="termux_errors_heading">Salida de errores</string>
+    <string name="termux_output_cut">Termux acortó esta salida.</string>
 </resources>

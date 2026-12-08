@@ -67,6 +67,7 @@ import com.vscodroid.service.EditorGateway
 import com.vscodroid.service.NodeService
 import com.vscodroid.setup.FirstRunSetup
 import com.vscodroid.setup.ToolchainManager
+import com.vscodroid.storage.AllFilesAccess
 import com.vscodroid.storage.SafStorageManager
 import com.vscodroid.storage.SafSyncEngine
 import com.vscodroid.storage.requireStored
@@ -3250,6 +3251,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             onOpenRecentFolder = { uri -> runOnUiThread { openRecentSafFolder(uri) } },
             onShowAbout = { runOnUiThread { showAboutDialog() } },
             onManageTrustedFolders = { runOnUiThread { showTrustedFoldersDialog() } },
+            onRequestAllFilesAccess = { runOnUiThread { AllFilesAccess.request(this) } },
             // The preference is the record and is flipped here, on the bridge
             // thread, which runs one call at a time, so two quick toggles each read
             // the other's write; apply() updates the in-memory copy before it

@@ -755,4 +755,44 @@
     <string name="about_version_unknown">bilinmiyor</string>
     <string name="saf_folder_unavailable">Bu cihaz klasörünün yerel kopyası artık kullanılamıyor. Klasörü cihazdan yeniden açın.</string>
     <string name="saf_workspace_multiple_folders">Bu çalışma alanı birden fazla cihaz klasörünü kapsıyor. Aynı anda yalnızca bir cihaz klasörü eşitlenir; diğerlerindeki değişiklikler o klasörler doğrudan açılana kadar VSCodroid içinde kalır.</string>
+
+    <!-- Run in Termux: one command the person types on that screen, run by the
+         Termux app under its own user. "Termux" and the file and property names
+         are not translated. -->
+    <string name="termux_title">Termux\'ta Çalıştır</string>
+    <string name="termux_intro">Termux uygulamasında, Termux olarak, Termux\'taki programlar ve dosyalarla tek bir komut çalıştırır. Siz onaylayana kadar hiçbir şey gönderilmez ve VSCodroid ne komutu ne de çıktısını saklar.</string>
+    <string name="termux_setup_hint">Önce Termux\'un diğer uygulamalara izin vermesi gerekir: Termux\'ta ~/.termux/termux.properties dosyasına allow-external-apps=true satırını ekleyin.</string>
+    <string name="termux_not_installed">Termux bu cihazda yüklü değil.</string>
+    <string name="termux_permission_needed">VSCodroid\'in Termux\'ta komut çalıştırması için izninize ihtiyacı var.</string>
+    <string name="termux_permission_allow">İzin ver</string>
+    <string name="termux_permission_refused">Android artık sormuyor. VSCodroid\'in uygulama ayarlarındaki İzinler bölümünden izin verin.</string>
+    <string name="termux_permission_settings">Uygulama ayarlarını aç</string>
+    <string name="termux_program_label">Program</string>
+    <string name="termux_program_hint">Termux\'taki bir ad (ör. pkg) veya tam yol</string>
+    <string name="termux_arguments_label">Argümanlar, her satıra bir tane</string>
+    <string name="termux_directory_label">Dizin</string>
+    <string name="termux_directory_hint">Termux\'un ana klasörü için boş bırakın</string>
+    <string name="termux_run">Termux\'ta Çalıştır</string>
+    <string name="termux_stop_waiting">Beklemeyi bırak</string>
+    <string name="termux_confirm_title">Bu, Termux\'ta çalıştırılsın mı?</string>
+    <string name="termux_confirm_message">Program:\n%1$s\n\nArgümanlar:\n%2$s\n\nDizin:\n%3$s</string>
+    <string name="termux_confirm_no_arguments">(yok)</string>
+    <string name="termux_confirm_home">Termux\'un ana klasörü</string>
+    <string name="termux_refused_no_program">Bir program girin.</string>
+    <string name="termux_refused_program_path">Program bir ad veya / ile başlayan bir yol olmalıdır.</string>
+    <string name="termux_refused_directory_path">Dizin / ile başlayan bir yol olmalıdır.</string>
+    <string name="termux_refused_character">Bir alanda gönderilemeyen bir karakter var.</string>
+    <string name="termux_refused_too_long">Bir alan çok uzun.</string>
+    <string name="termux_refused_too_many">Çok fazla argüman var.</string>
+    <string name="termux_waiting">Termux bekleniyor…</string>
+    <string name="termux_gave_up">Bekleme bırakıldı. Komut Termux\'ta hâlâ çalışıyor olabilir.</string>
+    <string name="termux_timed_out">Termux zamanında yanıt vermedi. Komut orada hâlâ çalışıyor olabilir.</string>
+    <string name="termux_not_sent_no_service">Termux komutu almadı: komut hizmeti bulunamadı.</string>
+    <string name="termux_not_sent_denied">Android, VSCodroid\'in komutu göndermesine izin vermedi. %1$s</string>
+    <string name="termux_exit_status">Çıkış durumu %1$d</string>
+    <string name="termux_no_exit_status">Termux çıkış durumu olmadan yanıt verdi.</string>
+    <string name="termux_error">Termux komutu çalıştırmadı (hata %1$d).</string>
+    <string name="termux_output_heading">Çıktı</string>
+    <string name="termux_errors_heading">Hata çıktısı</string>
+    <string name="termux_output_cut">Termux bu çıktıyı kısalttı.</string>
 </resources>
