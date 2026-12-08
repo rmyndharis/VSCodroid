@@ -56,8 +56,10 @@ internal class TermuxRunBoard(firstId: Long = 0L, private val now: () -> Long) {
         return id
     }
 
-    /** The answer to the command [id]. One for a command no longer waited on is dropped. */
+    /** The answer to the command [id]. One for a command no longer waited on, or that comes after the limit, is dropped. */
     fun answer(id: Long, result: TermuxResult): Boolean {
+        // The limit holds while no screen is up to end the wait, too.
+        expire()
         val waiting = state as? State.Waiting ?: return false
         if (waiting.id != id) return false
         set(State.Answered(waiting.command, result))

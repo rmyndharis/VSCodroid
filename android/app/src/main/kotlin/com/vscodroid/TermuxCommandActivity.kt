@@ -51,7 +51,6 @@ class TermuxCommandActivity : AppCompatActivity() {
     private var confirmDialog: AlertDialog? = null
 
     /** Whether Android has refused the permission request without showing it, so only the settings can grant it. */
-    private var permissionOnlyInSettings = false
 
     private lateinit var readiness: TextView
     private lateinit var readinessAction: Button
@@ -140,7 +139,7 @@ class TermuxCommandActivity : AppCompatActivity() {
     }
 
     private fun onReadinessAction() {
-        if (permissionOnlyInSettings) {
+        if (TermuxRuns.permissionOnlyInSettings) {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
         } else {
             ActivityCompat.requestPermissions(this, arrayOf(TermuxCommand.PERMISSION_RUN_COMMAND), REQUEST_PERMISSION)
@@ -152,7 +151,7 @@ class TermuxCommandActivity : AppCompatActivity() {
         if (requestCode != REQUEST_PERMISSION) return
         val granted = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
         // Refused, and Android will not show its question again: the settings are the way left.
-        permissionOnlyInSettings = !granted &&
+        TermuxRuns.permissionOnlyInSettings = !granted &&
             !ActivityCompat.shouldShowRequestPermissionRationale(this, TermuxCommand.PERMISSION_RUN_COMMAND)
         render()
     }
@@ -209,10 +208,10 @@ class TermuxCommandActivity : AppCompatActivity() {
             Readiness.NOT_INSTALLED -> readiness.setText(R.string.termux_not_installed)
             Readiness.NO_PERMISSION -> {
                 readiness.setText(
-                    if (permissionOnlyInSettings) R.string.termux_permission_refused else R.string.termux_permission_needed
+                    if (TermuxRuns.permissionOnlyInSettings) R.string.termux_permission_refused else R.string.termux_permission_needed
                 )
                 readinessAction.setText(
-                    if (permissionOnlyInSettings) R.string.termux_permission_settings else R.string.termux_permission_allow
+                    if (TermuxRuns.permissionOnlyInSettings) R.string.termux_permission_settings else R.string.termux_permission_allow
                 )
             }
         }
@@ -245,6 +244,9 @@ class TermuxCommandActivity : AppCompatActivity() {
         is State.Answered -> {
             val result = state.result
             val line = when {
+                // Termux's number for "no error" is not one to show: a refusal that came with a message alone has none.
+                result.failed && (result.errorCode ?: TermuxResult.NO_ERROR) == TermuxResult.NO_ERROR ->
+                    getString(R.string.termux_error_unnumbered)
                 result.failed -> getString(R.string.termux_error, result.errorCode ?: TermuxResult.NO_ERROR)
                 result.exitCode != null -> getString(R.string.termux_exit_status, result.exitCode)
                 else -> getString(R.string.termux_no_exit_status)

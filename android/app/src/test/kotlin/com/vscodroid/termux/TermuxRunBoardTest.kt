@@ -78,6 +78,20 @@ class TermuxRunBoardTest {
     }
 
     @Test
+    fun `an answer that comes after the limit is dropped though no screen ended the wait`() {
+        val board = TermuxRunBoard { clock }
+        val id = board.begin(echo)!!
+        // Nothing called expire(): the screen was away, and its timer with it.
+        clock += TermuxRunBoard.WAIT_LIMIT_MS
+        assertFalse(board.answer(id, fine))
+        assertEquals(State.GaveUp(echo, timedOut = true), board.state)
+
+        val next = board.begin(other)!!
+        clock += TermuxRunBoard.WAIT_LIMIT_MS - 1
+        assertTrue(board.answer(next, fine))
+    }
+
+    @Test
     fun `a later process hands out numbers an earlier one never did`() {
         val earlier = TermuxRunBoard(firstId = 1_000L) { clock }
         val first = earlier.begin(echo)!!

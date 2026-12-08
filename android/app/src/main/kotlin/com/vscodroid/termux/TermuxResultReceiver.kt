@@ -15,7 +15,12 @@ internal class TermuxResultReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION_RESULT) return
-        val id = intent.getLongExtra(EXTRA_RUN, NO_RUN)
+        // Reading any extra unpacks them all, Termux's with them: extras that cannot be read name no run.
+        val id = try {
+            intent.getLongExtra(EXTRA_RUN, NO_RUN)
+        } catch (_: RuntimeException) {
+            return
+        }
         val result = try {
             val bundle = intent.getBundleExtra(TermuxResult.EXTRA_RESULT)
             if (bundle == null) {

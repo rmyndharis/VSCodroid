@@ -792,6 +792,7 @@
     <string name="termux_exit_status">Exit status %1$d</string>
     <string name="termux_no_exit_status">Termux answered without an exit status.</string>
     <string name="termux_error">Termux did not run the command (error %1$d).</string>
+    <string name="termux_error_unnumbered">Termux did not run the command.</string>
     <string name="termux_output_heading">Output</string>
     <string name="termux_errors_heading">Error output</string>
     <string name="termux_output_cut">Termux shortened this output.</string>

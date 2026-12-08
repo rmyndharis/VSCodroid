@@ -814,6 +814,7 @@
     <string name="termux_exit_status">Návratový kód %1$d</string>
     <string name="termux_no_exit_status">Termux odpověděl bez návratového kódu.</string>
     <string name="termux_error">Termux příkaz nespustil (chyba %1$d).</string>
+    <string name="termux_error_unnumbered">Termux příkaz nespustil.</string>
     <string name="termux_output_heading">Výstup</string>
     <string name="termux_errors_heading">Chybový výstup</string>
     <string name="termux_output_cut">Termux tento výstup zkrátil.</string>
