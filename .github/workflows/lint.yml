@@ -267,6 +267,9 @@ jobs:
       - name: Check the sysroot header patcher rewrites tmpfile and the passwd entry
         run: python3 scripts/test-patch-sysroot-paths.py
 
+      - name: Check that the bundled bash loses Termux's startup files
+        run: python3 scripts/test-patch-bash-system-rc.py
+
       - name: Check toolchain argument parsing with the host compiler
         run: python3 scripts/test-exec-trampoline.py
 

@@ -120,6 +120,7 @@ Node.js includes V8 (BSD-3-Clause), libuv (MIT), OpenSSL (Apache-2.0), ICU (Unic
 - **Copyright**: Copyright (c) Free Software Foundation, Inc.
 - **Full license**: `licenses/COPYING.GPLv3`, which ships in the app at **About > Licenses > License Texts**; also https://www.gnu.org/licenses/gpl-3.0.html
 - **Source availability**: The source code for the Bash binary included in VSCodroid is available from the Termux packages repository at https://github.com/termux/termux-packages
+- **Changed by this project** (since December 8, 2026): the binary is Termux's build with two compiled-in paths turned into empty strings, `/data/data/com.termux/files/usr/etc/bash.bashrc` and `/data/data/com.termux/files/usr/etc/profile`. They are startup files inside the Termux app, which this app cannot read. Nothing else in the binary differs; `scripts/patch-bash-system-rc.py` makes the change and says why
 
 ### OpenSSH
 
@@ -842,4 +843,4 @@ For questions about licenses, trademarks, or legal notices:
 
 ---
 
-_This document was last updated on December 7, 2026._
+_This document was last updated on December 8, 2026._

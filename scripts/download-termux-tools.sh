@@ -143,6 +143,8 @@ mkdir -p "$JNILIBS_DIR"
 BASH_BIN="extracted/bash/data/data/com.termux/files/usr/bin/bash"
 if [ -f "$BASH_BIN" ]; then
     cp "$BASH_BIN" "$JNILIBS_DIR/libbash.so"
+    # Termux's bash.bashrc and profile, which another application owns. See the script.
+    python3 "$SCRIPT_DIR/patch-bash-system-rc.py" "$JNILIBS_DIR/libbash.so"
     echo "  libbash.so ($(du -sh "$JNILIBS_DIR/libbash.so" | cut -f1))"
 else
     echo "  ERROR: bash binary not found at $BASH_BIN"
