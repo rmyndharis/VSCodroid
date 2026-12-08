@@ -350,7 +350,9 @@ only once the person gives them, and what each then opens is wide, so it is writ
 All files access lets the editor server, every terminal and every extension read and change any
 file on shared storage, where other apps keep theirs; the app's own files, its tokens and keys
 among them, are not on shared storage and are no more reachable than before. A folder opened in
-place is asked about by the same trust question as any other folder. Termux's permission lets
+place is asked about by the same trust question as any other folder, once, as a device folder
+opened as a copy is: the answer is for the folder, and another app that can write to shared
+storage can change what a later open of it runs. Termux's permission lets
 this app hand Termux a command, which Termux runs with its own files and permissions. The command
 is typed and confirmed by the person on a native screen that takes nothing from the page
 (`TermuxCommandWiringTest`), so a page or an extension can open that screen and cannot decide

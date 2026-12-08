@@ -256,7 +256,8 @@ Features:
 • Integrated terminal with Node.js, Python and Git pre-installed
 • Extra Key Row: Ctrl, Alt, Tab, Esc, F1-F12, symbols and a cursor trackpad
 • Offline-first: code without internet
-• Open folders from your device storage, including SD cards and cloud providers
+• Open project folders from your device storage, including SD cards and cloud providers
+• Work on a device folder in place with All files access, so git, the terminal and your other apps share one copy
 • Portrait, landscape and split-screen support
 
 The interface follows your phone's language, in 13 of them, the app's own screens
@@ -509,7 +510,11 @@ with no section naming the version a user installed.
 5. Tag vX.Y.Z at the commit step 4 built (`gh run view <run-id> --json headSha`),
    and push it. release.yml signs the AAB and the APK, attaches the toolchain
    ZIPs and the build manifest, and publishes the release
-6. Upload the AAB to Play and start the staged rollout in 6.2
+6. Upload the AAB to Play and start the staged rollout in 6.2. The first AAB that
+   carries `MANAGE_EXTERNAL_STORAGE` brings up Play's Permissions Declaration Form
+   for All files access: it needs the permitted use, why the Storage Access
+   Framework does not do, and a video of the feature, and the release waits for
+   Play's approval of it (5.3)
 ```
 
 Step 1 is gated on the tag path. The "Check the tag matches the app version"

@@ -81,7 +81,8 @@ VSCodroid is VS Code. If you have used VS Code on desktop, everything works the 
   by its path, with no copy. Run **VSCodroid: Allow All Files Access**, read
   what it says, and switch the access on in the Android screen that follows; on
   Android 10, which has no such switch, answer Android's question about files
-  instead. The app works without the access, and you can switch it off again
+  instead (once that question has been refused for good, the command opens the
+  app's page in Android's settings: allow Storage under Permissions there). The app works without the access, and you can switch it off again
   under Android's Settings > Apps > Special app access > All files access.
   With it, **Open Folder from Device** asks how the folder should open:
   **Open in Place** starts a dialog at the top of the device storage, where you
@@ -1521,11 +1522,13 @@ In a file:
 - Tap to place the caret. **Double-tap** to select the word under your finger,
   **triple-tap** to select the line.
 - **Drag a selection by its handles.** A selection made by touch shows a handle
-  below each end. Drag one and that end follows your finger, a line above it so
-  the text stays in view, and past the other end the two change places. Hold a
+  below each end, or above it where the editor ends just under that line. Drag
+  one and that end follows your finger, at the distance it started from, so the
+  text stays in view, and past the other end the two change places. Hold a
   handle near the edge of the editor and the text scrolls. A handle whose end is
-  scrolled out of view is hidden until it comes back. Shift with the trackpad of
-  the Extra Key Row still extends a selection as before.
+  scrolled out of view is hidden until it comes back, and an input of a single
+  line, such as a short commit message, is too small to show any. Shift with the
+  trackpad of the Extra Key Row still extends a selection as before.
 - **Drag the caret**: put a finger on it or just under it and drag sideways. The
   caret follows, at the distance your finger started from it. Push the finger
   toward the top or bottom edge of the editor and the text scrolls; a finger that
@@ -1546,9 +1549,9 @@ In a file:
 - **Press and hold** for about a second, then lift, to open the menu: Cut, Copy,
   Paste, Format Document, Rename Symbol, Go to Definition and the rest. Every
   item runs on a tap.
-- There are no drag handles over code, because the editor draws its own
-  selection rather than the system's. To extend one, tap **shift** on the key
-  row and drag the trackpad.
+- Android's own selection handles and its floating toolbar do not appear over
+  code, because the editor draws its own selection rather than the system's:
+  the handles above are the editor's, and Cut, Copy and Paste are in its menu.
 
 In the file tree:
 
