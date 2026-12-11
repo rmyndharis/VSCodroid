@@ -605,3 +605,13 @@ jobs:
 
       - name: Check unit test skips
         run: python3 scripts/check-unit-test-skips.py android/app/build/test-results/testDebugUnitTest --allow-pack-skips
+
+      - name: Upload unit test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-test-results
+          path: |
+            android/app/build/test-results/testDebugUnitTest/
+            android/app/build/reports/tests/testDebugUnitTest/
+          retention-days: 14

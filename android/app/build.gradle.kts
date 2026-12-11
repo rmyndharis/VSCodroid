@@ -589,6 +589,13 @@ tasks.withType<Test> {
     // enough for a fixture's socket name to pass that, which fails every editor start in
     // the service tests there, so those fixtures need a short one.
     File("/tmp").takeIf { it.isDirectory }?.let { systemProperty("java.io.tmpdir", it.canonicalPath) }
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+        showExceptions = true
+        showCauses = true
+        showStackTraces = false
+    }
 
     // This build script is a genuine input to the unit tests, because one of
     // them reads it: NoticesTest parses the `bundleNotices` task to check that
