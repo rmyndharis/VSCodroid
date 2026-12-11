@@ -162,10 +162,35 @@ class ToolchainCppPackTest {
     private fun entriesUnder(dir: File): List<File> =
         dir.walkTopDown().filter { !Files.isDirectory(it.toPath(), LinkOption.NOFOLLOW_LINKS) }.toList()
 
-    private fun requirePack() = assumeTrue(
-        manifestFile.isFile && File(packAssets, "usr").isDirectory,
-        "the C/C++ pack has not been built here; run scripts/download-cpp.sh to reach this",
+    /**
+     * Every key `scripts/download-cpp.sh` writes. Each is read by the cases
+     * below or by the manager they drive, which is why all of them are asked
+     * for: a pack without `libs` installs and then fails the uninstall case
+     * with files left behind, which reads as a manager bug. A key the script
+     * stops writing comes out of this list in the same change.
+     */
+    private val scriptKeys = listOf(
+        "name", "displayName", "version", "preloadOnly", "binaries", "symlinks",
+        "env", "pathDirs", "launchers", "libs", "ownedPaths",
     )
+
+    /**
+     * Skips where no pack was built, and fails where the one on disk is older
+     * than the script: a key the script learnt since reads as a JSONException
+     * deep in a case, which says nothing about what to run. Not an assumption,
+     * because a stale pack skipped in silence is worse than one that fails.
+     */
+    private fun requirePack() {
+        assumeTrue(
+            manifestFile.isFile && File(packAssets, "usr").isDirectory,
+            "the C/C++ pack has not been built here; run scripts/download-cpp.sh to reach this",
+        )
+        val missing = scriptKeys.filterNot(manifest()::has)
+        assertTrue(missing.isEmpty()) {
+            "the pack on disk was written by an older scripts/download-cpp.sh and has no " +
+                "${missing.joinToString()}; run it again"
+        }
+    }
 
     @Test
     fun `the manifest the script writes asks for what the manager honours`() {
