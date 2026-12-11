@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Hold the published privacy policy to the permissions the app really holds.
+"""Hold the documents that list permissions to the ones the app really holds.
 
     check-permission-claims.py [--require-merged]
 
 `docs/PRIVACY_POLICY.md` is the document a Play reviewer and a suspicious user
-read, and it is the one place in this repository that makes a closed statement
-about permissions: these, and no others. Nothing measured that statement. It
-said "four Android permissions and no others" while the installed app declared
-six, and had said so for at least one release, because the two extras arrive
-after the file anybody edits: AGP's manifest merger folds in the permissions of
-every library, and the Play listing shows the merged set rather than ours.
+read, and it makes a closed statement about permissions: these, and no others.
+Nothing measured that statement. It said "four Android permissions and no
+others" while the installed app declared six, and had said so for at least one
+release, because the two extras arrive after the file anybody edits: AGP's
+manifest merger folds in the permissions of every library, and the Play listing
+shows the merged set rather than ours.
+
+`SECURITY.md` makes the same closed statement in its Permissions item and is
+held to the same set. It went unmeasured, and kept saying four declared and
+six installed after the manifest had gained three more.
 
 So the subject here is not our manifest. It is the manifest that ships.
 
@@ -59,6 +63,11 @@ import xml.etree.ElementTree as ET
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SOURCE_MANIFEST = ROOT / "android/app/src/main/AndroidManifest.xml"
 POLICY = ROOT / "docs/PRIVACY_POLICY.md"
+SECURITY = ROOT / "SECURITY.md"
+# Only this item of SECURITY.md is read, so a backticked permission name in
+# another item, which the other items are free to mention, is not taken for the
+# list.
+SECURITY_ITEM = "- **Permissions**:"
 MERGED_GLOB = "android/app/build/intermediates/merged_manifest/*/*/AndroidManifest.xml"
 # The variant whose manifest ships, and so the one a Play listing is a view of.
 # Preferred over every other on disk however fresh, because which Gradle task a
@@ -77,9 +86,9 @@ NODE = f"{{{TOOLS_NS}}}node"
 PERMISSION_ELEMENTS = ("uses-permission", "uses-permission-sdk-23")
 REMOVING_NODES = ("remove", "removeAll")
 
-# What the merger is expected to add on top of our own four. Written down rather
+# What the merger is expected to add on top of our own. Written down rather
 # than derived, so that a library adding a permission is a change somebody has to
-# make here and explain in the policy, instead of one that lands quietly. The
+# make here and explain in the documents, instead of one that lands quietly. The
 # merged half below checks this list against a real merged manifest whenever one
 # exists, so it cannot rot into a fiction of its own.
 MERGED_IN = {
@@ -136,6 +145,38 @@ def named_in_policy(text: str) -> set:
     }
 
 
+def named_in_security(text: str):
+    """The permissions SECURITY.md's Permissions item names, or None without one."""
+    for line in text.splitlines():
+        if line.startswith(SECURITY_ITEM):
+            return named_in_policy(line)
+    return None
+
+
+def disagreement(doc, stated: set, expected: set):
+    """Why [doc]'s list differs from the permissions the app holds, or None."""
+    unstated = sorted(expected - stated)
+    if unstated:
+        return (
+            f"{doc.relative_to(ROOT)} does not name {len(unstated)} permission(s) "
+            "the installed app holds:\n         "
+            + ", ".join(unstated)
+            + "\n         The Play listing shows the merged set, so a reader "
+            "comparing the two\n         finds a capability the document says "
+            "nothing about."
+        )
+    invented = sorted(stated - expected)
+    if invented:
+        return (
+            f"{doc.relative_to(ROOT)} names {len(invented)} permission(s) the app "
+            "does not hold:\n         "
+            + ", ".join(invented)
+            + "\n         Either the manifest dropped one, or the document is "
+            "describing an app\n         that no longer exists."
+        )
+    return None
+
+
 # Controls the readers are run against on every invocation rather than in a test
 # somebody remembers. A reader that has quietly stopped recognising a
 # declaration, or a policy scan that has stopped recognising a name, both print
@@ -169,6 +210,19 @@ _POLICY_CONTROLS = (
      {"DYNAMIC_RECEIVER_X"}),
     ("a backticked lowercase token", "installed from `com.android.vending`", set()),
     ("a permission named only in prose", "requires the INTERNET permission", set()),
+)
+
+# None is the item missing, which has to fail the check rather than pass it: a
+# renamed item would otherwise leave SECURITY.md unread with nothing said.
+_SECURITY_CONTROLS = (
+    (
+        "the Permissions item among others",
+        "- **Run in Termux**: needs `RUN_COMMAND`\n"
+        "- **Permissions**: declares `INTERNET`\n",
+        {"INTERNET"},
+    ),
+    ("no Permissions item", "- **Storage**: holds `INTERNET`\n", None),
+    ("the item written as prose", "Permissions: declares `INTERNET`\n", None),
 )
 
 # The third reader run against controls on every invocation, for the reason the
@@ -266,6 +320,12 @@ def main(argv=()) -> int:
                 f"the policy reader answers {named_in_policy(text)} for {label}, so "
                 "its verdict on the real document cannot be trusted"
             )
+    for label, text, expected in _SECURITY_CONTROLS:
+        if named_in_security(text) != expected:
+            return fail(
+                f"the SECURITY.md reader answers {named_in_security(text)} for "
+                f"{label}, so its verdict on the real document cannot be trusted"
+            )
     path_control, expected_variant = _PATH_CONTROL
     if variant_of(path_control) != expected_variant:
         return fail(
@@ -280,7 +340,7 @@ def main(argv=()) -> int:
                 f"{label}, so the verdict below would be about the wrong build"
             )
 
-    for path in (SOURCE_MANIFEST, POLICY):
+    for path in (SOURCE_MANIFEST, POLICY, SECURITY):
         if not path.is_file():
             return fail(f"{path.relative_to(ROOT)} is missing; this check cannot run")
 
@@ -312,29 +372,23 @@ def main(argv=()) -> int:
             )
     expected = own | MERGED_IN
 
-    unstated = sorted(expected - stated)
-    if unstated:
-        return fail(
-            f"{POLICY.relative_to(ROOT)} does not name {len(unstated)} permission(s) "
-            "the installed app holds:\n         "
-            + ", ".join(unstated)
-            + "\n         The Play listing shows the merged set, so a reader "
-            "comparing the two\n         finds a capability the policy says "
-            "nothing about."
-        )
+    problem = disagreement(POLICY, stated, expected)
+    if problem:
+        return fail(problem)
 
-    invented = sorted(stated - expected)
-    if invented:
+    in_security = named_in_security(SECURITY.read_text(encoding="utf-8"))
+    if in_security is None:
         return fail(
-            f"{POLICY.relative_to(ROOT)} names {len(invented)} permission(s) the app "
-            "does not hold:\n         "
-            + ", ".join(invented)
-            + "\n         Either the manifest dropped one, or the document is "
-            "describing an app\n         that no longer exists."
+            f"{SECURITY.relative_to(ROOT)} has no line starting {SECURITY_ITEM!r}, "
+            "so its list of permissions\n         was not read. Restore the item "
+            "or point SECURITY_ITEM at its new name."
         )
+    problem = disagreement(SECURITY, in_security, expected)
+    if problem:
+        return fail(problem)
 
-    print(f"  ok     the privacy policy names all {len(expected)} permissions the "
-          f"installed app holds")
+    print(f"  ok     the privacy policy and SECURITY.md name all {len(expected)} "
+          f"permissions the installed app holds")
     print(f"         ours: {', '.join(sorted(own))}")
     print(f"         merged in: {', '.join(sorted(MERGED_IN))}")
 
@@ -383,8 +437,8 @@ def main(argv=()) -> int:
             f"{path.relative_to(ROOT)}\n"
             "         A dependency changed what the installed app asks for. "
             "Update MERGED_IN\n         here and say so in "
-            "docs/PRIVACY_POLICY.md and docs/06-SECURITY.md, which are\n"
-            "         what a user and a Play reviewer read."
+            "docs/PRIVACY_POLICY.md, SECURITY.md and docs/06-SECURITY.md,\n"
+            "         which are what a user and a Play reviewer read."
         )
 
     if variant != SHIPPING_VARIANT:

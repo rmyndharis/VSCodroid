@@ -1971,6 +1971,8 @@ val bundleSizeProducer = "bundleRelease"
 // the Play listing shows that result rather than this app's own manifest. The
 // policy said "four and no others" while the installed app declared six, for at
 // least one release, because the two extras appear in no committed file.
+// SECURITY.md's Permissions item makes the same statement and is held to the
+// same set.
 //
 // `finalizedBy` for the same reason as the bundle check above: the merged
 // manifest is a Gradle product and does not exist until this task has run.
@@ -1986,15 +1988,15 @@ val bundleSizeProducer = "bundleRelease"
 // complementary rather than duplicates.
 val checkPermissionClaims = tasks.register<Exec>("checkPermissionClaims") {
     group = "verification"
-    description = "Checks the privacy policy names every permission the app ships with."
+    description = "Checks the privacy policy and SECURITY.md name every permission the app ships with."
 
     workingDir = rootProject.projectDir.parentFile
     commandLine("python3", "scripts/check-permission-claims.py")
 
     failOnExit(
-        "The published privacy policy does not describe the permissions " +
-            "this build ships.\nThe FAIL line above names which way it " +
-            "disagrees.\n" +
+        "The published privacy policy or SECURITY.md does not describe the " +
+            "permissions this build ships.\nThe FAIL line above names which " +
+            "document and which way it disagrees.\n" +
             "\n" +
             "docs/PRIVACY_POLICY.md is what the Play listing links to, so a " +
             "reader comparing\nthe two sees an undisclosed capability rather " +
