@@ -983,11 +983,11 @@ fails the build instead of being skipped.
 
 ## Things that break quietly
 
-Four rules that are not obvious from reading any single file. Tests pin part of
+Rules that are not obvious from reading any single file. Tests pin part of
 three of them (`SetupStalenessTest` for the staleness comparison,
 `LaunchRepairWiringTest` for where the launch repairs sit, and the gallery
-assertions in `scripts/test-server-bootstrap.js`) and none pins the first, so a
-break can pass the build and show up on a device.
+assertions in `scripts/test-server-bootstrap.js`), while the others can pass
+the build and show up only on a device or on a newer JDK.
 
 **`initBridge()` runs once per WebView, not once per folder.** It returns early
 on `bridgeInitialized` (`MainActivity.kt`). Re-registering the JavaScript
@@ -1020,6 +1020,13 @@ check, and the foreground service can keep the process alive for days.
 `Object.assign`.** Nested objects are replaced whole, not merged, so
 `extensionsGallery` has to carry every field it needs. Dropping one from the
 override silently removes it from the running product.
+
+**A MockK stub that touches `java.lang.Thread` hangs the test worker on JDK
+25.** Stubbing a function whose return type is `Thread`, or calling
+`mockk<Thread>()`, ends in a `StackOverflowError` inside MockK, and the worker
+spins instead of failing the test, so Gradle never finishes. JDK 17, which CI
+pins, does not show it. Observe what the code under test does instead of
+stubbing a function that returns a `Thread`.
 
 ## Code Style
 
