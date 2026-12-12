@@ -670,6 +670,39 @@ class MaintenanceScriptsTest(unittest.TestCase):
                     self.assertEqual(2, result["status"], result)
                     self.assertIn("usage", result["stderr"])
 
+    def test_permission_claims_require_one_list_and_all_source_permissions(self):
+        checker = self.root / "scripts/check-permission-claims.py"
+        write(checker, (SOURCE / "scripts/check-permission-claims.py").read_text())
+        app = self.root / "android/app"
+        merged = (app / "build/intermediates/merged_manifest/release"
+                  / "processReleaseMainManifest/AndroidManifest.xml")
+        manifest = '<manifest xmlns:android="http://schemas.android.com/apk/res/android">{}</manifest>'
+        internet = '<uses-permission android:name="android.permission.INTERNET"/>'
+        libraries = (
+            '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>'
+            '<uses-permission android:name="com.vscodroid.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"/>'
+        )
+        names = "`INTERNET`, `FOREGROUND_SERVICE_DATA_SYNC`, `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`"
+        item = f"- **Permissions**: {names}\n"
+        write(app / "src/main/AndroidManifest.xml", manifest.format(internet))
+        write(self.root / "docs/PRIVACY_POLICY.md", names)
+
+        def check(document, permissions):
+            write(self.root / "SECURITY.md", document)
+            write(merged, manifest.format(permissions))
+            return run([sys.executable, "-I", str(checker), "--require-merged"], self.root)
+
+        valid = check(item, internet + libraries)
+        self.assertEqual(0, valid["status"], valid)
+        with self.subTest("conflicting Permissions items"):
+            duplicate = check(item + "- **Permissions**: `READ_CONTACTS`\n", internet + libraries)
+            self.assertEqual(1, duplicate["status"], duplicate)
+            self.assertIn("SECURITY.md", duplicate["stderr"])
+        with self.subTest("source permission lost on merge"):
+            missing = check(item, libraries)
+            self.assertEqual(1, missing["status"], missing)
+            self.assertIn("INTERNET", missing["stderr"])
+
     def test_translatable_strings_refuses_a_scan_that_read_no_literal(self):
         """Zero literals over the whole tree is a tokeniser that stopped reading, not a clean tree."""
         fixture = self.root / "translatable"

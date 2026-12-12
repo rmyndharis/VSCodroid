@@ -23,11 +23,11 @@ is not always available:
   * The source manifest, always. `android/app/src/main/AndroidManifest.xml` is
     committed, so this half answers on a bare checkout and is what makes the
     check runnable from lint.yml and from release.yml's pre-build gates.
-  * The merged manifest, when a build has produced one. That is the half that
-    notices a dependency adding a permission nobody asked for, which is the
-    drift the source half cannot see by construction. It is wired to the release
-    manifest task in `android/app/build.gradle.kts`, so a real build always runs
-    it; a checkout with no build output runs the first half alone and says so.
+  * The merged manifest, when a build has produced one. It must retain every
+    source permission and add exactly the recorded library permissions.
+    The check runs after the release manifest task in
+    `android/app/build.gradle.kts`. A checkout with no build output runs the
+    first half alone and says so.
     Not every merged manifest on disk is this app's. AGP writes one for the
     instrumentation APK too, and `debugAndroidTest` declares REORDER_TASKS and
     none of ours, so taking the newest file failed on a developer machine that
@@ -146,11 +146,9 @@ def named_in_policy(text: str) -> set:
 
 
 def named_in_security(text: str):
-    """The permissions SECURITY.md's Permissions item names, or None without one."""
-    for line in text.splitlines():
-        if line.startswith(SECURITY_ITEM):
-            return named_in_policy(line)
-    return None
+    """Read the permission list only if SECURITY.md has exactly one such item."""
+    items = [line for line in text.splitlines() if line.startswith(SECURITY_ITEM)]
+    return named_in_policy(items[0]) if len(items) == 1 else None
 
 
 def disagreement(doc, stated: set, expected: set):
@@ -212,8 +210,7 @@ _POLICY_CONTROLS = (
     ("a permission named only in prose", "requires the INTERNET permission", set()),
 )
 
-# None is the item missing, which has to fail the check rather than pass it: a
-# renamed item would otherwise leave SECURITY.md unread with nothing said.
+# A missing or ambiguous list must fail the check.
 _SECURITY_CONTROLS = (
     (
         "the Permissions item among others",
@@ -223,6 +220,11 @@ _SECURITY_CONTROLS = (
     ),
     ("no Permissions item", "- **Storage**: holds `INTERNET`\n", None),
     ("the item written as prose", "Permissions: declares `INTERNET`\n", None),
+    (
+        "two Permissions items",
+        "- **Permissions**: `INTERNET`\n- **Permissions**: `READ_CONTACTS`\n",
+        None,
+    ),
 )
 
 # The third reader run against controls on every invocation, for the reason the
@@ -379,16 +381,15 @@ def main(argv=()) -> int:
     in_security = named_in_security(SECURITY.read_text(encoding="utf-8"))
     if in_security is None:
         return fail(
-            f"{SECURITY.relative_to(ROOT)} has no line starting {SECURITY_ITEM!r}, "
-            "so its list of permissions\n         was not read. Restore the item "
-            "or point SECURITY_ITEM at its new name."
+            f"{SECURITY.relative_to(ROOT)} must have exactly one line starting "
+            f"{SECURITY_ITEM!r}. Keep all permissions in that item."
         )
     problem = disagreement(SECURITY, in_security, expected)
     if problem:
         return fail(problem)
 
     print(f"  ok     the privacy policy and SECURITY.md name all {len(expected)} "
-          f"permissions the installed app holds")
+          "permissions expected in the app")
     print(f"         ours: {', '.join(sorted(own))}")
     print(f"         merged in: {', '.join(sorted(MERGED_IN))}")
 
@@ -426,6 +427,14 @@ def main(argv=()) -> int:
         merged = declared_in(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ET.ParseError) as exc:
         return fail(f"{path.relative_to(ROOT)} could not be read as XML ({exc})")
+
+    missing = own - merged
+    if missing:
+        return fail(
+            f"the {variant} merged manifest dropped permissions from the source "
+            f"manifest: {', '.join(sorted(missing))}\n"
+            f"         {path.relative_to(ROOT)}"
+        )
 
     added = merged - own
     if added != MERGED_IN:
