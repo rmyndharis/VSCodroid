@@ -216,13 +216,14 @@ jobs:
       - name: Check local network access survives the targetSdk in use
         run: python3 scripts/check-local-network-permission.py
 
-      # The privacy policy is the one document here that makes a closed statement
-      # about permissions, and nothing measured it: it said four and no others
-      # while the installed app declared six, because the two extras are folded in
-      # by the manifest merger and appear in no committed file. A bare checkout has
+      # The privacy policy and SECURITY.md make a closed statement about
+      # permissions, and nothing measured either at first: the policy said four
+      # and no others while the installed app declared six, because the two extras
+      # are folded in by the manifest merger and appear in no committed file, and
+      # SECURITY.md fell behind the manifest the same way later. A bare checkout has
       # no merged manifest, so this covers the committed half and says so; the
       # merged half runs from the checkPermissionClaims Gradle task on a real build.
-      - name: Check the privacy policy matches the permissions that ship
+      - name: Check the privacy policy and SECURITY.md match the permissions that ship
         run: python3 scripts/check-permission-claims.py
 
       # Beside `Run lint` rather than inside it, and the pairing is the point:
