@@ -4,7 +4,7 @@ import android.content.Context
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import com.vscodroid.service.mockEditorGateway
-import com.vscodroid.util.CrashReporter
+import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.webview.VSCodroidWebViewClient
 import com.vscodroid.webview.noResourceRules
@@ -18,6 +18,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
 
 /**
  * That every renderer death is noted for the bug report, whichever client is
@@ -34,6 +36,9 @@ import org.junit.jupiter.api.Test
  */
 class RendererDeathNoteTest {
 
+    @TempDir
+    lateinit var tempDir: File
+
     @AfterEach
     fun tearDown() = unmockkAll()
 
@@ -42,14 +47,19 @@ class RendererDeathNoteTest {
         mockEditorGateway()
         mockkObject(Logger)
         every { Logger.e(any(), any(), any()) } just Runs
+        mockkObject(Environment)
+        every { Environment.getLogsDir(any()) } returns File(tempDir, "logs").absolutePath
         val order = mutableListOf<String>()
-        mockkObject(CrashReporter)
         val context = mockk<Context>()
         val view = mockk<WebView> { every { this@mockk.context } returns context }
         val detail = mockk<RenderProcessGoneDetail>(relaxed = true)
-        every { CrashReporter.recordRendererDeath(context, detail) } answers {
+        // The real note runs, so its read of the priority marks it: that read is
+        // its first line, on the calling thread, and nothing else on this path
+        // makes it. Stubbing recordRendererDeath itself would mean stubbing a
+        // function that returns a Thread, which MockK cannot do on JDK 25.
+        every { detail.rendererPriorityAtExit() } answers {
             order += "noted"
-            Thread()
+            WebView.RENDERER_PRIORITY_IMPORTANT
         }
         val client = VSCodroidWebViewClient(
             allowedPort = { 13337 },
@@ -65,10 +75,18 @@ class RendererDeathNoteTest {
             client.onRenderProcessGone(view, detail),
             "answering false ends the app process",
         )
+        Thread.getAllStackTraces().keys
+            .filter { it.name == "renderer-death-note" }
+            .forEach { it.join(5_000) }
         assertEquals(
             listOf("noted", "rebuilt"), order,
             "a renderer death has to be noted for the bug report, with the view it died " +
                 "in, before the WebView is rebuilt",
+        )
+        val rendererLog = File(tempDir, "logs/renderer.log")
+        assertTrue(
+            rendererLog.isFile && rendererLog.length() > 0,
+            "the renderer death note has to reach renderer.log",
         )
     }
 
