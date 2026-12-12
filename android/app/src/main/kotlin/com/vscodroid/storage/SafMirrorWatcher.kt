@@ -668,7 +668,6 @@ internal fun SafSyncEngine.reconcileAfterOverflow(rootDir: File, safTreeUri: Uri
     // As the rescan begins, on the thread the watcher's events are handled on: it reads the mirror after every one left
     // to it, and one heard from now on is handled as it comes.
     val heard = owner.owed?.heard.orEmpty()
-    owner.owed = null
     val hold = TakingHold(owner)
     try {
         rescanMirror(rootDir, safTreeUri, owner, heard, hold)
@@ -678,6 +677,9 @@ internal fun SafSyncEngine.reconcileAfterOverflow(rootDir: File, safTreeUri: Uri
         Logger.w(tag, "Could not finish rescanning ${rootDir.name} after lost watcher events: ${e.javaClass.simpleName}")
         rescanIncomplete(rootDir, owner)
     } finally {
+        // Until the scan has accounted for missing files, expiring their folder can queue a delete
+        // of the folder first and leave the scan to send a second delete for each child.
+        owner.owed = null
         hold.release()
     }
 }
@@ -1593,9 +1595,11 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
                 LinkOption.NOFOLLOW_LINKS).fileKey()
         }.getOrNull() == expectedMove.second
 
-    // Read before the watch goes below: a directory that has left cannot be asked what it is.
+    // A stop can clear the watches while a move is queued. Use the closing session's key only where it
+    // matches what the watch heard, since another folder can have taken the name by the time it closes.
     val departed = if (isDirectory && type == SyncType.DELETE) {
         departedKey ?: watchedDirectoryKeys[localFile.absolutePath]
+            ?: target.keysAtStop[localFile.absolutePath]?.takeIf { observed && it.toString() == lineKey }
     } else null
     // What the line of that departure says, which this thread, behind the one that wrote it, may no longer tell.
     val written = lineKey ?: departed?.toString()
