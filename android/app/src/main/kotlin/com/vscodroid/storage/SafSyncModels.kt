@@ -572,7 +572,7 @@ internal class WatchSession(
      */
     @Volatile var removalsBehindRenames: List<PendingDelete> = emptyList()
 
-    /** What the watcher hears that is left to this session's first rescan; null once that rescan has begun, or for none. */
+    /** What the watcher leaves to the first rescan. The writer waits for it to finish before expiring departures. */
     @Volatile var owed: OwedRenames? = null
 
     /**

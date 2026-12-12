@@ -23,6 +23,7 @@ import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
@@ -5453,12 +5454,123 @@ open class SafPendingDeleteTest {
             movedTelling(it, "other/inner", "moved/inner")
             rewritten("moved/inner/i.txt")
         }
+        assertInnerMovedAfterReopen()
+    }
+
+    /** The watcher hears [change] while the folder is open. Its dispatcher handles it once the watches have ended. */
+    private fun closeBeforeHandling(change: (tell: (Int, String) -> Unit) -> Unit) {
+        val stopped = AtomicBoolean()
+        nextOpenClosedBeforeRescan { tell ->
+            val engine = engines.last()
+            engine.session.dispatchObserverEvent(engine.observerQueueCapacity) {
+                stopped.set(awaitTrue { !engine.isWatching && engine.watchedDirectoryKeys.isEmpty() })
+            }
+            change(tell)
+        }
+        assertTrue(stopped.get(), "precondition: the move did not wait for the watches to end")
+    }
+
+    @Test
+    fun `a move heard before the folder closes but handled after its watches end keeps its history without a refusal`() {
+        renamedBeforeDeath()
+
+        closeBeforeHandling { tell ->
+            movedTelling(tell, "other/inner", "moved/inner")
+            rewritten("moved/inner/i.txt")
+        }
+
+        assertInnerMovedAfterReopen()
+    }
+
+    @Test
+    fun `a folder moved out before the watches end is deleted when the queued departure runs at close`() {
+        device.addFile("gone/a.txt", "A")
+        renamedBeforeDeath()
+
+        closeBeforeHandling { tell ->
+            assertTrue(File(mirror, "gone").renameTo(File(root, "trash")))
+            tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "gone")
+        }
+
+        assertFalse(device.exists("gone"), "the device kept the folder deleted in the Explorer")
+        nextOpenWatching()
+        assertFalse(File(mirror, "gone").exists(), "the next open copied the deleted folder back")
+        assertRenamedHolding(listOf("O"), "other/o.txt")
+        noNotices()
+    }
+
+    @Test
+    fun `a move into a folder awaiting its rescan keeps its history when the arrival waits past the window`() {
+        renamedBeforeDeath()
+
+        nextOpenClosedBeforeRescan { tell ->
+            val engine = engines.last()
+            val arrival = CountDownLatch(1)
+            try {
+                assertTrue(File(mirror, "other/inner").renameTo(File(mirror, "moved/inner")))
+                tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "other/inner")
+                engine.dispatched()
+                val timedOut = AtomicBoolean()
+                engine.session.dispatchObserverEvent(engine.observerQueueCapacity) {
+                    timedOut.set(!arrival.await(10, TimeUnit.SECONDS))
+                }
+                tell(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, "moved/inner")
+                rewritten("moved/inner/i.txt")
+                // Both halves were heard. Give the idle writer one turn before the dispatcher handles the arrival.
+                engine.closeWindows()
+                var turns = 0
+                engine.runWriteBackLoop { turns++ == 0 }
+                assertFalse(timedOut.get(), "precondition: the arrival did not wait for the writer")
+            } finally {
+                arrival.countDown()
+            }
+        }
+        assertInnerMovedAfterReopen()
+    }
+
+    @Test
+    fun `a folder moved out as the rescan sends a rename is deleted without a warning about its child`() {
+        device.addFile("gone/a.txt", "A")
+        renamedBeforeDeath()
+        val tried = AtomicBoolean()
+
+        nextOpenChangedBeforeRescan(Taken.AFTER_THE_RENAMES, thereafter = { engine ->
+            engine.dispatched()
+            val session = engine.session
+            val now = engine.monotonicClock()
+            val scanning = AtomicBoolean()
+            engine.monotonicClock = {
+                // Close the window as the dispatcher handles the rescan's rename. The writer drops a
+                // retry of a missing file on an idle turn. The first drop can be on a turn already in
+                // progress, so wait for a second while the rescan still holds its jobs.
+                if (Thread.currentThread() !== session.worker && scanning.compareAndSet(false, true)) {
+                    val missing = File(mirror, "missing").absolutePath
+                    tried.set((1..2).all {
+                        engine.heldBack[missing] = HeldBackSave(null, 0L, 0L, device.treeUri)
+                        awaitTrue { !engine.heldBack.containsKey(missing) }
+                    })
+                }
+                if (scanning.get()) now + SafSyncEngine.RENAME_PAIR_WINDOW_MS + 1 else now
+            }
+        }) { tell ->
+            assertTrue(File(mirror, "gone").renameTo(File(root, "trash")))
+            tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "gone")
+        }
+
+        assertTrue(tried.get(), "precondition: the idle writer did not run during the rescan")
+        assertTrue(awaitTrue { !device.exists("gone") }, "the device kept the folder after the rescan")
+        assertRenamedHolding(listOf("O"), "other/o.txt")
+        noNotices()
+    }
+
+    private fun assertInnerMovedAfterReopen() {
         nextOpenWatching()
 
         assertRenamedHolding(
             listOf("inner history", "rewritten moved/inner/i.txt", null),
             "moved/inner/.git/HEAD", "moved/inner/i.txt", "other/inner/i.txt",
         )
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent for a move: ${device.deleteCalls}")
         noNotices()
     }
 
