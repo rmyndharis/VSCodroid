@@ -34,7 +34,7 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
 | Android Studio    | Latest stable                  | With Android API 37 SDK                      |
 | Android NDK       | r27+                           | For cross-compiling native modules           |
 | CMake             | 3.x or 4.x                     | Builds libzmq for the zeromq addon. On PATH, or the Android SDK's `cmake` package |
-| JDK               | 17+                            | Required by Gradle                           |
+| JDK               | 17+                            | Required by Gradle. The unit tests also need `SecureDirectoryStream`, see [Unit Tests](#unit-tests) |
 | Node.js           | 20 or newer                    | `setup.sh` refuses anything older. The Code - OSS server build does not use this one: it takes its Node from upstream's `.nvmrc` at the pinned commit. TypeScript-based self-checks (`test-auth-callback-provider.js`, `test-bridge-relay.js`, `test-saf-mirror-usage.js`, `test-server-startup.js`, `test-server-run-proof.js` and `test-server-serve-file.js`) require `node:module.stripTypeScriptTypes` and exit with a diagnostic when it is unavailable; CI runs on Node 24 |
 | Python            | 3.x                            | For node-gyp, and for every `scripts/*.py` the build and the Gradle verification tasks run. Local runs of `scripts/check-workflow-steps.py` need PyYAML: install the hash-pinned dependency with `pip install --require-hashes -r requirements-dev.txt` |
 | Git               | Any recent version             | -                                            |
@@ -647,6 +647,18 @@ Output: `android/app/build/outputs/apk/debug/app-debug.apk` (debug package name:
 
 ```bash
 cd android && ./gradlew testDebugUnitTest
+```
+
+The suite needs a JVM whose default filesystem provides `java.nio.file.SecureDirectoryStream`.
+`StorageManager` refuses to delete anything without one, so on such a JVM every test that expects a
+deletion fails. The test task checks this before the first test and stops with a message naming the
+JVM it found. Linux JDKs provide it, and CI runs Temurin 17 on Linux. On macOS it depends on the
+JDK: Homebrew's OpenJDK 21 does not provide it, and the JetBrains Runtime 25 that Android Studio
+bundles does and runs the whole suite. To check another JDK, point `JAVA_HOME` at it and run one
+class; the task stops at once if the JDK falls short:
+
+```bash
+cd android && JAVA_HOME=/path/to/jdk ./gradlew :app:testDebugUnitTest --tests 'com.vscodroid.StartColorTest'
 ```
 
 This is the JVM suite, and it needs no device: `build.yml`'s test job runs it against the real

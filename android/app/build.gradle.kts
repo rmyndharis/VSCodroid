@@ -1,3 +1,5 @@
+import java.nio.file.Files
+import java.nio.file.SecureDirectoryStream
 import java.util.Properties
 import javax.inject.Inject
 import org.gradle.api.file.ConfigurableFileCollection
@@ -566,8 +568,36 @@ dependencies {
     androidTestImplementation(libs.androidx.test.uiautomator)
 }
 
+// scripts/update-gradle-verification.sh runs one test class under
+// --write-verification-metadata only so Gradle resolves the test classpath. That run
+// judges no test, so the host check below lets it through on any JDK.
+val writingVerificationMetadata = gradle.startParameter.writeDependencyVerifications.isNotEmpty()
+
 tasks.withType<Test> {
     useJUnitPlatform()
+    // StorageManager.deleteFile and deleteRecursive refuse to delete anything without a
+    // SecureDirectoryStream, on purpose, so on a JVM without one (OpenJDK 21 on macOS is one)
+    // every test that expects a deletion fails, about a thousand of them, and none says why.
+    // Checked in the Gradle JVM, which is also the test JVM only while no Java toolchain is
+    // configured: the day one is, this has to move into the test JVM.
+    doFirst {
+        if (writingVerificationMetadata) return@doFirst
+        val secure = Files.newDirectoryStream(temporaryDir.toPath()).use {
+            it is SecureDirectoryStream<*>
+        }
+        if (!secure) {
+            throw GradleException(
+                "The unit tests need a JVM whose default filesystem provides " +
+                    "java.nio.file.SecureDirectoryStream: the app's cleanup refuses to delete " +
+                    "without one, so the tests that expect a deletion would fail. This JVM " +
+                    "does not provide it: ${System.getProperty("java.vendor")} " +
+                    "${System.getProperty("java.version")} at ${System.getProperty("java.home")}. " +
+                    "Run on Linux, or run Gradle on a JDK that provides it (JAVA_HOME, or " +
+                    "the Gradle JDK setting in Android Studio); see \"Unit Tests\" in " +
+                    "CONTRIBUTING.md for how to check one."
+            )
+        }
+    }
     // JBR routes java.io through NIO, so static Files mocks intercept class loading.
     // Keep test-worker class loading independent of those filesystem mocks.
     jvmArgs("-Djbr.java.io.use.nio=false")
