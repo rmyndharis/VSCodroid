@@ -1041,7 +1041,7 @@ async function exitingBootstrapPreservesReplacementNote() {
     // server.js, where nothing else would notice a missing bracket until a device
     // silently stopped applying the list.
     const bodies = [...once.matchAll(/<script>\n([\s\S]*?)\n\t\t<\/script>/g)].map((m) => m[1]);
-    assert.strictEqual(bodies.length, 5, `expected the five injected scripts, got ${bodies.length}`);
+    assert.strictEqual(bodies.length, 6, `expected the six injected scripts, got ${bodies.length}`);
     bodies.forEach((b) => new Function(b)); // eslint-disable-line no-new-func -- a parse check
 
     // The page is also given the extension recommendations, and they have to land
@@ -1050,12 +1050,21 @@ async function exitingBootstrapPreservesReplacementNote() {
     // the settings is read by nothing.
     assert.ok(once.includes(BLACK_FORMATTER), `${BLACK_FORMATTER} did not reach the page`);
 
-    // Run both scripts the way the page would, rather than trusting the text. A
+    // Run the scripts the way the page would, rather than trusting the text. A
     // recommendation that parses but writes to the wrong key would pass a string
     // check and reach a device suggesting nothing. The starting theme reads the
     // page's storage and has a case of its own below.
     {
-        const settings = { additionalTrustedDomains: ['https://example.invalid'] };
+        const settings = {
+            additionalTrustedDomains: ['https://example.invalid'],
+            productConfiguration: {
+                extensionsGallery: {
+                    serviceUrl: 'https://open-vsx.org/vscode/gallery',
+                    resourceUrlTemplate: 'http://127.0.0.1:13337/stable-abc/web-extension-resource/' +
+                        'open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}',
+                },
+            },
+        };
         const el = {
             getAttribute: () => JSON.stringify(settings),
             setAttribute: (_name, value) => Object.assign(settings, JSON.parse(value)),
@@ -1077,6 +1086,10 @@ async function exitingBootstrapPreservesReplacementNote() {
             settings.additionalTrustedDomains.includes('https://login.microsoftonline.com'),
             'the trusted-domain script did not add login.microsoftonline.com',
         );
+        assert.deepStrictEqual(settings.productConfiguration.extensionsGallery, {
+            serviceUrl: 'https://open-vsx.org/vscode/gallery',
+            resourceUrlTemplate: 'https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}',
+        }, 'web extensions need the Open VSX resource URL without the local server prefix');
         const recommended = settings.productConfiguration?.extensionRecommendations;
         assert.ok(recommended, 'no extensionRecommendations under productConfiguration');
         const entry = recommended[BLACK_FORMATTER];
@@ -2189,7 +2202,7 @@ async function exitingBootstrapPreservesReplacementNote() {
     const page = fs.readFileSync(pagePath, 'utf8');
     const injected = [...page.matchAll(/<script nonce="\{\{WORKBENCH_SCRIPT_NONCE\}\}">\n(\t\t\t\/\* vscodroid-[\s\S]*?)\n\t\t<\/script>/g)];
     assert.strictEqual(
-        injected.length, 5,
+        injected.length, 6,
         `the injected scripts do not carry the page's nonce, so its policy refuses them:\n${page}`,
     );
     assert.ok(!/\n\t\t<script>\n/.test(page), 'a bare <script> was injected into a page trusted by nonce');
