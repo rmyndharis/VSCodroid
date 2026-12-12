@@ -601,12 +601,9 @@ tasks.withType<Test> {
     // JBR routes java.io through NIO, so static Files mocks intercept class loading.
     // Keep test-worker class loading independent of those filesystem mocks.
     jvmArgs("-Djbr.java.io.use.nio=false")
-    // The whole suite runs in one JVM (no forkEvery), and a Gradle test worker gets a 512 MB
-    // heap unless told otherwise. What earlier test classes keep reachable, MockK stubs among
-    // it, still counts against that late in the run. CI died with "OutOfMemoryError: Java heap
-    // space" in the Gradle Test Executor after about 16 and 18 minutes, then passed unchanged
-    // on a re-run. This is a ceiling and not an allocation: it adds room and does not locate
-    // what holds the stubs.
+    // CI ran out of heap twice at the 512 MiB default. In one full run on Linux
+    // with Temurin 17, the heap reached 768 MiB before a collection. Leave room
+    // for the whole suite to run in one JVM.
     maxHeapSize = "2g"
     // MockK needs reflective access to Files internals for publication failure tests,
     // to UUID's for temporary name collisions, and to ZIP internals for the extraction barrier.

@@ -157,6 +157,8 @@ class ToolchainReinstallRecoveryTest {
         install.install("toolchain_java")
         complete(listener.captured)
         assertTrue(failed.await(5, TimeUnit.SECONDS), "the real copy never reported its failure")
+        // The failure callback runs before the installer releases its process-wide pack claim.
+        awaitLaunchPass(install)
         assertTrue(state.isFile, "the prior ownership record must remain recoverable")
         assertEquals(children.first().readText(), first.readText(), "the fixture never reached a partial reinstall")
         val marker = File(filesDir, "home/.vscodroid/toolchain-installing/toolchain_java.json")
@@ -229,6 +231,7 @@ class ToolchainReinstallRecoveryTest {
         install.install("toolchain_java")
         complete(listener.captured)
         assertTrue(failed.await(5, TimeUnit.SECONDS), "the install never reported its failure")
+        awaitLaunchPass(install)
 
         assertEquals(ToolchainFailure.INTERNAL, why, "a folder in the pack's way was reported as a lack of room")
         assertEquals("previous one", first.readText(), "the copy started over a path it could not finish")
