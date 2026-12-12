@@ -95,6 +95,8 @@ const EXTENSION_RECOMMENDATIONS = {
 // above so either script can be added to a page that already has the other.
 const RECOMMENDATIONS_MARKER = 'vscodroid-extension-recommendations';
 
+const EXTENSION_RESOURCES_MARKER = 'vscodroid-extension-resources';
+
 // What says the page already starts on the last theme; see the block that adds it.
 const INITIAL_THEME_MARKER = 'vscodroid-initial-theme';
 
@@ -513,6 +515,23 @@ if (!fs.existsSync(rehEntryPoint)) {
     } catch (e) {
         log('error', `Could not widen the trusted link domains: ${e.message}`);
         log('error', 'External links still open, behind the confirmation dialog.');
+    }
+
+    // The server rewrites the gallery template to a local URL. Its resource
+    // handler reads the leading slash as an empty host and returns 403. Open VSX
+    // supports cross-origin requests, so let the page fetch the files directly.
+    try {
+        const added = extendWorkbenchPage(workbenchHtmlPath, EXTENSION_RESOURCES_MARKER, [
+            '\t\t\t\t\tvar gallery = settings.productConfiguration && settings.productConfiguration.extensionsGallery;',
+            '\t\t\t\t\tif (gallery) {',
+            `\t\t\t\t\t\tgallery.resourceUrlTemplate = ${JSON.stringify(productOverrides.extensionsGallery.resourceUrlTemplate)};`,
+            '\t\t\t\t\t}',
+        ]);
+        if (added) {
+            log('info', 'Open VSX resource URL given to the workbench page');
+        }
+    } catch (e) {
+        log('error', `Could not set the web extension resource URL: ${e.message}`);
     }
 
     // Give the page the extension recommendations, which reach it the same way and
