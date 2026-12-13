@@ -957,9 +957,15 @@ class MaintenanceScriptsTest(unittest.TestCase):
         if not PYYAML:
             self.skipTest("check-workflow-steps.py needs PyYAML")
         fixture, check = self.step_checks_fixture("reports")
+        unit = "./gradlew testDebugUnitTest --rerun"
+        skips = "python3 scripts/check-unit-test-skips.py android/app/build/test-results/testDebugUnitTest"
         healthy = check("check-workflow-steps.py")
         self.assertEqual(0, healthy.returncode, healthy.stdout + healthy.stderr)
         for name, original, replacement in (
+            ("build.yml", unit, "echo ok"),
+            ("build.yml", skips + " --allow-pack-skips", "echo ok"),
+            ("release.yml", unit, "./gradlew testDebugUnitTest"),
+            ("release.yml", skips, skips + " --allow-pack-skips"),
             ("build.yml", "Upload unit test results", "Other files"),
             ("build.yml", "        if: ${{ !cancelled() }}\n", ""),
             ("build.yml", "android/app/build/reports/tests/testDebugUnitTest/", "missing/"),
