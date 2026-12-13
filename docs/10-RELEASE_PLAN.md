@@ -457,12 +457,12 @@ with no section naming the version a user installed.
      (the summary sets the asset it replaced beside the new one, and the run also
      compares that line with the published asset's digest), then dispatch the run
      again. A change to the Kotlin alone does not need that
-   - Device run: the run below also starts by checking `DEVICE_RUN_RECORD`
-     (`check-device-run-record.py`). Fetch and package the pinned server, boot a
-     throwaway arm64 AVD, run `bash scripts/device-test.sh --instrumented --device
-     <serial>` and commit the record it writes, alone. It names the git trees of
-     `android/app/src/main` and `android/app/src/androidTest`, so a change to
-     either, a Kotlin-only one included, makes it stale and the run red
+   - Fetch and package the pinned server after committing the code. Run
+     `bash scripts/device-test.sh --instrumented --device <serial>` on disposable
+     arm64 AVDs at both `minSdk` and `targetSdk`, one at a time. Verify
+     `python3 scripts/check-device-run-record.py` passes. Commit the complete
+     `DEVICE_RUN_RECORD` alone. Repeat both runs if `android/app/src/main`,
+     `android/app/src/androidTest` or the pinned server changes.
    - Build: `gh workflow run release.yml --ref main`. Once that run is green,
      `gh run download <run-id> -n release-artifacts -D /tmp/vscodroid-rc`
    - APK: /tmp/vscodroid-rc/android/app/build/outputs/apk/release/app-release.apk,

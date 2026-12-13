@@ -2876,6 +2876,7 @@ esac
                                    "android/app/build/\n")
         write(root / "VSCODE_VERSION", "1.2.3\n")
         write(root / "SERVER_SHA256", f"{hashlib.sha256(tarball).hexdigest()}  {name}\n")
+        write(root / "android/app/build.gradle.kts", "minSdk = 29\ntargetSdk = 36\n")
         write(root / "android/app/src/main/Main.kt", "class Main\n")
         write(root / "android/app/src/androidTest/kotlin/ATest.kt",
               "class ATest {\n    @Test fun one() {}\n    @Test fun two() {}\n}\n")
@@ -2901,18 +2902,19 @@ esac
         bin_dir.mkdir()
         (bin_dir / "python3").symlink_to(sys.executable)
         write(bin_dir / "adb", '''#!/bin/bash
+if [ "$1" = "-s" ] && [ "$2" = "emulator-5554" ]; then shift 2; fi
 case "$*" in
     devices) printf 'List of devices attached\\nemulator-5554\\tdevice\\n' ;;
     'shell getprop sys.boot_completed') printf '1\\n' ;;
     'shell getprop ro.product.cpu.abi') printf 'arm64-v8a\\n' ;;
-    'shell getprop ro.build.version.sdk') printf '29\\n' ;;
+    'shell getprop ro.build.version.sdk') echo "$FIXTURE_API" ;;
     'shell getprop ro.build.fingerprint') printf 'fixture/device:16/userdebug\\n' ;;
     *) printf 'Unexpected stub call: %s\\n' "$*" >&2; exit 97 ;;
 esac
 ''', True)
         return root
 
-    def instrumented_run(self, root, xml=None, status=0):
+    def instrumented_run(self, root, xml=None, status=0, api=29, serial=False):
         suite = None
         if xml is not None:
             suite = root / "fixture.xml"
@@ -2920,7 +2922,9 @@ esac
         extra = {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "FIXTURE_STATUS": str(status), **self.GIT_ISOLATED}
         if suite:
             extra["FIXTURE_XML"] = str(suite)
-        return run(["/bin/bash", str(root / "scripts/device-test.sh"), "--instrumented"], root, extra)
+        extra["FIXTURE_API"] = str(api)
+        command = ["/bin/bash", str(root / "scripts/device-test.sh"), "--instrumented"]
+        return run(command + (["--device", "emulator-5554"] if serial else []), root, extra)
 
     def test_instrumented_run_records_what_a_release_is_held_to_and_nothing_less(self):
         clean = ('<testsuites tests="2" failures="0" errors="0" skipped="0"><testsuite name="com.example.ATest" '
@@ -2931,7 +2935,7 @@ esac
         def check(root):
             return run(checker, root, {"PATH": f"{root / 'bin'}:/usr/bin:/bin", **self.GIT_ISOLATED})
 
-        # A clean and whole run on a committed tree writes the record, and the checker then passes on it.
+        # Each device contributes one run. The first run alone cannot clear the release gate.
         root = self.instrumented_checkout("recorded")
         result = self.instrumented_run(root, clean)
         self.assertEqual(0, result["status"], result)
@@ -2942,6 +2946,15 @@ esac
                      f"server-sha256 {server_digest}\n", "server-name vscode-reh-web-linux-arm64-1.2.3.tar.gz\n"):
             self.assertIn(line, record)
         self.assertIn("digest ", record.splitlines()[-1])
+        partial = check(root)
+        self.assertEqual(1, partial["status"], partial)
+        self.assertIn("API 36", partial["stdout"])
+        result = self.instrumented_run(root, clean, api=36, serial=True)
+        self.assertEqual(0, result["status"], result)
+        both = (root / "DEVICE_RUN_RECORD").read_text()
+        self.assertEqual(2, both.count("device fixture/device:16/userdebug\n"), both)
+        self.assertEqual(1, both.count("api 29\n"), both)
+        self.assertEqual(1, both.count("api 36\n"), both)
         self.assertEqual(0, check(root)["status"], check(root))
         # Later work on the app is noticed.
         write(root / "android/app/src/main/Main.kt", "class Main2\n")
@@ -2952,6 +2965,10 @@ esac
         self.assertEqual(1, stale["status"], stale)
         self.assertIn("android/app/src/main is not the tree the run saw", stale["stdout"], stale)
         self.assertIn("scripts/device-test.sh --instrumented --device <serial>", stale["stdout"], stale)
+        self.assertEqual(0, self.instrumented_run(root, clean, api=36)["status"])
+        refreshed = (root / "DEVICE_RUN_RECORD").read_text()
+        self.assertNotIn("api 29\n", refreshed)
+        self.assertIn("API 29", check(root)["stdout"])
 
         # A good run on a tree with something uncommitted stays a good run and records nothing.
         root = self.instrumented_checkout("dirty")

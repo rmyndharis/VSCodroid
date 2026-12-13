@@ -216,9 +216,10 @@ ProcessManager or FirstRunSetup, and before tagging a release. Read the XML unde
 `app/build/outputs/androidTest-results/connected/` rather than the exit code: a
 run that dies before reaching the tests writes no results and exits the same way
 a genuine failure does. `scripts/device-test.sh --instrumented` does that reading
-and, for a clean and whole run on a committed tree, writes `DEVICE_RUN_RECORD`;
-`release.yml` refuses a tag whose record does not describe the commit
-(`scripts/check-device-run-record.py`, whose `--self-test` lint runs).
+and updates one section of `DEVICE_RUN_RECORD` per clean, complete run on a
+committed tree. A release requires both `minSdk` and `targetSdk` on arm64 with
+the same app tree, test tree and pinned server. Lint exercises the checker
+with `python3 scripts/check-device-run-record.py --self-test`.
 
 CI compiles them and stops there, in the `Unit Tests` job of `build.yml`
 (`assembleDebugAndroidTest`). That catches them drifting out of the app's API and
