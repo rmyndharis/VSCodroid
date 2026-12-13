@@ -621,7 +621,8 @@ tasks.withType<Test> {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         showExceptions = true
         showCauses = true
-        showStackTraces = false
+        showStackTraces = true
+        stackTraceFilters = setOf(org.gradle.api.tasks.testing.logging.TestStackTraceFilter.ENTRY_POINT)
     }
 
     // This build script is a genuine input to the unit tests, because one of
