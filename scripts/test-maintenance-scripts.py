@@ -952,6 +952,43 @@ class MaintenanceScriptsTest(unittest.TestCase):
         self.assertIn("licenses/LICENSE.ICU", unkeyed.stdout)
         self.assertIn("licenses/COPYRIGHT.musl", unkeyed.stdout)
 
+    def test_workflow_steps_keep_failure_reports_and_check_the_shipped_permissions(self):
+        self.assertTrue(PYYAML or not os.environ.get("CI"), "CI images carry PyYAML")
+        if not PYYAML:
+            self.skipTest("check-workflow-steps.py needs PyYAML")
+        fixture, check = self.step_checks_fixture("reports")
+        healthy = check("check-workflow-steps.py")
+        self.assertEqual(0, healthy.returncode, healthy.stdout + healthy.stderr)
+        for name, original, replacement in (
+            ("build.yml", "Upload unit test results", "Other files"),
+            ("build.yml", "        if: ${{ !cancelled() }}\n", ""),
+            ("build.yml", "android/app/build/reports/tests/testDebugUnitTest/", "missing/"),
+            ("build.yml", "android/app/build/test-results/testDebugUnitTest/", "missing/"),
+            ("build.yml", "unit-test-results", "other-results"),
+            ("build.yml", "if: ${{ !cancelled() }}", "if: success()"),
+            ("lint.yml", "python3 scripts/check-permission-claims.py", "echo ok"),
+            ("release.yml", "python3 scripts/check-permission-claims.py --require-merged",
+             "python3 scripts/check-permission-claims.py"),
+        ):
+            workflow = fixture / ".github/workflows" / name
+            text = workflow.read_text()
+            with self.subTest(name=name, original=original):
+                self.assertEqual(1, text.count(original))
+                workflow.write_text(text.replace(original, replacement))
+                result = check("check-workflow-steps.py")
+                self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertIn(name, result.stdout)
+            workflow.write_text(text)
+
+        build = fixture / ".github/workflows/build.yml"
+        text = build.read_text()
+        skips = text.index("      - name: Check unit test skips")
+        upload = text.index("      - name: Upload unit test results")
+        build.write_text(text[:skips] + text[upload:] + "\n" + text[skips:upload])
+        result = check("check-workflow-steps.py")
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("build.yml", result.stdout)
+
     def test_workflow_step_check_refuses_an_unbounded_package_index_refresh(self):
         """An apt-get update with no bound on it can hold a stalled mirror for the whole job's budget."""
         self.assertTrue(PYYAML or not os.environ.get("CI"), "CI images carry PyYAML")

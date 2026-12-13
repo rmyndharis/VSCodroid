@@ -189,6 +189,9 @@ BOUNDED_REFRESH = re.compile(r"\btimeout\s+\d+\s+apt-get update\b")
 # from lint.yml alone left every other rule green: check-build-steps.py asks only
 # whether something runs a checker, and release.yml still did, while every pull
 # request and every push to main had stopped running it.
+TEST_REPORTS = "Upload unit test results"
+SOURCE_PERMISSIONS = "Check the privacy policy and SECURITY.md match the permissions that ship"
+SHIPPED_PERMISSIONS = "Check the shipped permissions against the privacy policy and SECURITY.md"
 REQUIRED_STEPS = {
     "lint.yml": (
         "Check the documented build steps match the workflows",
@@ -198,7 +201,7 @@ REQUIRED_STEPS = {
         "Check Gradle dependencies are held to checksums",
         "Check the bridge API spec matches the registered signatures",
         "Check local network access survives the targetSdk in use",
-        "Check the privacy policy and SECURITY.md match the permissions that ship",
+        SOURCE_PERMISSIONS,
         "Check no user-facing text is stranded in Kotlin",
         "Check the lint baseline has not grown",
         "Check the tree writes plain punctuation",
@@ -233,6 +236,7 @@ REQUIRED_STEPS = {
         "Copy the server for unit tests",
         "Run unit tests",
         "Check unit test skips",
+        TEST_REPORTS,
         "Check every shipped library is attributed",
         "Check the wheelhouse matches the bundled Python",
         "Check the bundled extensions match the notices",
@@ -257,7 +261,7 @@ REQUIRED_STEPS = {
         "Check every workflow step is runnable and pinned",
         "Check the bridge API spec matches the registered signatures",
         "Check local network access survives the targetSdk in use",
-        "Check the privacy policy and SECURITY.md match the permissions that ship",
+        SOURCE_PERMISSIONS,
         "Check no user-facing text is stranded in Kotlin",
         "Check the lint baseline has not grown",
         "Check the welcome screen states nothing that goes stale",
@@ -298,7 +302,7 @@ REQUIRED_STEPS = {
         "Compare recorded licences against Termux",
         "Refuse an asset the base module and a pack both ship",
         "Hold the user guide's tool versions to what this build resolved",
-        "Check the shipped permissions against the privacy policy and SECURITY.md",
+        SHIPPED_PERMISSIONS,
         "Refuse an asset path that is both a file and a folder",
         "Sign toolchain digest manifest",
         "Require every artifact, and report its size",
@@ -314,6 +318,7 @@ REQUIRED_STEPS = {
 # failing anything. A skipped job skips every job that needs it, and a skipped
 # job passes a required status check. `continue-on-error` is never allowed.
 ALLOWED_CONDITIONS = {
+    "build.yml": {TEST_REPORTS: "${{ !cancelled() }}"},
     "release.yml": {
         "Check the tag matches the app version": "github.event_name == 'push'",
         # The publishing job, whose gate the fourth rule asks about as well.
@@ -448,6 +453,42 @@ def first_gate_problems(doc):
         return []
     return [f"release.yml: {FIRST_GATE!r} is not the step right after checkout in job build-release, so something "
             f"that takes time or touches a secret can run before a tag with no device run behind it is refused"]
+
+
+def verification_problems(name, doc):
+    """Steps whose name alone cannot tell whether they still check or retain the right files."""
+    job = {"build.yml": "test", "lint.yml": "lint", "release.yml": "build-release"}.get(name)
+    if not job:
+        return []
+    steps = doc.get("jobs", {}).get(job, {}).get("steps", [])
+    names = [step.get("name") for step in steps]
+    where = f"{name}: job {job}"
+    if name == "build.yml":
+        order = ["Run unit tests", "Check unit test skips", TEST_REPORTS]
+        if [label for label in names if label in order] != order:
+            return [f"{where} must upload unit test results after the tests and skip check"]
+        upload = steps[names.index(TEST_REPORTS)]
+        inputs = upload.get("with") or {}
+        paths = {line.strip().rstrip("/") for line in str(inputs.get("path", "")).splitlines()}
+        if (not str(upload.get("uses", "")).startswith("actions/upload-artifact@")
+                or upload.get("if") != ALLOWED_CONDITIONS[name][TEST_REPORTS]
+                or inputs.get("name") != "unit-test-results"
+                or paths != {"android/app/build/test-results/testDebugUnitTest",
+                             "android/app/build/reports/tests/testDebugUnitTest"}):
+            return [f"{where} must upload unit-test-results with both XML and HTML even on failure"]
+        return []
+
+    command = "python3 scripts/check-permission-claims.py"
+    if names.count(SOURCE_PERMISSIONS) != 1 or steps[names.index(SOURCE_PERMISSIONS)].get("run") != command:
+        return [f"{where} must run {command} on the source manifest"]
+    if name == "release.yml":
+        if names.count(SHIPPED_PERMISSIONS) != 1:
+            return [f"{where} must check the shipped permissions once"]
+        check = names.index(SHIPPED_PERMISSIONS)
+        if (steps[check].get("run") != command + " --require-merged"
+                or not any(step.get("run") == "./gradlew bundleRelease" for step in steps[:check])):
+            return [f"{where} must check permissions with --require-merged after bundleRelease"]
+    return []
 
 
 def unbounded_refreshes(name, doc):
@@ -1073,6 +1114,7 @@ def main() -> int:
         failures.extend(conditioned_steps(path.name, doc, REQUIRED_STEPS.get(path.name, ())))
         if path.name == "release.yml":
             failures.extend(first_gate_problems(doc))
+        failures.extend(verification_problems(path.name, doc))
         failures.extend(unbounded_refreshes(path.name, doc))
         failures.extend(concurrency_problems(path.name, doc))
         for job_name, job in (doc.get("jobs") or {}).items():
