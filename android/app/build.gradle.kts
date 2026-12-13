@@ -791,6 +791,15 @@ tasks.withType<Test> {
     )
         .withPropertyName("toolchainDownloadScripts")
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    // ToolchainRegistryTest measures built packs. ToolchainCppPackTest also reads the manifest
+    // and installs the real files. A checkout without generated packs still runs the other tests.
+    for (pack in android.assetPacks) {
+        val name = pack.removePrefix(":")
+        val assets = rootProject.file("$name/src/main/assets")
+        inputs.files(assets.resolve("usr"), assets.resolve("$name.json"))
+            .withPropertyName("${name}TestAssets")
+            .withPathSensitivity(PathSensitivity.RELATIVE)
+    }
     inputs.files(
         rootProject.projectDir.parentFile.resolve(".github/workflows/lint.yml"),
         rootProject.projectDir.parentFile.resolve(".github/workflows/release.yml"),
