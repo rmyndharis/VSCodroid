@@ -365,6 +365,9 @@ jobs:
       - name: Check the shipped documents are not dated before their contents
         run: python3 scripts/check-document-dates.py
 
+      - name: Check that every expected patch still exists
+        run: bash scripts/check-patches-apply.sh --check-expected
+
       # `git apply --stat` parses a patch without needing the tree it applies to,
       # so the one thing that cannot be checked on a pull request -- whether the
       # patches still apply -- is separated here from the thing that can: whether
