@@ -224,6 +224,7 @@ REQUIRED_STEPS = {
         "Check every Markdown table is drawn as written",
         "Check the instrumented suite matches what documents it",
         "Check the shipped documents are not dated before their contents",
+        "Check that every expected patch still exists",
         "Check every patch is still readable by git",
         "Check the device suite can still read what it asserts",
         "Check the device run record gate still refuses what it exists to refuse",

@@ -2180,12 +2180,14 @@ termux_download_packages fixture
     def drift_patch(path, old, new):
         return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-{old}\n+{new}\n")
 
-    def drift_run(self, label, patches, premise_status=0):
+    def drift_run(self, label, patches, premise_status=0, expected="", args=("2.0.0",)):
         """check-patches-apply.sh against a one-commit upstream on disk, tagged 2.0.0, and the given patches."""
         case = self.root / label
         write(case / "scripts/check-patches-apply.sh", (SOURCE / "scripts/check-patches-apply.sh").read_text(),
               executable=True)
         write(case / "scripts/check-editcontext-sync.py", f"import sys\nsys.exit({premise_status})\n")
+        if expected is not None:
+            write(case / "scripts/patch-drift-expected.txt", expected)
         write(case / "VSCODE_VERSION", "1.0.0\n")
         for name, body in patches.items():
             write(case / "patches" / name, body)
@@ -2194,13 +2196,62 @@ termux_download_packages fixture
             write(upstream / name, text + "\n")
         git_env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(case)}
         identity = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"]
-        for args in (["init", "-q"], ["add", "."], [*identity, "commit", "-q", "-m", "upstream"], ["tag", "2.0.0"]):
-            subprocess.run(["git", *args], cwd=upstream, env={**os.environ, **git_env}, check=True,
+        for cmd in (["init", "-q"], ["add", "--", "a.txt", "b.txt", "c.txt"],
+                    [*identity, "commit", "-q", "-m", "upstream"], ["tag", "2.0.0"]):
+            subprocess.run(["git", *cmd], cwd=upstream, env={**os.environ, **git_env}, check=True,
                            capture_output=True)
         (case / "bin").mkdir()
         (case / "bin/python3").symlink_to(sys.executable)
-        return run(["bash", str(case / "scripts/check-patches-apply.sh"), "2.0.0"], case,
+        return run(["bash", str(case / "scripts/check-patches-apply.sh"), *args], case,
                    {"PATH": f"{case / 'bin'}:/usr/bin:/bin", "UPSTREAM": upstream.as_uri(), **git_env})
+
+    def test_patch_drift_reports_only_new_names_but_always_checks_the_premise(self):
+        patches = {"0001-a.patch": self.drift_patch("a.txt", "old", "new"),
+                   "0002-b.patch": self.drift_patch("b.txt", "older", "newer")}
+        known = "0001-a.patch\n0002-b.patch\n"
+        same = self.drift_run("same", patches, expected=known)
+        self.assertEqual(0, same["status"], same)
+        self.assertIn("  not judged            1 (", same["stdout"])
+        self.assertIn("  new drift             0\n", same["stdout"])
+        for i, (expected, unexpected) in enumerate((("0001-a.patch\n", "0002-b.patch"),
+                                                   ("0002-b.patch\n", "0001-a.patch"))):
+            result = self.drift_run(f"extra-{i}", patches, expected=expected)
+            self.assertEqual(1, result["status"], result)
+            summary = result["stdout"].split("=== Summary ===")[-1]
+            self.assertIn("  new drift             1\n", summary)
+            self.assertIn("  new                   " + unexpected + "\n", summary)
+        premise = self.drift_run("changed", patches, expected=known, premise_status=1)
+        self.assertEqual(1, premise["status"], premise)
+        self.assertIn("0022 premise", premise["stdout"])
+        problem = self.drift_run("unreadable", patches, expected=known, premise_status=2)
+        self.assertEqual(2, problem["status"], problem)
+        patches["0002-b.patch"] = self.drift_patch("b.txt", "bravo", "newer")
+        fewer = self.drift_run("fewer", patches, expected=known.rstrip())
+        self.assertEqual(0, fewer["status"], fewer)
+        self.assertIn("  applied               1 of 2", fewer["stdout"])
+        patches["0001-a.patch"] = self.drift_patch("a.txt", "alpha", "new")
+        clear = self.drift_run("clear", patches, expected=known, args=("--", "2.0.0"))
+        self.assertEqual(0, clear["status"], clear)
+        self.assertIn("All 2 patches apply cleanly", clear["stdout"])
+
+    def test_patch_drift_validates_expectations_before_fetching(self):
+        patches = {"0001-a.patch": self.drift_patch("a.txt", "old", "new")}
+        for i, expected in enumerate(("", "0001-a.patch\n")):
+            result = self.drift_run(f"valid-{i}", patches, expected=expected, args=("--check-expected",))
+            self.assertEqual(0, result["status"], result)
+            self.assertNotIn("Fetching", result["stdout"])
+        for i, expected in enumerate((None, "0002-b.patch\n", "0001-a.patch\n0001-a.patch\n",
+                                      "../patches/0001-a.patch\n", "*.patch\n")):
+            result = self.drift_run(f"bad-{i}", patches, expected=expected, args=("--check-expected",))
+            self.assertEqual(2, result["status"], result)
+            self.assertIn("patch-drift-expected.txt", result["stderr"])
+        stale = self.drift_run("stale", patches, expected="0002-b.patch\n")
+        self.assertEqual(2, stale["status"], stale)
+        self.assertNotIn("Fetching", stale["stdout"])
+        invalid = self.drift_run("garbage", {"0001-a.patch": "invalid\n"}, expected="0001-a.patch\n")
+        self.assertEqual(2, invalid["status"], invalid)
+        option = self.drift_run("option", patches, args=("--", "--check-expected"))
+        self.assertEqual(2, option["status"], option)
 
     def test_patch_drift_judges_every_patch_after_the_first_failure(self):
         """A patch that fails stops nothing: the rest are tried against the tree without it, the first failure is
@@ -2225,7 +2276,7 @@ termux_download_packages fixture
                      "  not judged            1 (not applied after an earlier failure, may be a consequence)\n"):
             self.assertIn(line, out, mixed)
         self.assertEqual(1, out.count("  FAILED  "), mixed)
-        self.assertLess(out.index("=== Summary ==="), out.index("bumping to 2.0.0 needs 0002-b.patch rebased"))
+        self.assertLess(out.index("=== Summary ==="), out.index("Before bumping to 2.0.0, rebase 0002-b.patch"))
 
         clean = self.drift_run("drift-clean", {k: v for k, v in patches.items() if k in ("0001-a.patch", "0003-c.patch")})
         self.assertEqual(0, clean["status"], clean)

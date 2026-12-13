@@ -33,19 +33,20 @@
 #                as such and never counted as a failure of its own. Rebase the
 #                first failure and run again to learn whether it was one.
 #
-# The summary at the end names the first failure and gives the four counts, and the
-# exit status is 1 when any patch did not apply.
+# Keep both the first failure and later unapplied patches in patch-drift-expected.txt.
+# Clear the file when updating the pin. An empty file means every patch must apply.
 #
 # Usage:
 #   scripts/check-patches-apply.sh              # newest stable upstream tag
 #   scripts/check-patches-apply.sh 1.134.0      # a specific tag
+#   scripts/check-patches-apply.sh --check-expected  # offline, for lint
 #
 # UPSTREAM and PATCHES name another repository and patch directory, which is how the
 # fixtures in test-maintenance-scripts.py run it without a network. PATCHES is the
 # name build-vscode-oss.sh reads for the same directory.
 #
-# Exit codes: 0 all applied, 1 a patch did not apply or 0022's premise is gone
-# (check-editcontext-sync.py), 2 the check could not run.
+# Exit codes: 0 no new drift, 1 an unlisted patch did not apply or 0022's
+# premise is gone (check-editcontext-sync.py), 2 the check could not run.
 
 set -euo pipefail
 
@@ -67,20 +68,40 @@ patch_count=$(ls -1 "$PATCHES"/*.patch 2>/dev/null | wc -l | tr -d ' ') || true
 # elsewhere.
 [ "${patch_count:-0}" -gt 0 ] || fail "no *.patch files in $PATCHES; nothing to check"
 
+expected="$SCRIPT_DIR/patch-drift-expected.txt"
+[ -f "$expected" ] && [ ! -L "$expected" ] || fail "missing or invalid $expected"
+# Read the file once so the names used below are exactly the ones checked here.
+# Space delimiters are unambiguous because only patch basenames are allowed.
+names=$(cat "$expected") || fail "cannot read $expected"
+known=" "
+while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    [[ $name =~ ^[0-9]{4}-[a-zA-Z0-9._-]+\.patch$ ]] || fail "$expected: invalid patch name: $name"
+    [ -f "$PATCHES/$name" ] && [ ! -L "$PATCHES/$name" ] || fail "$expected: missing patch: $name"
+    [[ $known != *" $name "* ]] || fail "$expected: duplicate patch: $name"
+    known+="$name "
+done <<< "$names"
+
+if [ "$#" -eq 1 ] && [ "$1" = --check-expected ]; then
+    echo "All names in $expected match existing patches."
+    exit 0
+fi
+[ "${1:-}" != -- ] || shift
+[ "$#" -le 1 ] || fail "expected at most one upstream tag"
 TAG="${1:-}"
 if [ -z "$TAG" ]; then
     echo "Resolving the newest stable tag from $UPSTREAM"
     TAG=$(git ls-remote --tags --refs "$UPSTREAM" \
         | awk '{print $2}' | sed 's|refs/tags/||' \
         | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
-        | sort -V | tail -1) || true
+        | sort -V | tail -1) || fail "could not resolve the newest upstream tag"
     [ -n "$TAG" ] || fail "could not resolve any upstream tag; refusing to report success"
 fi
 case "$TAG" in
     *[!0-9.]*) fail "refusing a tag that is not plain digits and dots: $TAG" ;;
 esac
 
-PINNED=$(cat "$ROOT_DIR/VSCODE_VERSION" 2>/dev/null || echo "unknown")
+PINNED=$(cat "$ROOT_DIR/VSCODE_VERSION") || fail "cannot read VSCODE_VERSION"
 echo "  pinned  : $PINNED"
 echo "  checking: $TAG"
 echo "  patches : $patch_count"
@@ -125,13 +146,25 @@ applied=0
 applied_after=0
 first_failure=""
 not_judged=0
+new_drift=()
 for patch in "$PATCHES"/*.patch; do
-    name=$(basename "$patch")
+    name=${patch##*/}
     if git -C "$SRC" apply --verbose "$patch" >"$SRC/.apply.log" 2>&1; then
         applied=$((applied + 1))
         [ -z "$first_failure" ] || applied_after=$((applied_after + 1))
         echo "  ok      $name"
-    elif [ -z "$first_failure" ]; then
+        continue
+    else
+        status=$?
+        if [ "$status" -ne 1 ]; then
+            cat "$SRC/.apply.log" >&2
+            fail "git could not apply $name (exit $status)"
+        fi
+    fi
+    if [[ $known != *" $name "* ]]; then
+        new_drift+=("$name")
+    fi
+    if [ -z "$first_failure" ]; then
         first_failure="$name"
         echo "  FAILED  $name"
         echo
@@ -158,24 +191,23 @@ echo "  first failure         ${first_failure:-none}"
 echo "  applied               $applied of $patch_count ($applied_after after the first failure, onto a tree without it)"
 echo "  failed, first order   $failed_first"
 echo "  not judged            $not_judged (not applied after an earlier failure, may be a consequence)"
+echo "  new drift             ${#new_drift[@]}"
+if [ "${#new_drift[@]}" -gt 0 ]; then
+    printf '  new                   %s\n' "${new_drift[@]}"
+fi
 if [ "$premise" -ne 0 ]; then
     echo "  0022 premise          does not hold on $TAG; see the start of this output"
 fi
 
 echo
 if [ "$failed_first" -ne 0 ]; then
-    echo "This is not a broken build. The pinned tree at $PINNED is unaffected and"
-    echo "still builds. What it says is that bumping to $TAG needs $first_failure rebased"
-    echo "first, and it is cheaper to learn that now than during the bump."
+    echo "The pin is still $PINNED. Before bumping to $TAG, rebase $first_failure first."
     if [ "$not_judged" -ne 0 ]; then
         echo "The $not_judged patch(es) marked NOT APPLIED may only be a consequence of it:"
         echo "rebase it and run this again to learn which of them fail for their own sake."
     fi
-    exit 1
+else
+    echo "All $applied patches apply cleanly to $TAG."
 fi
-
-echo "All $applied patches apply cleanly to $TAG."
-if [ "$premise" -ne 0 ]; then
-    echo "They apply, but 0022 does not hold on $TAG; see the start of this output."
-fi
+[ "${#new_drift[@]}" -eq 0 ] || exit 1
 exit "$premise"
