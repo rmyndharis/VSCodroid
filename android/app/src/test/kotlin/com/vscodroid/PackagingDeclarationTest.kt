@@ -113,9 +113,8 @@ class PackagingDeclarationTest {
      * An interpolated literal is not resolved. It is judged by the text before its
      * first `$`, which has to open a string in the block, as `../../scripts/download-$name.sh`
      * is covered by the three scripts it can name. One that spells nothing before the `$`
-     * is dropped, and the only one is the pack payload `../$packName/src/main/assets/usr`,
-     * which a download script writes and git ignores: a source checkout does not carry it,
-     * and declaring it would hash a 150 MB tree on every run of every suite.
+     * is dropped. The generated packs under `../$packName/src/main/assets` are declared
+     * separately by iterating over the app's asset packs in the task.
      *
      * Suites that spawn a script under `scripts/` via `ProcessBuilder` pass a
      * `"scripts/..."` literal without a `../` prefix (resolved against `repoRoot`
