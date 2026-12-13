@@ -70,7 +70,7 @@ SECURITY = ROOT / "SECURITY.md"
 SECURITY_ITEM = "- **Permissions**:"
 LIST_MARKER = r"(?:[-+*]|\d+[.)])\s+"
 PERMISSIONS_LABEL = re.compile(
-    rf"^\s*{LIST_MARKER}[*_]*permissions[*_]*\s*:", re.IGNORECASE
+    rf"^\s*{LIST_MARKER}[*_]*permissions[*_]*(?=[:\s]|$)", re.IGNORECASE
 )
 MERGED_GLOB = "android/app/build/intermediates/merged_manifest/*/*/AndroidManifest.xml"
 # The variant whose manifest ships, and so the one a Play listing is a view of.
@@ -156,9 +156,18 @@ def named_in_security(text: str):
     if len(items) != 1 or not lines[items[0]].startswith(SECURITY_ITEM):
         return None
     index = items[0]
+    blank = False
     for line in lines[index + 1:]:
-        if re.match(LIST_MARKER, line) or line.startswith("#"):
+        if not line.strip():
+            blank = True
+            continue
+        # The canonical dash and space put this item's content at column two.
+        # A new peer item ends it, as does an unindented paragraph after a blank.
+        if re.match(r"^ ?(?:" + LIST_MARKER + r"|#{1,6}\s)", line):
             break
+        if blank and not line.expandtabs(4).startswith("  "):
+            break
+        blank = False
         if named_in_policy(line):
             return None
     return named_in_policy(lines[index])

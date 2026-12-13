@@ -692,8 +692,11 @@ class MaintenanceScriptsTest(unittest.TestCase):
             write(merged, manifest.format(permissions))
             return run([sys.executable, "-I", str(checker), "--require-merged"], self.root)
 
-        valid = check(item + "- **Example**: `READ_CONTACTS`\n", internet + libraries)
-        self.assertEqual(0, valid["status"], valid)
+        for other in ("- **Example**: `READ_CONTACTS`", " - **Example**: `READ_CONTACTS`",
+                      "\nA separate example uses `READ_CONTACTS`."):
+            with self.subTest(other=other):
+                valid = check(item + other + "\n", internet + libraries)
+                self.assertEqual(0, valid["status"], valid)
         for extra in (
             "- **Permissions**: `READ_CONTACTS`",
             "* **Permissions**: `READ_CONTACTS`",
@@ -701,6 +704,8 @@ class MaintenanceScriptsTest(unittest.TestCase):
             "-   **Permissions**: `READ_CONTACTS`",
             "1. __Permissions__: `READ_CONTACTS`",
             "- **Permissions:** `READ_CONTACTS`",
+            "- **Permissions** `READ_CONTACTS`",
+            "- **Permissions**\n  `READ_CONTACTS`",
             "  and `READ_CONTACTS`",
             "and `android.permission.READ_CONTACTS`",
             "\n  `READ_CONTACTS`",
