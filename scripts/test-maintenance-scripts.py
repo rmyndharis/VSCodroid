@@ -692,12 +692,23 @@ class MaintenanceScriptsTest(unittest.TestCase):
             write(merged, manifest.format(permissions))
             return run([sys.executable, "-I", str(checker), "--require-merged"], self.root)
 
-        valid = check(item, internet + libraries)
+        valid = check(item + "- **Example**: `READ_CONTACTS`\n", internet + libraries)
         self.assertEqual(0, valid["status"], valid)
-        with self.subTest("conflicting Permissions items"):
-            duplicate = check(item + "- **Permissions**: `READ_CONTACTS`\n", internet + libraries)
-            self.assertEqual(1, duplicate["status"], duplicate)
-            self.assertIn("SECURITY.md", duplicate["stderr"])
+        for extra in (
+            "- **Permissions**: `READ_CONTACTS`",
+            "* **Permissions**: `READ_CONTACTS`",
+            "  +  **Permissions**: `READ_CONTACTS`",
+            "-   **Permissions**: `READ_CONTACTS`",
+            "1. __Permissions__: `READ_CONTACTS`",
+            "- **Permissions:** `READ_CONTACTS`",
+            "  and `READ_CONTACTS`",
+            "and `android.permission.READ_CONTACTS`",
+            "\n  `READ_CONTACTS`",
+        ):
+            with self.subTest(extra=extra):
+                duplicate = check(item + extra + "\n", internet + libraries)
+                self.assertEqual(1, duplicate["status"], duplicate)
+                self.assertIn("SECURITY.md", duplicate["stderr"])
         with self.subTest("source permission lost on merge"):
             missing = check(item, libraries)
             self.assertEqual(1, missing["status"], missing)
