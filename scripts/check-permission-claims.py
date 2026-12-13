@@ -68,6 +68,10 @@ SECURITY = ROOT / "SECURITY.md"
 # another item, which the other items are free to mention, is not taken for the
 # list.
 SECURITY_ITEM = "- **Permissions**:"
+LIST_MARKER = r"(?:[-+*]|\d+[.)])\s+"
+PERMISSIONS_LABEL = re.compile(
+    rf"^\s*{LIST_MARKER}[*_]*permissions[*_]*\s*:", re.IGNORECASE
+)
 MERGED_GLOB = "android/app/build/intermediates/merged_manifest/*/*/AndroidManifest.xml"
 # The variant whose manifest ships, and so the one a Play listing is a view of.
 # Preferred over every other on disk however fresh, because which Gradle task a
@@ -146,9 +150,18 @@ def named_in_policy(text: str) -> set:
 
 
 def named_in_security(text: str):
-    """Read the permission list only if SECURITY.md has exactly one such item."""
-    items = [line for line in text.splitlines() if line.startswith(SECURITY_ITEM)]
-    return named_in_policy(items[0]) if len(items) == 1 else None
+    """Require a single, unambiguous line even when Markdown allows other list markers."""
+    lines = text.splitlines()
+    items = [i for i, line in enumerate(lines) if PERMISSIONS_LABEL.match(line)]
+    if len(items) != 1 or not lines[items[0]].startswith(SECURITY_ITEM):
+        return None
+    index = items[0]
+    for line in lines[index + 1:]:
+        if re.match(LIST_MARKER, line) or line.startswith("#"):
+            break
+        if named_in_policy(line):
+            return None
+    return named_in_policy(lines[index])
 
 
 def disagreement(doc, stated: set, expected: set):
@@ -382,7 +395,7 @@ def main(argv=()) -> int:
     if in_security is None:
         return fail(
             f"{SECURITY.relative_to(ROOT)} must have exactly one line starting "
-            f"{SECURITY_ITEM!r}. Keep all permissions in that item."
+            f"{SECURITY_ITEM!r}. Keep all permissions on that line without a second list."
         )
     problem = disagreement(SECURITY, in_security, expected)
     if problem:
