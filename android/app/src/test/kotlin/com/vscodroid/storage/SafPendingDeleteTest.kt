@@ -21,6 +21,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -52,11 +53,11 @@ open class SafPendingDeleteTest {
     private var tagged: FolderTags? = null
 
     /** The delivery of each directory the first engine watches, as the kernel would call it. */
-    private val deliveries = mutableMapOf<String, (Int, String?) -> Unit>()
-    private val kept = mutableListOf<String>()
-    private val refused = mutableListOf<String>()
-    private val busy = mutableListOf<String>()
-    private val localCopies = mutableListOf<String>()
+    private val deliveries = ConcurrentHashMap<String, (Int, String?) -> Unit>()
+    private val kept = CopyOnWriteArrayList<String>()
+    private val refused = CopyOnWriteArrayList<String>()
+    private val busy = CopyOnWriteArrayList<String>()
+    private val localCopies = CopyOnWriteArrayList<String>()
 
     @BeforeEach
     fun setUp() {
