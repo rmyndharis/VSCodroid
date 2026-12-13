@@ -463,10 +463,20 @@ def verification_problems(name, doc):
     steps = doc.get("jobs", {}).get(job, {}).get("steps", [])
     names = [step.get("name") for step in steps]
     where = f"{name}: job {job}"
-    if name == "build.yml":
-        order = ["Run unit tests", "Check unit test skips", TEST_REPORTS]
+    if name in ("build.yml", "release.yml"):
+        order = ["Run unit tests", "Check unit test skips"]
+        skips = "python3 scripts/check-unit-test-skips.py android/app/build/test-results/testDebugUnitTest"
+        if name == "build.yml":
+            order.append(TEST_REPORTS)
+            skips += " --allow-pack-skips"
         if [label for label in names if label in order] != order:
-            return [f"{where} must upload unit test results after the tests and skip check"]
+            return [f"{where} must run these steps once in order: {', '.join(order)}"]
+        unit = steps[names.index("Run unit tests")]
+        if unit.get("working-directory") != "android" or unit.get("run") != "./gradlew testDebugUnitTest --rerun":
+            return [f"{where} must rerun testDebugUnitTest against the current assets"]
+        if steps[names.index("Check unit test skips")].get("run") != skips:
+            return [f"{where} must run {skips}"]
+    if name == "build.yml":
         upload = steps[names.index(TEST_REPORTS)]
         inputs = upload.get("with") or {}
         paths = {line.strip().rstrip("/") for line in str(inputs.get("path", "")).splitlines()}
