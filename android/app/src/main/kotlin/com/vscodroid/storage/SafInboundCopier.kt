@@ -402,9 +402,8 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         if (doc.isDirectory) {
             clearKindConflict(doc, localPath, mirrorDir, { previousRecord }) { unplaced += it }
             localPath.mkdirs()
-            // A folder the device holds is tagged from here on, so that none the mirror holds untagged was ever the
-            // device's ([putMirrorOnlyFolders]), whether or not this open gets to write the mark of the folders.
-            folderTags.ensure(localPath)
+            // Remember even a partial fetch, without marking a new occupant of the listed name as sent.
+            tagListedFolder(localPath)
             // Before anything is put in it: a folder the device gained since the last open is new to the mirror,
             // and none of the watches this open began with covers it.
             changes?.let { watchMadeDuringOpen(it, localPath, mirrorDir) }

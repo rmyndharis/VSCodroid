@@ -8293,7 +8293,37 @@ open class SafPendingDeleteTest {
     }
 
     @Test
+    fun `a folder moved after the open checked for renames keeps its device history when the old name is reused`() {
+        withFolderTags()
+        device.addFile("dir/.git/HEAD", "ref")
+        device.addFile("keep.txt", "K")
+        runBlocking { first.initialSync(device.treeUri, mirror) { _, _ -> } }
+        first.beforeOpenRecord = {
+            assertTrue(File(mirror, "dir").renameTo(File(mirror, "moved")))
+            assertTrue(File(mirror, "dir").mkdir())
+        }
+        runBlocking { first.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+
+        nextOpenWatching()
+
+        assertEquals("ref", device.text("moved/.git/HEAD"))
+        assertTrue(device.find("dir")?.isDirectory == true)
+        assertFalse(device.exists("dir/.git/HEAD"))
+        assertTrue(device.deleteCalls.isEmpty())
+    }
+
+    @Test
     fun `a folder renamed while the folder opened and made again under its name is renamed on the device after the process died`() {
+        reopenAfterMove(sendRename = false)
+    }
+
+    @Test
+    fun `a folder made at the old name reaches the device after the process died between the rename and the create`() {
+        withFolderTags()
+        reopenAfterMove(sendRename = true)
+    }
+
+    private fun reopenAfterMove(sendRename: Boolean) {
         device.addFile("dir/x.txt", "X")
         device.addFile("dir/.git/HEAD", "ref")
         runBlocking { first.initialSync(device.treeUri, mirror) { _, _ -> } }
@@ -8303,13 +8333,39 @@ open class SafPendingDeleteTest {
             assertTrue(File(mirror, "dir").renameTo(File(mirror, "moved")))
             assertTrue(File(mirror, "dir").mkdir())
         }
-        watchingThenDied()
-        nextOpenWatching()
+        // Stop the rescan's jobs before the worker can take either of them.
+        first.afterOpenReplay = { first.session.holdLiveJobs() }
+        first.startWatching(mirror, device.treeUri)
+        assertTrue(awaitTrue { first.replayOver() })
+        first.dispatched()
+        val session = first.session
+        assertEquals(listOf(SyncType.RENAME, SyncType.CREATE), session.underway().map { it.type })
+        assertTrue(device.exists("dir/x.txt"))
+        assertFalse(device.exists("moved"))
+        if (sendRename) {
+            session.requeue(live = false) { job -> job.takeIf { it.type == SyncType.RENAME } }
+            assertTrue(awaitTrue { device.exists("moved/x.txt") && session.underway().size == 1 })
+            assertFalse(device.exists("dir"))
+            val original = first.folderTags.read(File(mirror, "moved"))
+            assertTrue(original.isNotEmpty())
+            assertEquals(original, first.recordedFolders(mirror)?.get("moved"))
+            assertEquals("", first.folderTags.read(File(mirror, "dir")))
+        }
+        val next = nextOpenWatching()
 
         assertTrue(awaitTrue { device.find("dir")?.isDirectory == true && device.exists("moved/x.txt") })
         assertEquals(listOf("X", "ref"), settledOnDevice("moved/x.txt", "moved/.git/HEAD"), "the folder was not renamed on the device")
         assertFalse(device.exists("dir/x.txt"), "the new folder under the old name was given the renamed one's files")
         assertTrue(device.deleteCalls.isEmpty(), "a folder renamed before the process died lost files on the device: ${device.deleteCalls}")
+        if (sendRename) {
+            val replacement = next.folderTags.read(File(mirror, "dir"))
+            assertTrue(replacement.isNotEmpty())
+            assertEquals(replacement, next.recordedFolders(mirror)?.get("dir"))
+            device.removeElsewhere("dir")
+            nextOpenWatching()
+            assertFalse(device.exists("dir"), "a folder removed by another app came back")
+            assertEquals("ref", device.text("moved/.git/HEAD"))
+        }
     }
 
     @Test
@@ -8339,16 +8395,6 @@ open class SafPendingDeleteTest {
         assertTrue(device.deleteCalls.isEmpty(), "a delete was sent for the renamed folder: ${device.deleteCalls}")
         assertEquals(emptySet<String>(), pending())
         noNotices()
-    }
-
-    /** The first engine starts watching the folder it opened, and the process dies once that has settled. */
-    private fun watchingThenDied() {
-        first.startWatching(mirror, device.treeUri)
-        assertTrue(
-            awaitTrue { first.replayOver() && first.session.underway().isEmpty() },
-            "precondition: the watcher did not settle",
-        )
-        first.session.holdLiveJobs()
     }
 
     @Test
