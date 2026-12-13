@@ -28,7 +28,7 @@ internal fun SafSyncEngine.uploadJournal(): File = File(context.filesDir, UPLOAD
 internal fun SafSyncEngine.markUploadInFlightImpl(absolutePath: String): UploadClaim? =
     synchronized(uploadJournalLock) {
         val nothingSent = recordUploadIntentImpl(absolutePath) ?: return@synchronized null
-        UploadClaim(absolutePath, nothingSent).also { uploadClaims.add(it) }
+        UploadClaim(absolutePath, nothingSent, session.heardRenames).also { uploadClaims.add(it) }
     }
 
 
@@ -123,17 +123,9 @@ internal fun SafSyncEngine.markUnwritten(absolutePath: String) = synchronized(up
  * applies, the file being there, asked at the moment this writer is the only party
  * that knows the line is now unowned.
  *
- * How long that used to last is worth stating exactly, because the two deferrals
- * differ and only one of them ever healed. A directory departure nobody claimed is
- * never propagated to the device ([handleMirrorEvent] holds it back), so the device
- * still holds the document: the next open of the folder copies it back into the
- * mirror, and the open after that reaches [initialSync]'s repair and consumes the
- * line. That is two whole reopens with the mirror mislabelled in between, and no
- * repair at all where the copy cannot come back, which is a folder never opened
- * again, a document past [MAX_FILE_SIZE], one outside the enumeration cap, or one
- * whose stale old-named copy the user removed on the device first. A delete or rename
- * of the file itself has no such second chance: that one IS propagated, so the device
- * document goes with it and nothing can ever copy it back down.
+ * A folder can already have moved while its rename still waits for the dispatcher.
+ * Keep the line for [renameUploadsUnder] when the watch heard the move during this
+ * write and the file is still there. Earlier moves can belong to another occupant.
  *
  * The other two branches are unchanged and both matter: a line whose file is still in
  * the mirror stands, because that is the edit the next sync retries, and a line
@@ -146,12 +138,25 @@ internal fun SafSyncEngine.markUnwritten(absolutePath: String) = synchronized(up
 internal fun SafSyncEngine.releaseUploadClaimImpl(claim: UploadClaim, wroteNothing: Boolean = false) = synchronized(uploadJournalLock) {
     uploadClaims.remove(claim)
     if (uploadClaims.any { it.path == claim.path }) return@synchronized
-    if (!File(claim.path).exists()) {
+    if (!File(claim.path).exists() && !claim.movedWithFolder()) {
         removeJournalLine(claim.path)
     } else if (wroteNothing && claim.nothingSentBefore) {
         // No stream of this write, nor of any before it under the line, reached the provider.
         markUnwritten(claim.path)
     }
+}
+
+private fun UploadClaim.movedWithFolder(): Boolean {
+    var current = path
+    var last: HeardRename? = null
+    // This session's list is append-only. No filesystem operations under its lock.
+    for (i in firstMove until moves.size) {
+        val move = moves[i]
+        if (move.departure == null || !current.startsWith(move.from.path + File.separator)) continue
+        current = move.to.path + current.removePrefix(move.from.path)
+        last = move
+    }
+    return last != null && SafSyncEngine.directoryKeyOf(last.to) == last.key && File(current).isFile
 }
 
 

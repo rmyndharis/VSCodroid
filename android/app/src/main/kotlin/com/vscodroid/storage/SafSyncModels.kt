@@ -341,7 +341,9 @@ internal data class ClaimedDeparture(val relativePath: String, val sameIdentity:
  * [nothingSentBefore] is whether no write under the journal line had been handed a provider
  * stream before this one ([SafSyncEngine.markUnwritten]).
  */
-internal class UploadClaim(var path: String, val nothingSentBefore: Boolean = false)
+internal class UploadClaim(var path: String, val nothingSentBefore: Boolean, val moves: List<HeardRename>) {
+    val firstMove = moves.size
+}
 
 internal data class InboundScratchKey(val parent: Any, val name: String)
 

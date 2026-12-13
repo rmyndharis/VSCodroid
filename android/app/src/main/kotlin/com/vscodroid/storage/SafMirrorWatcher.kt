@@ -145,13 +145,9 @@ internal fun SafSyncEngine.unwatchTreeImpl(dir: File, owner: WatchSession) {
 
 
 /**
- * Drops every vanished directory [predicate] answers for, and retires the upload
- * records the files beneath them left behind.
- *
- * One function for all three removals of an *unclaimed* departure, so that the
- * retirement cannot be forgotten at one of them. The fourth removal is deliberately
- * not here: [claimVanishedDirectory] takes an entry precisely because a rename is
- * about to move its records to the new path, which [renameUploadsUnder] does.
+ * Drop matching departures. A watched directory with a known identity can still
+ * turn out to have moved after expiry. Keep its interrupted uploads until
+ * [expireVanished] confirms a removal or [renameUploadsUnder] carries them on.
  *
  * The journal is touched outside [vanishedLock], because it has a lock of its own
  * and this is the only path that would otherwise hold both.
@@ -161,12 +157,14 @@ internal fun SafSyncEngine.dropVanished(expired: Boolean = false, predicate: (Va
         val taken = vanishedDirectories.filter(predicate)
         vanishedDirectories.removeAll(predicate)
         taken.forEach { droppedSaves.remove(it.localPath) }
-        // A departure whose window closed was not a rename. It is the first half of nothing, a folder removed from
-        // the mirror, which the loop sends as the delete it is ([expireVanished]).
         if (expired) unclaimedDepartures += taken
         taken
     }
-    gone.forEach { consumeStaleUploadsUnder(File(it.localPath)) }
+    for (entry in gone) {
+        if (!expired || entry.directoryKey == null || entry.owner?.root == null) {
+            consumeStaleUploadsUnder(File(entry.localPath))
+        }
+    }
 }
 
 
@@ -211,6 +209,7 @@ internal fun SafSyncEngine.expireVanished(session: WatchSession, all: Boolean = 
             unclaimedDepartures.removeAll { it === entry }.also { if (it && moved) movedDepartures += entry }
         }
         if (!taken || tree == null) continue
+        if (!moved && key != null) consumeStaleUploadsUnder(folder)
         when {
             // The window is judged when each half is handled, so a rename whose second half waited behind a backlog of
             // events, or behind a slow provider's lookups, looks unclaimed. Sent as a delete, the folder would go from
@@ -255,10 +254,15 @@ private fun SafSyncEngine.keepDeparture(root: File, entry: VanishedDirectory, ke
  * a pair whose destination was checked on arrival and whose names have not been vacated again since.
  */
 private fun SafSyncEngine.heardMove(owner: WatchSession, path: String, arrival: File, key: Any, number: Long? = null): Boolean {
-    val move = synchronized(owner.heardRenames) { owner.heardRenames.lastOrNull { it.key == key } } ?: return false
-    val departure = move.departure ?: return false
-    return move.from.path == path && move.to == arrival && (number == null || number == departure) &&
-        !leftSince(path, departure) && !leftSince(arrival.path, departure)
+    var move = synchronized(owner.heardRenames) { owner.heardRenames.lastOrNull { it.key == key } } ?: return false
+    if (move.to != arrival || leftSince(arrival.path, move.departure ?: return false)) return false
+    // Follow only consecutive pairs for this occupant. A create, removal or overflow breaks the chain.
+    while (true) {
+        val departure = move.departure ?: return false
+        if (leftSince(move.from.path, departure)) return false
+        if (move.from.path == path) return number == null || number == departure
+        move = move.previous?.takeIf { it.to == move.from && it.key == key } ?: return false
+    }
 }
 
 /**

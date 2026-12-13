@@ -5575,34 +5575,103 @@ open class SafPendingDeleteTest {
         delayedArrival(overflow = true)
     }
 
-    private fun delayedArrival(overflow: Boolean) {
+    @Test
+    fun `two moves waiting for the watcher carry the history to the final name`() {
+        delayedArrival(overflow = false, twice = true)
+    }
+
+    @Test
+    fun `two moves lost to a full queue carry the history to the final name`() {
+        delayedArrival(overflow = true, twice = true)
+    }
+
+    @Test
+    fun `a delayed move preserves an interrupted upload for repair on reopen`() {
+        delayedArrival(overflow = false, repair = true)
+    }
+
+    @Test
+    fun `a move lost to overflow preserves an interrupted upload for repair on reopen`() {
+        delayedArrival(overflow = true, repair = true)
+    }
+
+    @Test
+    fun `a writer failing while its move waits for the watcher keeps the edit`() {
+        delayedArrival(overflow = false, repair = true, writing = true)
+    }
+
+    private fun delayedArrival(
+        overflow: Boolean, twice: Boolean = false, repair: Boolean = false, writing: Boolean = false,
+    ) {
+        if (repair) device.addFile("old/full.txt", "complete")
         device.addFile("old/a.txt", "A")
         device.addFile("old/.git/HEAD", "ref")
-        first.observerQueueCapacity = 1
+        val capacity = if (overflow) 1 else 3
+        val destination = if (twice) "final" else "new"
+        first.observerQueueCapacity = capacity
         watching(holding = false)
+        var active: UploadClaim? = null
+        if (repair) {
+            val original = File(mirror, "old/full.txt")
+            val claim = checkNotNull(first.markUploadInFlightImpl(original.absolutePath))
+            if (writing) active = claim else first.releaseUploadClaimImpl(claim)
+            device.editElsewhere("old/full.txt", "com")
+            assertTrue(original.absolutePath in first.uploadsInFlight())
+        }
         assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
         fire(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "old")
         assertTrue(awaitTrue { synchronized(first.vanishedLock) { first.vanishedDirectories.isNotEmpty() } })
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         try {
-            assertTrue(first.session.dispatchObserverEvent(1) {
+            assertTrue(first.session.dispatchObserverEvent(capacity) {
                 entered.countDown()
                 release.await(10, TimeUnit.SECONDS)
             })
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             if (overflow) assertTrue(first.session.dispatchObserverEvent(1) {})
             fire(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, "new")
+            if (twice) {
+                assertTrue(File(mirror, "new").renameTo(File(mirror, destination)))
+                tellMoves("new" to destination)
+            }
             assertEquals(overflow, first.session.overflowed)
-            rewritten("new/a.txt")
+            rewritten("$destination/a.txt")
             first.closeWindows()
+            if (repair) assertFalse(first.hasVanishedCandidate(first.monotonicClock()))
             first.expireVanished(first.session)
+            active?.let { first.releaseUploadClaimImpl(it) }
         } finally {
             release.countDown()
         }
-        assertTrue(awaitTrue { device.text("new/.git/HEAD") == "ref" && first.session.underway().isEmpty() },
+        assertTrue(awaitTrue { device.text("$destination/.git/HEAD") == "ref" && first.session.underway().isEmpty() },
             "the move left the history behind: ${device.childNames("")}")
         assertFalse(device.exists("old"))
+        assertEquals("rewritten $destination/a.txt", device.text("$destination/a.txt"))
+        if (twice) assertFalse(device.exists("new"))
+        if (repair) {
+            first.stopWatching()
+            val pending = first.uploadsInFlight()
+            nextOpenWatching()
+            assertEquals("complete", File(mirror, "new/full.txt").readText(), "unrepaired after move: $pending")
+            assertEquals("complete", device.text("new/full.txt"))
+        }
+        noNotices()
+    }
+
+    @Test
+    fun `a new folder taking a departed identity before stop does not bring back the deleted one`() {
+        device.addFile("gone/a.txt", "A")
+        renamedBeforeDeath()
+        closeBeforeHandling { tell ->
+            assertTrue(File(mirror, "gone").renameTo(File(mirror, "unrelated")))
+            tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "gone")
+            rewritten("unrelated/a.txt")
+            tell(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, "unrelated")
+        }
+        assertFalse(device.exists("gone"), "a new folder kept the removed folder on the device")
+        nextOpenWatching()
+        assertFalse(File(mirror, "gone").exists(), "the removed folder came back")
         noNotices()
     }
 

@@ -2426,11 +2426,8 @@ class SafSyncEngine(internal val context: Context) {
      * stops it: the verdict is unchanged, since [renameSourceFor] applies the same
      * window, and the walk it saves is the point.
      *
-     * Pruning through [dropVanished] rather than off the list here, so that a departure
-     * expiring at this reader retires the upload records left under it exactly as one
-     * expiring at any other does. That reads the journal, one small file in `filesDir`,
-     * and only when something did expire, which is a fraction of the binder walk this
-     * check exists to keep off the observer thread.
+     * [dropVanished] hands an expired departure to [expireVanished] so a move that
+     * waited behind other events can still carry its interrupted uploads with it.
      */
     internal fun hasVanishedCandidate(now: Long): Boolean {
         dropVanished(expired = true) { now - it.atMillis > RENAME_PAIR_WINDOW_MS }
