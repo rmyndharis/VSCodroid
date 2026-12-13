@@ -51,8 +51,9 @@ The WebView queries Open VSX directly and fetches READMEs, icons and web extensi
 over HTTPS. The workbench uses the Open VSX resource URL set by `server.js` for web extensions.
 For extensions it installs itself, the server checks the version against the gallery again and
 downloads the VSIX (`checkAndGetCompatibleVersion`, `downloadExtension` in `out/server-main.js`).
-The server also retries requests through its `request` channel when a WebView fetch throws or
-returns HTTP 405. The server side leaves through `dns-proxy.js`, which `server.js` preloads into the editor
+The workbench request service retries through the connected server's `request` channel when a
+fetch throws or returns HTTP 405. The web extension resource loader fetches files directly
+without that retry. Server requests go through `dns-proxy.js`, which `server.js` preloads into the editor
 server: it binds a loopback proxy in that same process and exports it as `HTTPS_PROXY`, so the
 server's request service, and anything else in that process tree that honours the variable, goes
 out through it. Any app on the device can reach a loopback port, so the proxy refuses a client
