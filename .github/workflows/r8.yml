@@ -26,8 +26,7 @@ name: Shrinker
 # mapping.txt to verify manifest components, @JavascriptInterface methods,
 # VSCodroidApp and app Throwable subclasses survived unstripped and unrenamed.
 # Full runtime verification of a minified build still requires an ARM64 device
-# or emulator (see .github/workflows/device-e2e.yml and
-# android/app/src/androidTest/README.md).
+# or emulator (see docs/10-RELEASE_PLAN.md, section 6.5).
 
 on:
   schedule:

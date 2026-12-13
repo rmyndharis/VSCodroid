@@ -254,7 +254,7 @@ REQUIRED_STEPS = {
         "Print the line that pins this server",
     ),
     "release.yml": (
-        "Check a run of the on-device suite certifies this tree",
+        "Check device runs at minSdk and targetSdk certify this tree",
         "Check the tag matches the app version",
         "Check the published server was built from the same inputs",
         "Check the documented build steps match the workflows",
@@ -442,7 +442,7 @@ def conditioned_steps(name, doc, wanted):
 
 # The check that a device has run what is about to ship comes right after the checkout, ahead of the tag check and of
 # everything that takes time, so that a tag and a dry run both go red for it before anything is built.
-FIRST_GATE = "Check a run of the on-device suite certifies this tree"
+FIRST_GATE = "Check device runs at minSdk and targetSdk certify this tree"
 
 
 def first_gate_problems(doc):
@@ -450,7 +450,9 @@ def first_gate_problems(doc):
     steps = ((doc.get("jobs") or {}).get("build-release") or {}).get("steps") or []
     if len(steps) > 1 and str(steps[0].get("uses", "")).startswith("actions/checkout@") \
             and steps[1].get("name") == FIRST_GATE:
-        return []
+        if steps[1] == {"name": FIRST_GATE, "run": "python3 scripts/check-device-run-record.py"}:
+            return []
+        return ["release.yml must run python3 scripts/check-device-run-record.py unconditionally after checkout"]
     return [f"release.yml: {FIRST_GATE!r} is not the step right after checkout in job build-release, so something "
             f"that takes time or touches a secret can run before a tag with no device run behind it is refused"]
 
@@ -978,7 +980,14 @@ def self_test() -> int:
     if not first_gate_problems(moved) or not first_gate_problems(gone):
         print("  FAIL   self-test: a device run check that is not the step after checkout was admitted")
         return 1
-    print("  ok     self-test: a device run check moved after another step, or removed, is refused as the first gate")
+    for changes in ({"run": "true"}, {"run": "python3 scripts/check-device-run-record.py --self-test"},
+                    {"if": "false"}, {"continue-on-error": True}):
+        edited = copy.deepcopy(docs["release.yml"])
+        edited["jobs"]["build-release"]["steps"][1].update(changes)
+        if not first_gate_problems(edited):
+            print(f"  FAIL   self-test: a release could skip the device check with {changes!r}")
+            return 1
+    print("  ok     self-test: a moved, missing or disabled device check is refused")
 
     refreshing = sorted(name for name, doc in docs.items() if any(
         "apt-get update" in str(step.get("run", "")) for _, _, step in steps_of(doc)))

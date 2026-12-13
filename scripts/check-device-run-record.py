@@ -1,26 +1,24 @@
 #!/usr/bin/env python3
-"""A release may ship only a tree that a device has run.
+"""Require device runs on both the minimum and target Android API levels.
 
     check-device-run-record.py              fail unless DEVICE_RUN_RECORD certifies this commit
     check-device-run-record.py --self-test  hand the checker and the writer what they must refuse
     check-device-run-record.py --write ...  record a run (scripts/device-test.sh --instrumented, nobody else)
 
-Nothing but a person runs the instrumented suite: no runner GitHub offers can start an arm64
-Android guest (android/app/src/androidTest/README.md carries the measurements), so CI compiles
-it and stops. It is the one check of the exec policy, the native relay, the descriptor-checked
-resource serving and the shell and setup flows on a real Android, and nothing tied a release to
-a run of it: the last recorded run was a sentence in that README, dated 2026-11-21, of 140 of
-the 147 tests the suite holds now.
+CI compiles the instrumented suite. The hosted runners tested cannot start an arm64 Android
+guest (see android/app/src/androidTest/README.md), so maintainers run it locally before release.
 
-DEVICE_RUN_RECORD is that tie. It sits at the root, outside everything it certifies, and holds:
+DEVICE_RUN_RECORD sits at the root. Each [run] section identifies one API level and holds:
 
   * the git TREE ids of android/app/src/main and android/app/src/androidTest. A tree id, unlike
     a commit id, survives a squash merge, so a record made on a branch holds on main when the
     two trees did not change;
   * the server the run was made against: the name and sha256 of the tarball in server/, which
     has to be the one SERVER_SHA256 pins, the one the release will ship;
-  * the counts the run produced, the API level, the ABI, the device and the date;
-  * a digest of every line above it, so that an edit by hand shows.
+  * the counts the run produced, the API level, the ABI, the device and the date.
+
+One digest covers every section. A fresh run replaces the same level and keeps only a matching
+run from the other level. Both levels come from the app's Gradle configuration.
 
 Only `--write` makes it, and it refuses unless the run was clean and whole: Gradle exited 0
 (device-test.sh asks for no record otherwise), no test failed or errored, the number of tests is
@@ -42,6 +40,7 @@ import argparse
 import hashlib
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -52,6 +51,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = Path(__file__).resolve().parent
 RECORD = "DEVICE_RUN_RECORD"
+GRADLE = "android/app/build.gradle.kts"
 HEADER = "# VSCodroid device run record. Written by scripts/device-test.sh --instrumented. Do not edit."
 # The trees the record certifies: what the debug APK is built from, and what is run against it.
 TREES = (("main-tree", "android/app/src/main"), ("androidtest-tree", "android/app/src/androidTest"))
@@ -65,9 +65,9 @@ EXPECTED_SKIPS = (
     ("com.vscodroid.keyboard.WebViewVisualArrowInstrumentedTest", "nativeHorizontalArrowsKeepTheirVisualMovement"),
     ("com.vscodroid.setup.ExtractionOnDeviceTest", "aFetchedExtensionWhoseUnpackRanOutOfSpaceIsRetriedNotSkipped"),
 )
-RERUN = (f"Run scripts/device-test.sh --instrumented --device <serial> on a throwaway arm64 AVD, with the server "
-         f"fetched and packaged (scripts/fetch-vscode-oss.sh, then scripts/package-assets.sh), and commit the "
-         f"{RECORD} it writes.")
+RERUN = ("Run scripts/device-test.sh --instrumented --device <serial> on a throwaway arm64 AVD for each "
+         "missing level (minSdk and targetSdk) with the pinned server fetched and packaged. "
+         f"Check the complete {RECORD} before committing it alone.")
 
 
 def load(name):
@@ -92,87 +92,134 @@ def version_of(root):
         return None, f"VSCODE_VERSION cannot be read ({error}), so the server the run was made against cannot be named"
 
 
-def render(fields):
-    """The text of a record, digest line last."""
-    body = HEADER + "\n" + "".join(f"{name} {fields[name]}\n" for name in FIELDS)
+def required_levels(root):
+    """Read the two literal SDK settings. Refuse an ambiguous or computed value."""
+    try:
+        source = (root / GRADLE).read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        return (), [f"cannot read {GRADLE}: {error}"]
+    levels = []
+    for key in ("minSdk", "targetSdk"):
+        values = re.findall(rf"^[ \t]*{key}[ \t]*=([^\n]*)", source, re.M)
+        if len(values) != 1 or not re.fullmatch(r"\s*[1-9][0-9]{0,2}\s*(?://.*)?", values[0]):
+            return (), [f"expected one literal {key} in {GRADLE}"]
+        levels.append(int(values[0].split("//")[0]))
+    if levels[0] > levels[1]:
+        return (), [f"minSdk exceeds targetSdk in {GRADLE}"]
+    return set(levels), []
+
+
+def render(runs):
+    """One digest covers the ordered sections, including a partial first run."""
+    body = HEADER + "\n"
+    for fields in runs:
+        body += "[run]\n" + "".join(f"{name} {fields[name]}\n" for name in FIELDS)
     return body + f"digest {hashlib.sha256(body.encode()).hexdigest()}\n"
 
 
 def parse(text):
-    """`(fields, problems)` for the text of a record."""
+    """Return all sections or none. Never carry a run over from a damaged record."""
     lines = text.splitlines(keepends=True)
     if not lines or not lines[-1].startswith("digest ") or not lines[-1].endswith("\n"):
-        return None, ["the last line is not a `digest` line"]
+        return [], ["the last line is not a `digest` line"]
     body = "".join(lines[:-1])
-    if hashlib.sha256(body.encode()).hexdigest() != lines[-1][len("digest "):].strip():
-        return None, ["the digest line does not match the lines above it: the record was edited after the "
-                      "script wrote it"]
-    fields, problems = {}, []
+    if lines[-1] != f"digest {hashlib.sha256(body.encode()).hexdigest()}\n":
+        return [], ["the digest line does not match the lines above it"]
     if lines[0] != HEADER + "\n":
-        problems.append("the first line is not the header the script writes")
+        return [], ["the first line is not the header the script writes"]
+    if lines[1] != "[run]\n":
+        return [], ["the old single-run record must be regenerated at minSdk and targetSdk"]
+    runs = []
     for line in lines[1:-1]:
+        if line == "[run]\n":
+            runs.append({})
+            continue
+        fields = runs[-1]
         name, _, value = line.rstrip("\n").partition(" ")
         if name not in FIELDS:
-            problems.append(f"unknown field {name!r}")
-        elif name in fields:
-            problems.append(f"field {name!r} appears twice")
-        else:
-            fields[name] = value
-    problems += [f"field {name!r} is missing" for name in FIELDS if name not in fields]
-    for name in NUMBERS:
+            return [], [f"unknown field {name!r}"]
         if name in fields:
-            try:
-                fields[name] = int(fields[name])
-            except ValueError:
-                problems.append(f"{name} is {fields[name]!r}, not a number")
-    return (None if problems else fields), problems
+            return [], [f"field {name!r} appears twice"]
+        if not value.strip():
+            return [], [f"field {name!r} is empty"]
+        if name in NUMBERS:
+            if not re.fullmatch(r"[0-9]{1,9}", value):
+                return [], [f"{name} is {value!r}, not a number"]
+            value = int(value)
+        fields[name] = value
+    seen = set()
+    for fields in runs:
+        for name in FIELDS:
+            if name not in fields:
+                return [], [f"field {name!r} is missing"]
+        if fields["api"] in seen:
+            return [], [f"API {fields['api']} appears twice"]
+        seen.add(fields["api"])
+    return runs, []
+
+
+def read_record(path):
+    try:
+        return parse(path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeError) as error:
+        return [], [f"cannot read {RECORD}: {error}"]
+
+
+def run_problems(fields, expected):
+    problems = []
+    if fields["failures"] or fields["errors"]:
+        problems.append(f"the run recorded {fields['failures']} failure(s) and {fields['errors']} error(s)")
+    if fields["skipped"] > len(EXPECTED_SKIPS) or fields["skipped"] > fields["tests"]:
+        problems.append(f"{fields['skipped']} tests skipped; only the {len(EXPECTED_SKIPS)} that skip by design may")
+    if not fields["abi"].startswith("arm64"):
+        problems.append(f"the device's ABI was {fields['abi']}; the app ships arm64 only")
+    if fields["tests"] != expected:
+        problems.append(f"the run counted {fields['tests']} tests and the sources hold {expected}")
+    return problems
 
 
 def check(root=ROOT):
-    """`(problems, notes)` for the record at the root of a checkout."""
+    """Check each run independently against HEAD and the pinned server."""
     path = root / RECORD
     if not path.is_file():
         return [f"{RECORD} does not exist, so no run of the on-device suite is recorded for this commit"], []
-    fields, problems = parse(path.read_text(encoding="utf-8"))
+    runs, problems = read_record(path)
     if problems:
         return problems, []
+    levels, problems = required_levels(root)
+    if problems:
+        return problems, []
+    seen = {run["api"] for run in runs}
+    problems.extend(f"missing run for API {level}" for level in sorted(levels - seen))
+    problems.extend(f"unexpected run for API {level}" for level in sorted(seen - levels))
     notes = []
     for name, tree in TREES:
         head = git(root, "rev-parse", f"HEAD:{tree}")
         if head is None:
             problems.append(f"git cannot name HEAD:{tree}")
-        elif head != fields[name]:
-            problems.append(f"{tree} is not the tree the run saw: the record holds {fields[name][:12]}, "
-                            f"HEAD has {head[:12]}")
         else:
-            notes.append(f"{tree} is the tree the run saw ({head[:12]})")
-    if fields["failures"] or fields["errors"]:
-        problems.append(f"the run recorded {fields['failures']} failure(s) and {fields['errors']} error(s)")
-    if fields["skipped"] > len(EXPECTED_SKIPS):
-        problems.append(f"{fields['skipped']} tests skipped; only the {len(EXPECTED_SKIPS)} that skip by design may")
-    if not fields["abi"].startswith("arm64"):
-        problems.append(f"the device's ABI was {fields['abi']}; the app ships arm64 only")
-    suite = load("check-instrumented-inventory").count_tests(root / "android/app/src/androidTest")
-    expected = sum(suite.values())
+            for run in runs:
+                if head != run[name]:
+                    problems.append(f"API {run['api']}: {tree} is not the tree the run saw: the record holds "
+                                    f"{run[name][:12]}, HEAD has {head[:12]}")
+    expected = sum(load("check-instrumented-inventory").count_tests(root / "android/app/src/androidTest").values())
     if not expected:
         problems.append("no @Test found under android/app/src/androidTest, so the count has nothing to be held to")
-    elif fields["tests"] != expected:
-        problems.append(f"the run counted {fields['tests']} tests and the sources hold {expected}")
-    else:
-        notes.append(f"{expected} tests, {fields['failures']} failures, {fields['errors']} errors, "
-                     f"{fields['skipped']} skipped, API {fields['api']}, {fields['abi']}, {fields['date']}")
+    for run in runs:
+        problems.extend(f"API {run['api']}: {message}" for message in run_problems(run, expected))
+        notes.append(f"API {run['api']}, {run['abi']}, {run['date']}: {run['tests']} tests, "
+                     f"{run['failures']} failures, {run['errors']} errors, {run['skipped']} skipped")
     published = load("check-server-published")
     version, problem = version_of(root)
     if problem:
         return problems + [problem], notes
     pinned, problem = published.committed_digest(version, root)
     if problem:
-        problems.append(problem)
-    elif fields["server-name"] != published.tarball_name(version) or fields["server-sha256"] != pinned:
-        problems.append(f"the run was made against {fields['server-name']} {fields['server-sha256'][:12]}; "
-                        f"{published.PIN} pins {pinned[:12]}, the server this release ships")
-    else:
-        notes.append(f"the server it ran against is the one {published.PIN} pins ({pinned[:12]})")
+        return problems + [problem], notes
+    for run in runs:
+        if run["server-name"] != published.tarball_name(version) or run["server-sha256"] != pinned:
+            problems.append(f"API {run['api']} used {run['server-name']} {run['server-sha256'][:12]}; "
+                            f"{published.PIN} pins {pinned[:12]}, the server this release ships")
     return problems, notes
 
 
@@ -190,6 +237,7 @@ def results_of(directory):
         return None, [f"no result files under {directory}: the suite wrote nothing, so it did not run"]
     counts = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "named_skips": []}
     problems = []
+    seen = set()
     for path in files:
         try:
             root = ET.parse(path).getroot()
@@ -197,7 +245,20 @@ def results_of(directory):
             problems.append(f"{path.name} cannot be read: {error}")
             continue
         cases = list(root.iter("testcase"))
-        stated = {key: int(root.get(key, "0") or 0) for key in ("tests", "failures", "errors", "skipped")}
+        for case in cases:
+            key = (case.get("classname"), case.get("name"))
+            if not all(key):
+                problems.append(f"{path.name} has an unnamed testcase")
+            elif key in seen:
+                problems.append(f"{path.name} has a duplicate testcase {key[0]}.{key[1]}")
+            seen.add(key)
+        try:
+            stated = {key: int(root.get(key, "0")) for key in ("tests", "failures", "errors", "skipped")}
+        except ValueError:
+            problems.append(f"{path.name} has a nonnumeric count")
+            continue
+        if min(stated.values()) < 0 or stated["skipped"] > len(cases):
+            problems.append(f"{path.name} has impossible result counts")
         failed = sum(case.find("failure") is not None for case in cases)
         errored = sum(case.find("error") is not None for case in cases)
         named = [(case.get("classname", ""), case.get("name", "")) for case in cases
@@ -246,10 +307,14 @@ def write(root, results, api, abi, device, now=None):
                             f"{', '.join(unexpected)}")
     if not str(abi).startswith("arm64"):
         problems.append(f"the device's ABI is {abi!r}; the app ships arm64 only")
-    if not str(api).isdigit():
+    if not re.fullmatch(r"[1-9][0-9]{0,2}", str(api)):
         problems.append(f"the API level {api!r} is not a number")
     unclean = list(problems)
 
+    levels, bad = required_levels(root)
+    problems += bad
+    if not unclean and levels and int(api) not in levels:
+        problems.append(f"API {api} is outside the required levels {sorted(levels)}")
     paths = [tree for _, tree in TREES]
     # Every untracked file by name, whatever status.showUntrackedFiles says on this machine.
     status = git(root, "status", "--porcelain", "--untracked-files=all", "--", *paths)
@@ -295,19 +360,30 @@ def write(root, results, api, abi, device, now=None):
     fields = {"main-tree": trees["main-tree"], "androidtest-tree": trees["androidtest-tree"],
               "server-name": name, "server-sha256": digest, "tests": counts["tests"],
               "failures": counts["failures"], "errors": counts["errors"], "skipped": counts["skipped"],
-              "api": api, "abi": abi, "device": one_line, "date": when,
+              "api": int(api), "abi": abi, "device": one_line, "date": when,
               "commit": git(root, "rev-parse", "--short=12", "HEAD") or "unknown"}
     target = root / RECORD
-    scratch = target.with_name(RECORD + ".tmp")
-    scratch.write_text(render(fields), encoding="utf-8")
-    os.replace(scratch, target)
+    runs = {fields["api"]: fields}
+    previous, _ = read_record(target)
+    for run in previous:
+        level = run["api"]
+        if (level in levels and level not in runs and not run_problems(run, fields["tests"])
+                and all(run[key] == value for key, value in trees.items())
+                and run["server-name"] == name and run["server-sha256"] == digest):
+            runs[level] = run
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        scratch = Path(directory) / RECORD
+        scratch.write_text(render([runs[level] for level in sorted(runs)]), encoding="utf-8")
+        os.replace(scratch, target)
+    missing = sorted(levels - runs.keys())
+    next_step = f"Still needed: API {missing[0]}" if missing else "All levels recorded. Commit this file alone"
     return 0, (f"{RECORD} written: {fields['tests']} tests, {fields['skipped']} skipped, API {api}, {abi}, "
                f"trees {trees['main-tree'][:12]} and {trees['androidtest-tree'][:12]}, server "
-               f"{digest[:12]}. Commit it, alone")
+               f"{digest[:12]}. {next_step}")
 
 
 def self_test() -> int:
-    """The writer and the checker against throwaway repositories: one clean run, then each way it goes wrong."""
+    """Exercise the writer and checker with both API levels in throwaway repositories."""
     isolated = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     identity = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"]
     version, tarball_bytes = "1.2.3", b"a server tarball\n"
@@ -347,10 +423,11 @@ def self_test() -> int:
         sh(root, "init", "-q")
         put(root, ".gitignore", "/server/\nandroid/app/src/main/assets/vscode-reh/\n")
         put(root, "VSCODE_VERSION", version + "\n")
+        put(root, "android/app/build.gradle.kts", "minSdk = 29\ntargetSdk = 36\n")
         put(root, "SERVER_SHA256", f"{hashlib.sha256(tarball_bytes).hexdigest()}  {tarball}\n")
         put(root, "android/app/src/main/Main.kt", "class Main\n")
         put(root, "android/app/src/androidTest/kotlin/ATest.kt", ATEST)
-        commit(root, "fixture", ".")
+        commit(root, "fixture", ".gitignore", "VSCODE_VERSION", "SERVER_SHA256", "android/app")
         put(root, f"server/{tarball}", tarball_bytes)
         for member, text in (("product.json", '{"version": "1.2.3"}\n'), ("vscodroid-patches.json", "{}\n")):
             put(root, f"server/vscode-reh/{member}", text)
@@ -362,18 +439,26 @@ def self_test() -> int:
         return write(root, root / "android/app/build/outputs/androidTest-results/connected", api, abi,
                      "fixture/device:16")
 
+    def pair(root):
+        for api in ("29", "36"):
+            status, message = record(root, api)
+            if status:
+                raise AssertionError(message)
+
     def fields_of(root):
-        return parse((root / RECORD).read_text())[0]
+        return read_record(root / RECORD)[0][0]
 
     def signed(root, body):
         put(root, RECORD, body + f"digest {hashlib.sha256(body.encode()).hexdigest()}\n")
 
     def alter(root, **changes):
         """The record with fields replaced and its digest made right again, so only the content is wrong."""
-        put(root, RECORD, render({**fields_of(root), **changes}))
+        runs, _ = read_record(root / RECORD)
+        runs[0].update(changes)
+        put(root, RECORD, render(runs))
 
     def lines_of(root):
-        return HEADER + "\n" + "".join(f"{name} {fields_of(root)[name]}\n" for name in FIELDS)
+        return (root / RECORD).read_text().rsplit("digest ", 1)[0]
 
     def refused(label, root, wanted):
         problems = check(root)[0]
@@ -383,8 +468,14 @@ def self_test() -> int:
         return True
 
     ATEST = ("class ATest {\n    @Test fun one() {}\n    @Test fun two() {}\n    @Test fun three() {}\n}\n")
-    # A clean run is recorded and the record is accepted, committed or not.
+    # Both orderings and a repeat must work. Replacing one run preserves the other one.
     root = fixture()
+    status, message = record(root, "36")
+    if status or not refused("target alone", root, "API 29"):
+        print(f"  FAIL   self-test: the target alone must leave the floor missing: {message}")
+        return 1
+    if record(root, "36")[0] or not refused("target twice", root, "API 29"):
+        return 1
     status, message = record(root)
     if status or check(root)[0] or (fields_of(root)["tests"], fields_of(root)["skipped"],
                                     fields_of(root)["api"], fields_of(root)["abi"]) != (3, 1, 29, "arm64-v8a"):
@@ -395,6 +486,15 @@ def self_test() -> int:
         print(f"  FAIL   self-test: committing the record made it fail: {check(root)[0]}")
         return 1
     text = (root / RECORD).read_text()
+    if record(root, "33")[0] != 2 or (root / RECORD).read_text() != text:
+        print("  FAIL   self-test: an unrelated API level overwrote the record")
+        return 1
+    alter(root, **{"main-tree": "d" * 40})
+    if record(root, "36")[0] or not refused("old floor", root, "missing run for API 29"):
+        return 1
+    if record(root)[0] or check(root)[0]:
+        print("  FAIL   self-test: a fresh run at the floor did not restore the pair")
+        return 1
 
     # Ways the record itself is wrong.
     def edit_in_place(old, new):
@@ -414,6 +514,19 @@ def self_test() -> int:
 
     cases = (
         ("no record", "does not exist", lambda r: (r / RECORD).unlink()),
+        ("legacy record", "old single-run",
+         lambda r: signed(r, lines_of(r).replace("[run]\n", "", 1).split("[run]\n")[0])),
+        ("duplicate level", "API 36 appears twice", lambda r: alter(r, api=36)),
+        ("unrelated level", "unexpected run for API 33", lambda r: alter(r, api=33)),
+        ("only the floor", "missing run for API 36", lambda r: signed(r, lines_of(r).rsplit("[run]\n", 1)[0])),
+        ("target changed by hand", "does not match the lines above", edit_in_place("api 36", "api 35")),
+        ("target no longer clean", "API 36: the run recorded 1 failure",
+         lambda r: signed(r, "failures 1".join(lines_of(r).rsplit("failures 0", 1)))),
+        ("new target", "missing run for API 37", lambda r: put(r, GRADLE, "minSdk = 29\ntargetSdk = 37\n")),
+        ("no target", "literal targetSdk", lambda r: put(r, GRADLE, "minSdk = 29\n")),
+        ("computed floor", "literal minSdk", lambda r: put(r, GRADLE, "minSdk = 28 + 1\ntargetSdk = 36\n")),
+        ("ambiguous target", "literal targetSdk",
+         lambda r: put(r, GRADLE, "minSdk = 29\ntargetSdk = 36\ntargetSdk = 35\n")),
         ("a value edited by hand", "does not match the lines above", edit_in_place("api 29", "api 36")),
         ("a digest replaced by another", "does not match the lines above",
          lambda r: put(r, RECORD, text.rsplit("digest ", 1)[0] + "digest " + "0" * 64 + "\n")),
@@ -437,7 +550,7 @@ def self_test() -> int:
     )
     for label, wanted, edit in cases:
         broken = fixture()
-        record(broken)
+        pair(broken)
         edit(broken)
         if not refused(label, broken, wanted):
             return 1
@@ -465,13 +578,13 @@ def self_test() -> int:
     )
     for label, wanted, edit in later:
         moved = fixture()
-        record(moved)
+        pair(moved)
         edit(moved)
         if not refused(label, moved, wanted):
             return 1
     # What lies outside both trees leaves the record standing.
     moved = fixture()
-    record(moved)
+    pair(moved)
     put(moved, "CHANGELOG.md", "released\n")
     commit(moved, "outside the trees", "CHANGELOG.md")
     if check(moved)[0]:
@@ -497,6 +610,10 @@ def self_test() -> int:
         ("a failing test", "1 test(s) failed", lambda r: results(r, failing), {}, 1),
         ("an erroring test", "1 errored", lambda r: results(r, erroring), {}, 1),
         ("fewer tests than the sources hold", "the sources hold 3", lambda r: results(r, failing[1:]), {}, 1),
+        ("one test counted twice", "duplicate testcase",
+         lambda r: results(r, [unnamed_skips[0], unnamed_skips[0], unnamed_skips[2]]), {}, 1),
+        ("missing test name", "unnamed testcase",
+         lambda r: results(r, [*unnamed_skips[:2], (skip_class, "", "")]), {}, 1),
         ("a skip that is not by design", "not among the two that skip by design",
          lambda r: results(r, third_skip), {}, 1),
         ("more skips stated than the two by design, none of them named", "3 tests skipped",
@@ -505,6 +622,10 @@ def self_test() -> int:
          lambda r: results(r, attrs='tests="4" failures="0" errors="0" skipped="1"'), {}, 1),
         ("a failure only the totals admit", "1 test(s) failed",
          lambda r: results(r, attrs='tests="3" failures="1" errors="0" skipped="1"'), {}, 1),
+        ("negative skips", "impossible result counts",
+         lambda r: results(r, attrs='tests="3" failures="0" errors="0" skipped="-1"'), {}, 1),
+        ("nonnumeric skips", "nonnumeric count",
+         lambda r: results(r, attrs='tests="3" failures="0" errors="0" skipped="two"'), {}, 1),
         ("no result files", "the suite wrote nothing", unlink_results, {}, 1),
         ("a device that is not arm64", "arm64 only", lambda r: None, {"abi": "x86_64"}, 1),
         ("an API level that is not a number", "not a number", lambda r: None, {"api": "R"}, 1),
@@ -569,7 +690,7 @@ def main(argv) -> int:
         return status
     problems, notes = check()
     for note in notes:
-        print(f"  ok     {note}")
+        print(f"  run    {note}")
     if problems:
         for problem in problems:
             print(f"::error::{problem}")
