@@ -20,7 +20,6 @@ import java.util.TreeMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -538,11 +537,12 @@ internal class WatchSession(
     @Volatile var keysAtStop: Map<String, Any> = emptyMap()
 
     /**
-     * The directory the watch last heard leave, which an arrival completes the rename of, and what it heard arrive at
-     * each path since, which comes before what the watcher, behind it, knows of that path ([noteHeardEvent]). The
-     * watch's thread only.
+     * The last departure an arrival can still complete. The watch writes it and the closing drain checks
+     * it before sending a delete that could retire the pending rename.
      */
-    var heardLeaving: HeardLeaving? = null
+    @Volatile var heardLeaving: HeardLeaving? = null
+
+    /** What the watch heard arrive at each path before the dispatcher caught up. Watch thread only. */
     val heardArrivals = TreeMap<String, HeardArrival>()
 
     /** The folders heard leaving a name and not yet where they went, by identity, with that name. The watch's thread only. */
@@ -764,16 +764,15 @@ internal class WatchSession(
         1,
         0L,
         TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(capacity.coerceAtLeast(1)),
+        // Reserve one slot for the final callback even when the live queue is full.
+        ArrayBlockingQueue(capacity.coerceIn(1, Int.MAX_VALUE - 1) + 1),
     ) { runnable ->
         Thread(runnable, "saf-observer-dispatch").apply { isDaemon = true }
     }
 
-    private fun getOrCreateObserverDispatcher(capacity: Int): ThreadPoolExecutor? =
-        synchronized(observerDispatchLock) {
-            if (observerDispatchClosed) return null
-            observerDispatcher ?: newObserverDispatcher(capacity).also { observerDispatcher = it }
-        }
+    // Called under observerDispatchLock so checking the spare slot and submitting are one operation.
+    private fun observerExecutor(capacity: Int): ThreadPoolExecutor =
+        observerDispatcher ?: newObserverDispatcher(capacity).also { observerDispatcher = it }
 
     private fun drainPendingOverflow() {
         if (synchronized(observerDispatchLock) { observerDispatchClosed }) return
@@ -786,9 +785,11 @@ internal class WatchSession(
      * Returns true when accepted or when this session is already closing, and false only when
      * the bounded queue is full so the caller can trigger overflow reconciliation.
      */
-    fun dispatchObserverEvent(capacity: Int, task: () -> Unit): Boolean {
-        val executor = getOrCreateObserverDispatcher(capacity) ?: return true
-        return try {
+    fun dispatchObserverEvent(capacity: Int, task: () -> Unit): Boolean =
+        synchronized(observerDispatchLock) {
+            if (observerDispatchClosed) return true
+            val executor = observerExecutor(capacity)
+            if (executor.queue.remainingCapacity() <= 1) return false
             executor.execute {
                 try {
                     task()
@@ -797,44 +798,34 @@ internal class WatchSession(
                 }
             }
             true
-        } catch (_: RejectedExecutionException) {
-            synchronized(observerDispatchLock) { observerDispatchClosed }
         }
-    }
 
     /**
      * Schedules overflow reconciliation on this session's single-thread executor.
      *
-     * Stores [action] before submitting so even if the bounded queue is full and submission is
-     * rejected, the last queued task drains [pendingOverflowAction] once the queue empties.
+     * Stores [action] before checking capacity so the last queued task drains it if the queue is full.
      */
     fun scheduleObserverOverflow(capacity: Int, action: () -> Unit) {
-        val executor = getOrCreateObserverDispatcher(capacity) ?: return
-        pendingOverflowAction.set(action)
-        try {
-            executor.execute { drainPendingOverflow() }
-        } catch (_: RejectedExecutionException) {
-            // Queue is either full (the tail task drains pendingOverflowAction) or closing.
+        synchronized(observerDispatchLock) {
+            if (observerDispatchClosed) return
+            val executor = observerExecutor(capacity)
+            pendingOverflowAction.set(action)
+            if (executor.queue.remainingCapacity() > 1) executor.execute { drainPendingOverflow() }
         }
     }
 
     /**
      * Stops accepting new observer callbacks for this session and waits up to [graceMs] for
      * already queued callbacks to finish, and then [last], which runs on the same thread after them.
-     * Forces shutdown and detaches if stalled past [graceMs]. [last] is not run where the queue is full.
+     * Forces shutdown and detaches if stalled past [graceMs].
      */
     fun drainObserverDispatcher(graceMs: Long, last: (() -> Unit)? = null) {
         val executor = synchronized(observerDispatchLock) {
+            if (observerDispatchClosed) return
             observerDispatchClosed = true
             pendingOverflowAction.set(null)
-            (observerDispatcher ?: last?.let { newObserverDispatcher(1).also { observerDispatcher = it } })?.also {
-                if (last != null) {
-                    try {
-                        it.execute(last)
-                    } catch (_: RejectedExecutionException) {
-                        // A full queue: the stop's wait ends before the callbacks ahead of it would.
-                    }
-                }
+            (observerDispatcher ?: last?.let { observerExecutor(1) })?.also {
+                if (last != null) it.execute(last)
                 it.shutdown()
             }
         } ?: return

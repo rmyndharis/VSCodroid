@@ -5462,6 +5462,7 @@ open class SafPendingDeleteTest {
         val stopped = AtomicBoolean()
         nextOpenClosedBeforeRescan { tell ->
             val engine = engines.last()
+            engine.monotonicClock = { 10_000L }
             engine.session.dispatchObserverEvent(engine.observerQueueCapacity) {
                 stopped.set(awaitTrue { !engine.isWatching && engine.watchedDirectoryKeys.isEmpty() })
             }
@@ -5560,6 +5561,130 @@ open class SafPendingDeleteTest {
         assertTrue(tried.get(), "precondition: the idle writer did not run during the rescan")
         assertTrue(awaitTrue { !device.exists("gone") }, "the device kept the folder after the rescan")
         assertRenamedHolding(listOf("O"), "other/o.txt")
+        noNotices()
+    }
+
+    @Test
+    fun `a live arrival delayed past the window keeps history after all the files changed`() {
+        delayedArrival(overflow = false)
+    }
+
+    @Test
+    fun `a live arrival lost to a full queue keeps history after all the files changed`() {
+        delayedArrival(overflow = true)
+    }
+
+    private fun delayedArrival(overflow: Boolean) {
+        device.addFile("old/a.txt", "A")
+        device.addFile("old/.git/HEAD", "ref")
+        first.observerQueueCapacity = 1
+        watching(holding = false)
+        assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
+        fire(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "old")
+        assertTrue(awaitTrue { synchronized(first.vanishedLock) { first.vanishedDirectories.isNotEmpty() } })
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            assertTrue(first.session.dispatchObserverEvent(1) {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            })
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            if (overflow) assertTrue(first.session.dispatchObserverEvent(1) {})
+            fire(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, "new")
+            assertEquals(overflow, first.session.overflowed)
+            rewritten("new/a.txt")
+            first.closeWindows()
+            first.expireVanished(first.session)
+        } finally {
+            release.countDown()
+        }
+        assertTrue(awaitTrue { device.text("new/.git/HEAD") == "ref" && first.session.underway().isEmpty() },
+            "the move left the history behind: ${device.childNames("")}")
+        assertFalse(device.exists("old"))
+        noNotices()
+    }
+
+    @Test
+    fun `a closed move window does not keep a removed folder for an identity reused at stop`() {
+        device.addFile("gone/a.txt", "A")
+        renamedBeforeDeath()
+        closeBeforeHandling { tell ->
+            // Simulate a new directory getting the number of one removed outside the mirror.
+            assertTrue(File(mirror, "gone").renameTo(File(mirror, "unrelated")))
+            tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "gone")
+            rewritten("unrelated/a.txt")
+            engines.last().closeWindows()
+        }
+        assertFalse(device.exists("gone"), "an unrelated folder kept the deleted one on the device")
+        assertFalse(device.exists("unrelated"), "an identity alone caused a rename")
+        noNotices()
+    }
+
+    @Test
+    fun `a move heard across the stop keeps its history when every mirrored file changed`() {
+        renamedBeforeDeath()
+        val heard = AtomicBoolean()
+        closeBeforeHandling { tell ->
+            val engine = engines.last()
+            engine.session.dispatchObserverEvent(engine.observerQueueCapacity) {
+                if (!engine.isWatching) {
+                    tell(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, "moved/inner")
+                    heard.set(engine.pendingRemovals().any {
+                        it.path == File(mirror, "other/inner").path &&
+                            it.movedTo == File(mirror, "moved/inner").path && !it.kept
+                    })
+                }
+            }
+            assertTrue(File(mirror, "other/inner").renameTo(File(mirror, "moved/inner")))
+            tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "other/inner")
+            rewritten("moved/inner/i.txt")
+        }
+        assertTrue(heard.get(), "the stopped watch never recorded the destination")
+        assertInnerMovedAfterReopen()
+    }
+
+    @Test
+    fun `a move arriving after the drain keeps the history when every mirrored file changed`() {
+        renamedBeforeDeath()
+        lateinit var late: (Int, String) -> Unit
+        closeBeforeHandling { tell ->
+            late = tell
+            assertTrue(File(mirror, "other/inner").renameTo(File(mirror, "moved/inner")))
+            tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "other/inner")
+            rewritten("moved/inner/i.txt")
+        }
+        late(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, "moved/inner")
+        assertInnerMovedAfterReopen()
+    }
+
+    @Test
+    fun `a full observer queue still sends a departure when the folder closes`() {
+        device.addFile("gone/a.txt", "A")
+        renamedBeforeDeath()
+        val entered = CountDownLatch(1)
+        val full = CountDownLatch(1)
+        val closed = AtomicBoolean()
+        nextOpenClosedBeforeRescan { tell ->
+            val engine = engines.last()
+            engine.observerQueueCapacity = 1
+            val owner = engine.session
+            owner.dispatchObserverEvent(1) {
+                entered.countDown()
+                // While this task holds the worker, the departure fills the queue.
+                // A submission stops reporting a full queue only once the stop closes it.
+                if (full.await(10, TimeUnit.SECONDS)) closed.set(awaitTrue { owner.dispatchObserverEvent(1) {} })
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            assertTrue(File(mirror, "gone").renameTo(File(root, "trash")))
+            tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "gone")
+            assertFalse(owner.dispatchObserverEvent(1) {}, "precondition: the queue did not fill")
+            full.countDown()
+        }
+        assertTrue(closed.get(), "the dispatcher did not wait for the stop")
+        assertFalse(device.exists("gone"), "the stop failed to send the folder removal")
+        nextOpenWatching()
+        assertFalse(File(mirror, "gone").exists(), "the folder came back on reopen")
         noNotices()
     }
 

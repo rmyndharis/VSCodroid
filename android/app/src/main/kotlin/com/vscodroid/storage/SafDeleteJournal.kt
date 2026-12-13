@@ -166,7 +166,7 @@ internal fun SafSyncEngine.noteMoved(from: File, to: File, key: Any) {
  * A departure a watch heard: the name left, the identity that left it, and the name its line was written at, which is
  * another where a folder holding it was renamed before it came out where it went.
  */
-internal class Departed(val from: File, val key: Any, val written: File = from)
+internal class Departed(val from: File, val key: Any, val number: Long?, val written: File = from)
 
 /** The departures the directory a watch last told of leaving may be the end of, and when: its own, and what it brought there. */
 internal class HeardLeaving(val departures: List<Departed>, val atMillis: Long)
@@ -184,8 +184,8 @@ internal class HeardArrival(val key: Any?, val brought: List<Departed> = emptyLi
  */
 internal class Heard(val departure: Long?, val key: Any?, val found: List<FoundRename>)
 
-/** A directory of identity [key] heard renamed from [from] to [to]. */
-internal class HeardRename(val from: File, val to: File, val key: Any)
+/** A rename the watch heard. Only a destination verified by identity can prove a delayed [departure]. */
+internal class HeardRename(val from: File, val to: File, val key: Any, val departure: Long?)
 
 /** A directory heard renamed from [from] to [to] under a folder moved meanwhile, with the number of its departure. */
 internal class FoundRename(val from: File, val to: File, val key: Any, val departure: Long?)
@@ -219,7 +219,7 @@ internal fun SafSyncEngine.noteHeardEvent(
         FileObserver.DELETE -> watch.heardArrivals.remove(path)
         FileObserver.MOVED_FROM -> {
             watch.heardArrivals.remove(path)
-            val departures = arrived?.brought.orEmpty() + listOfNotNull(left?.let { Departed(file, it) })
+            val departures = arrived?.brought.orEmpty() + listOfNotNull(left?.let { Departed(file, it, departure) })
             departures.forEach { watch.heardInTransit[it.key] = it.from }
             watch.heardLeaving = HeardLeaving(departures, monotonicClock())
         }
@@ -262,20 +262,22 @@ private fun SafSyncEngine.completeHeardRename(
     val key = departed.key
     val from = departed.from
     if (!shouldWriteBack(file.toRelativeString(mirrorRoot), isDirectory = true)) return false
+    var number = departed.number
     if (parent != null && from.path.startsWith(parent.path + File.separator)) {
         if (departed.written != from) {
             clearDeletePending(departed.written.path, isDirectory = true, key = key.toString(), rewrite = false)
         }
-        found += FoundRename(from, file, key, noteDeletePending(from, isDirectory = true, key = key))
+        number = noteDeletePending(from, isDirectory = true, key = key)
+        found += FoundRename(from, file, key, number)
     }
     noteMoved(from, file, key)
-    watch.heardRenames.add(HeardRename(from, file, key))
+    watch.heardRenames.add(HeardRename(from, file, key, number.takeIf { arrived != null }))
     watch.heardInTransit.remove(key)
     // A departure from under the name left is from under [file] now, where the next open looks for it.
     fun now(path: String) = if (path.startsWith(from.path + File.separator)) file.path + path.removePrefix(from.path) else path
     val below = watch.heardBelow(from.path)
     val moved = below.entries.map { (at, was) ->
-        now(at) to HeardArrival(was.key, was.brought.map { Departed(File(now(it.from.path)), it.key, it.written) })
+        now(at) to HeardArrival(was.key, was.brought.map { Departed(File(now(it.from.path)), it.key, it.number, it.written) })
     }
     below.clear()
     watch.heardArrivals.putAll(moved)
