@@ -2,8 +2,30 @@
 
 Thank you for your interest in contributing to VSCodroid. This guide covers everything you need to set up a development environment, build the app, test on device, and submit changes.
 
+## First Contribution (Quick Start)
+
+You do not need to read all of this file before making a first change.
+
+1. **Read what applies to your area.** Start with [Project Structure](#project-structure) to locate the code, and skim [Pull Request Process](#pull-request-process) and [Things that break quietly](#things-that-break-quietly) before writing tests.
+2. **Get a buildable tree** (requires macOS or Linux, Android SDK API 37, NDK r27+, CMake, Node 20+, Python 3, `gpg`, and JDK 17+):
+   ```bash
+   ./scripts/build-all.sh
+   ```
+   This checks prerequisites, fetches the pinned Code - OSS server and bundled tools, compiles native addons, and builds `app-debug.apk`. For Kotlin-only or unit-test work that does not need an on-device APK, you can skip `build-all.sh` and run Gradle directly.
+3. **Run the JVM unit suite** (no device required):
+   ```bash
+   cd android && ./gradlew testDebugUnitTest
+   ```
+   The suite requires a JDK whose default filesystem provides `java.nio.file.SecureDirectoryStream` (any Linux JDK, including Temurin 17 in CI, or the JetBrains Runtime 25 bundled with Android Studio on macOS; Homebrew OpenJDK 21 on macOS does not provide it).
+4. **Know what CI checks on every pull request:**
+   - `build.yml`: Code - OSS server tree, debug APK (`assembleDebug`), JVM unit tests (`testDebugUnitTest`), and compiling the instrumented suite (`assembleDebugAndroidTest`).
+   - `lint.yml`: Android Lint, repository self-checks (`scripts/check-*.py`), and JavaScript/Python script tests (`scripts/test-*.js`, `scripts/test-*.py`).
+   - `r8.yml`: R8, resource shrinking, and `lintVitalRelease` when build config, keep rules, or app sources change.
+5. **Go deeper when needed:** see [Development Setup](#development-setup) for step-by-step asset scripts, [Building](#building) for release and dependency verification, [Testing on Device](#testing-on-device) and [The on-device test suite](#the-on-device-test-suite) for arm64 emulator/device runs, and [Continuous Integration](#continuous-integration) for all ten workflows.
+
 ## Table of Contents
 
+- [First Contribution (Quick Start)](#first-contribution-quick-start)
 - [Code of Conduct](#code-of-conduct)
 - [Development Setup](#development-setup)
 - [Project Structure](#project-structure)
@@ -629,6 +651,13 @@ It applies where a test cannot invoke the method: lifecycle callbacks, platform
 `super` calls. Everywhere else the six call sites before it needed no production
 change at all -- the seam already existed and was idle. Reach for this only after
 looking for that, and say which one you found.
+
+The same boundary governs source-text tests (`SourceScan`). Use `SourceScan` only
+when the behaviour under test genuinely cannot execute on the JVM (for example,
+wiring inside an `Activity` lifecycle callback or an injected WebView script that
+has no runnable host harness). State that reason in a short comment at the top of
+the test class or method so a later reader can tell why a behavioural test was not
+written, and replace it with a real execution test if a seam opens up.
 
 ## Building
 
