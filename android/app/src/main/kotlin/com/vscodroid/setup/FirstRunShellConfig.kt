@@ -472,11 +472,11 @@ internal fun FirstRunSetup.setupRipgrepVscodeSymlinkImpl() {
  * rebuilt on every launch. Relative targets keep them valid across
  * reinstalls. Two sites:
  *
- *  - the built-in extension's node_modules: sdk -> ../copilot/sdk, whose
- *    index.js patch 0010 keeps in the build; the manifest pins the version
- *    the extension was compiled against. What resolves the name from there
- *    is the SDK the CLI package carries for its own extensions
- *    (`copilot-sdk/`, `getBundledCliPath`).
+ *  - the built-in extension's node_modules (when an older Copilot pack that
+ *    ships `@github/copilot/sdk` is still installed): sdk -> ../copilot/sdk;
+ *    the manifest pins the version the extension was compiled against. From
+ *    Code - OSS 1.150.0 upstream removed `@github/copilot` from the extension,
+ *    making this step a no-op for new packs.
  *  - ripgrep-universal: bin/android-arm64 -> linux-arm64, whose rg is
  *    already the Bionic binary via setupRipgrepVscodeSymlink(). The
  *    extension's ripgrep shim copies from bin/<platform>-<arch>.

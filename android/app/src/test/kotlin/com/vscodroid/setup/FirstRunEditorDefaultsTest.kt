@@ -375,7 +375,7 @@ class FirstRunEditorDefaultsTest {
         val required = gate.readText().substringAfter("COPILOT_REQUIRED = [", "").substringBefore("\n]")
         assertTrue(required.isNotEmpty()) { "verify-server-tree.py no longer has a COPILOT_REQUIRED list" }
         assertTrue(
-            required.contains("\"extensions/copilot/node_modules/@github/copilot/sdk/index.js\""),
+            required.contains("\"extensions/copilot/dist/extension.js\""),
             "the server tree is no longer required to carry the Copilot extension for " +
                 "toolchain_copilot packaging, so the chat provider check is stale",
         )

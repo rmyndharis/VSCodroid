@@ -476,7 +476,7 @@
     <string name="toolchain_java_description">OpenJDK 25（javac、jar、jshell）</string>
     <string name="toolchain_cpp_description">C 與 C++（clang、lld、clangd）。需要終端機的 exec 攔截器，LD_PRELOAD 設為 null 時無法使用。</string>
     <string name="toolchain_codex_description">供 Codex 擴充功能和 codex 指令使用的 Codex 代理引擎</string>
-    <string name="toolchain_copilot_description">GitHub Copilot Chat 擴充功能和 CLI 執行階段。安裝或移除後請重新啟動應用程式。</string>
+    <string name="toolchain_copilot_description">GitHub Copilot Chat 擴充功能。安裝或移除後請重新啟動應用程式。</string>
 
     <!-- The checkmark on a selected toolchain card. It is an ImageView with no
          text, so this is the whole of what a screen reader has to announce it. -->

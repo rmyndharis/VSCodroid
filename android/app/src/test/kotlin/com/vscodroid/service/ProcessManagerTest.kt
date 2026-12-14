@@ -1711,15 +1711,31 @@ class ProcessManagerTest {
         }
     }
 
+    @Test
+    fun `spawns the server with user-data-dir under server-data-dir data`() {
+        val serverDataDir = File(tempDir, "home/.vscodroid")
+        every { Environment.getUserDataDir(any()) } returns serverDataDir.absolutePath
+
+        assertTrue(startAndAwaitWatchdog())
+        val cmd = printedOutput()
+        assertTrue(
+            cmd.contains("--user-data-dir=${serverDataDir.absolutePath}/data"),
+            "Code - OSS 1.150+ honours --user-data-dir directly; expected <server-data-dir>/data in: $cmd",
+        )
+        assertTrue(
+            cmd.contains("--server-data-dir=${serverDataDir.absolutePath}"),
+            "expected --server-data-dir in: $cmd",
+        )
+    }
+
     /**
      * Writes the token where the server actually puts it, through the same
      * derivation production uses.
      *
-     * The `data/` level is the whole point: the server rewrites the user-data
-     * path to `<server-data-dir>/data` before it resolves the token, so a path
-     * built straight from `--user-data-dir` lands one directory too high and
-     * finds nothing. [Environment.getConnectionTokenPath] is left unstubbed so
-     * that derivation is what runs here.
+     * The `data/` level is the whole point: `ProcessManager` passes
+     * `--user-data-dir=<server-data-dir>/data` so both older and 1.150+ servers
+     * resolve `<server-data-dir>/data/token`. [Environment.getConnectionTokenPath]
+     * is left unstubbed so that derivation is what runs here.
      */
     private fun writeTokenFile(contents: String): File {
         val userDataDir = File(tempDir, "user-data")
