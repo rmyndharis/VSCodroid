@@ -22,10 +22,13 @@ horizontal height before the grid squeezes it, so a subsequent focus resize can 
 Measured on an API 33 emulator (WebView 149, 411dp wide, landscape) with the keyboard up and the panel out: Ctrl+J used to do nothing the first time and show the panel at 97px, with the editor at 13px, the second time, and the panel was still 97px once the keyboard was away. Now the first press shows it, and a 203px panel is 203px after the keyboard goes away whether it was out, shown in the short window, closed there and shown again in a tall one, focused through it, or maximized when the window turned short and un-maximized in it. Killing the last terminal while the panel is out leaves it closed when the window turns tall.
 
 diff --git a/src/vs/workbench/browser/layout.ts b/src/vs/workbench/browser/layout.ts
-index 59ca3d9c..dede8f40 100644
+index 30f664d8..f04e9ab1 100644
 --- a/src/vs/workbench/browser/layout.ts
 +++ b/src/vs/workbench/browser/layout.ts
-@@ -290,6 +290,8 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -327,12 +327,14 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 	//#endregion
+ 
+ 	private readonly parts = new Map<string, Part>();
  
  	private initialized = false;
  	private shortWindow = false;
@@ -34,7 +37,13 @@ index 59ca3d9c..dede8f40 100644
  	private workbenchGrid!: SerializableGrid<ISerializableView>;
  
  	private titleBarPartView!: ISerializableView;
-@@ -1385,7 +1387,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 	private bannerPartView!: ISerializableView;
+ 	private activityBarPartView!: ISerializableView;
+ 	private sideBarPartView!: ISerializableView;
+@@ -1512,13 +1514,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 				return targetWindow === mainWindow && this.initialized ?
+ 					this.workbenchGrid.isViewVisible(this.titleBarPartView) :
+ 					this.shouldShowTitleBar(targetWindow);
  			case Parts.SIDEBAR_PART:
  				return !this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_HIDDEN);
  			case Parts.PANEL_PART:
@@ -45,7 +54,13 @@ index 59ca3d9c..dede8f40 100644
  			case Parts.AUXILIARYBAR_PART:
  				return !this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_HIDDEN);
  			case Parts.STATUSBAR_PART:
-@@ -1500,7 +1504,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 				return (targetWindow !== mainWindow || !this.shortWindow) && !this.stateModel.getRuntimeValue(LayoutStateKeys.STATUSBAR_HIDDEN);
+ 			case Parts.ACTIVITYBAR_PART:
+ 				return !this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN);
+@@ -1631,13 +1635,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 
+ 			if (!restoring) {
+ 				zenModeExitInfo.transitionedToFullScreen = toggleMainWindowFullScreen;
  				zenModeExitInfo.transitionedToCenteredEditorLayout = !this.isMainEditorLayoutCentered() && config.centerLayout;
  				zenModeExitInfo.handleNotificationsDoNotDisturbMode = this.notificationService.getFilter() === NotificationsFilter.OFF;
  				zenModeExitInfo.wasVisible.sideBar = this.isVisible(Parts.SIDEBAR_PART);
@@ -54,34 +69,13 @@ index 59ca3d9c..dede8f40 100644
  				zenModeExitInfo.wasVisible.auxiliaryBar = this.isVisible(Parts.AUXILIARYBAR_PART);
  				this.stateModel.setRuntimeValue(LayoutStateKeys.ZEN_MODE_EXIT_INFO, zenModeExitInfo);
  			}
-@@ -1701,6 +1705,17 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  
- 		for (const part of [titleBar, editorPart, activityBar, panelPart, sideBar, statusBar, auxiliaryBarPart, bannerPart]) {
- 			this._register(part.onDidVisibilityChange(visible => {
-+				if (part === panelPart && this.panelYielded && visible) {
-+					// A sash can snap a hidden panel open while the editor still needs its height.
-+					// Wait until the grid finishes resizing before putting the yielded view away again.
-+					queueMicrotask(() => {
-+						if (this.panelYielded && this.workbenchGrid.isViewVisible(this.panelPartView)) {
-+							this.workbenchGrid.setViewVisible(this.panelPartView, false);
-+						}
-+					});
-+					return;
-+				}
-+
- 				if (!this.inMaximizedAuxiliaryBarTransition) {
- 
- 					// skip reacting when we are transitioning
-@@ -1711,7 +1726,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
- 
- 					if (part === sideBar) {
- 						this.setSideBarHidden(!visible);
--					} else if (part === panelPart && this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_HIDDEN) === visible) {
-+					} else if (part === panelPart && !this.panelYielded && this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_HIDDEN) === visible) {
- 						this.setPanelHidden(!visible, true);
- 					} else if (part === auxiliaryBarPart) {
- 						this.setAuxiliaryBarHidden(!visible, true);
-@@ -1742,11 +1757,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			this.setPanelHidden(true, true);
+ 			this.setAuxiliaryBarHidden(true, true);
+@@ -1845,17 +1849,19 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			const sideBarSize = this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_HIDDEN)
+ 				? this.workbenchGrid.getViewCachedVisibleSize(this.sideBarPartView)
+ 				: this.workbenchGrid.getViewSize(this.sideBarPartView).width;
  			this.stateModel.setInitializationValue(LayoutStateKeys.SIDEBAR_SIZE, sideBarSize as number);
  
  			// Panel Size
@@ -100,7 +94,13 @@ index 59ca3d9c..dede8f40 100644
  			this.stateModel.setInitializationValue(LayoutStateKeys.PANEL_SIZE, panelSize as number);
  
  			// Auxiliary Bar Size
-@@ -1781,6 +1798,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			const auxiliaryBarSize = this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_HIDDEN)
+ 				? this.workbenchGrid.getViewCachedVisibleSize(this.auxiliaryBarPartView)
+ 				: this.workbenchGrid.getViewSize(this.auxiliaryBarPartView).width;
+@@ -2243,12 +2249,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			this.updateShortWindow(this._mainContainerDimension.height);
+ 
+ 			size(this.mainContainer, this._mainContainerDimension.width, this._mainContainerDimension.height);
  
  			// Layout the grid widget
  			this.workbenchGrid.layout(this._mainContainerDimension.width, this._mainContainerDimension.height);
@@ -108,7 +108,13 @@ index 59ca3d9c..dede8f40 100644
  			this.initialized = true;
  
  			// Emit as event
-@@ -2113,6 +2131,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			this.handleContainerDidLayout(this.mainContainer, this._mainContainerDimension);
+ 		}
+ 	}
+@@ -2670,12 +2677,16 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			return; // return: leaving maximised auxiliary bar made this part visible
+ 		}
+ 
  		const wasHidden = !this.isVisible(Parts.PANEL_PART);
  		const isPanelMaximized = this.isPanelMaximized();
  
@@ -119,7 +125,13 @@ index 59ca3d9c..dede8f40 100644
  		this.stateModel.setRuntimeValue(LayoutStateKeys.PANEL_HIDDEN, hidden);
  
  		const panelOpensMaximized = this.panelOpensMaximized();
-@@ -2134,6 +2156,16 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 
+ 		// Adjust CSS
+ 		if (hidden) {
+@@ -2691,12 +2702,22 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			this.toggleMaximizedPanel();
+ 		}
+ 
  		// Propagate layout changes to grid
  		this.workbenchGrid.setViewVisible(this.panelPartView, !hidden);
  
@@ -136,7 +148,13 @@ index 59ca3d9c..dede8f40 100644
  		// If panel part becomes hidden, also hide the current active panel if any
  		let focusEditor = false;
  		if (hidden && this.paneCompositeService.getActivePaneComposite(ViewContainerLocation.Panel)) {
-@@ -2205,7 +2237,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			this.paneCompositeService.hideActivePaneComposite(ViewContainerLocation.Panel);
+ 			if (
+ 				!isIOS &&						// do not auto focus on iOS (https://github.com/microsoft/vscode/issues/127832)
+@@ -2787,13 +2808,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 		}
+ 
+ 		if (maximized) {
  			const state = {
  				sideBarVisible: this.isVisible(Parts.SIDEBAR_PART),
  				editorVisible: this.isVisible(Parts.EDITOR_PART),
@@ -145,7 +163,53 @@ index 59ca3d9c..dede8f40 100644
  				auxiliaryBarVisible: this.isVisible(Parts.AUXILIARYBAR_PART)
  			};
  			this.stateModel.setRuntimeValue(LayoutStateKeys.AUXILIARYBAR_WAS_LAST_MAXIMIZED, true);
-@@ -2394,16 +2426,103 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 
+ 			// Taken before a hidden secondary side bar shows, as it takes its room from a chat part that fills the editor area
+ 			const chatPartOwnWidth = this.getChatPartOwnWidth();
+@@ -2988,12 +3009,23 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 
+ 	/** Follows the parts of the grid as they show and hide. Called once, when the layout is created; protected for tests. */
+ 	protected listenToGridPartVisibility(): void {
+ 		for (const partId of [Parts.TITLEBAR_PART, Parts.EDITOR_PART, Parts.ACTIVITYBAR_PART, Parts.PANEL_PART, Parts.SIDEBAR_PART, Parts.STATUSBAR_PART, Parts.AUXILIARYBAR_PART, Parts.BANNER_PART]) {
+ 			const part = this.getPart(partId);
+ 			this._register(part.onDidVisibilityChange(visible => {
++				if (partId === Parts.PANEL_PART && this.panelYielded && visible) {
++					// A sash can snap a hidden panel open while the editor still needs its height.
++					// Wait until the grid finishes resizing before putting the yielded view away again.
++					queueMicrotask(() => {
++						if (this.panelYielded && this.workbenchGrid.isViewVisible(this.panelPartView)) {
++							this.workbenchGrid.setViewVisible(this.panelPartView, false);
++						}
++					});
++					return;
++				}
++
+ 				if (partId === Parts.SIDEBAR_PART || partId === Parts.PANEL_PART || partId === Parts.AUXILIARYBAR_PART || partId === Parts.EDITOR_PART) {
+ 					this.onDidChangeGridPartVisibility(partId, visible);
+ 				}
+ 
+ 				this._onDidChangePartVisibility.fire({ partId: part.getId(), visible });
+ 				this.handleContainerDidLayout(this.mainContainer, this._mainContainerDimension);
+@@ -3022,12 +3054,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 
+ 		switch (part) {
+ 			case Parts.SIDEBAR_PART:
+ 				this.setSideBarHidden(!visible);
+ 				break;
+ 			case Parts.PANEL_PART:
++				if (this.panelYielded || this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_HIDDEN) !== visible) {
++					break;
++				}
+ 				this.setPanelHidden(!visible, true);
+ 				break;
+ 			case Parts.AUXILIARYBAR_PART:
+ 				this.setAuxiliaryBarHidden(!visible, true);
+ 				break;
+ 			case Parts.EDITOR_PART:
+@@ -3419,22 +3454,109 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 	}
+ 
+ 	private shouldShowTitleBar(targetWindow: Window = mainWindow): boolean {
  		return (targetWindow !== mainWindow || !this.shortWindow) && shouldShowCustomTitleBar(this.configurationService, targetWindow, targetWindow === mainWindow ? this.state.runtime.menuBar.toggled : undefined);
  	}
  
@@ -251,7 +315,13 @@ index 59ca3d9c..dede8f40 100644
  		}
  	}
  
-@@ -2481,7 +2600,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 	updateMenubarVisibility(skipLayout: boolean): void {
+ 		const shouldShowTitleBar = this.shouldShowTitleBar();
+ 		if (!skipLayout && this.workbenchGrid && shouldShowTitleBar !== this.isVisible(Parts.TITLEBAR_PART, mainWindow)) {
+@@ -3509,13 +3631,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			// Save the current size of the panel for the new orthogonal direction
+ 			// If moving down, save the width of the panel
+ 			// Otherwise, save the height of the panel
  			if (isHorizontal(position)) {
  				this.stateModel.setRuntimeValue(LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_WIDTH, size.width);
  			} else if (isHorizontal(positionFromString(oldPositionValue))) {
@@ -260,7 +330,13 @@ index 59ca3d9c..dede8f40 100644
  			}
  		}
  
-@@ -2497,6 +2616,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 		if (isHorizontal(position) && this.getPanelAlignment() !== 'center' && editorHidden) {
+ 			this.toggleMaximizedPanel();
+ 			editorHidden = false;
+@@ -3525,12 +3647,17 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 
+ 		const sideBarVisible = this.isVisible(Parts.SIDEBAR_PART);
+ 		const auxiliaryBarVisible = this.isVisible(Parts.AUXILIARYBAR_PART);
  
  		const hadFocus = this.hasFocus(Parts.PANEL_PART);
  
@@ -272,12 +348,21 @@ index 59ca3d9c..dede8f40 100644
  		if (position === Position.BOTTOM) {
  			this.workbenchGrid.moveView(this.panelPartView, editorHidden ? size.height : this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_HEIGHT), this.editorPartView, Direction.Down);
  		} else if (position === Position.TOP) {
-@@ -2526,6 +2650,8 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			this.workbenchGrid.moveView(this.panelPartView, editorHidden ? size.height : this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_HEIGHT), this.editorPartView, Direction.Up);
+ 		} else if (position === Position.RIGHT) {
+ 			this.workbenchGrid.moveView(this.panelPartView, editorHidden ? size.width : this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_WIDTH), this.getChatPartOrEditorView(Direction.Right), Direction.Right);
+@@ -3558,12 +3685,14 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 
+ 		if (isHorizontal(position)) {
  			this.adjustPartPositions(this.getSideBarPosition(), this.getPanelAlignment(), position);
  		}
  
+ 		this.updateSashEndpoints();
 +		this.updatePanelYield();
 +
  		this._onDidChangePanelPosition.fire(newPositionValue);
  	}
  
+ 	isWindowMaximized(targetWindow: Window): boolean {
+ 		return this.state.runtime.maximized.has(getWindowId(targetWindow));
+ 	}

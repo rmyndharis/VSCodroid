@@ -4,9 +4,10 @@ Publish resolved members for the current document separately from mirror
 usage claims, replacing the complete set on workspace changes and close.
 
 diff --git a/src/vs/workbench/browser/safMirrorUsage.ts b/src/vs/workbench/browser/safMirrorUsage.ts
+index b32fb889..d2ba5835 100644
 --- a/src/vs/workbench/browser/safMirrorUsage.ts
 +++ b/src/vs/workbench/browser/safMirrorUsage.ts
-@@ -13,26 +13,34 @@
+@@ -13,26 +13,34 @@ import { IChannel } from '../../base/parts/ipc/common/ipc.js';
  import { localize } from '../../nls.js';
  
  type AndroidWindow = typeof mainWindow & {
@@ -48,15 +49,18 @@ diff --git a/src/vs/workbench/browser/safMirrorUsage.ts b/src/vs/workbench/brows
  	};
  	if (claim()) return;
 diff --git a/src/vs/workbench/services/configuration/browser/configurationService.ts b/src/vs/workbench/services/configuration/browser/configurationService.ts
+index b12aace6..9602b1d4 100644
 --- a/src/vs/workbench/services/configuration/browser/configurationService.ts
 +++ b/src/vs/workbench/services/configuration/browser/configurationService.ts
-@@ -458,4 +458,5 @@
- 		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger);
+@@ -569,6 +569,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 		const workspace = await this.createWorkspace(arg, folderLocation);
+ 		await claimSafMirrorPaths([...workspace.folders.map(folder => folder.uri), ...(workspace.configuration ? [workspace.configuration] : [])]).catch(error => this.logService.warn('Could not claim initial workspace paths', error));
+ 		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger, preserveMemory);
 +		await claimSafMirrorPaths([...this.workspace.folders.map(folder => folder.uri), ...(this.workspace.configuration ? [this.workspace.configuration] : [])], true).catch(error => this.logService.warn('Could not publish workspace resource roots', error));
  		this.checkAndMarkWorkspaceComplete(false);
  		// Read for the workspace the page opened, so for no other.
  		this.initialWorkspaceSettings = undefined;
-@@ -916,6 +917,7 @@
+@@ -1082,6 +1083,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		const changes = this.compareFolders(this.workspace.folders, workspaceFolders);
  		if (changes.added.length || changes.removed.length || changes.changed.length) {
  			this.workspace.folders = workspaceFolders;

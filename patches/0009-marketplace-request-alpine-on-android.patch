@@ -49,11 +49,11 @@ also the only text in this hunk that survives minification, so it is what the
 Verify stage greps for.
 
 diff --git a/src/vs/platform/extensionManagement/common/extensionManagementUtil.ts b/src/vs/platform/extensionManagement/common/extensionManagementUtil.ts
-index 63a27b4..eeb28a1 100644
+index 1811763d..a996bade 100644
 --- a/src/vs/platform/extensionManagement/common/extensionManagementUtil.ts
 +++ b/src/vs/platform/extensionManagement/common/extensionManagementUtil.ts
-@@ -7,7 +7,7 @@ import { compareIgnoreCase } from '../../../base/common/strings.js';
- import { IExtensionIdentifier, IGalleryExtension, ILocalExtension, MaliciousExtensionInfo, getTargetPlatform } from './extensionManagement.js';
+@@ -9,7 +9,7 @@ import { IMarkdownString, MarkdownString } from '../../../base/common/htmlConten
+ import { IExtensionIdentifier, IGalleryExtension, ILocalExtension, MaliciousExtensionInfo, getTargetPlatform, IExtensionBlockingInfo, ExtensionBlockingOrigin } from './extensionManagement.js';
  import { ExtensionIdentifier, IExtension, TargetPlatform, UNDEFINED_PUBLISHER } from '../../extensions/common/extensions.js';
  import { IFileService } from '../../files/common/files.js';
 -import { isLinux, platform } from '../../../base/common/platform.js';
@@ -61,7 +61,7 @@ index 63a27b4..eeb28a1 100644
  import { URI } from '../../../base/common/uri.js';
  import { getErrorMessage } from '../../../base/common/errors.js';
  import { ILogService } from '../../log/common/log.js';
-@@ -175,6 +175,21 @@ async function isAlpineLinux(fileService: IFileService, logService: ILogService)
+@@ -177,6 +177,21 @@ async function isAlpineLinux(fileService: IFileService, logService: ILogService)
  	if (!isLinux) {
  		return false;
  	}

@@ -44,19 +44,10 @@ enough that the parent is not covered by the submenu, 0 events ignored, parent
 scrolled to its 110px maximum, submenu dismissed.
 
 diff --git a/src/vs/base/browser/ui/menu/menu.ts b/src/vs/base/browser/ui/menu/menu.ts
-index 188837f4..c6eff05e 100644
+index b899580b..c2b8ccd7 100644
 --- a/src/vs/base/browser/ui/menu/menu.ts
 +++ b/src/vs/base/browser/ui/menu/menu.ts
-@@ -5,7 +5,7 @@
- 
- import { isFirefox } from '../../browser.js';
- import { EventType as TouchEventType, Gesture } from '../../touch.js';
--import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, EventLike, EventType, getActiveElement, getWindow, IDomNodePagePosition, isAncestor, isInShadowDOM } from '../../dom.js';
-+import { $, addDisposableListener, append, clearNode, Dimension, EventHelper, EventLike, EventType, getActiveElement, getWindow, IDomNodePagePosition, isAncestor, isHTMLElement, isInShadowDOM } from '../../dom.js';
- import { createStyleSheet } from '../../domStylesheets.js';
- import { StandardKeyboardEvent } from '../../keyboardEvent.js';
- import { StandardMouseEvent } from '../../mouseEvent.js';
-@@ -266,9 +266,37 @@ export class Menu extends ActionBar {
+@@ -448,9 +448,37 @@ export class Menu extends ActionBar {
  		this.styleScrollElement(scrollElement, menuStyles);
  
  		// Support scroll on menu drag

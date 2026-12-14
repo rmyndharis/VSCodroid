@@ -21,22 +21,46 @@ notification sizing reclaim its height. Auxiliary title and status bars keep the
 visibility while the main window is short. The status bar command toggles the saved setting
 instead of the temporary rendered visibility.
 
+diff --git a/src/vs/workbench/browser/actions/layoutActions.ts b/src/vs/workbench/browser/actions/layoutActions.ts
+index 0e91fcc4..bd632020 100644
+--- a/src/vs/workbench/browser/actions/layoutActions.ts
++++ b/src/vs/workbench/browser/actions/layoutActions.ts
+@@ -28,7 +28,6 @@ import { ThemeIcon } from '../../../base/common/themables.js';
+ import { DisposableStore } from '../../../base/common/lifecycle.js';
+ import { registerIcon } from '../../../platform/theme/common/iconRegistry.js';
+ import { ICommandActionTitle } from '../../../platform/action/common/action.js';
+-import { mainWindow } from '../../../base/browser/window.js';
+ import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
+ import { TitlebarStyle } from '../../../platform/window/common/window.js';
+ import { IPreferencesService } from '../../services/preferences/common/preferences.js';
+@@ -478,10 +477,9 @@ export class ToggleStatusbarVisibilityAction extends Action2 {
+ 	}
+ 
+ 	run(accessor: ServicesAccessor): Promise<void> {
+-		const layoutService = accessor.get(IWorkbenchLayoutService);
+ 		const configurationService = accessor.get(IConfigurationService);
+ 
+-		const visibility = layoutService.isVisible(Parts.STATUSBAR_PART, mainWindow);
++		const visibility = configurationService.getValue<boolean>(ToggleStatusbarVisibilityAction.statusbarVisibleKey);
+ 		const newVisibilityValue = !visibility;
+ 
+ 		return configurationService.updateValue(ToggleStatusbarVisibilityAction.statusbarVisibleKey, newVisibilityValue);
 diff --git a/src/vs/workbench/browser/layout.ts b/src/vs/workbench/browser/layout.ts
-index 75f9238f..59ca3d9c 100644
+index e28b3b12..30f664d8 100644
 --- a/src/vs/workbench/browser/layout.ts
 +++ b/src/vs/workbench/browser/layout.ts
-@@ -8,7 +8,7 @@ import { Event, Emitter } from '../../base/common/event.js';
+@@ -9,7 +9,7 @@ import { onUnexpectedError } from '../../base/common/errors.js';
  import { alert } from '../../base/browser/ui/aria/aria.js';
- import { EventType, addDisposableListener, getClientArea, size, IDimension, isAncestorUsingFlowTo, computeScreenAwareSize, getActiveDocument, getWindows, getActiveWindow, isActiveDocument, getWindow, getWindowId, getActiveElement, Dimension } from '../../base/browser/dom.js';
+ import { EventType, addDisposableListener, getClientArea, size, IDimension, isAncestorUsingFlowTo, computeScreenAwareSize, getActiveDocument, getWindows, getActiveWindow, isActiveDocument, getWindow, getWindowId, getActiveElement, Dimension, isHTMLElement } from '../../base/browser/dom.js';
  import { onDidChangeFullscreen, isFullscreen, isWCOEnabled } from '../../base/browser/browser.js';
 -import { isWindows, isLinux, isMacintosh, isWeb, isIOS } from '../../base/common/platform.js';
 +import { isWindows, isLinux, isMacintosh, isWeb, isIOS, isAndroid } from '../../base/common/platform.js';
  import { EditorInputCapabilities, GroupIdentifier, isResourceEditorInput, IUntypedEditorInput, pathsToEditors } from '../common/editor.js';
  import { SidebarPart } from './parts/sidebar/sidebarPart.js';
- import { PanelPart } from './parts/panel/panelPart.js';
-@@ -153,6 +153,15 @@ export const TITLE_BAR_SETTINGS = [
- const DEFAULT_EMPTY_WINDOW_DIMENSIONS = new Dimension(DEFAULT_EMPTY_WINDOW_SIZE.width, DEFAULT_EMPTY_WINDOW_SIZE.height);
- const DEFAULT_WORKSPACE_WINDOW_DIMENSIONS = new Dimension(DEFAULT_WORKSPACE_WINDOW_SIZE.width, DEFAULT_WORKSPACE_WINDOW_SIZE.height);
+ import type { ChatHostPart } from './parts/chat/chatHostPart.js';
+@@ -185,6 +185,15 @@ function isChatPartLayout(value: unknown): value is IChatPartLayout {
+ 		&& typeof candidate.size === 'number';
+ }
  
 +/**
 + * VSCodroid: on a phone held in landscape the soft keyboard leaves the page about 122px.
@@ -50,7 +74,7 @@ index 75f9238f..59ca3d9c 100644
  export abstract class Layout extends Disposable implements IWorkbenchLayoutService {
  
  	declare readonly _serviceBrand: undefined;
-@@ -280,6 +289,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -320,6 +329,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  	private readonly parts = new Map<string, Part>();
  
  	private initialized = false;
@@ -58,7 +82,7 @@ index 75f9238f..59ca3d9c 100644
  	private workbenchGrid!: SerializableGrid<ISerializableView>;
  
  	private titleBarPartView!: ISerializableView;
-@@ -520,12 +530,12 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -609,12 +619,12 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  
  			// The menu bar toggles the title bar in web because it does not need to be shown for window controls only
  			if (isWeb && menuBarVisibility === 'toggle') {
@@ -73,7 +97,7 @@ index 75f9238f..59ca3d9c 100644
  			}
  
  			// Move layout call to any time the menubar
-@@ -574,7 +584,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -670,7 +680,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  		if (hasCustomTitlebar(this.configurationService)) {
  
  			// Propagate to grid
@@ -82,7 +106,7 @@ index 75f9238f..59ca3d9c 100644
  
  			// Indicate active window border
  			this.updateWindowBorder(true);
-@@ -1369,9 +1379,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -1499,9 +1509,9 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  
  		switch (part) {
  			case Parts.TITLEBAR_PART:
@@ -94,7 +118,7 @@ index 75f9238f..59ca3d9c 100644
  			case Parts.SIDEBAR_PART:
  				return !this.stateModel.getRuntimeValue(LayoutStateKeys.SIDEBAR_HIDDEN);
  			case Parts.PANEL_PART:
-@@ -1379,7 +1389,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -1509,7 +1519,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  			case Parts.AUXILIARYBAR_PART:
  				return !this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_HIDDEN);
  			case Parts.STATUSBAR_PART:
@@ -103,7 +127,7 @@ index 75f9238f..59ca3d9c 100644
  			case Parts.ACTIVITYBAR_PART:
  				return !this.stateModel.getRuntimeValue(LayoutStateKeys.ACTIVITYBAR_HIDDEN);
  			case Parts.EDITOR_PART:
-@@ -1629,6 +1639,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -1763,6 +1773,11 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  
  	private setStatusBarHidden(hidden: boolean): void {
  		this.stateModel.setRuntimeValue(LayoutStateKeys.STATUSBAR_HIDDEN, hidden);
@@ -115,7 +139,7 @@ index 75f9238f..59ca3d9c 100644
  
  		// Adjust CSS
  		if (hidden) {
-@@ -1760,6 +1775,8 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -2225,6 +2240,8 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  
  			this.logService.trace(`Layout#layout, height: ${this._mainContainerDimension.height}, width: ${this._mainContainerDimension.width}`);
  
@@ -124,7 +148,7 @@ index 75f9238f..59ca3d9c 100644
  			size(this.mainContainer, this._mainContainerDimension.width, this._mainContainerDimension.height);
  
  			// Layout the grid widget
-@@ -2373,15 +2390,32 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -3401,15 +3418,32 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  		return this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_ALIGNMENT);
  	}
  
@@ -159,7 +183,7 @@ index 75f9238f..59ca3d9c 100644
  		const titlebarVisible = this.isVisible(Parts.TITLEBAR_PART);
  		if (shouldShowTitleBar !== titlebarVisible) {
  			this.workbenchGrid.setViewVisible(this.titleBarPartView, shouldShowTitleBar);
-@@ -2553,7 +2587,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -3588,7 +3622,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  			this.workbenchGrid.moveView(this.bannerPartView, Sizing.Distribute, this.titleBarPartView, shouldBannerBeFirst ? Direction.Up : Direction.Down);
  		}
  
@@ -167,28 +191,4 @@ index 75f9238f..59ca3d9c 100644
 +		this.workbenchGrid.setViewVisible(this.titleBarPartView, this.shouldShowTitleBar());
  	}
  
- 	private arrangeEditorNodes(nodes: { editor: ISerializedNode; sideBar?: ISerializedNode; auxiliaryBar?: ISerializedNode }, availableHeight: number, availableWidth: number): ISerializedNode {
-diff --git a/src/vs/workbench/browser/actions/layoutActions.ts b/src/vs/workbench/browser/actions/layoutActions.ts
-index f7b82f29..e8712896 100644
---- a/src/vs/workbench/browser/actions/layoutActions.ts
-+++ b/src/vs/workbench/browser/actions/layoutActions.ts
-@@ -28,7 +28,6 @@ import { ThemeIcon } from '../../../base/common/themables.js';
- import { DisposableStore } from '../../../base/common/lifecycle.js';
- import { registerIcon } from '../../../platform/theme/common/iconRegistry.js';
- import { ICommandActionTitle } from '../../../platform/action/common/action.js';
--import { mainWindow } from '../../../base/browser/window.js';
- import { IKeybindingService } from '../../../platform/keybinding/common/keybinding.js';
- import { TitlebarStyle } from '../../../platform/window/common/window.js';
- import { IPreferencesService } from '../../services/preferences/common/preferences.js';
-@@ -421,10 +420,9 @@ export class ToggleStatusbarVisibilityAction extends Action2 {
- 	}
- 
- 	run(accessor: ServicesAccessor): Promise<void> {
--		const layoutService = accessor.get(IWorkbenchLayoutService);
- 		const configurationService = accessor.get(IConfigurationService);
- 
--		const visibility = layoutService.isVisible(Parts.STATUSBAR_PART, mainWindow);
-+		const visibility = configurationService.getValue<boolean>(ToggleStatusbarVisibilityAction.statusbarVisibleKey);
- 		const newVisibilityValue = !visibility;
- 
- 		return configurationService.updateValue(ToggleStatusbarVisibilityAction.statusbarVisibleKey, newVisibilityValue);
+ 	private arrangeEditorNodes(nodes: { editor: ISerializedNode; chat?: ISerializedNode; sideBar?: ISerializedNode; auxiliaryBar?: ISerializedNode }, availableHeight: number, availableWidth: number): ISerializedNode {

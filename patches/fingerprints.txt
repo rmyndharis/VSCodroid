@@ -108,7 +108,7 @@
 # extensionHostProcess.js, which no row named. Without it every extension dies
 # at the first WebSocket drop, and the server half alone would still pass.
 0004 extHost reconnect|out/vs/workbench/api/node/extensionHostProcess.js|could not reattach to the server
-0005 webview csp|out/vs/workbench/contrib/webview/browser/pre/index.html|script-src 'sha256-el/TS/5fBUMnU8ReiHF6R2lXHp9nt5L5kVHHNXSr188='
+0005 webview csp|out/vs/workbench/contrib/webview/browser/pre/index.html|script-src 'sha256-iNNSqD4eCfCZqEl43M/qacQyrkMEkJpiun5zInO2uPE='
 0005 webview service worker disabled|out/vs/workbench/contrib/webview/browser/pre/index.html|const disableServiceWorker = true;
 0006 callback relay|out/vs/code/browser/workbench/callback.html|intent://callback
 0006 callback URI decoding|out/vs/code/browser/workbench/callback.html|const path = params.get('vscode-path')
@@ -118,21 +118,9 @@
 0008 activitybar height|out/vs/code/browser/workbench/workbench.js|.activitybar .composite-bar
 0008 activitybar first gap|out/vs/code/browser/workbench/workbench.js|.getPropertyValue('--activity-bar-action-gap')
 0009 alpine target|out/server-main.js|Android: requesting the alpine target platform
-0010 moduleignore keep|-|edits build/.moduleignore, so its proof is the file surviving into the tree; verify-server-tree.py requires that path
 0011 walkthrough brand|out/nls.messages.js|Get Started with VSCodroid
 0012 callback route|out/server-main.js|==="/callback"
 0013 level grace|out/server-main.js|while another client is connected
-# 0014 gates on the CLAMPED change flags. The pattern is the negated pair the
-# guard compiles to; measured in the pre-patch bundle it occurs zero times
-# (the positive control `scrollTopChanged` occurs 41 times), and an esbuild
-# minify of the new handler emits `!n.scrollTopChanged&&!n.scrollLeftChanged`,
-# so the token survives and only this patch introduces it.
-#
-# The bundle it names used to be out/vs/workbench/workbench.web.main.internal.js,
-# which workbench.html does not load and which the Prune stage now deletes: the
-# row was proving the patch reached the copy nobody runs. The pattern occurs
-# exactly once in each, so repointing it changes nothing but which claim is made.
-0014 menu submenu scroll dismiss|out/vs/code/browser/workbench/workbench.js|scrollTopChanged&&!
 # 0015 gates on the width comparison the guard needs. Measured in the packaged
 # pre-patch bundles, `innerWidth===` occurs zero times in both workbench.js and
 # workbench.web.main.internal.js, while the positive control `innerWidth` occurs

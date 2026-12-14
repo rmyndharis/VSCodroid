@@ -153,7 +153,7 @@ class ShortWindowYieldPatchTest {
     fun `the grid reporting the panel out is not read as the user closing it`() {
         assertTrue(
             addedLines.any {
-                it.contains("part === panelPart && !this.panelYielded && this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_HIDDEN) === visible")
+                it.contains("if (this.panelYielded || this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_HIDDEN) !== visible)")
             },
             "the visibility listener would call setPanelHidden(true) for a change the layout itself made",
         )

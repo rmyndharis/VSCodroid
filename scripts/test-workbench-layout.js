@@ -194,20 +194,25 @@ function activityOverflow() {
 
 function modal() {
   const text = source('0032');
-  const constraints = text.slice(text.indexOf('const minWidth ='), text.indexOf('// On first layout'));
-  for (const availableHeight of [0, 122, 240, 300, 800]) {
-    for (const requestedHeight of [0, 97.6, 300, 1000]) {
-      const result = vm.runInNewContext(`
-        let width = 328.8, height = ${requestedHeight};
-        ${constraints}
-        const drawnHeight = Math.max(resizableElement.minSize.height, Math.min(availableHeight, height));
-        ({ height, drawnHeight });`, {
-        availableHeight, effectiveMinWidth: 400, MODAL_MIN_HEIGHT: 300,
-        containerDimension: { width: 411 }, resizableElement: {},
-        Dimension: class { constructor(width, height) { this.width = width; this.height = height; } },
-      });
-      assert.ok(result.drawnHeight <= availableHeight, `modal ${result.drawnHeight}px exceeds ${availableHeight}px`);
-      assert.equal(result.height, result.drawnHeight, 'position must use the height the resizable element draws');
+  const minBlock = text.slice(text.indexOf('const minWidth ='), text.indexOf('resizableElement.minSize =') + text.slice(text.indexOf('resizableElement.minSize =')).indexOf(';') + 1);
+  const clampBlock = text.slice(text.indexOf('width = Math.min(Math.max(width'), text.indexOf('// On first layout'));
+  for (const fitsContent of [false, true]) {
+    for (const availableHeight of [0, 122, 240, 300, 800]) {
+      for (const requestedHeight of [0, 97.6, 300, 1000]) {
+        const result = vm.runInNewContext(`
+          let width = 328.8, height = ${requestedHeight};
+          ${minBlock}
+          ${clampBlock}
+          const drawnHeight = Math.max(resizableElement.minSize.height, Math.min(availableHeight, height));
+          ({ height, drawnHeight });`, {
+          availableHeight, effectiveMinWidth: 400, MODAL_MIN_HEIGHT: 300,
+          editorPart: { fitsContent }, contentSize: fitsContent ? { width: 200, height: 120 } : undefined,
+          containerDimension: { width: 411 }, resizableElement: {},
+          Dimension: class { constructor(width, height) { this.width = width; this.height = height; } },
+        });
+        assert.ok(result.drawnHeight <= availableHeight, `modal ${result.drawnHeight}px exceeds ${availableHeight}px`);
+        assert.equal(result.height, result.drawnHeight, 'position must use the height the resizable element draws');
+      }
     }
   }
 }
@@ -289,19 +294,19 @@ function panel() {
 
 function sash() {
   const text = source('0034');
-  const guard = 'if (part === panelPart && this.panelYielded && visible)';
+  const guard = 'if (partId === Parts.PANEL_PART && this.panelYielded && visible)';
   const code = text.includes(guard) ? `${guard} ${body(text, guard)}` : '';
   for (const endYield of [false, true]) {
     const tasks = [], events = [], grid = { visible: true };
     const panelPart = {};
-    const listener = vm.runInNewContext(`(function(part, visible) { ${code}\nevents.push(visible); })`, {
-      panelPart, events, queueMicrotask: callback => tasks.push(callback),
+    const listener = vm.runInNewContext(`(function(partId, visible) { ${code}\nevents.push(visible); })`, {
+      Parts, events, queueMicrotask: callback => tasks.push(callback),
     });
     const layout = { panelYielded: true, panelPartView: panelPart, workbenchGrid: {
       isViewVisible: () => grid.visible,
       setViewVisible: (_, visible) => { grid.visible = visible; },
     } };
-    listener.call(layout, panelPart, true);
+    listener.call(layout, Parts.PANEL_PART, true);
     assert.equal(events.length, 0, 'an incidental snap must not report a visible yielded panel');
     if (endYield) layout.panelYielded = false;
     for (const task of tasks) task();
@@ -384,6 +389,7 @@ function panelRoundTrip() {
       getPart: () => ({ getContainer: () => ({ classList: { add() {}, remove() {} } }), updateStyles() {} }),
       isVisible: part => part === Parts.EDITOR_PART || (part === Parts.PANEL_PART && !layout.panelYielded && !values.PANEL_HIDDEN),
       isPanelMaximized: () => false, setSideBarHidden() {}, setAuxiliaryBarHidden() {}, adjustPartPositions() {},
+      clearEditorHiddenByChatNow() {}, updateSashEndpoints() {}, getChatPartOrEditorView() { return this.editorPartView; }, updateChatPartPosition() {},
       updateStatusBarVisibility() {}, shouldShowTitleBar: () => !layout.shortWindow,
       _onDidChangePanelPosition: { fire() {} }, setPanelPosition,
       updateShortWindow: method(text, 'updateShortWindow', 'height, afterGridLayout = false'),

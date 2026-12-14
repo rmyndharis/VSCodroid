@@ -17,30 +17,39 @@ before. The modal's minimum width and height are capped at the available window 
 and the modal is positioned from the dimensions the resizable element really draws.
 
 diff --git a/src/vs/workbench/browser/parts/editor/modalEditorPart.ts b/src/vs/workbench/browser/parts/editor/modalEditorPart.ts
-index 4f21135d..a406daed 100644
+index 48fde516..695be856 100644
 --- a/src/vs/workbench/browser/parts/editor/modalEditorPart.ts
 +++ b/src/vs/workbench/browser/parts/editor/modalEditorPart.ts
-@@ -705,6 +705,15 @@ export class ModalEditorPart {
+@@ -930,8 +930,12 @@ export class ModalEditorPart {
+ 			}
+ 
+ 			// The minimum height is for resizing, which a modal that fits its content does not allow: content shorter than it gets
+-			// a modal as tall as the content
+-			resizableElement.minSize = new Dimension(resizableElement.minSize.width, editorPart.fitsContent && contentSize ? 0 : MODAL_MIN_HEIGHT);
++			// a modal as tall as the content. The minimum width and height must also not exceed the window, and the modal is
++			// centred from the size it ends up with: resizableElement.layout raises a narrower request to its minSize, which
++			// on a phone pushed the modal past the right edge.
++			const minWidth = Math.min(effectiveMinWidth, containerDimension.width);
++			const minHeight = Math.min(editorPart.fitsContent && contentSize ? 0 : MODAL_MIN_HEIGHT, availableHeight);
++			resizableElement.minSize = new Dimension(minWidth, minHeight);
+ 
+ 			let width: number;
+ 			let height: number;
+@@ -962,6 +966,9 @@ export class ModalEditorPart {
  
  			height = Math.min(height, availableHeight); // Ensure the modal never exceeds available height (below the title bar)
  
-+			// The minimum width must not exceed the window, and the modal is centred from the
-+			// width it ends up with: resizableElement.layout raises a narrower request to its
-+			// minSize, which on a phone pushed the modal past the right edge.
-+			const minWidth = Math.min(effectiveMinWidth, containerDimension.width);
-+			const minHeight = Math.min(MODAL_MIN_HEIGHT, availableHeight);
-+			resizableElement.minSize = new Dimension(minWidth, minHeight);
 +			width = Math.min(Math.max(width, minWidth), containerDimension.width);
 +			height = Math.min(Math.max(height, minHeight), availableHeight);
 +
- 			// On first layout, clamp sidebar width if it would leave the editor too narrow
- 			if (isFirstLayout) {
- 				isFirstLayout = false;
+ 			// On first layout, clamp sidebar width if it would leave the editor too narrow, and so after a modal that fitted its
+ 			// content, which can give the sidebar more room than this modal has
+ 			if (isFirstLayout || (wasFitted && !contentSize)) {
 diff --git a/src/vs/workbench/contrib/preferences/browser/settingsEditor2.ts b/src/vs/workbench/contrib/preferences/browser/settingsEditor2.ts
-index 9637a692..8956e91d 100644
+index 9698347e..d1b02176 100644
 --- a/src/vs/workbench/contrib/preferences/browser/settingsEditor2.ts
 +++ b/src/vs/workbench/contrib/preferences/browser/settingsEditor2.ts
-@@ -128,6 +128,9 @@ export class SettingsEditor2 extends EditorPane {
+@@ -129,6 +129,9 @@ export class SettingsEditor2 extends EditorPane {
  	private static TOC_MIN_WIDTH: number = 100;
  	private static TOC_RESET_WIDTH: number = 200;
  	private static EDITOR_MIN_WIDTH: number = 500;
@@ -50,7 +59,7 @@ index 9637a692..8956e91d 100644
  	// Below NARROW_TOTAL_WIDTH, we only render the editor rather than the ToC.
  	private static NARROW_TOTAL_WIDTH: number = this.TOC_RESET_WIDTH + this.EDITOR_MIN_WIDTH;
  
-@@ -463,7 +466,7 @@ export class SettingsEditor2 extends EditorPane {
+@@ -465,7 +468,7 @@ export class SettingsEditor2 extends EditorPane {
  		}
  	}
  
@@ -59,7 +68,7 @@ index 9637a692..8956e91d 100644
  	override get maximumWidth(): number { return Number.POSITIVE_INFINITY; }
  	override get minimumHeight() { return 180; }
  
-@@ -1105,7 +1108,7 @@ export class SettingsEditor2 extends EditorPane {
+@@ -1107,7 +1110,7 @@ export class SettingsEditor2 extends EditorPane {
  		this.splitView.addView({
  			onDidChange: Event.None,
  			element: this.settingsTreeContainer,

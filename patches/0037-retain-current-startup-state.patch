@@ -4,10 +4,10 @@ Keep accepted configuration generations monotonic and stop extension-host
 startup after disposal, including pipe ownership before worker creation.
 
 diff --git a/src/vs/server/node/extensionHostConnection.ts b/src/vs/server/node/extensionHostConnection.ts
-index 92119bfd..d773c00b 100644
+index ed4e5e1f..05aa4302 100644
 --- a/src/vs/server/node/extensionHostConnection.ts
 +++ b/src/vs/server/node/extensionHostConnection.ts
-@@ -474,6 +474,7 @@ export class ExtensionHostConnection extends Disposable {
+@@ -513,6 +513,7 @@ export class ExtensionHostConnection extends Disposable {
  	}
  
  	public async start(startParams: IRemoteExtensionHostStartParams): Promise<void> {
@@ -15,7 +15,7 @@ index 92119bfd..d773c00b 100644
  		try {
  			let execArgv: string[] = process.execArgv ? process.execArgv.filter(a => !/^--inspect(-brk)?=/.test(a)) : [];
  			// eslint-disable-next-line local/code-no-any-casts, @typescript-eslint/no-explicit-any
-@@ -487,6 +488,7 @@ export class ExtensionHostConnection extends Disposable {
+@@ -526,6 +527,7 @@ export class ExtensionHostConnection extends Disposable {
  			this._log(`Starting extension host process...`);
  
  			const env = await buildUserEnvironment(startParams.env, true, startParams.language, this._environmentService, this._logService, this._configurationService);
@@ -23,7 +23,7 @@ index 92119bfd..d773c00b 100644
  			removeDangerousEnvVariables(env);
  
  			let extHostNamedPipeServer: net.Server | null;
-@@ -496,6 +498,11 @@ export class ExtensionHostConnection extends Disposable {
+@@ -535,6 +537,11 @@ export class ExtensionHostConnection extends Disposable {
  				extHostNamedPipeServer = null;
  			} else {
  				const { namedPipeServer, pipeName } = await this._listenOnPipe();
@@ -35,7 +35,7 @@ index 92119bfd..d773c00b 100644
  				writeExtHostConnection(new IPCExtHostConnection(pipeName), env);
  				extHostNamedPipeServer = namedPipeServer;
  			}
-@@ -550,7 +557,6 @@ export class ExtensionHostConnection extends Disposable {
+@@ -589,7 +596,6 @@ export class ExtensionHostConnection extends Disposable {
  				// re-dials this pipe every time a client goes away, which is how it
  				// survives a reconnection without a socket handle ever crossing the
  				// worker boundary.
@@ -44,10 +44,10 @@ index 92119bfd..d773c00b 100644
  					this._acceptExtHostPipe(socket);
  				});
 diff --git a/src/vs/workbench/services/configuration/browser/configuration.ts b/src/vs/workbench/services/configuration/browser/configuration.ts
-index 62d5baa1..0ad11d3a 100644
+index 309593e9..64c5bd67 100644
 --- a/src/vs/workbench/services/configuration/browser/configuration.ts
 +++ b/src/vs/workbench/services/configuration/browser/configuration.ts
-@@ -650,6 +650,7 @@ export class WorkspaceConfiguration extends Disposable {
+@@ -658,6 +658,7 @@ export class WorkspaceConfiguration extends Disposable {
  	public readonly onDidUpdateConfiguration = this._onDidUpdateConfiguration.event;
  
  	private _initialized: boolean = false;
@@ -55,7 +55,7 @@ index 62d5baa1..0ad11d3a 100644
  	get initialized(): boolean { return this._initialized; }
  	constructor(
  		private readonly configurationCache: IConfigurationCache,
-@@ -663,13 +664,14 @@ export class WorkspaceConfiguration extends Disposable {
+@@ -671,13 +672,14 @@ export class WorkspaceConfiguration extends Disposable {
  	}
  
  	async initialize(workspaceIdentifier: IWorkspaceIdentifier, workspaceTrusted: boolean, initialContents?: string | null): Promise<void> {
@@ -71,7 +71,7 @@ index 62d5baa1..0ad11d3a 100644
  			} else {
  				this.doInitialize(new FileServiceBasedWorkspaceConfiguration(this.fileService, this.uriIdentityService, this.logService));
  			}
-@@ -717,11 +719,16 @@ export class WorkspaceConfiguration extends Disposable {
+@@ -725,11 +727,16 @@ export class WorkspaceConfiguration extends Disposable {
  		return this._workspaceConfiguration.getRestrictedSettings();
  	}
  
@@ -81,7 +81,7 @@ index 62d5baa1..0ad11d3a 100644
 +		if (generation !== this.initializationGeneration) return;
  		if (!(this._workspaceConfiguration instanceof FileServiceBasedWorkspaceConfiguration)) {
  			const fileServiceBasedWorkspaceConfiguration = this._register(new FileServiceBasedWorkspaceConfiguration(this.fileService, this.uriIdentityService, this.logService));
- 			await fileServiceBasedWorkspaceConfiguration.load(workspaceIdentifier, { scopes: WORKSPACE_SCOPES, skipRestricted: this.isUntrusted() });
+ 			await fileServiceBasedWorkspaceConfiguration.load(workspaceIdentifier, { scopes: WORKSPACE_SCOPES, skipRestricted: this.isUntrusted(), skipUnregistered: this.isUntrusted() });
 +			if (generation !== this.initializationGeneration) {
 +				fileServiceBasedWorkspaceConfiguration.dispose();
 +				return;
@@ -89,7 +89,7 @@ index 62d5baa1..0ad11d3a 100644
  			this.doInitialize(fileServiceBasedWorkspaceConfiguration);
  			this.onDidWorkspaceConfigurationChange(false, true);
  		}
-@@ -1032,6 +1039,8 @@ export class FolderConfiguration extends Disposable {
+@@ -1046,6 +1053,8 @@ export class FolderConfiguration extends Disposable {
  
  	private folderConfiguration: CachedFolderConfiguration | FileServiceBasedConfiguration;
  	private loadedFolderConfiguration: CachedFolderConfiguration | FileServiceBasedConfiguration | undefined;
@@ -98,7 +98,7 @@ index 62d5baa1..0ad11d3a 100644
  	private readonly scopes: ConfigurationScope[];
  	private readonly configurationFolder: URI;
  	private cachedFolderConfiguration: CachedFolderConfiguration;
-@@ -1069,7 +1078,12 @@ export class FolderConfiguration extends Disposable {
+@@ -1084,7 +1093,12 @@ export class FolderConfiguration extends Disposable {
  
  	loadConfiguration(): Promise<ConfigurationModel> {
  		const folderConfiguration = this.folderConfiguration;
@@ -113,7 +113,7 @@ index 62d5baa1..0ad11d3a 100644
  		});
 diff --git a/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts b/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
 new file mode 100644
-index 00000000..1fd36ebe
+index 00000000..f2216313
 --- /dev/null
 +++ b/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
 @@ -0,0 +1,119 @@
@@ -173,7 +173,7 @@ index 00000000..1fd36ebe
 +            const cache: IConfigurationCache = { needsCaching: () => true, read: () => cached.p, write: async () => {}, remove: async () => {} };
 +            const folder = new WorkspaceFolder({ uri: f.root, name: 'project', index: 0 });
 +            const subject = store.add(new FolderConfiguration(true, folder, '.vscode', WorkbenchState.FOLDER, true,
-+                f.fileService, f.identity, f.log, cache, initial));
++                f.fileService, f.identity, f.log, cache, undefined, initial));
 +            const old = subject.loadConfiguration();
 +            const changed = Event.toPromise(subject.onDidChange);
 +            store.add(f.fileService.registerProvider(f.scheme, f.provider));

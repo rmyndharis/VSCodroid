@@ -74,20 +74,20 @@ the list after a period was narrowed by the editor's ordinary path in three
 runs of three.
 
 diff --git a/src/vs/editor/contrib/suggest/browser/suggestModel.ts b/src/vs/editor/contrib/suggest/browser/suggestModel.ts
-index 22d9ec5..625b0d5 100644
+index 663b2303..70d84bee 100644
 --- a/src/vs/editor/contrib/suggest/browser/suggestModel.ts
 +++ b/src/vs/editor/contrib/suggest/browser/suggestModel.ts
-@@ -214,6 +214,8 @@ export class SuggestModel implements IDisposable {
+@@ -231,6 +231,8 @@ export class SuggestModel implements IDisposable {
  			// e.g. ¨ + u makes ü but just ¨ cannot be used for filtering
  			if (!editorIsComposing && this._triggerState !== undefined) {
- 				this._refilterCompletionItems();
+ 				this._refilterCompletionItems(true);
 +			} else if (editorIsComposing && isAndroid) {
 +				this._refilterWhileComposing();
  			}
  		}));
  
-@@ -429,6 +431,19 @@ export class SuggestModel implements IDisposable {
- 		}
+@@ -502,6 +504,19 @@ export class SuggestModel implements IDisposable {
+ 			&& this._triggerOnLastCharacter(ctx.leadingLineContent);
  	}
  
 +	// An Android keyboard composes whole words: every key while a word is underlined is an update
@@ -100,7 +100,7 @@ index 22d9ec5..625b0d5 100644
 +		if (this._triggerState === undefined) {
 +			return;
 +		}
-+		this._refilterCompletionItems();
++		this._refilterCompletionItems(true);
 +	}
 +
  	private _doTriggerQuickSuggest(): void {

@@ -34,10 +34,10 @@ test harness, 10 of 20 runs of the file failed before the wait, and
 none of 30 after it, nor of 30 run four at a time.
 
 diff --git a/src/vs/workbench/contrib/tasks/browser/abstractTaskService.ts b/src/vs/workbench/contrib/tasks/browser/abstractTaskService.ts
-index a3079cd7..64d96818 100644
+index 3731c8fc..5de4c0a5 100644
 --- a/src/vs/workbench/contrib/tasks/browser/abstractTaskService.ts
 +++ b/src/vs/workbench/contrib/tasks/browser/abstractTaskService.ts
-@@ -244,6 +244,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
+@@ -245,6 +245,7 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
  	private _onDidRegisterAllSupportedExecutions = this._register(new Emitter<void>());
  	private _onDidChangeTaskSystemInfo = this._register(new Emitter<void>());
  	private _willRestart: boolean = false;
@@ -45,7 +45,7 @@ index a3079cd7..64d96818 100644
  	public onDidChangeTaskSystemInfo = this._onDidChangeTaskSystemInfo.event;
  	private _onDidReconnectToTasks = this._register(new Emitter<void>());
  	public onDidReconnectToTasks = this._onDidReconnectToTasks.event;
-@@ -396,7 +397,9 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
+@@ -399,7 +400,9 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
  		});
  		this._register(this._lifecycleService.onBeforeShutdown(e => {
  			this._willRestart = e.reason !== ShutdownReason.RELOAD;
@@ -55,7 +55,7 @@ index a3079cd7..64d96818 100644
  		this._register(this.onDidStateChange(async e => {
  			this._log(nls.localize('taskEvent', 'Task Event kind: {0}', e.kind), true);
  			switch (e.kind) {
-@@ -436,9 +439,12 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
+@@ -439,9 +442,12 @@ export abstract class AbstractTaskService extends Disposable implements ITaskSer
  					this._taskRunSources.delete(e.taskId);
  					break;
  			}
@@ -74,18 +74,20 @@ new file mode 100644
 index 00000000..dcfc2d2d
 --- /dev/null
 +++ b/src/vs/workbench/contrib/tasks/test/browser/taskService.test.ts
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,73 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
 + *--------------------------------------------------------------------------------------------*/
 +
 +import assert from 'assert';
++import { Event } from '../../../../../base/common/event.js';
 +import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 +import { TerminalExitReason } from '../../../../../platform/terminal/common/terminal.js';
 +import { IConfigurationResolverService } from '../../../../services/configurationResolver/common/configurationResolver.js';
 +import { ILifecycleService, ShutdownReason } from '../../../../services/lifecycle/common/lifecycle.js';
 +import { IOutputService } from '../../../../services/output/common/output.js';
++import { IWorkspaceEditingService } from '../../../../services/workspaces/common/workspaceEditing.js';
 +import { ITerminalService } from '../../../terminal/browser/terminal.js';
 +import { TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 +import { TaskService } from '../../browser/taskService.js';
@@ -105,6 +107,7 @@ index 00000000..dcfc2d2d
 +		instantiationService.stub(IOutputService, { getChannel: () => ({ append() { }, clear() { } }) } as unknown as IOutputService);
 +		instantiationService.stub(IConfigurationResolverService, { contributeVariable() { } } as unknown as IConfigurationResolverService);
 +		instantiationService.stub(ITerminalService, { whenConnected: new Promise<void>(() => { }), instances: [] } as unknown as ITerminalService);
++		instantiationService.stub(IWorkspaceEditingService, { onWillRemoveFolders: Event.None } as unknown as IWorkspaceEditingService);
 +		const lifecycleService = instantiationService.get(ILifecycleService) as TestLifecycleService;
 +		const taskService = disposables.add(instantiationService.createInstance(TaskService));
 +		const persisted: string[] = [];
@@ -146,10 +149,10 @@ index 00000000..dcfc2d2d
 +	});
 +});
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalService.ts b/src/vs/workbench/contrib/terminal/browser/terminalService.ts
-index 83ac3261..d4968f7e 100644
+index 6f9c0015..9a2fc972 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminalService.ts
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalService.ts
-@@ -226,6 +226,7 @@ export class TerminalService extends Disposable implements ITerminalService {
+@@ -238,6 +238,7 @@ export class TerminalService extends Disposable implements ITerminalService {
  
  		this._register(_lifecycleService.onBeforeShutdown(async e => e.veto(this._onBeforeShutdown(e.reason), 'veto.terminal')));
  		this._register(_lifecycleService.onWillShutdown(e => this._onWillShutdown(e)));
@@ -157,7 +160,7 @@ index 83ac3261..d4968f7e 100644
  
  		this._initializePrimaryBackend();
  
-@@ -703,6 +704,10 @@ export class TerminalService extends Disposable implements ITerminalService {
+@@ -715,6 +716,10 @@ export class TerminalService extends Disposable implements ITerminalService {
  	}
  
  	private _onWillShutdown(e: WillShutdownEvent): void {
@@ -169,22 +172,16 @@ index 83ac3261..d4968f7e 100644
  		const shouldPersistTerminals = this._terminalConfigurationService.config.enablePersistentSessions && e.reason === ShutdownReason.RELOAD;
  
 diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalService.test.ts b/src/vs/workbench/contrib/terminal/test/browser/terminalService.test.ts
-index c5727065..4f469da3 100644
+index 73e6dd9f..051729c7 100644
 --- a/src/vs/workbench/contrib/terminal/test/browser/terminalService.test.ts
 +++ b/src/vs/workbench/contrib/terminal/test/browser/terminalService.test.ts
-@@ -4,18 +4,20 @@
-  *--------------------------------------------------------------------------------------------*/
- 
- import { fail, strictEqual } from 'assert';
-+import { timeout } from '../../../../../base/common/async.js';
- import { Emitter } from '../../../../../base/common/event.js';
- import { runWithFakedTimers } from '../../../../../base/test/common/timeTravelScheduler.js';
- import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
+@@ -11,13 +11,14 @@ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/tes
  import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
  import { IDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
  import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
--import { TerminalLocation, TitleEventSource, type ITerminalBackend, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
-+import { TerminalLocation, TitleEventSource, type ITerminalBackend, type ITerminalsLayoutInfoById, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
+-import { TerminalLocation, TitleEventSource, type IShellLaunchConfig, type ITerminalBackend, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
++import { TerminalLocation, TitleEventSource, type IShellLaunchConfig, type ITerminalBackend, type ITerminalsLayoutInfoById, type TerminalIcon } from '../../../../../platform/terminal/common/terminal.js';
+ import { URI } from '../../../../../base/common/uri.js';
  import { ITerminalInstance, ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
  import { TerminalService } from '../../browser/terminalService.js';
  import { TERMINAL_CONFIG_SECTION } from '../../common/terminal.js';
@@ -193,9 +190,9 @@ index c5727065..4f469da3 100644
 +import { ILifecycleService } from '../../../../services/lifecycle/common/lifecycle.js';
 +import { TestLifecycleService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
  import type { IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
+ import { IContextKey } from '../../../../../platform/contextkey/common/contextkey.js';
  
- suite('Workbench - TerminalService', () => {
-@@ -48,6 +50,8 @@ suite('Workbench - TerminalService', () => {
+@@ -51,6 +52,8 @@ suite('Workbench - TerminalService', () => {
  
  		terminalService = store.add(instantiationService.createInstance(TerminalService));
  		instantiationService.stub(ITerminalService, terminalService);
@@ -204,9 +201,9 @@ index c5727065..4f469da3 100644
  	});
  
  	suite('background terminals', () => {
-@@ -229,6 +233,38 @@ suite('Workbench - TerminalService', () => {
- 			strictEqual(backend.lastIconUserInitiated, true);
- 		});
+@@ -297,6 +300,38 @@ suite('Workbench - TerminalService', () => {
+ 			]);
+ 		}));
  	});
 +
 +	suite('shutdown', () => {
@@ -243,9 +240,9 @@ index c5727065..4f469da3 100644
  });
  
  async function setConfirmOnKill(configurationService: TestConfigurationService, value: 'never' | 'always' | 'panel' | 'editor') {
-@@ -254,6 +290,12 @@ class TestPersistentTerminalBackend implements Partial<ITerminalBackend> {
- 		this.iconUpdateCount++;
+@@ -324,6 +359,12 @@ class TestPersistentTerminalBackend implements Partial<ITerminalBackend> {
  		this.lastIconUserInitiated = userInitiated;
+ 		this.iconUpdates.push({ id, userInitiated, icon, color });
  	}
 +
 +	readonly layouts: (ITerminalsLayoutInfoById | undefined)[] = [];
@@ -255,8 +252,8 @@ index c5727065..4f469da3 100644
 +	}
  }
  
- function createTerminalInstance(options?: { customPtyImplementation?: boolean }): ITerminalInstance {
-@@ -276,6 +318,11 @@ function updateTitle(terminalService: TerminalService, instance: ITerminalInstan
+ function createTerminalInstance(options?: { customPtyImplementation?: boolean; persistentProcessId?: number; icon?: TerminalIcon; color?: string }): ITerminalInstance {
+@@ -346,6 +387,11 @@ function updateTitle(terminalService: TerminalService, instance: ITerminalInstan
  	fn.call(terminalService, instance);
  }
  
