@@ -146,8 +146,26 @@ def normalised(name):
     return re.sub(r"[-_.]+", "_", name).lower()
 
 
-def page_path(python_version):
-    return REPO / "docs/site/wheels" / python_version / "wheels.html"
+def page_slot(python_version, openssl_major=None):
+    if openssl_major is not None:
+        raw = str(openssl_major)
+        if not re.fullmatch(r"[0-9]+", raw):
+            sys.exit(f"FAIL wheelhouse.json openssl-major must be an integer, got {openssl_major!r}")
+        if int(raw) >= 4:
+            return f"{python_version}-openssl{int(raw)}"
+    return python_version
+
+
+def page_path(python_version, openssl_major=None):
+    return REPO / "docs/site/wheels" / page_slot(python_version, openssl_major) / "wheels.html"
+
+
+def bundled_openssl_major():
+    """Highest OpenSSL major (`libcrypto.so.<N>`) in the asset tree, or None."""
+    lib = REPO / "android/app/src/main/assets/usr/lib"
+    majors = [int(m.group(1)) for p in lib.glob("libcrypto.so.*")
+              if (m := re.fullmatch(r"libcrypto\.so\.([0-9]+)", p.name))]
+    return str(max(majors)) if majors else None
 
 
 def bundled_python_version():
@@ -457,7 +475,7 @@ def main():
     parser.add_argument("--check", action="store_true",
                         help="verify only; write nothing")
     parser.add_argument("--out", type=pathlib.Path,
-                        help="where to write the find-links page (default: docs/site/wheels/<python>/wheels.html)")
+                        help="where to write the find-links page (default: docs/site/wheels/<slot>/wheels.html)")
     parser.add_argument("--dist", type=pathlib.Path,
                         default=REPO / ".build/wheelhouse",
                         help="where to leave the wheels for the release upload")
@@ -467,14 +485,22 @@ def main():
 
     manifest = load_manifest()
     declared = manifest.get("python-version")
+    declared_openssl = str(manifest["openssl-major"]) if manifest.get("openssl-major") is not None else None
     bundled = bundled_python_version()
     if bundled and declared != bundled:
         return fail(
             f"the manifest is for Python {declared} and the APK carries {bundled}. "
             "Every wheel here would install nowhere."
         )
+    bundled_openssl = bundled_openssl_major()
+    expected_openssl = declared_openssl or "3"
+    if bundled_openssl and expected_openssl != bundled_openssl:
+        return fail(
+            f"the manifest is for OpenSSL {expected_openssl} and the APK carries OpenSSL {bundled_openssl}. "
+            "Set openssl-major in wheelhouse.json and publish a wheelhouse for the new OpenSSL ABI."
+        )
     tag = required_tag(declared)
-    out = args.out or page_path(declared)
+    out = args.out or page_path(declared, declared_openssl)
 
     with tempfile.TemporaryDirectory(prefix="wheelhouse-") as tmp:
         work = pathlib.Path(tmp)

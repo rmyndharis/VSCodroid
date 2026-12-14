@@ -12,11 +12,13 @@ page full of `cp314` wheels by a device running `cp315`, none of them match the
 tag set, and the user sees `Could not find a version that satisfies the
 requirement numpy`, which reads like a network problem. Weeks later.
 
-It also holds the published page to the manifest: the page for this Python
-minor, `docs/site/wheels/<python-version>/wheels.html`, must list exactly the
-wheels `wheelhouse.json` pins, with their digests, tagged for that minor, on the
-release it names. Otherwise a one-field edit to `python-version` satisfies the
-first check while the page still offers wheels for the old interpreter.
+It also holds the published page to the manifest: the page for this runtime
+ABI, `docs/site/wheels/<python-version>/wheels.html` (OpenSSL 3) or
+`docs/site/wheels/<python-version>-openssl<major>/wheels.html` (OpenSSL 4+),
+must list exactly the wheels `wheelhouse.json` pins, with their digests,
+tagged for that minor, on the release it names. Otherwise a one-field edit to
+`python-version` or `openssl-major` satisfies the first check while the page
+still offers wheels for the old runtime.
 
 Separate from `build-wheelhouse.py`, which performs the same comparison, because
 that one is run by hand when the wheelhouse is rebuilt and downloads every wheel.
@@ -39,9 +41,26 @@ RELEASES = "https://github.com/rmyndharis/VSCodroid/releases/download"
 DOCUMENTS = ("docs/USER_GUIDE.md", "NOTICE.md", "docs/LEGAL_NOTICES.md")
 
 
+def page_slot(declared, openssl_major=None):
+    if openssl_major is not None:
+        raw = str(openssl_major)
+        if not re.fullmatch(r"[0-9]+", raw):
+            raise ValueError(f"wheelhouse.json openssl-major must be an integer, got {openssl_major!r}")
+        if int(raw) >= 4:
+            return f"{declared}-openssl{int(raw)}"
+    return declared
+
+
+def bundled_openssl_major(lib_dir=None):
+    target = lib_dir if lib_dir is not None else LIB_DIR
+    majors = [int(m.group(1)) for p in target.glob("libcrypto.so.*")
+              if (m := re.fullmatch(r"libcrypto\.so\.([0-9]+)", p.name))]
+    return str(max(majors)) if majors else None
+
+
 def page_problems(manifest, declared):
     """What is wrong with the committed page for this manifest, if anything."""
-    page = REPO / "docs/site/wheels" / declared / "wheels.html"
+    page = REPO / "docs/site/wheels" / page_slot(declared, manifest.get("openssl-major")) / "wheels.html"
     if not page.is_file():
         return [f"{page.relative_to(REPO)} is missing, so pip on a {declared} device is pointed at nothing"]
     abi = "cp" + declared.replace(".", "")
@@ -182,7 +201,29 @@ def main() -> int:
         )
         return 1
 
-    print(f"  ok     wheelhouse pinned to Python {declared}, which is what the APK carries, and its page matches")
+    declared_openssl = str(manifest.get("openssl-major") or "3")
+    bundled_openssl = bundled_openssl_major()
+    if bundled_openssl is None:
+        print(
+            f"FAIL no libcrypto.so.<N> found in {LIB_DIR.relative_to(REPO)}, "
+            f"so the wheelhouse OpenSSL major ({declared_openssl}) cannot be verified.",
+            file=sys.stderr,
+        )
+        return 1
+    if bundled_openssl != declared_openssl:
+        print(
+            f"FAIL the wheelhouse is pinned to OpenSSL {declared_openssl} and the APK carries OpenSSL {bundled_openssl}.\n"
+            "     Re-pin wheelhouse.json (including openssl-major) against the new OpenSSL ABI\n"
+            "     and rebuild the wheelhouse release, keeping the previous ABI's page for devices\n"
+            "     still on the older APK. docs/10-RELEASE_PLAN.md section 8.3.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(
+        f"  ok     wheelhouse pinned to Python {declared} / OpenSSL {declared_openssl}, "
+        "which is what the APK carries, and its page matches"
+    )
     return 0
 
 

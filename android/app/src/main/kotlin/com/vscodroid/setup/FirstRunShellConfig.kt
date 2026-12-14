@@ -1729,8 +1729,9 @@ function __vscodroid_pip_explain {
 internal fun FirstRunSetup.ensurePipConfigImpl() {
     val runtime = pythonRuntimeInAssets() ?: return
     val minor = runtime.removePrefix("libpython").removeSuffix(".so")
+    val opensslMajor = opensslMajorInAssets()
     val conf = File(context.filesDir, "home/.pip/pip.conf")
-    val content = pipConfigContent(minor)
+    val content = pipConfigContent(minor, opensslMajor)
     holdingWriteLock(conf) {
         val existing = if (conf.exists()) {
             // A file that cannot be read may be the user's, and is left alone.

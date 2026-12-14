@@ -57,12 +57,14 @@
     "notices are all in pandas' source distribution, so `notices` names it and the",
     "paths to take, and build-wheelhouse.py publishes them beside the wheel.",
     "",
-    "The page for this manifest is docs/site/wheels/<python-version>/wheels.html.",
-    "When python-version moves, the previous version's page stays: devices still on",
-    "the older APK read it."
+    "The page for this manifest is docs/site/wheels/<python-version>/wheels.html",
+    "(OpenSSL 3) or docs/site/wheels/<python-version>-openssl<major>/wheels.html",
+    "(OpenSSL 4+). When python-version or openssl-major moves, the previous",
+    "ABI's page stays untouched: devices still on the older APK read it."
   ],
   "python-version": "3.14",
-  "release-tag": "wheels-3.14-2",
+  "openssl-major": "4",
+  "release-tag": "wheels-3.14-3",
   "packages": [
     {
       "name": "numpy",
@@ -100,10 +102,10 @@
     },
     {
       "name": "cryptography",
-      "version": "50.0.2",
-      "url": "https://mirror.mwt.me/termux/main/pool/main/p/python-cryptography/python-cryptography_50.0.2_aarch64.deb",
-      "source-sha256": "14c13359867626d15e457c8b8359c063b950ae96c7449b9c3d8551f4a35fe88f",
-      "sha256": "37df684fbe549c6764b71be55f6b241d6bfec54f5af0bbafbecd157f9af02de8"
+      "version": "51.0.1",
+      "url": "https://mirror.mwt.me/termux/main/pool/main/p/python-cryptography/python-cryptography_51.0.1-1_aarch64.deb",
+      "source-sha256": "1ce433e12f38ebac101234e97ede495cea3c775018fc631ef421c7a943373bd8",
+      "sha256": "f31f79930520ff4ce3f398502fdb0dc2545a08af07e847a00794be88f58d5156"
     },
     {
       "name": "cffi",

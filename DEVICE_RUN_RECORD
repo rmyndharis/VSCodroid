@@ -1,6 +1,6 @@
 # VSCodroid device run record. Written by scripts/device-test.sh --instrumented. Do not edit.
 [run]
-main-tree f52881471df2f57f7eb8abcdbbe680ad16379277
+main-tree 0f8b44f8243333fd766f94380fa8919ba2cac694
 androidtest-tree 0a36e6c2fe1f200b967422491459dfe3a8568086
 server-name vscode-reh-web-linux-arm64-1.141.2.tar.gz
 server-sha256 c3e74a8dd51aa949a08424484a7502f09c3cfc9abd0ceeafb08ef0fe06301cdd
@@ -11,10 +11,10 @@ skipped 2
 api 29
 abi arm64-v8a
 device google/sdk_gphone64_arm64/emulator64_arm64:10/QSR1.211112.011/13135432:userdebug/dev-keys
-date 2026-12-14T16:07:00Z
-commit b120f3c001d4
+date 2026-12-14T17:26:51Z
+commit 6f0a8081e450
 [run]
-main-tree f52881471df2f57f7eb8abcdbbe680ad16379277
+main-tree 0f8b44f8243333fd766f94380fa8919ba2cac694
 androidtest-tree 0a36e6c2fe1f200b967422491459dfe3a8568086
 server-name vscode-reh-web-linux-arm64-1.141.2.tar.gz
 server-sha256 c3e74a8dd51aa949a08424484a7502f09c3cfc9abd0ceeafb08ef0fe06301cdd
@@ -24,7 +24,7 @@ errors 0
 skipped 2
 api 36
 abi arm64-v8a
-device google/sdk_gphone64_arm64/emu64a:16/BE4B.251210.005/14574095:userdebug/dev-keys
-date 2026-12-14T16:04:43Z
-commit b120f3c001d4
-digest 4641d6fad977b6ec4c5eb8e61375a9a0c80c4101c0fc79a86346f355b0a31c8f
+device google/sdk_gphone64_arm64/emu64a:16/BE4B.251210.005/14574095:user/release-keys
+date 2026-12-14T17:23:44Z
+commit 6f0a8081e450
+digest e374cf90bcf896da5a2a29be392f221d45e4a4a252622071967ac2d536cfc1e1

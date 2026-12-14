@@ -40,7 +40,7 @@ class PipConfigTest {
     private val owned get() = File(filesDir, "home/.pip/pip.conf")
     private val users get() = File(filesDir, "home/.config/pip/pip.conf")
 
-    private val url = wheelhouseUrl("3.14")
+    private val url = wheelhouseUrl("3.14", 4)
 
     @BeforeEach
     fun setUp() {
@@ -48,7 +48,13 @@ class PipConfigTest {
         every { Logger.i(any(), any()) } just Runs
         every { Logger.w(any(), any()) } just Runs
         val assets = mockk<AssetManager>()
-        every { assets.list("usr/lib") } returns arrayOf("libc++_shared.so", "libpython3.14.so", "libpython3.so")
+        every { assets.list("usr/lib") } returns arrayOf(
+            "libc++_shared.so",
+            "libcrypto.so.3",
+            "libcrypto.so.4",
+            "libpython3.14.so",
+            "libpython3.so",
+        )
         context = mockk(relaxed = true)
         every { context.filesDir } returns filesDir
         every { context.assets } returns assets
@@ -77,7 +83,7 @@ class PipConfigTest {
 
         FirstRunSetup(context).ensurePipConfig()
 
-        assertEquals(pipConfigContent("3.14"), owned.readText())
+        assertEquals(pipConfigContent("3.14", 4), owned.readText())
     }
 
     @Test
@@ -115,12 +121,33 @@ class PipConfigTest {
     }
 
     /**
-     * One page per Python minor, so a device on an older APK keeps reading the
-     * wheels its own interpreter can install after the bundled Python moves on.
+     * One page per Python minor and, from OpenSSL 4 onward, OpenSSL major, so a
+     * device on an older APK keeps reading wheels its own runtime can load.
      */
     @Test
-    fun `the page named is the one for the bundled interpreter`() {
-        assertEquals("https://rmyndharis.github.io/VSCodroid/wheels/3.14/wheels.html", url)
+    fun `the page named is the one for the bundled interpreter and OpenSSL major`() {
+        assertEquals("https://rmyndharis.github.io/VSCodroid/wheels/3.14/wheels.html", wheelhouseUrl("3.14"))
+        assertEquals("https://rmyndharis.github.io/VSCodroid/wheels/3.14/wheels.html", wheelhouseUrl("3.14", 3))
+        assertEquals("https://rmyndharis.github.io/VSCodroid/wheels/3.14-openssl4/wheels.html", url)
+    }
+
+    @Test
+    fun `an OpenSSL 3 APK keeps reading the legacy wheelhouse path`() {
+        every { context.assets.list("usr/lib") } returns arrayOf("libcrypto.so.3", "libpython3.14.so")
+
+        FirstRunSetup(context).ensurePipConfig()
+
+        assertEquals(pipConfigContent("3.14", 3), owned.readText())
+    }
+
+    @Test
+    fun `upgrading from OpenSSL 3 rewrites the owned pip conf to the OpenSSL 4 page`() {
+        owned.parentFile!!.mkdirs()
+        owned.writeText(pipConfigContent("3.14", 3))
+
+        FirstRunSetup(context).ensurePipConfig()
+
+        assertEquals(pipConfigContent("3.14", 4), owned.readText())
     }
 
     /** What a first write cut short by power loss leaves; skipping it would be forever. */
@@ -131,7 +158,7 @@ class PipConfigTest {
 
         FirstRunSetup(context).ensurePipConfig()
 
-        assertEquals(pipConfigContent("3.14"), owned.readText())
+        assertEquals(pipConfigContent("3.14", 4), owned.readText())
     }
 
     @Test
@@ -141,7 +168,7 @@ class PipConfigTest {
 
         FirstRunSetup(context).ensurePipConfig()
 
-        assertEquals(pipConfigContent("3.14"), owned.readText())
+        assertEquals(pipConfigContent("3.14", 4), owned.readText())
     }
 
     /**
@@ -178,7 +205,7 @@ class PipConfigTest {
         FirstRunSetup(context).ensurePipConfig()
 
         assertTrue(Files.isSymbolicLink(owned.toPath()), "the link was replaced by a copy")
-        assertEquals(pipConfigContent("3.14"), target.readText())
+        assertEquals(pipConfigContent("3.14", 4), target.readText())
     }
 
     /** Brought up to date like an unlinked one, in the file the link names, and the link stays. */
@@ -192,7 +219,7 @@ class PipConfigTest {
         FirstRunSetup(context).ensurePipConfig()
 
         assertTrue(Files.isSymbolicLink(owned.toPath()), "the link was replaced by a copy")
-        assertEquals(pipConfigContent("3.14"), target.readText())
+        assertEquals(pipConfigContent("3.14", 4), target.readText())
     }
 
     /** A link into a folder that has gone is left as it is, and the folder is not made again. */

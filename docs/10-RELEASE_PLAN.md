@@ -615,8 +615,8 @@ holds whatever was compiled last.
 
 ### 8.3 The Python Wheelhouse
 
-`pip` on the device is pointed at `https://rmyndharis.github.io/VSCodroid/wheels/<minor>/wheels.html`,
-where `<minor>` is the bundled interpreter's (`wheelhouseUrl` in `FirstRunSetup.kt`, written into
+`pip` on the device is pointed at `https://rmyndharis.github.io/VSCodroid/wheels/<slot>/wheels.html`,
+where `<slot>` is `<minor>` for OpenSSL 3 APKs and `<minor>-openssl<major>` from OpenSSL 4 onward (`wheelhouseUrl` in `SetupSettingsMigrator.kt`, written into
 `~/.pip/pip.conf` on every launch). That page links to wheels attached to a release of their own,
 `release-tag` in `wheelhouse.json`. It is published as a **prerelease** and must stay one: toolchain
 ZIPs resolve through `releases/latest`, and `--latest=false` alone does not protect that pointer.
@@ -627,11 +627,11 @@ Changing the wheelhouse is done by hand, in this order, so that the page never l
 that does not exist yet:
 
 ```bash
-# 1. Edit wheelhouse.json: the entries, and release-tag to the next unused wheels-<minor>-<n>.
+# 1. Edit wheelhouse.json: the entries, openssl-major if OpenSSL moved, and release-tag to the next unused wheels-<minor>-<n>.
 python3 scripts/build-wheelhouse.py            # verifies, keeps wheels in .build/wheelhouse, writes the page
 gh release create <release-tag> --prerelease --title "Python wheelhouse <release-tag>" \
   --notes "..." .build/wheelhouse/*.whl .build/wheelhouse/*-THIRD-PARTY-NOTICES.txt
-# 2. Merge wheelhouse.json and docs/site/wheels/<minor>/wheels.html; pages.yml publishes the page.
+# 2. Merge wheelhouse.json and docs/site/wheels/<slot>/wheels.html; pages.yml publishes the page.
 ```
 
 A new release tag rather than new assets on an old one: the page carries each wheel's digest, and a
@@ -643,9 +643,11 @@ GitHub Pages because pip reads a find-links page only as `text/html`, and releas
 as `application/octet-stream`. `check-wheelhouse-abi.py` fails a build whose page and manifest
 disagree.
 
-When the bundled Python moves to a new minor, the manifest is re-pinned for it and a page is written
-beside the old one, never over it: every device still on an older APK keeps reading the page for its
-own interpreter. psutil and cryptography come from Termux's `python-psutil` and
+When the bundled Python moves to a new minor or OpenSSL moves to a new major, the manifest is
+re-pinned for it and a page is written beside the old one, never over it: every device still on an
+older APK keeps reading the page for its own runtime (for example, `wheels/3.14/wheels.html` stays
+pinned to `wheels-3.14-2` with OpenSSL 3 `cryptography` 50.0.2 while `wheels/3.14-openssl4/wheels.html`
+serves OpenSSL 4 APKs). psutil and cryptography come from Termux's `python-psutil` and
 `python-cryptography` packages, whose pool keeps only the current revision, so a rebuild after
 Termux has moved on fails until that entry is re-pinned to the new file; the wheel already on the
 release is unaffected.

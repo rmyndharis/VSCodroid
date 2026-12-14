@@ -1424,6 +1424,60 @@ class MaintenanceScriptsTest(unittest.TestCase):
             ["docs/USER_GUIDE.md is missing", "NOTICE.md has no table row for cffi"], gate.document_problems(manifest),
         )
 
+    def test_wheelhouse_abi_separates_openssl_major_slots(self):
+        source = SOURCE / "scripts/check-wheelhouse-abi.py"
+        gate = types.ModuleType("fixture_wheelhouse_openssl_abi")
+        gate.__file__ = str(source)
+        exec(compile(source.read_text(encoding="utf-8"), str(source), "exec"), gate.__dict__)
+        repo = self.root / "openssl-abi-repo"
+        gate.REPO = repo
+        gate.MANIFEST = repo / "wheelhouse.json"
+        gate.LIB_DIR = repo / "android/app/src/main/assets/usr/lib"
+
+        self.assertEqual("3.14", gate.page_slot("3.14"))
+        self.assertEqual("3.14", gate.page_slot("3.14", "3"))
+        self.assertEqual("3.14-openssl4", gate.page_slot("3.14", "4"))
+
+        digest = "a" * 64
+        wheel = "cryptography-51.0.1-cp314-cp314-android_24_arm64_v8a.whl"
+        manifest = {
+            "python-version": "3.14",
+            "openssl-major": "4",
+            "release-tag": "wheels-3.14-3",
+            "packages": [{
+                "name": "cryptography",
+                "version": "51.0.1",
+                "url": "https://mirror.invalid/python-cryptography_51.0.1-1_aarch64.deb",
+                "sha256": digest,
+            }],
+        }
+        write(gate.MANIFEST, json.dumps(manifest))
+        write(repo / "docs/USER_GUIDE.md", "- `cryptography` 51.0.1\n")
+        write(repo / "NOTICE.md", "| cryptography | Apache 2.0 |\n")
+        write(repo / "docs/LEGAL_NOTICES.md", "| cryptography 51.0.1 | x |\n")
+        write(
+            repo / "docs/site/wheels/3.14-openssl4/wheels.html",
+            f'<a href="https://github.com/rmyndharis/VSCodroid/releases/download/wheels-3.14-3/{wheel}#sha256={digest}">{wheel}</a>\n',
+        )
+        write(gate.LIB_DIR / "libpython3.14.so", "")
+        write(gate.LIB_DIR / "libcrypto.so.3", "")
+        write(gate.LIB_DIR / "libcrypto.so.4", "")
+
+        self.assertEqual("4", gate.bundled_openssl_major())
+        self.assertEqual([], gate.page_problems(manifest, "3.14"))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            self.assertEqual(0, gate.main(), stderr.getvalue())
+        self.assertIn("OpenSSL 4", stdout.getvalue())
+
+        # Upgrading libcrypto to a newer major fails until wheelhouse.json moves too.
+        write(gate.LIB_DIR / "libcrypto.so.5", "")
+        self.assertEqual("5", gate.bundled_openssl_major())
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            self.assertEqual(1, gate.main())
+        self.assertIn("pinned to OpenSSL 4 and the APK carries OpenSSL 5", stderr.getvalue())
+
     def test_guide_tool_versions_follow_the_build_manifest(self):
         source = SOURCE / "scripts/check-guide-versions.py"
         gate = types.ModuleType("fixture_guide_versions")

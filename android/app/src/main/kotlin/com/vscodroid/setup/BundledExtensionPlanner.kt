@@ -454,6 +454,8 @@ internal fun supersededPythonEntries(present: List<String>, runtime: String): Li
 // day it was typed and the tree has already moved past two of them.
 internal val PYTHON_RUNTIME_NAME = Regex("""^libpython(3\.\d+)\.so$""")
 
+internal val OPENSSL_CRYPTO_NAME = Regex("""^libcrypto\.so\.(\d+)$""")
+
 internal val PYTHON_STDLIB_NAME = Regex("""^python3\.\d+$""")
 
 internal val PIP_DIST_INFO = Regex("""^pip-\d[0-9A-Za-z._+]*\.dist-info$""")
