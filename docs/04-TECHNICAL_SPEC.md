@@ -143,7 +143,8 @@ for patch in patches/*.patch; do
 done
 
 # 3. Install dependencies; the whole stage gets up to three attempts.
-npm ci
+pnpm run preinstall
+pnpm install --frozen-lockfile
 
 # 4. Callback page: strip the logo callback.html embeds as a base64 image.
 
@@ -1719,11 +1720,9 @@ flowchart TD
   P --> P6["0006 OAuth callback relayed into the app over intent://"]
   P --> P8["0008 activity bar overflow sized from live height"]
   P --> P9["0009 marketplace: request the alpine target on Android"]
-  P --> P10["0010 .moduleignore: keep the Copilot SDK entry"]
   P --> P11["0011 brand the web walkthrough"]
   P --> P12["0012 serve /callback before the connection-token check"]
   P --> P13["0013 shorten the reconnection grace when a client is connected"]
-  P --> P14["0014 menus: dismiss a submenu only on a real scroll"]
   P --> P15["0015 menubar: stay open when only the keyboard resized"]
   P --> P16["0016 sidebar: sash travel on narrow viewports"]
   P --> P17["0017 menus: ignore a pan that started in a submenu"]
@@ -1853,7 +1852,7 @@ short-circuits on a tree carrying no manifest at all and reports it as stale.
 | The checker walks `patches/`, not the table | A patch added without a row fails, rather than producing a run of "ok" lines |
 | A patch may carry more than one row | 0003 has two, one per bundle: the worker itself lands in `out/server-main.js`, the `process.send` bridge in `out/bootstrap-fork.js`, and a file missing from the target's graph is exactly what a fingerprint is for |
 | A row may require its pattern more than once, by ending the bundle field in ` xN` | 0022's pre-edit-text row needs both copies: only the one after the update range carries the fix, and the text that tells it apart from the first starts with a renamed identifier, so no pattern names that copy alone |
-| A row may declare that no fingerprint is possible, and say how the patch is proven instead | 0010 is the one: it edits `build/.moduleignore`, so its proof is the kept file, which `verify-server-tree.py` requires |
+| A row may declare that no fingerprint is possible, and say how the patch is proven instead | Use `-` in the bundle column and state the external check in the pattern column (used historically for retired patch 0010 on `build/.moduleignore`) |
 | Matching tolerates quote style and whitespace | `case"android"` and `case "android"` both count, so a new esbuild version cannot fail a row describing a correct tree |
 | The pattern must appear in what the patch itself adds | A pattern lifted from surrounding code cannot be evidence that the patch arrived |
 
@@ -1863,7 +1862,7 @@ Example rows, one per shape:
 0004 extHost worker|out/server-main.js|worker_thread Extension Host
 0011 walkthrough brand|out/nls.messages.js|Get Started with VSCodroid
 0022 editcontext pre-edit text|out/vs/code/browser/workbench/workbench.js x2|_previousEditContextText.substring(
-0010 moduleignore keep|-|edits build/.moduleignore, so its proof is the file surviving into the tree
+0099 build config rule|-|edits build config only; proven by verify-server-tree.py
 ```
 
 Both sides run the check: `build-vscode-oss.sh` over what it built, and `fetch-vscode-oss.sh` over
