@@ -112,6 +112,17 @@ jobs:
           echo "node=$node_version" >> "$GITHUB_OUTPUT"
           echo "Building with Node $node_version"
 
+          # Read the pnpm version pinned by package.json's packageManager at the
+          # same commit so CI installs the exact version upstream enforces.
+          pnpm_version=$(curl -fsSL --retry 6 \
+            "https://raw.githubusercontent.com/microsoft/vscode/${commit}/package.json" | \
+            python3 -c 'import json, re, sys; pm = json.load(sys.stdin).get("packageManager", ""); m = re.match(r"^pnpm@(\d+\.\d+\.\d+)(?:\+.*)?$", pm); print(m.group(1) if m else "")')
+          case "$pnpm_version" in
+            *[!0-9.]*|"") echo "refusing pnpm version from packageManager: '$pnpm_version'" >&2; exit 1 ;;
+          esac
+          echo "pnpm=$pnpm_version" >> "$GITHUB_OUTPUT"
+          echo "Building with pnpm $pnpm_version"
+
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ steps.pin.outputs.node }}
@@ -126,6 +137,28 @@ jobs:
         with:
           path: ${{ runner.temp }}/codeoss/vscode-reh-web-linux-arm64-${{ steps.pin.outputs.version }}.tar.gz
           key: codeoss-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.version }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('VSCODE_VERSION', 'VSCODE_COMMIT', 'patches/**', 'branding/**', 'scripts/build-vscode-oss.sh', 'scripts/patch-js-debug-env.py', 'scripts/patch-language-detection.py', 'scripts/test-language-detection.py', 'scripts/check-editcontext-sync.py', 'scripts/check-editcontext-ime.js', 'scripts/check-patch-fingerprints.py', 'scripts/verify-server-tree.py', 'scripts/verify-android-elf.py', 'scripts/fetch-vscode-oss.sh', '.github/workflows/codeoss-build.yml') }}
+
+      - name: Install pinned pnpm
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          PNPM_VERSION: ${{ steps.pin.outputs.pnpm }}
+        run: |
+          for attempt in 1 2 3; do
+            if npm install -g "pnpm@${PNPM_VERSION}"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              echo "npm install -g pnpm@${PNPM_VERSION} failed three times" >&2
+              exit 1
+            fi
+            sleep $(( attempt * 5 ))
+          done
+          actual="$(pnpm --pm-on-fail=ignore --version)"
+          [ "$actual" = "$PNPM_VERSION" ] || {
+            echo "Expected pnpm ${PNPM_VERSION}, found ${actual}" >&2
+            exit 1
+          }
+          echo "Installed pnpm ${actual}"
 
       # Bounded the way build.yml's "Install system dependencies" is, for the
       # reason given there: a stalled mirror holds an unbounded refresh until the
@@ -145,13 +178,13 @@ jobs:
             build-essential libkrb5-dev libsecret-1-dev libx11-dev \
             libxkbfile-dev pkg-config python3 python3-setuptools
 
-      - name: Cache npm
+      - name: Cache pnpm store
         if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.npm
-          key: codeoss-npm-${{ steps.pin.outputs.version }}-${{ runner.arch }}
-          restore-keys: codeoss-npm-${{ steps.pin.outputs.version }}-
+          path: ${{ runner.temp }}/pnpm-store
+          key: codeoss-pnpm-${{ steps.pin.outputs.version }}-${{ runner.arch }}
+          restore-keys: codeoss-pnpm-${{ steps.pin.outputs.version }}-
 
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
@@ -159,6 +192,7 @@ jobs:
           VSCODE_VERSION: ${{ steps.pin.outputs.version }}
           VSCODE_COMMIT: ${{ steps.pin.outputs.commit }}
           WORK: ${{ runner.temp }}/codeoss
+          PNPM_CONFIG_STORE_DIR: ${{ runner.temp }}/pnpm-store
         run: |
           mkdir -p "$WORK"
           bash scripts/build-vscode-oss.sh

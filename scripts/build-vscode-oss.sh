@@ -14,22 +14,22 @@ set -euo pipefail
 # fails from clean, which is how an unpatched CI build went unnoticed. Before
 # trusting a local green, `docker volume rm vscodroid-codeoss`.
 #
-# Run it with a named volume rather than a bind mount; npm ci writes on the
-# order of 100k files, and a Docker Desktop bind mount makes that pathologically
-# slow:
+# Run it with a named volume rather than a bind mount; pnpm install writes on
+# the order of 100k files, and a Docker Desktop bind mount makes that
+# pathologically slow:
 #
 #   docker build -f docker/codeoss-build.Dockerfile \
-#       -t vscodroid-codeoss-build:24.18.0 docker/
+#       -t vscodroid-codeoss-build:24.22.3 docker/
 #   docker volume create vscodroid-codeoss
-#   docker volume create vscodroid-npm-cache
+#   docker volume create vscodroid-pnpm-store
 #   docker run --rm -v vscodroid-codeoss:/work \
-#       -v vscodroid-npm-cache:/root/.npm \
+#       -v vscodroid-pnpm-store:/root/.local/share/pnpm/store \
 #       -e VSCODE_VERSION="$(cat VSCODE_VERSION)" \
 #       -e VSCODE_COMMIT="$(cat VSCODE_COMMIT)" \
 #       -v "$PWD/scripts:/scripts:ro" \
 #       -v "$PWD/branding:/branding" \
 #       -v "$PWD/patches:/patches:ro" \
-#       vscodroid-codeoss-build:24.18.0 bash /scripts/build-vscode-oss.sh
+#       vscodroid-codeoss-build:24.22.3 bash /scripts/build-vscode-oss.sh
 #
 # ⚠️ The version in that tag is the Dockerfile's ARG NODE_VERSION, written out by
 # hand in both places with NOTHING checking they agree, and nothing here reads the
@@ -43,8 +43,9 @@ set -euo pipefail
 # person builds locally.
 #
 # Note also the Dockerfile's own warning: the Node this build HOST runs and the Node
-# the tree targets for the DEVICE are different numbers. They coincided at 1.133.0
-# and do not at 1.141.2 (.nvmrc 24.18.0, remote/.npmrc `target` 24.21.0).
+# the tree targets for the DEVICE are different numbers. They coincide at 1.150.0
+# (.nvmrc 24.22.3, remote/package.json nativeBuild.target 24.22.3) and may diverge
+# again on a later bump.
 #
 # Run it on an arm64 host. Every native module in the tree is built for the build
 # host, and only four of them are replaced afterwards by build-native-addons.sh:
@@ -115,6 +116,7 @@ echo "  vscode      : $VSCODE_VERSION"
 echo "  target arch : linux-$ARCH"
 echo "  build arch  : $(uname -m)"
 echo "  node        : $(node --version)   (expected: $(cat "$SRC/.nvmrc" 2>/dev/null || echo 'checked below'))"
+echo "  pnpm        : $(pnpm --pm-on-fail=ignore --version 2>/dev/null || echo 'missing')"
 df -h "$WORK" | tail -1 | awk '{print "  disk free   : "$4" of "$2}'
 
 step "Source"
@@ -153,7 +155,7 @@ cd "$SRC"
 # can catch that -- the tarball digest and the patch fingerprints both describe
 # whatever was built, not what it was supposed to be built from.
 #
-# Its position is load-bearing and cheap on purpose: this runs before npm ci,
+# Its position is load-bearing and cheap on purpose: this runs before pnpm install,
 # so a wrong pin costs seconds instead of the twelve minutes or more a full
 # build takes.
 # Moving it later would keep the check and lose that.
@@ -288,26 +290,37 @@ else
     exit 1
 fi
 
-step "Dependencies (npm ci)"
+step "Dependencies (pnpm install)"
 # Around 3 GB over the wire, and a single reset anywhere in it fails the whole
-# stage, which then costs another full download to retry. npm's own retry only
+# stage, which then costs another full download to retry. pnpm's own retry only
 # covers individual requests, so the stage is retried as a whole too. Mount a
-# volume at /root/.npm (see the header) and a retry resumes from cache instead of
-# starting over.
+# volume at /root/.local/share/pnpm/store (see the header) and a retry resumes
+# from store cache instead of starting over.
+#
+# PNPM_CONFIG_FROZEN_LOCKFILE=true propagates frozen-lockfile to the nested
+# pnpm installs that build/npm/postinstall.ts spawns for build/ and remote/.
+# ELECTRON_SKIP_BINARY_DOWNLOAD and PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD skip
+# desktop/test browser binaries that reh-web never uses.
 t0=$SECONDS
+pnpm run preinstall
 for attempt in 1 2 3; do
-    if npm ci --fetch-retries=5 --fetch-retry-mintimeout=10000 \
-              --fetch-retry-maxtimeout=120000 --prefer-offline; then
+    if ELECTRON_SKIP_BINARY_DOWNLOAD=1 \
+       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
+       PNPM_CONFIG_FROZEN_LOCKFILE=true \
+       pnpm_config_fetch_retries=5 \
+       pnpm_config_fetch_retry_mintimeout=10000 \
+       pnpm_config_fetch_retry_maxtimeout=120000 \
+       pnpm install --frozen-lockfile; then
         break
     fi
     if [ "$attempt" = 3 ]; then
-        echo "  npm ci failed three times; the last error is above" >&2
+        echo "  pnpm install failed three times; the last error is above" >&2
         exit 1
     fi
-    echo "  npm ci failed, retrying ($attempt/3)" >&2
+    echo "  pnpm install failed, retrying ($attempt/3)" >&2
 done
 elapsed $(( SECONDS - t0 ))
-du -sh node_modules remote/node_modules 2>/dev/null | sed 's/^/  /'
+du -sh node_modules build/node_modules remote/node_modules 2>/dev/null | sed 's/^/  /'
 
 
 # Its own stage, and its position is load-bearing: after the Dependencies stage,
@@ -767,9 +780,9 @@ for (const { file } of FILES) {
         format: 'cjs',
         outfile,
         tsconfig: path.join(root, 'src/tsconfig.json'),
-        // The extension service suite reaches the editor part's stylesheet, whose url() names .svg files; nothing
+        // The extension service suite reaches stylesheets whose url() names .svg and .png files; nothing
         // here draws, so they load as nothing.
-        loader: { '.svg': 'empty' },
+        loader: { '.svg': 'empty', '.png': 'empty' },
         // The agent server makes its require function from import.meta.url as it loads, which a CommonJS bundle
         // leaves empty.
         define: { 'import.meta.url': '__importMetaUrl' },
@@ -820,180 +833,33 @@ step "Build (core-ci)"
 # .github/instructions/buildNext.instructions.md: "The new build doesn't do
 # TypeScript-based mangling yet."
 t0=$SECONDS
-npm run gulp core-ci
+pnpm run gulp core-ci
 elapsed $(( SECONDS - t0 ))
 
 step "Copilot extension (compile-copilot-extension-build)"
-# Not in core-ci, and packaging fails without it. The reh-web package task reads
-# built-in extensions out of .build/extensions (the extensionPaths glob of
-# packageTask in gulpfile.reh.ts), and the
-# copilot extension is the one thing that never lands there on its own: nothing
-# in core-ci compiles it. The packaging tail then calls
-# prepareBuiltInCopilotRipgrepShim unconditionally, which throws "Copilot SDK
-# directory not found" -- a message about the output tree, three stages away from
-# the stage that should have filled it.
+# Not in core-ci. The reh-web package task reads built-in extensions out of
+# .build/extensions (the extensionPaths glob of packageTask in gulpfile.reh.ts),
+# and the copilot extension is excluded from core-ci's non-native extension pass.
+# Running compile-copilot-extension-build before packaging populates
+# .build/extensions/copilot so the reh-web package carries the built-in Copilot
+# Chat extension (which package-assets.sh later splits into toolchain_copilot).
 #
-# Microsoft's pipeline never hits this because it downloads the extension as a
-# VSIX from an internal feed. The comment on compileCopilotExtensionBuildTask in
-# gulpfile.extensions.ts says so directly: this task is "used by non-CI local
-# builds where copilot is not downloaded as a VSIX", which is exactly what this
-# build is. Their desktop series places it after the non-native extensions
-# compile and before packaging (vscodeTask in gulpfile.vscode.ts), and so does
-# this.
-#
-# The extension's esbuild step runs its postinstall again after bundling, which
-# deletes node_modules/@github/copilot/sdk and copies it back, and
-# packageCopilotExtensionStream starts globbing that tree to copy it into
-# .build in the same call that starts the esbuild step. A glob that reaches sdk
-# during the copy gets a partial directory without an error (reproduced with
-# vinyl-fs 3, the glob gulp 4 uses). One push build ended with an empty one: its
-# postinstall took 11 s where a build that passed took 2.
-#
-# So the directory proves nothing. index.js is what patch 0010 keeps and
-# verify-server-tree.py requires, so a missing one earns one more compile. That
-# narrows the race and does not close it: a copy that stopped after index.js
-# still passes.
-#
-# The built server has also come out without sdk/definitions and
-# sdk/builtin-skills, which the same postinstall writes next to index.js. The
-# source tree is complete once the compile has exited, so the step after this
-# check copies from it whatever .build lacks.
+# From Code - OSS 1.150.0, extensions/copilot no longer depends on
+# @github/copilot (its former CLI session provider moved to the server's
+# @microsoft/copilot-sdk Agent Host runtime), so the extension packages purely
+# its compiled bundle, manifest, LICENSE.txt, and externalized TypeScript server
+# plugin without the postinstall directory-copy race that affected <= 1.141.2.
 t0=$SECONDS
-sdk="$SRC/.build/extensions/copilot/node_modules/@github/copilot/sdk"
-npm run gulp compile-copilot-extension-build
-if [ ! -f "$sdk/index.js" ]; then
-    echo "  .build/extensions/copilot has no @github/copilot/sdk/index.js," >&2
-    echo "  compiling once more" >&2
-    npm run gulp compile-copilot-extension-build
-fi
+copilot_out="$SRC/.build/extensions/copilot"
+pnpm run gulp compile-copilot-extension-build
 elapsed $(( SECONDS - t0 ))
-[ -f "$sdk/index.js" ] || {
-    echo "  ERROR: .build/extensions/copilot has no @github/copilot/sdk/index.js" >&2
-    echo "  Packaging would fail three stages later with a message about the" >&2
-    echo "  output tree instead of about this." >&2
-    exit 1
-}
-sdk_src="$SRC/extensions/copilot/node_modules/@github/copilot/sdk"
-for name in definitions builtin-skills; do
-    [ -d "$sdk_src/$name" ] || {
-        echo "  ERROR: the compile left no $sdk_src/$name" >&2
+for required in package.json dist/extension.js LICENSE.txt; do
+    if [ ! -f "$copilot_out/$required" ]; then
+        echo "  ERROR: .build/extensions/copilot is missing $required after compile-copilot-extension-build" >&2
         exit 1
-    }
+    fi
 done
-
-# The whole package is made complete here, those two directories with it. The
-# postinstall does not stop at sdk: copyCopilotCLIFolders deletes and rewrites
-# every directory of node_modules/@github/copilot (rm, mkdir, cp), so the copy
-# into .build can take part of any of them. Published servers have come out
-# without two files of definitions/, and with or without the sixteen of
-# sdk/queries/ from one build to the next, each with every gate green.
-#
-# The compile has exited, so the source directory is whole. What .build should
-# hold of it is the source minus what the packaging leaves out, and that is read
-# from the files the packaging reads: build/.moduleignore and
-# build/.moduleignore.<platform>, applied as cleanNodeModules in
-# build/lib/util.ts applies them, with the two things
-# packageCopilotExtensionStream leaves out itself (test and tests directories,
-# and names that start with a dot). A file missing from the copy, or differing
-# from its source, is copied again.
-#
-# A file in the copy that those rules leave out stops the build: the rules read
-# here would no longer describe what the packaging does, and a step that no
-# longer describes it would put back files that were left out on purpose.
-# verify-server-tree.py holds the list of what reaches the tree in the end.
-python3 - "$SRC" <<'PY'
-import filecmp, os, pathlib, re, shutil, sys
-
-root = pathlib.Path(sys.argv[1])
-PACKAGE = "extensions/copilot/node_modules/@github/copilot"
-source, built = root / PACKAGE, root / ".build" / PACKAGE
-
-
-def expand(pattern):
-    found = re.search(r"\{([^{}]*)\}", pattern)
-    if not found:
-        return [pattern]
-    head, tail = pattern[:found.start()], pattern[found.end():]
-    return [alt for choice in found.group(1).split(",") for alt in expand(head + choice + tail)]
-
-
-def glob(pattern):
-    alternatives = []
-    for plain in expand(pattern):
-        parts, out = plain.split("/"), ""
-        for index, part in enumerate(parts):
-            last = index == len(parts) - 1
-            if part == "**":
-                out += ".+" if last else "(?:[^/]+/)*"
-                continue
-            out += "".join("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c) for c in part)
-            out += "" if last else "/"
-        alternatives.append(out)
-    return re.compile("^(?:" + "|".join(alternatives) + ")$")
-
-
-def rules(path):
-    excludes, includes = [], []
-    if path.is_file():
-        for line in path.read_text().splitlines():
-            line = line.strip()
-            if line.startswith("!"):
-                includes.append(glob("**/node_modules/" + line[1:]))
-            elif line and not line.startswith("#"):
-                excludes.append(glob("**/node_modules/" + line))
-    return excludes, includes
-
-
-platform = "darwin" if sys.platform == "darwin" else "linux"
-rule_sets = [rules(root / "build/.moduleignore"), rules(root / f"build/.moduleignore.{platform}")]
-
-
-def kept(name):
-    parts = name.split("/")
-    if any(part.startswith(".") for part in parts) or any(part in ("test", "tests") for part in parts[:-1]):
-        return False
-    path = f"{PACKAGE}/{name}"
-    return not any(
-        any(rule.match(path) for rule in excludes) and not any(rule.match(path) for rule in includes)
-        for excludes, includes in rule_sets
-    )
-
-
-def files(top):
-    return {pathlib.Path(directory, name).relative_to(top).as_posix()
-            for directory, _, names in os.walk(top) for name in names}
-
-
-def same(left, right):
-    if left.is_symlink() or right.is_symlink():
-        return left.is_symlink() and right.is_symlink() and os.readlink(left) == os.readlink(right)
-    return filecmp.cmp(left, right, shallow=False)
-
-
-expected = {name for name in files(source) if kept(name)}
-present = files(built)
-unexpected = sorted(present - expected)
-if unexpected:
-    print(f"  ERROR: .build/{PACKAGE} holds {len(unexpected)} file(s) the packaging rules leave out:", file=sys.stderr)
-    for name in unexpected[:20]:
-        print(f"    {name}", file=sys.stderr)
-    print("  The rules read here no longer describe what the packaging copies.", file=sys.stderr)
-    sys.exit(1)
-copied = []
-for name in sorted(expected):
-    origin, target = source / name, built / name
-    if name in present and same(origin, target):
-        continue
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if target.is_symlink() or target.exists():
-        target.unlink()
-    shutil.copy2(origin, target, follow_symlinks=False)
-    copied.append(name)
-print(f"  @github/copilot: {len(expected)} of {len(files(source))} source files belong in .build, "
-      f"{len(copied)} put back")
-for name in copied[:40]:
-    print(f"    {name}")
-PY
+echo "  .build/extensions/copilot verified (package.json, dist/extension.js, LICENSE.txt)"
 
 step "Package (vscode-reh-web-linux-$ARCH-min-ci)"
 # Packaging only -- native extensions, the node download, the copy into place.
@@ -1004,13 +870,10 @@ step "Package (vscode-reh-web-linux-$ARCH-min-ci)"
 # not copy it" apart from "it was never built" -- a distinction that cost three
 # runs to make once already.
 t0=$SECONDS
-if ! npm run gulp "vscode-reh-web-linux-$ARCH-min-ci"; then
+if ! pnpm run gulp "vscode-reh-web-linux-$ARCH-min-ci"; then
     echo "" >&2
     echo "  --- what packaging read from (.build/extensions/copilot) ---" >&2
     ls "$SRC/.build/extensions/copilot" 2>&1 | head -20 | sed 's/^/    /' >&2
-    ls "$SRC/.build/extensions/copilot/node_modules/@github" 2>&1 | sed 's/^/    @github: /' >&2
-    find "$SRC/.build/extensions/copilot/node_modules/@github/copilot/sdk" -maxdepth 1 2>&1 \
-        | head -8 | sed 's/^/    sdk: /' >&2
     echo "  --- what reached the output ($OUT/extensions/copilot) ---" >&2
     ls "$OUT/extensions" 2>&1 | head -20 | sed 's/^/    /' >&2
     ls "$OUT/extensions/copilot" 2>&1 | head -20 | sed 's/^/    copilot: /' >&2
@@ -1049,15 +912,17 @@ for dead in out/vs/workbench/workbench.web.main.internal.js \
     fi
 done
 
-# The agent host's Copilot runtime. Since 1.139 packaging re-adds the target's
-# @github/copilot-sdk-<platform> package after .moduleignore has stripped it
+# The agent host's Copilot runtime. Packaging re-adds the target's
+# @github/copilot-sdk-<platform> (<= 1.141) or @microsoft/copilot-sdk-<platform>
+# (>= 1.150) package after .moduleignore has stripped it
 # (getCopilotRuntimePrebuildFiles in gulpfile.reh.ts), so it can only come out
 # here. Its one consumer is the agent host, which patch 0020 keeps from
 # starting, and none of it could run here anyway: a glibc copilot-runtime, an
-# 84 MB glibc runtime.node, and x86-64 copies of rg and tgrep that upstream's
-# filters do not strip. It also ships no licence file. Left in, it fails the ELF
-# gate (a foreign interpreter) and the attribution gate, and costs ~111 MB.
-for pkg in "$OUT"/node_modules/@github/copilot-sdk-*; do
+# ~84 MB glibc runtime.node, and foreign-arch helpers. It also ships no licence
+# file. Left in, it fails the ELF gate (a foreign interpreter) and the
+# attribution gate.
+for pkg in "$OUT"/node_modules/@github/copilot-sdk-* \
+           "$OUT"/node_modules/@microsoft/copilot-sdk-*; do
     [ -d "$pkg" ] || continue
     size=$(du -sh "$pkg" | cut -f1)
     rm -rf "$pkg"

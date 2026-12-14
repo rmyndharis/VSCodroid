@@ -55,23 +55,14 @@ BASE_REQUIRED = [
 # Paths inside extensions/copilot. Present in the full server tarball verified by
 # build-vscode-oss.sh and fetch-vscode-oss.sh, and split into the on-demand
 # toolchain_copilot asset pack by package-assets.sh + download-copilot.sh.
+# From Code - OSS 1.150.0, extensions/copilot is MIT-licensed and no longer
+# depends on @github/copilot (the Agent Host Copilot runtime moved to the
+# server's @microsoft/copilot-sdk package, which Prune removes because patch
+# 0020 disables Agent Host on Android).
 COPILOT_REQUIRED = [
-    # What patch 0010 exists to keep: upstream's .moduleignore strips the
-    # extension's @github/copilot package (all of it since 1.139, before that
-    # the SDK entry the extension's own exports map points at), and on device
-    # that surfaces as chat submit dying in ChatSessionsService. The
-    # android-arm64 aliases built at runtime resolve into this file, so a tree
-    # without it ships a Copilot that renders but cannot send.
-    "extensions/copilot/node_modules/@github/copilot/sdk/index.js",
-    # The one component of this tree that is not MIT. @github/copilot ships
-    # under the GitHub Copilot CLI License, which grants redistribution only on
-    # the condition that a copy of the licence travels with the copy, and
-    # NOTICE.md tells the reader the full text ships inside the package.
-    # The same .moduleignore that patch 0010 edits decides which of that
-    # package's files survive the build, path by path, so a VS Code bump can
-    # drop this one with nothing in this repository having changed. Presence
-    # is not enough here either; the contents are read further down.
-    "extensions/copilot/node_modules/@github/copilot/LICENSE.md",
+    "extensions/copilot/package.json",
+    "extensions/copilot/dist/extension.js",
+    "extensions/copilot/LICENSE.txt",
 ]
 
 REQUIRED = BASE_REQUIRED + COPILOT_REQUIRED
@@ -82,129 +73,6 @@ PRUNED = (
     "node_modules/@microsoft/mxc-sdk/bin",
     "node_modules/@vscode/sandbox-runtime/vendor/seccomp/x64",
 )
-
-# Every file of the Copilot extension's @github/copilot package, as the build
-# packages it at this pin (@github/copilot 1.0.73, Code - OSS 1.141.2).
-#
-# The build copies that package into the tree while the extension's own build
-# runs its postinstall a second time, and that postinstall deletes and rewrites
-# each of the package's directories (copyCopilotCLIFolders in
-# extensions/copilot/script/postinstall.ts: rm, mkdir, cp). A copy that reads a
-# directory in that moment takes part of it and reports nothing, so a tree came
-# out short with every other check green: one published server lacked
-# definitions/rubber-duck.agent.yaml and definitions/task.agent.yaml, and the
-# sixteen files of sdk/queries/ were there in one build and gone in the next
-# (the server published on 2026-11-17 was without them). build-vscode-oss.sh now
-# completes the copy from the source once the compile has exited; this list is
-# what holds the result to account, on the build side before a tree is
-# published and on the fetch side before one is used.
-#
-# A new pin brings another version of the package and another list. Take it
-# from a tree built at that pin, after two builds have agreed on it:
-#   (cd <tree>/extensions/copilot/node_modules/@github/copilot &&
-#    find . -type f | sed 's#^\./##' | LC_ALL=C sort)
-COPILOT_PACKAGE = "extensions/copilot/node_modules/@github/copilot"
-COPILOT_PACKAGE_FILES = frozenset("""
-    LICENSE.md
-    builtin-skills/customize-cloud-agent/SKILL.md
-    builtin/customize-cloud-agent/SKILL.md
-    copilot-sdk/extension.js
-    copilot-sdk/index.js
-    definitions/code-review.agent.yaml
-    definitions/explore.agent.yaml
-    definitions/rem-agent.agent.yaml
-    definitions/research.agent.yaml
-    definitions/rubber-duck.agent.yaml
-    definitions/security-review.agent.yaml
-    definitions/sidekick/cloud-session-search.yaml
-    definitions/sidekick/github-context-memory.yaml
-    definitions/sidekick/github-context.yaml
-    definitions/sidekick/session-search.yaml
-    definitions/sidekick/subconscious-agent.yaml
-    definitions/sidekick/test-sidekick-persistent.yaml
-    definitions/sidekick/test-sidekick-restart.yaml
-    definitions/sidekick/test-sidekick-trigger-once.yaml
-    definitions/task.agent.yaml
-    npm-loader.js
-    package.json
-    preloads/extension_bootstrap.mjs
-    preloads/extension_sdk_resolver.mjs
-    queries/bash-highlights.scm
-    queries/c-highlights.scm
-    queries/cpp-highlights.scm
-    queries/csharp-highlights.scm
-    queries/css-highlights.scm
-    queries/go-highlights.scm
-    queries/html-highlights.scm
-    queries/java-highlights.scm
-    queries/javascript-highlights.scm
-    queries/json-highlights.scm
-    queries/php-highlights.scm
-    queries/python-highlights.scm
-    queries/ruby-highlights.scm
-    queries/rust-highlights.scm
-    queries/scala-highlights.scm
-    queries/typescript-highlights.scm
-    schemas/api.schema.json
-    schemas/session-events.schema.json
-    sdk/builtin-skills/customize-cloud-agent/SKILL.md
-    sdk/definitions/code-review.agent.yaml
-    sdk/definitions/explore.agent.yaml
-    sdk/definitions/rem-agent.agent.yaml
-    sdk/definitions/research.agent.yaml
-    sdk/definitions/rubber-duck.agent.yaml
-    sdk/definitions/security-review.agent.yaml
-    sdk/definitions/sidekick/cloud-session-search.yaml
-    sdk/definitions/sidekick/github-context-memory.yaml
-    sdk/definitions/sidekick/github-context.yaml
-    sdk/definitions/sidekick/session-search.yaml
-    sdk/definitions/sidekick/subconscious-agent.yaml
-    sdk/definitions/sidekick/test-sidekick-persistent.yaml
-    sdk/definitions/sidekick/test-sidekick-restart.yaml
-    sdk/definitions/sidekick/test-sidekick-trigger-once.yaml
-    sdk/definitions/task.agent.yaml
-    sdk/index.js
-    sdk/prebuilds/linux-arm64/cli-native.node
-    sdk/prebuilds/linux-arm64/runtime.node
-    sdk/queries/bash-highlights.scm
-    sdk/queries/c-highlights.scm
-    sdk/queries/cpp-highlights.scm
-    sdk/queries/csharp-highlights.scm
-    sdk/queries/css-highlights.scm
-    sdk/queries/go-highlights.scm
-    sdk/queries/html-highlights.scm
-    sdk/queries/java-highlights.scm
-    sdk/queries/javascript-highlights.scm
-    sdk/queries/json-highlights.scm
-    sdk/queries/php-highlights.scm
-    sdk/queries/python-highlights.scm
-    sdk/queries/ruby-highlights.scm
-    sdk/queries/rust-highlights.scm
-    sdk/queries/scala-highlights.scm
-    sdk/queries/typescript-highlights.scm
-    sdk/ripgrep/bin/linux-arm64/rg
-    sdk/tgrep/bin/linux-arm64/tgrep
-    shims.txt
-    tgrep/bin/linux-arm64/tgrep
-    tree-sitter-bash.wasm
-    tree-sitter-c.wasm
-    tree-sitter-c_sharp.wasm
-    tree-sitter-cpp.wasm
-    tree-sitter-css.wasm
-    tree-sitter-go.wasm
-    tree-sitter-html.wasm
-    tree-sitter-java.wasm
-    tree-sitter-javascript.wasm
-    tree-sitter-json.wasm
-    tree-sitter-php.wasm
-    tree-sitter-python.wasm
-    tree-sitter-ruby.wasm
-    tree-sitter-rust.wasm
-    tree-sitter-scala.wasm
-    tree-sitter-tsx.wasm
-    tree-sitter-typescript.wasm
-    tree-sitter.wasm
-""".split())
 
 failed = False
 
@@ -444,57 +312,35 @@ def check_webview_pre_csp(tree):
 
 
 def check_copilot_package(copilot_root, label_prefix="extensions/copilot"):
-    """Verify the @github/copilot SDK entry, licence text, and exact file set."""
-    for rel in (
-        "node_modules/@github/copilot/sdk/index.js",
-        "node_modules/@github/copilot/LICENSE.md",
-    ):
+    """Verify the built-in Copilot Chat extension bundle and MIT licence text."""
+    for rel in ("package.json", "dist/extension.js", "LICENSE.txt"):
         label = f"{label_prefix}/{rel}" if label_prefix else rel
         found = present(copilot_root / rel, label)
         if found is not None:
             check(found, label)
 
-    cli_licence = copilot_root / "node_modules/@github/copilot/LICENSE.md"
+    licence_path = copilot_root / "LICENSE.txt"
     terms = None
     try:
-        if cli_licence.exists():
-            terms = cli_licence.read_text(errors="replace")
+        if licence_path.exists():
+            terms = licence_path.read_text(errors="replace")
     except OSError as e:
-        check(False, "@github/copilot LICENSE.md is readable", str(e))
+        check(False, "copilot LICENSE.txt is readable", str(e))
     if terms is not None:
-        check("GitHub Copilot CLI License" in terms
-              and "You include a copy of this License" in terms,
-              "@github/copilot LICENSE.md is the GitHub Copilot CLI License",
-              f"{len(terms)} bytes and not the terms NOTICE.md says ship here")
+        check("Permission is hereby granted, free of charge" in terms,
+              "copilot LICENSE.txt carries the MIT grant",
+              f"{len(terms)} bytes and missing the MIT permission notice")
 
-    package = copilot_root / "node_modules/@github/copilot"
-    pkg_label = f"{label_prefix}/node_modules/@github/copilot" if label_prefix else "node_modules/@github/copilot"
-    if present(package, pkg_label):
-        try:
-            found = {path.relative_to(package).as_posix()
-                     for path in package.rglob("*") if path.is_symlink() or path.is_file()}
-        except OSError as e:
-            found = None
-            check(False, "@github/copilot can be listed", str(e))
-        if found is not None:
-            missing = sorted(COPILOT_PACKAGE_FILES - found)
-            extra = sorted(found - COPILOT_PACKAGE_FILES)
-            said = []
-            if missing:
-                said.append(f"{len(missing)} missing: {', '.join(missing[:8])}")
-            if extra:
-                said.append(f"{len(extra)} not in the list: {', '.join(extra[:8])}")
-            check(not missing and not extra,
-                  f"@github/copilot holds its {len(COPILOT_PACKAGE_FILES)} files and no other",
-                  "; ".join(said) + "; the build completes this package from its source, "
-                  "so a tree built before it did is short, and a new pin needs a new list")
+    legacy_cli = copilot_root / "node_modules/@github/copilot"
+    legacy_label = f"{label_prefix}/node_modules/@github/copilot" if label_prefix else "node_modules/@github/copilot"
+    found_legacy = present(legacy_cli, legacy_label)
+    if found_legacy is not None:
+        check(not found_legacy, f"no legacy {legacy_label}",
+              "@github/copilot was removed from extensions/copilot in Code - OSS 1.150.0")
 
 
 def copilot_only(copilot_root):
     """Verify a standalone Copilot extension tree (for toolchain_copilot)."""
-    found = present(copilot_root / "package.json", "package.json")
-    if found is not None:
-        check(found, "package.json")
     check_copilot_package(copilot_root, label_prefix="")
 
     wrong, checked = [], 0
@@ -536,10 +382,7 @@ def copilot_only(copilot_root):
 
     for rel, arch in wrong:
         check(False, f"{rel} is {arch}, not aarch64", "build on an arm64 host")
-    if not checked:
-        check(False, "no native binaries found in Copilot tree",
-              "expected cli-native.node, runtime.node, and ripgrep")
-    elif not wrong:
+    if not wrong:
         check(True, f"{checked} native binaries in Copilot tree are aarch64")
     return 1 if failed else 0
 
@@ -578,6 +421,16 @@ def main(tree, without_copilot=False):
             check(not found, f"no {rel}",
                   "helpers nothing on Android can run; build-vscode-oss.sh's Prune "
                   "stage removes them, so this tree predates it")
+    copilot_runtimes = []
+    for scope in ("@github", "@microsoft"):
+        scope_dir = tree / "node_modules" / scope
+        if scope_dir.is_dir():
+            copilot_runtimes.extend(
+                str(p.relative_to(tree)) for p in sorted(scope_dir.glob("copilot-sdk-*"))
+            )
+    check(not copilot_runtimes,
+          "no agent host Copilot runtime packages",
+          f"found {', '.join(copilot_runtimes)}; build-vscode-oss.sh's Prune stage removes them")
 
     # Every native module is built for the build host, and four are dealt with
     # for Bionic afterwards by build-native-addons.sh: node-pty, @parcel/watcher
@@ -1162,52 +1015,36 @@ def self_test() -> int:
     import tempfile
 
     global failed
-    rel = "extensions/copilot/node_modules/@github/copilot/LICENSE.md"
+    rel = "extensions/copilot/LICENSE.txt"
     with tempfile.TemporaryDirectory() as tmp:
         tree = pathlib.Path(tmp)
-        for present, want in ((False, f"FAIL    {rel}"),
-                              (True, "ok      @github/copilot LICENSE.md is the "
-                                     "GitHub Copilot CLI License")):
-            if present:
+        for is_present, want in ((False, f"FAIL    {rel}"),
+                                 (True, "ok      copilot LICENSE.txt carries the MIT grant")):
+            if is_present:
                 (tree / rel).parent.mkdir(parents=True)
-                (tree / rel).write_text("GitHub Copilot CLI License\n\n"
-                                        "2. Redistribution Rights and Conditions\n"
-                                        "   You include a copy of this License and "
-                                        "retain all applicable notices.\n")
+                (tree / rel).write_text("MIT License\n\nPermission is hereby granted, free of charge...\n")
             out = io.StringIO()
             failed = False
             with contextlib.redirect_stdout(out):
                 main(tree)
             if want not in out.getvalue():
                 print(f"  FAIL   self-test: with the licence "
-                      f"{'present' if present else 'absent'}, no line read {want!r}")
+                      f"{'present' if is_present else 'absent'}, no line read {want!r}")
                 return 1
-    print("  ok     self-test: the Copilot CLI licence is required and read")
+    print("  ok     self-test: the Copilot MIT licence is required and read")
 
     with tempfile.TemporaryDirectory() as tmp:
         tree = pathlib.Path(tmp)
-        package = tree / COPILOT_PACKAGE
-        for name in COPILOT_PACKAGE_FILES:
-            (package / name).parent.mkdir(parents=True, exist_ok=True)
-            (package / name).write_text("x")
-        label = f"@github/copilot holds its {len(COPILOT_PACKAGE_FILES)} files and no other"
-        lost = "definitions/task.agent.yaml"
-        for change, want in (
-            (lambda: None, f"ok      {label}"),
-            (lambda: (package / lost).unlink(), f"FAIL    {label}  1 missing: {lost}"),
-            (lambda: (package / lost).write_text("x"), f"ok      {label}"),
-            (lambda: (package / "definitions/one-more.agent.yaml").write_text("x"),
-             f"FAIL    {label}  1 not in the list: definitions/one-more.agent.yaml"),
-        ):
-            change()
-            out = io.StringIO()
-            failed = False
-            with contextlib.redirect_stdout(out):
-                main(tree)
-            if want not in out.getvalue():
-                print(f"  FAIL   self-test: no line read {want!r}")
-                return 1
-    print("  ok     self-test: a Copilot package short of a file, or with one more, is refused")
+        pkg = tree / "node_modules/@microsoft/copilot-sdk-linux-arm64"
+        pkg.mkdir(parents=True)
+        out = io.StringIO()
+        failed = False
+        with contextlib.redirect_stdout(out):
+            main(tree)
+        if "FAIL    no agent host Copilot runtime packages" not in out.getvalue():
+            print("  FAIL   self-test: @microsoft/copilot-sdk-* runtime package was not refused")
+            return 1
+    print("  ok     self-test: unpruned @microsoft/copilot-sdk-* runtime packages are refused")
 
     with tempfile.TemporaryDirectory() as tmp:
         tree = pathlib.Path(tmp)
@@ -1334,32 +1171,17 @@ def self_test() -> int:
                 print(f"  FAIL   self-test: --without-copilot with copilot "
                       f"{'present' if carrying else 'absent'}, no line read {want!r}")
                 return 1
-            if "FAIL    extensions/copilot/node_modules/@github/copilot/LICENSE.md" in out.getvalue():
-                print("  FAIL   self-test: --without-copilot still demanded bundled Copilot LICENSE.md")
+            if "FAIL    extensions/copilot/LICENSE.txt" in out.getvalue():
+                print("  FAIL   self-test: --without-copilot still demanded bundled Copilot LICENSE.txt")
                 return 1
     print("  ok     self-test: --without-copilot refuses bundled extensions/copilot and skips bundled Copilot checks")
 
     with tempfile.TemporaryDirectory() as tmp:
         copilot_dir = pathlib.Path(tmp)
-        (copilot_dir / "package.json").write_text('{"name":"copilot-chat","version":"0.69.0"}')
-        package = copilot_dir / "node_modules/@github/copilot"
-        for name in COPILOT_PACKAGE_FILES:
-            (package / name).parent.mkdir(parents=True, exist_ok=True)
-            (package / name).write_text("x")
-        (package / "LICENSE.md").write_text(
-            "GitHub Copilot CLI License\n\n"
-            "2. Redistribution Rights and Conditions\n"
-            "   You include a copy of this License and retain all applicable notices.\n"
-        )
-        elf = bytearray(64)
-        elf[0:4] = b"\x7fELF"
-        struct.pack_into("<H", elf, 18, AARCH64)
-        for bin_rel in (
-            "sdk/prebuilds/linux-arm64/cli-native.node",
-            "sdk/prebuilds/linux-arm64/runtime.node",
-            "sdk/ripgrep/bin/linux-arm64/rg",
-        ):
-            (package / bin_rel).write_bytes(elf)
+        (copilot_dir / "package.json").write_text('{"name":"copilot-chat","version":"0.78.0"}')
+        (copilot_dir / "dist").mkdir(parents=True)
+        (copilot_dir / "dist/extension.js").write_text("module.exports = {};")
+        (copilot_dir / "LICENSE.txt").write_text("MIT License\n\nPermission is hereby granted, free of charge...\n")
         out = io.StringIO()
         failed = False
         with contextlib.redirect_stdout(out):
@@ -1367,12 +1189,12 @@ def self_test() -> int:
         if status != 0:
             print(f"  FAIL   self-test: --copilot-only rejected valid Copilot tree:\n{out.getvalue()}")
             return 1
-        (package / "definitions/task.agent.yaml").unlink()
+        (copilot_dir / "dist/extension.js").unlink()
         out = io.StringIO()
         failed = False
         with contextlib.redirect_stdout(out):
             status = copilot_only(copilot_dir)
-        if status == 0 or "1 missing: definitions/task.agent.yaml" not in out.getvalue():
+        if status == 0 or "FAIL    dist/extension.js" not in out.getvalue():
             print(f"  FAIL   self-test: --copilot-only accepted incomplete Copilot tree:\n{out.getvalue()}")
             return 1
     failed = False

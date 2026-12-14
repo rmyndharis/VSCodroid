@@ -20,10 +20,13 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # Matches .nvmrc at the VS Code tag being built: the Node this build host runs.
 # The Node that ends up on the device is Termux's nodejs-lts (download-node.sh),
-# which has to match the tag's remote/.npmrc `target` in the major. At 1.133.0 all
-# three were 24.18.0; at 1.139.1 .nvmrc is still 24.18.0 while `target` is
-# 24.20.0. Read both at the tag rather than assuming.
-ARG NODE_VERSION=24.18.0
+# which has to match the tag's remote/package.json nativeBuild.target in the
+# major. Read both at the tag rather than assuming.
+ARG NODE_VERSION=24.22.3
+
+# Matches packageManager in root package.json at the VS Code tag being built.
+ARG PNPM_VERSION=12.16.0
+ARG PNPM_SHA256=27711dcf64784549d4d617fcc114062e25c2b5d49d5ee53fede8895541967670
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
@@ -47,8 +50,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # as the tarball attests nothing the host could not also change. Moving
 # NODE_VERSION means replacing both, from the release's SHASUMS256.txt; the
 # arm64 one is the digest download-npm.sh pins while the two versions agree.
-ARG NODE_SHA256_ARM64=58c9520501f6ae2b52d5b210444e24b9d0c029a58c5011b797bc1fe7105886f6
-ARG NODE_SHA256_X64=55aa7153f9d88f28d765fcdad5ae6945b5c0f98a36881703817e4c450fa76742
+ARG NODE_SHA256_ARM64=6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c
+ARG NODE_SHA256_X64=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb
 
 # Checked against the digest pinned above rather than piped straight into tar.
 # download-npm.sh and build-native-addons.sh hold their nodejs.org artifacts to
@@ -65,14 +68,21 @@ RUN set -eux; \
         *) echo "unsupported build arch: $(dpkg --print-architecture)" >&2; exit 1 ;; \
     esac; \
     test -n "$node_sha256"; \
+    test -n "$PNPM_SHA256"; \
     tarball="node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"; \
+    pnpm_tarball="pnpm-${PNPM_VERSION}.tgz"; \
     cd /tmp; \
     curl -fsSL -o "$tarball" "https://nodejs.org/dist/v${NODE_VERSION}/$tarball"; \
     echo "$node_sha256  $tarball" | sha256sum -c -; \
     tar -xJf "$tarball" -C /usr/local --strip-components=1; \
     rm -f "$tarball"; \
+    curl -fsSL -o "$pnpm_tarball" "https://registry.npmjs.org/pnpm/-/$pnpm_tarball"; \
+    echo "$PNPM_SHA256  $pnpm_tarball" | sha256sum -c -; \
+    npm install -g --offline "$pnpm_tarball"; \
+    rm -f "$pnpm_tarball"; \
     node --version; \
-    npm --version
+    npm --version; \
+    pnpm --version
 
 # gulp is invoked with --max-old-space-size=8192 by VS Code's own npm script, so
 # the container needs headroom well above the default.
