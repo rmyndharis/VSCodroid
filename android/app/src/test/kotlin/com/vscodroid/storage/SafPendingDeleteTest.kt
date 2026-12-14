@@ -134,22 +134,6 @@ open class SafPendingDeleteTest {
         )
     }
 
-    private fun awaitTrue(condition: () -> Boolean): Boolean {
-        val deadline = System.nanoTime() + 5_000_000_000L
-        while (System.nanoTime() < deadline) {
-            if (condition()) return true
-            Thread.sleep(10)
-        }
-        return condition()
-    }
-
-    /**
-     * The thread that sent what the open recorded is past it and in its loop. It asks for the rescan after the replay
-     * and before the loop, so one that is in its loop has asked for every rescan the open needs.
-     */
-    private fun SafSyncEngine.replayOver() =
-        !session.rescanWaitsForReplay && session.worker?.stackTrace?.any { it.methodName.startsWith("runWriteBackLoop") } == true
-
     /** The next process opens the folder as the editor does, recording, and [sending] what the open recorded. */
     private fun nextOpen(sending: Boolean = true, beforeSending: (SafSyncEngine) -> Unit = {}): SafSyncEngine {
         val engine = prepare(SafSyncEngine(device.context))
@@ -574,18 +558,6 @@ open class SafPendingDeleteTest {
         engine.startWatching(mirror, device.treeUri)
         settle(engine)
         return engine
-    }
-
-    /** Waits until [engine], watching since its open, has sent what that open recorded and what it asked a rescan for. */
-    private fun settle(engine: SafSyncEngine) {
-        // The rescan the open asked for has begun, which the thread it runs on then ends, and only once that has queued
-        // all it sends is nothing left underway: asked sooner, the folder the rescan sends last was not there yet.
-        assertTrue(
-            awaitTrue { engine.session.let { engine.replayOver() && it.owed == null && !it.overflowPending.get() } },
-            "precondition: what the open found was never rescanned",
-        )
-        engine.dispatched()
-        assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "precondition: what the open recorded was never sent")
     }
 
     private fun journal(): Map<String, PendingDelete> = synchronized(SafSyncEngine.deleteJournalLock) {
@@ -5379,13 +5351,6 @@ open class SafPendingDeleteTest {
         tell(FileObserver.MODIFY, "moved/a.txt")
 
         assertTrue(awaitTrue { device.text("moved/a.txt") == "saved after the rescan" }, "the save was left to a rescan")
-    }
-
-    /** Waits until the watcher's thread has handled what was told. */
-    private fun SafSyncEngine.dispatched() {
-        val handled = CountDownLatch(1)
-        session.dispatchObserverEvent(observerQueueCapacity) { handled.countDown() }
-        assertTrue(handled.await(10, TimeUnit.SECONDS), "precondition: what was told was never handled")
     }
 
     /** The windows of the departures held so far close. */

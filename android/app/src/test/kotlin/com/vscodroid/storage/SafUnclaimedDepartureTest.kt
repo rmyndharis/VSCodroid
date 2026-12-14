@@ -86,15 +86,6 @@ open class SafUnclaimedDepartureTest {
         clock.addAndGet(SafSyncEngine.RENAME_PAIR_WINDOW_MS + 1)
     }
 
-    private fun awaitTrue(condition: () -> Boolean): Boolean {
-        val deadline = System.nanoTime() + 5_000_000_000L
-        while (System.nanoTime() < deadline) {
-            if (condition()) return true
-            Thread.sleep(10)
-        }
-        return condition()
-    }
-
     @Test
     fun `a folder that left the mirror and that no rename claimed is deleted on the device`() {
         device.addFile("dir/a.txt", "A")

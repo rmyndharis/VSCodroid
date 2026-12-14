@@ -1,0 +1,67 @@
+package com.vscodroid.storage
+
+import org.junit.jupiter.api.Assertions.assertTrue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * Shared polling and watcher-settling helpers for SAF sync tests.
+ *
+ * Deadlines live here as single constants so adjusting for a loaded runner
+ * changes one place instead of being bumped individually across test classes.
+ */
+internal object SafWatchTestTimeouts {
+    const val AWAIT_CONDITION_MS: Long = 5_000L
+    const val AWAIT_POLL_MS: Long = 10L
+    const val DISPATCH_TIMEOUT_SECONDS: Long = 10L
+}
+
+/** Polls [condition] until it holds or [timeoutMs] elapses. */
+internal fun awaitTrue(
+    timeoutMs: Long = SafWatchTestTimeouts.AWAIT_CONDITION_MS,
+    condition: () -> Boolean,
+): Boolean {
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+    while (System.nanoTime() < deadline) {
+        if (condition()) return true
+        Thread.sleep(SafWatchTestTimeouts.AWAIT_POLL_MS)
+    }
+    return condition()
+}
+
+/**
+ * The thread that sent what the open recorded is past it and in its loop. It asks
+ * for the rescan after the replay and before the loop, so one that is in its loop
+ * has asked for every rescan the open needs.
+ */
+internal fun SafSyncEngine.replayOver(): Boolean =
+    !session.rescanWaitsForReplay &&
+        session.worker?.stackTrace?.any { it.methodName.startsWith("runWriteBackLoop") } == true
+
+/** Waits until the watcher's thread has handled what was told. */
+internal fun SafSyncEngine.dispatched() {
+    val handled = CountDownLatch(1)
+    session.dispatchObserverEvent(observerQueueCapacity) { handled.countDown() }
+    assertTrue(
+        handled.await(SafWatchTestTimeouts.DISPATCH_TIMEOUT_SECONDS, TimeUnit.SECONDS),
+        "precondition: what was told was never handled",
+    )
+}
+
+/**
+ * Waits until [engine], watching since its open, has sent what that open recorded
+ * and what it asked a rescan for.
+ */
+internal fun settle(
+    engine: SafSyncEngine,
+    unsentMessage: String = "precondition: what the open recorded was never sent",
+) {
+    // The rescan the open asked for has begun, which the thread it runs on then ends, and only once that has queued
+    // all it sends is nothing left underway: asked sooner, the folder the rescan sends last was not there yet.
+    assertTrue(
+        awaitTrue { engine.session.let { engine.replayOver() && it.owed == null && !it.overflowPending.get() } },
+        "precondition: what the open found was never rescanned",
+    )
+    engine.dispatched()
+    assertTrue(awaitTrue { engine.session.underway().isEmpty() }, unsentMessage)
+}

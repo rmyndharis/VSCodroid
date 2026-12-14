@@ -18,8 +18,6 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * A name that changes kind, a file for a folder or a folder for a file, where something under it, or the name itself,
@@ -117,32 +115,7 @@ open class SafKindChangeSkippedTest {
         val next = prepare(SafSyncEngine(device.context))
         runBlocking { next.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
         next.startWatching(mirror, device.treeUri)
-        assertTrue(
-            awaitTrue { next.replayOver() && next.session.owed == null && !next.session.overflowPending.get() },
-            "precondition: what the open found was never rescanned",
-        )
-        next.dispatched()
-        assertTrue(awaitTrue { next.session.underway().isEmpty() }, "precondition: what the open found was never sent")
-    }
-
-    /** The thread that sent what the open recorded is past it and in its loop, having asked for every rescan. */
-    private fun SafSyncEngine.replayOver() =
-        !session.rescanWaitsForReplay && session.worker?.stackTrace?.any { it.methodName.startsWith("runWriteBackLoop") } == true
-
-    /** Waits until the watcher's thread has handled what was told. */
-    private fun SafSyncEngine.dispatched() {
-        val handled = CountDownLatch(1)
-        session.dispatchObserverEvent(observerQueueCapacity) { handled.countDown() }
-        assertTrue(handled.await(10, TimeUnit.SECONDS), "precondition: what was told was never handled")
-    }
-
-    private fun awaitTrue(condition: () -> Boolean): Boolean {
-        val deadline = System.nanoTime() + 5_000_000_000L
-        while (System.nanoTime() < deadline) {
-            if (condition()) return true
-            Thread.sleep(10)
-        }
-        return condition()
+        settle(next, "precondition: what the open found was never sent")
     }
 
     /** Whether the journal of removals still to be sent names [path]. */

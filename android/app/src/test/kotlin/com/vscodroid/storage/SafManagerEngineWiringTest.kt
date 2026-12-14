@@ -86,15 +86,6 @@ class SafManagerEngineWiringTest : SafInitialSyncTestBase() {
     @AfterEach
     fun shutDownManager() = manager.shutdownFileWatcher()
 
-    private fun awaitTrue(condition: () -> Boolean): Boolean {
-        val deadline = System.nanoTime() + 5_000_000_000L
-        while (System.nanoTime() < deadline) {
-            if (condition()) return true
-            Thread.sleep(10)
-        }
-        return condition()
-    }
-
     /**
      * What a person changes while a folder opens is recorded only where it is asked for, by the
      * open the editor waits on, and sent only by the watcher that starts after it. Asked for
