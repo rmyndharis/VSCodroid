@@ -24,7 +24,6 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
@@ -762,27 +761,22 @@ internal class WatchSession(
     private val observerDispatchLock = Any()
     private var observerDispatcher: ThreadPoolExecutor? = null
     private var observerDispatchClosed = false
-    private val pendingOverflowAction = AtomicReference<(() -> Unit)?>(null)
+    private var queuedRescan: Runnable? = null
 
     private fun newObserverDispatcher(capacity: Int) = ThreadPoolExecutor(
         1,
         1,
         0L,
         TimeUnit.MILLISECONDS,
-        // Reserve one slot for the final callback even when the live queue is full.
-        ArrayBlockingQueue(capacity.coerceIn(1, Int.MAX_VALUE - 1) + 1),
+        // A full live queue must still accept one rescan and the closing callback.
+        ArrayBlockingQueue(capacity.coerceIn(1, Int.MAX_VALUE - 2) + 2),
     ) { runnable ->
         Thread(runnable, "saf-observer-dispatch").apply { isDaemon = true }
     }
 
-    // Called under observerDispatchLock so checking the spare slot and submitting are one operation.
+    // Called under observerDispatchLock so checking the spare slots and submitting are one operation.
     private fun observerExecutor(capacity: Int): ThreadPoolExecutor =
         observerDispatcher ?: newObserverDispatcher(capacity).also { observerDispatcher = it }
-
-    private fun drainPendingOverflow() {
-        if (synchronized(observerDispatchLock) { observerDispatchClosed }) return
-        pendingOverflowAction.getAndSet(null)?.invoke()
-    }
 
     /**
      * Submits a live observer callback onto this session's bounded single-thread executor.
@@ -794,28 +788,32 @@ internal class WatchSession(
         synchronized(observerDispatchLock) {
             if (observerDispatchClosed) return true
             val executor = observerExecutor(capacity)
-            if (executor.queue.remainingCapacity() <= 1) return false
-            executor.execute {
-                try {
-                    task()
-                } finally {
-                    if (executor.queue.isEmpty()) drainPendingOverflow()
-                }
-            }
+            if (executor.queue.remainingCapacity() <= 2) return false
+            executor.execute(task)
             true
         }
 
     /**
-     * Schedules overflow reconciliation on this session's single-thread executor.
-     *
-     * Stores [action] before checking capacity so the last queued task drains it if the queue is full.
+     * Put the rescan behind every callback accepted before this request. A departure that saw an
+     * empty queue must not run a later rescan ahead of its arrival and split the rename in two.
      */
     fun scheduleObserverOverflow(capacity: Int, action: () -> Unit) {
         synchronized(observerDispatchLock) {
             if (observerDispatchClosed) return
             val executor = observerExecutor(capacity)
-            pendingOverflowAction.set(action)
-            if (executor.queue.remainingCapacity() > 1) executor.execute { drainPendingOverflow() }
+            queuedRescan?.let { executor.remove(it) }
+            val rescan = object : Runnable {
+                override fun run() {
+                    synchronized(observerDispatchLock) {
+                        // The worker may have taken this task just before a newer request or a stop.
+                        if (queuedRescan !== this) return
+                        queuedRescan = null
+                    }
+                    action()
+                }
+            }
+            queuedRescan = rescan
+            executor.execute(rescan)
         }
     }
 
@@ -828,7 +826,7 @@ internal class WatchSession(
         val executor = synchronized(observerDispatchLock) {
             if (observerDispatchClosed) return
             observerDispatchClosed = true
-            pendingOverflowAction.set(null)
+            queuedRescan = null
             (observerDispatcher ?: last?.let { observerExecutor(1) })?.also {
                 if (last != null) it.execute(last)
                 it.shutdown()
