@@ -1,5 +1,7 @@
 import java.nio.file.Files
 import java.nio.file.SecureDirectoryStream
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.Properties
 import javax.inject.Inject
 import org.gradle.api.file.ConfigurableFileCollection
@@ -111,6 +113,139 @@ abstract class BundleNoticesTask : DefaultTask() {
         fsOps.sync {
             from(expected)
             into(outputDir)
+        }
+    }
+}
+
+/**
+ * Generates a sorted SHA-256 and byte-length manifest (`asset-digests.tsv`) for all assets
+ * extracted by [com.vscodroid.setup.FirstRunSetup]. Placed in a generated assets directory so it
+ * stays outside `src/main/assets` and does not inflate `EXTRACTED_ASSET_BYTES`.
+ */
+abstract class GenerateAssetDigestManifestTask : DefaultTask() {
+    @get:Internal
+    abstract val assetsRootDir: DirectoryProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val assetFiles: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val root = assetsRootDir.get().asFile.toPath().toAbsolutePath().normalize()
+        val outDir = outputDir.get().asFile
+        outDir.mkdirs()
+        outDir.listFiles()?.forEach { child ->
+            if (child.name != MANIFEST_NAME) {
+                child.deleteRecursively()
+            }
+        }
+
+        val candidates = ArrayList<Pair<String, File>>()
+        for (file in assetFiles.files) {
+            if (!file.isFile) continue
+            val normalized = file.toPath().toAbsolutePath().normalize()
+            if (!normalized.startsWith(root)) {
+                throw GradleException("generateAssetDigestManifest: asset outside assetsRootDir: $file")
+            }
+            val relPath = root.relativize(normalized).toString().replace(File.separatorChar, '/')
+            if (isAaptIgnoredAssetPath(relPath)) continue
+            if (Files.isSymbolicLink(normalized)) {
+                throw GradleException("generateAssetDigestManifest: symlink not permitted in assets: $relPath")
+            }
+            if (!isAllowedExtractedPath(relPath)) continue
+            candidates.add(relPath to file)
+        }
+        candidates.sortBy { it.first }
+
+        val buffer = ByteArray(65_536)
+        val digest = MessageDigest.getInstance("SHA-256")
+        val target = File(outDir, MANIFEST_NAME)
+        val tmp = File(outDir, "$MANIFEST_NAME.tmp")
+        try {
+            tmp.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(HEADER)
+                writer.write('\n'.code)
+                for ((relPath, file) in candidates) {
+                    digest.reset()
+                    var total = 0L
+                    file.inputStream().use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            total += read
+                            digest.update(buffer, 0, read)
+                        }
+                    }
+                    val hex = digest.digest().joinToString("") { "%02x".format(it) }
+                    writer.write(hex)
+                    writer.write('\t'.code)
+                    writer.write(total.toString())
+                    writer.write('\t'.code)
+                    writer.write(relPath)
+                    writer.write('\n'.code)
+                }
+                writer.write("END\t${candidates.size}\n")
+            }
+            Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+
+    companion object {
+        private const val MANIFEST_NAME = "asset-digests.tsv"
+        private const val HEADER = "vscodroid-asset-digests-v1"
+        private val BOOTSTRAP_ASSETS = setOf(
+            "server.js",
+            "process-monitor.js",
+            "platform-fix.js",
+            "dns-proxy.js",
+            "xdg-open.js",
+        )
+
+        private fun isAllowedExtractedPath(relPath: String): Boolean {
+            if (relPath.isEmpty() || relPath.startsWith('/') || relPath.endsWith('/')) return false
+            for (ch in relPath) {
+                if (ch < ' ' || ch.code == 0x7F || ch == '\\') {
+                    throw GradleException("generateAssetDigestManifest: unsafe character in asset path: $relPath")
+                }
+            }
+            val segments = relPath.split('/')
+            for (segment in segments) {
+                if (segment.isEmpty() || segment == "." || segment == "..") return false
+            }
+            if (segments.size == 1) return segments[0] in BOOTSTRAP_ASSETS
+            return when (segments[0]) {
+                "vscode-reh", "usr" -> true
+                "extensions" -> segments.size >= 3
+                else -> false
+            }
+        }
+
+        private fun isAaptIgnoredAssetPath(relPath: String): Boolean {
+            for (segment in relPath.split('/')) {
+                val lower = segment.lowercase()
+                if (
+                    segment.startsWith('.') ||
+                    segment.endsWith('~') ||
+                    lower == "cvs" ||
+                    lower == "thumbs.db" ||
+                    lower == "picasa.ini" ||
+                    lower.endsWith(".scc") ||
+                    lower.endsWith(".orig")
+                ) {
+                    return true
+                }
+            }
+            return false
         }
     }
 }
@@ -495,6 +630,7 @@ android {
 androidComponents {
     val repoRoot = rootProject.projectDir.parentFile
     val documents = noticeDocuments
+    val mainAssetsDir = layout.projectDirectory.dir("src/main/assets")
     onVariants { variant ->
         val variantCap = variant.name.replaceFirstChar { it.uppercase() }
         val bundleNotices = tasks.register<BundleNoticesTask>("bundle${variantCap}Notices") {
@@ -507,6 +643,32 @@ androidComponents {
         variant.sources.assets?.addGeneratedSourceDirectory(
             bundleNotices,
             BundleNoticesTask::outputDir,
+        )
+
+        val generateAssetDigests = tasks.register<GenerateAssetDigestManifestTask>(
+            "generate${variantCap}AssetDigestManifest",
+        ) {
+            group = "build"
+            description = "Writes SHA-256 digests and lengths of extracted assets for the ${variant.name} APK."
+            assetsRootDir.set(mainAssetsDir)
+            assetFiles.from(
+                objects.fileTree().from(mainAssetsDir).matching {
+                    include(
+                        "vscode-reh/**",
+                        "usr/**",
+                        "extensions/**",
+                        "server.js",
+                        "process-monitor.js",
+                        "platform-fix.js",
+                        "dns-proxy.js",
+                        "xdg-open.js",
+                    )
+                },
+            )
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(
+            generateAssetDigests,
+            GenerateAssetDigestManifestTask::outputDir,
         )
     }
 }

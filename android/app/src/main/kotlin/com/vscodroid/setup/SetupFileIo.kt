@@ -464,10 +464,18 @@ private fun lockKey(file: File): String {
 /**
  * Runs [block] holding the lock [writeAtomically] holds for [dest], for a change of [dest] made in
  * more than one step that a write of it must not land inside.
+ *
+ * When [knownLockKey] is supplied by a caller that already canonicalised an unredirected parent
+ * directory, it must match [lockKey] for [dest] so concurrent [writeAtomically] calls share the
+ * same monitor without repeating `toRealPath` per file.
  */
-internal fun <T> holdingWriteLock(dest: File, throughLink: Boolean = true, block: () -> T): T {
-    val target = if (throughLink) linkTarget(dest) ?: dest else dest
-    val path = lockKey(target)
+internal fun <T> holdingWriteLock(
+    dest: File,
+    throughLink: Boolean = true,
+    knownLockKey: String? = null,
+    block: () -> T,
+): T {
+    val path = knownLockKey ?: lockKey(if (throughLink) linkTarget(dest) ?: dest else dest)
     val lock = claimWriteLock(path)
     try {
         return synchronized(lock) { block() }

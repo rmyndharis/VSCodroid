@@ -19,6 +19,7 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.io.IOException
 import java.lang.reflect.InvocationTargetException
+import java.security.MessageDigest
 
 /**
  * The parts of bundled-extension extraction that a JVM test cannot answer.
@@ -299,5 +300,99 @@ class ExtractionOnDeviceTest {
             "the retry did not re-unpack the extension whose copy had failed",
             File(extensionsDir, "$fetched/package.json").isFile,
         )
+    }
+
+    /**
+     * Verifies the packaged SHA-256 asset digest manifest and Android's POSIX
+     * `Os.open(O_RDONLY | O_NOFOLLOW)` / `Os.fstat` / `Os.lstat` digest verifier against real
+     * app-private files, symlinks, redirected parents, and mid-read replacements.
+     */
+    @Test
+    fun digestManifestAndPosixVerifierMatchRealAssetsAndRejectLinksOrSwaps() {
+        val manifest = appContext.assets.open(AssetDigestManifest.ASSET_NAME).use { input ->
+            AssetDigestManifest.parse(input)
+        }
+        assertNotNull("packaged ${AssetDigestManifest.ASSET_NAME} failed to parse", manifest)
+        val pkgAsset = "extensions/$own/package.json"
+        val pkgEntry = manifest!!.entries[pkgAsset]
+        assertNotNull("packaged manifest missing $pkgAsset", pkgEntry)
+        val pkgBytes = appContext.assets.open(pkgAsset).use { it.readBytes() }
+        assertEquals(pkgBytes.size.toLong(), pkgEntry!!.length)
+
+        val setup = FirstRunSetup(context)
+        val dir = File(sandbox, "digest-check").apply { mkdirs() }
+        val good = File(dir, "package.json").apply { writeBytes(pkgBytes) }
+        val parentSnapshot = verifyParentDirSnapshot(dir, dir.canonicalPath)
+        assertNotNull("verifyParentDirSnapshot failed on real app-private dir", parentSnapshot)
+        assertTrue("POSIX identity should be populated on Android", parentSnapshot!!.hasPosixIdentity)
+
+        assertTrue(fileMatchesDigest(good, pkgEntry, setup::hasUnredirectedParent))
+        assertTrue(
+            fileMatchesDigest(
+                good,
+                pkgEntry,
+                setup::hasUnredirectedParent,
+                verifiedParent = parentSnapshot,
+            ),
+        )
+
+        val emptyEntry = AssetDigestManifest.Entry(
+            0L,
+            MessageDigest.getInstance("SHA-256").digest(ByteArray(0)),
+        )
+        val emptyFile = File(dir, "empty.txt").apply { writeBytes(ByteArray(0)) }
+        assertTrue(fileMatchesDigest(emptyFile, emptyEntry, setup::hasUnredirectedParent, verifiedParent = parentSnapshot))
+
+        // Same-length NUL-filled corruption and truncation must be rejected.
+        val nulCorrupt = File(dir, "nul.json").apply { writeBytes(ByteArray(pkgBytes.size)) }
+        assertFalse(fileMatchesDigest(nulCorrupt, pkgEntry, setup::hasUnredirectedParent, verifiedParent = parentSnapshot))
+        val truncated = File(dir, "short.json").apply { writeBytes(pkgBytes.copyOf(pkgBytes.size - 1)) }
+        assertFalse(fileMatchesDigest(truncated, pkgEntry, setup::hasUnredirectedParent, verifiedParent = parentSnapshot))
+
+        // Final symlink pointing to identical bytes must be refused by O_NOFOLLOW.
+        val outside = File(sandbox, "outside.json").apply { writeBytes(pkgBytes) }
+        val finalLink = File(dir, "link.json")
+        Os.symlink(outside.absolutePath, finalLink.absolutePath)
+        assertFalse(fileMatchesDigest(finalLink, pkgEntry, setup::hasUnredirectedParent))
+        assertFalse(fileMatchesDigest(finalLink, pkgEntry, setup::hasUnredirectedParent, verifiedParent = parentSnapshot))
+
+        // Redirected parent directory holding identical bytes must be refused.
+        val externalDir = File(sandbox, "external-dir").apply {
+            mkdirs()
+            File(this, "package.json").writeBytes(pkgBytes)
+        }
+        val parentLink = File(dir, "redirected")
+        Os.symlink(externalDir.absolutePath, parentLink.absolutePath)
+        assertFalse(fileMatchesDigest(File(parentLink, "package.json"), pkgEntry, setup::hasUnredirectedParent))
+
+        // Mid-check file swap via rename must be rejected by post-read inode check.
+        val toctouFile = File(dir, "toctou.json").apply { writeBytes(pkgBytes) }
+        val swapped = fileMatchesDigest(
+            toctouFile,
+            pkgEntry,
+            setup::hasUnredirectedParent,
+            verifiedParent = parentSnapshot,
+            afterRead = {
+                val alt = File(dir, "alt.tmp").apply { writeBytes(ByteArray(pkgBytes.size)) }
+                assertTrue(alt.renameTo(toctouFile))
+            },
+        )
+        assertFalse("file replaced mid-check must be rejected", swapped)
+
+        // Mid-check parent swap to symlink must be rejected by parent inode check.
+        val subDir = File(dir, "sub").apply { mkdirs() }
+        val subFile = File(subDir, "package.json").apply { writeBytes(pkgBytes) }
+        val subSnapshot = verifyParentDirSnapshot(subDir, subDir.canonicalPath)!!
+        val parentSwapped = fileMatchesDigest(
+            subFile,
+            pkgEntry,
+            setup::hasUnredirectedParent,
+            verifiedParent = subSnapshot,
+            afterRead = {
+                assertTrue(subDir.renameTo(File(dir, "sub-moved")))
+                Os.symlink(externalDir.absolutePath, subDir.absolutePath)
+            },
+        )
+        assertFalse("parent replaced by symlink mid-check must be rejected", parentSwapped)
     }
 }

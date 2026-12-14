@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- App updates and reinstalls now verify existing extracted files against a build-generated SHA-256 manifest and skip unchanged files instead of rewriting the full tree.
+
 ### Fixed
 
 - Web extensions can now install from Open VSX without a local HTTP 403 error.

@@ -14,8 +14,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.cert.Certificate
 import java.util.Locale
 import androidx.core.content.edit
@@ -152,6 +154,16 @@ class FirstRunSetup(
      */
     internal var resumeSameBuild = false
 
+    private var assetDigests: AssetDigestManifest? = null
+    private var digestHashBuffer: ByteArray? = null
+    private var digestByteBuffer: ByteBuffer? = null
+    private var digestMessageDigest: MessageDigest? = null
+    private var skippedByDigestCount = 0
+    private var skippedByDigestBytes = 0L
+    private var writtenByExtractionCount = 0
+    private var writtenByExtractionBytes = 0L
+    private var digestCheckNanos = 0L
+
     fun isFirstRun(): Boolean = setupIsStale(
         prefs.getString(KEY_VERSION, null),
         prefs.getInt(KEY_VERSION_CODE, 0),
@@ -203,9 +215,12 @@ class FirstRunSetup(
     )
 
     /** Measures selected APK files, skipped extensions and allocation overhead without following links. */
-    internal fun extractionSpace(): ExtractionSpace {
+    internal fun extractionSpace(
+        digests: AssetDigestManifest? = assetDigests,
+        prefetchedRoots: Set<String>? = null,
+    ): ExtractionSpace {
         val assets = context.assets
-        val roots = assets.list("")?.toSet() ?: throw IOException("Could not list bundled assets")
+        val roots = prefetchedRoots ?: (assets.list("")?.toSet() ?: throw IOException("Could not list bundled assets"))
         val bundledExtensions = if ("extensions" in roots) {
             assets.list("extensions") ?: throw IOException("Could not list extensions")
         } else {
@@ -250,6 +265,32 @@ class FirstRunSetup(
             return 0L to EXTRACTION_BLOCK_BYTES + rounding
         }
 
+        fun measureManifestNode(
+            node: AssetDigestManifest.DirNode,
+            destination: File,
+            reusable: Boolean,
+            skipped: Boolean,
+        ): Pair<Long, Long> {
+            val missing = !skipped && (!reusable || !destination.isDirectory)
+            var credit = 0L
+            var overhead = if (missing) EXTRACTION_BLOCK_BYTES else 0L
+            for ((name, childDir) in node.dirs) {
+                val childDest = File(destination, name)
+                val childReusable = !skipped && !missing && !Files.isSymbolicLink(childDest.toPath())
+                val measured = measureManifestNode(childDir, childDest, childReusable, skipped)
+                credit += measured.first
+                overhead += measured.second
+            }
+            for ((name, length) in node.files) {
+                val childDest = File(destination, name)
+                val childReusable = !skipped && !missing && !Files.isSymbolicLink(childDest.toPath())
+                val measured = measureLength(length, childDest, childReusable, skipped)
+                credit += measured.first
+                overhead += measured.second
+            }
+            return credit to overhead
+        }
+
         lateinit var measureChild: (String, File, Boolean, Boolean) -> Pair<Long, Long>
 
         fun measureChildren(
@@ -264,7 +305,20 @@ class FirstRunSetup(
             var overhead = if (missing) EXTRACTION_BLOCK_BYTES else 0L
             for (child in children) {
                 val skipChild = skipped || (assetPath == "extensions" && child !in extensionsToExtract)
-                val measured = measureChild("$assetPath/$child", File(destination, child), missing, skipChild)
+                val childPath = "$assetPath/$child"
+                val childDest = File(destination, child)
+                val measured = if (assetPath == "extensions" && digests != null) {
+                    val childReusable = !skipChild && !missing && !Files.isSymbolicLink(childDest.toPath())
+                    val extNode = digests.dirNode(childPath)
+                    val extEntry = digests.entries[childPath]
+                    when {
+                        extNode != null -> measureManifestNode(extNode, childDest, childReusable, skipChild)
+                        extEntry != null -> measureLength(extEntry.length, childDest, childReusable, skipChild)
+                        else -> measureChild(childPath, childDest, missing, skipChild)
+                    }
+                } else {
+                    measureChild(childPath, childDest, missing, skipChild)
+                }
                 credit += measured.first
                 overhead += measured.second
             }
@@ -307,8 +361,12 @@ class FirstRunSetup(
         }
 
         fun measureDirectoryRoot(assetPath: String, destination: File, missingParent: Boolean): Pair<Long, Long> {
-            val children = assets.list(assetPath) ?: throw IOException("Could not list $assetPath")
             val reusable = !missingParent && !Files.isSymbolicLink(destination.toPath())
+            val manifestNode = digests?.dirNode(assetPath)
+            if (manifestNode != null) {
+                return measureManifestNode(manifestNode, destination, reusable, skipped = false)
+            }
+            val children = assets.list(assetPath) ?: throw IOException("Could not list $assetPath")
             if (children.isNotEmpty()) {
                 return measureChildren(assetPath, children, destination, reusable, skipped = false)
             }
@@ -330,7 +388,15 @@ class FirstRunSetup(
                         measureLength(length, target, reusable, skipped = false)
                     }
                 }
-                else -> measureChild(asset, target, missingParent, false)
+                else -> {
+                    val entry = digests?.entries?.get(asset)
+                    if (entry != null) {
+                        val reusable = !missingParent && !Files.isSymbolicLink(target.toPath())
+                        measureLength(entry.length, target, reusable, skipped = false)
+                    } else {
+                        measureChild(asset, target, missingParent, false)
+                    }
+                }
             }
             asset to result
         }
@@ -390,8 +456,8 @@ class FirstRunSetup(
         // attempt it is compared against, and no retry is licensed until
         // markSetupComplete() clears it. The cost of the poison is one re-copy
         // of a tree written by more than one build, which is the answer that was
-        // wanted anyway. An upgrade re-copies for the same reason, and there is
-        // no cheaper answer without a per-file digest the build does not produce.
+        // wanted anyway. Upgrades and mixed trees rely on [AssetDigestManifest]
+        // instead of length matching so equal-length edits are never skipped.
         //
         // Both keys, not the code alone, because the question is "has any build
         // ever completed here" and either key on its own answers something
@@ -416,6 +482,15 @@ class FirstRunSetup(
         resumeSameBuild = nothingCompletedHere && storedAttempt == attempt
         currentStep = null
         firstWriteFailure = null
+        assetDigests = null
+        digestHashBuffer = null
+        digestByteBuffer = null
+        digestMessageDigest = null
+        skippedByDigestCount = 0
+        skippedByDigestBytes = 0L
+        writtenByExtractionCount = 0
+        writtenByExtractionBytes = 0L
+        digestCheckNanos = 0L
 
         if (isUpgrade) {
             Logger.i(tag, "Upgrading from versionCode $previousVersionCode to $currentVersionCode (${getCurrentVersion()})")
@@ -477,7 +552,19 @@ class FirstRunSetup(
             // Raw server bytes bound rewrite headroom and identify an unfinished
             // tree. Only matching APK paths below count as reusable bytes.
             var extractedTreeBytes = installedExtractionBytes(File(context.filesDir, "server"))
-            val space = extractionSpace()
+            val roots = context.assets.list("")?.toSet() ?: throw IOException("Could not list bundled assets")
+            assetDigests = if (AssetDigestManifest.ASSET_NAME in roots) {
+                loadAssetDigestManifest()
+            } else {
+                null
+            }
+            if (assetDigests != null) {
+                val buf = ByteArray(65_536)
+                digestHashBuffer = buf
+                digestByteBuffer = ByteBuffer.wrap(buf)
+                digestMessageDigest = MessageDigest.getInstance("SHA-256")
+            }
+            val space = extractionSpace(digests = assetDigests, prefetchedRoots = roots)
             val installed = space.serverBytes +
                 sharedTreeCredit(space.usrBytes, bundledUsrBytes, 0) +
                 sharedTreeCredit(space.extensionBytes, bundledExtensionBytes, 0)
@@ -596,15 +683,11 @@ class FirstRunSetup(
             // What is NOT promised, spelled out because the missing half of it
             // was written here as a guarantee and was not one:
             //
-            //  - the retry is cheap in space, and cheap in time only on a fresh
-            //    install. [extractAssetFile] skips a destination that already
-            //    holds the asset's own length, but only when the previous attempt
-            //    was this package ([KEY_EXTRACTION_ATTEMPT])
-            //    and no earlier build ever completed here, because equal length is
-            //    not equal content and an upgrade's marker stands over the
-            //    previous release's files. Every upgrade attempt re-copies the
-            //    whole tree, and there is no cheaper answer without a per-file
-            //    digest the build does not produce.
+            //  - the retry is cheap in space, and skips unchanged files across both
+            //    fresh retries and upgrades: [resumeSameBuild] uses length matching
+            //    within an uncompleted fresh install, while upgrades, reinstalls,
+            //    and mixed trees verify existing files against [AssetDigestManifest]
+            //    by SHA-256 and rewrite any file whose digest or length differs.
             //  - a failure that is not about disk repeats exactly. A
             //    destination the write cannot use fails the same way every
             //    time, and the user gets "Setup failed" on each attempt with
@@ -725,6 +808,14 @@ class FirstRunSetup(
             markSetupComplete()
 
             val elapsed = System.currentTimeMillis() - startTime
+            if (assetDigests != null) {
+                Logger.i(
+                    tag,
+                    "Asset extraction summary: skipped $skippedByDigestCount files " +
+                        "($skippedByDigestBytes B, ${digestCheckNanos / 1_000_000}ms digest checks), " +
+                        "written $writtenByExtractionCount files ($writtenByExtractionBytes B)",
+                )
+            }
             Logger.i(tag, "First-run setup completed in ${elapsed}ms")
             logStorageUse(available, (selectedAssetBytes - installed).coerceAtLeast(0), space.missingOverhead)
             SetupResult.SUCCESS
@@ -732,6 +823,11 @@ class FirstRunSetup(
             Logger.e(tag, "First-run setup failed", e)
             lastFailure = describeFailure(currentStep, e)
             SetupResult.ERROR
+        } finally {
+            assetDigests = null
+            digestHashBuffer = null
+            digestByteBuffer = null
+            digestMessageDigest = null
         }
     }
 
@@ -889,21 +985,54 @@ class FirstRunSetup(
         destPath: String,
         assets: Array<String>,
         onBytes: ((Long) -> Unit)?,
+        parentVerified: VerifiedParentDir? = null,
     ): Boolean {
         val destDir = File(context.filesDir, destPath)
-        if (!hasUnredirectedParent(destDir) || Files.isSymbolicLink(destDir.toPath())) {
-            Logger.w(tag, "Not extracting assets through a redirected directory")
-            // Named, because a link the user made is not cleared by Retry and
-            // the abort would otherwise print only which tree was incomplete.
-            if (firstWriteFailure == null) firstWriteFailure = "$destPath is, or sits behind, a symbolic link"
-            return false
+        val canonicalDir: String?
+        if (parentVerified != null) {
+            // Parent was already verified unredirected; verifying destDir itself is not a symlink
+            // proves destDir is also unredirected without repeating realpath on every subdir.
+            if (Files.isSymbolicLink(destDir.toPath())) {
+                Logger.w(tag, "Not extracting assets through a redirected directory")
+                if (firstWriteFailure == null) firstWriteFailure = "$destPath is, or sits behind, a symbolic link"
+                return false
+            }
+            canonicalDir = "${parentVerified.canonicalPath}${File.separator}${destDir.name}"
+        } else {
+            if (!hasUnredirectedParent(destDir) || Files.isSymbolicLink(destDir.toPath())) {
+                Logger.w(tag, "Not extracting assets through a redirected directory")
+                // Named, because a link the user made is not cleared by Retry and
+                // the abort would otherwise print only which tree was incomplete.
+                if (firstWriteFailure == null) firstWriteFailure = "$destPath is, or sits behind, a symbolic link"
+                return false
+            }
+            canonicalDir = try {
+                destDir.canonicalPath
+            } catch (_: IOException) {
+                null
+            }
         }
+        val dirExisted = destDir.isDirectory
         destDir.mkdirs()
+        val verifiedParent = if (dirExisted && assetDigests != null && !resumeSameBuild && canonicalDir != null) {
+            verifyParentDirSnapshot(destDir, canonicalDir)
+        } else {
+            null
+        }
         // Every child is attempted even after one fails, so the log names
         // all of them rather than only the first.
         var ok = true
         for (asset in assets) {
-            if (!extractAssetChild("$assetPath/$asset", "$destPath/$asset", onBytes)) ok = false
+            if (!extractAssetChild(
+                    "$assetPath/$asset",
+                    "$destPath/$asset",
+                    onBytes,
+                    parentExisted = dirExisted,
+                    verifiedParent = verifiedParent,
+                )
+            ) {
+                ok = false
+            }
         }
         return ok
     }
@@ -912,14 +1041,32 @@ class FirstRunSetup(
         assetPath: String,
         destPath: String,
         onBytes: ((Long) -> Unit)?,
+        parentExisted: Boolean = true,
+        verifiedParent: VerifiedParentDir? = null,
     ): Boolean {
+        val digests = assetDigests
+        if (digests != null) {
+            if (parentExisted && !resumeSameBuild && trySkipByDigest(assetPath, destPath, onBytes, verifiedParent)) {
+                return true
+            }
+            if (assetPath in digests.directories && assetPath !in digests.entries) {
+                val listed = try {
+                    context.assets.list(assetPath)
+                } catch (_: IOException) {
+                    null
+                }
+                if (!listed.isNullOrEmpty()) {
+                    return extractAssetChildren(assetPath, destPath, listed, onBytes, parentVerified = verifiedParent)
+                }
+            }
+        }
         val opened = try {
             context.assets.open(assetPath)
         } catch (openError: IOException) {
             // Only open() failing may fall back to directory listing; an I/O
             // failure while inspecting or copying an opened stream fails only
             // this child so sibling entries are still attempted.
-            return extractAssetListedDirectory(assetPath, destPath, onBytes, openError)
+            return extractAssetListedDirectory(assetPath, destPath, onBytes, openError, parentVerified = verifiedParent)
         }
         val availableBytes = try {
             opened.available()
@@ -941,7 +1088,7 @@ class FirstRunSetup(
             }
             if (assets.isNotEmpty()) {
                 closeStreamQuietly(opened)
-                return extractAssetChildren(assetPath, destPath, assets, onBytes)
+                return extractAssetChildren(assetPath, destPath, assets, onBytes, parentVerified = verifiedParent)
             }
         }
         return try {
@@ -959,6 +1106,7 @@ class FirstRunSetup(
         destPath: String,
         onBytes: ((Long) -> Unit)?,
         openError: IOException,
+        parentVerified: VerifiedParentDir? = null,
     ): Boolean {
         val assets = try {
             context.assets.list(assetPath)
@@ -976,7 +1124,7 @@ class FirstRunSetup(
             Logger.w(tag, "Could not open listed asset $assetPath: ${openError.message}")
             return false
         }
-        return extractAssetChildren(assetPath, destPath, assets, onBytes)
+        return extractAssetChildren(assetPath, destPath, assets, onBytes, parentVerified = parentVerified)
     }
 
     /** Closes [stream] when discarding an unused opening without masking an earlier result. */
@@ -1004,6 +1152,9 @@ class FirstRunSetup(
         sameLengthIsCurrent: Boolean = false,
         required: Boolean = false,
     ): Boolean {
+        if (!resumeSameBuild && !sameLengthIsCurrent && trySkipByDigest(assetPath, destPath, onBytes)) {
+            return true
+        }
         // Opening the asset is separated from writing it so the two failures can
         // be told apart. They are not the same event: an absent optional asset
         // is routine in builds that skip a download script, while a
@@ -1076,7 +1227,12 @@ class FirstRunSetup(
         // write goes through a temporary file and a rename: a failed copy leaves the
         // destination as it was, and counting bytes that never landed would run the bar
         // past the end of a step that had not finished.
-        if (written) onBytes?.invoke(destFile.length())
+        if (written) {
+            val writtenLength = destFile.length()
+            writtenByExtractionCount++
+            writtenByExtractionBytes += writtenLength
+            onBytes?.invoke(writtenLength)
+        }
         if (!written) {
             if (firstWriteFailure == null) firstWriteFailure = cause
             Logger.w(
@@ -1086,6 +1242,53 @@ class FirstRunSetup(
             )
         }
         return written
+    }
+
+    private fun loadAssetDigestManifest(): AssetDigestManifest? = try {
+        context.assets.open(AssetDigestManifest.ASSET_NAME).use { input ->
+            AssetDigestManifest.parse(input).also { parsed ->
+                if (parsed == null) {
+                    Logger.w(
+                        tag,
+                        "Ignoring invalid ${AssetDigestManifest.ASSET_NAME}; extracting assets without digest skip",
+                    )
+                }
+            }
+        }
+    } catch (e: IOException) {
+        Logger.w(
+            tag,
+            "Could not read ${AssetDigestManifest.ASSET_NAME}: ${e.message}; extracting assets without digest skip",
+        )
+        null
+    }
+
+    private fun trySkipByDigest(
+        assetPath: String,
+        destPath: String,
+        onBytes: ((Long) -> Unit)?,
+        verifiedParent: VerifiedParentDir? = null,
+    ): Boolean {
+        val entry = assetDigests?.entries?.get(assetPath) ?: return false
+        val destFile = File(context.filesDir, destPath)
+        val started = System.nanoTime()
+        val buf = digestHashBuffer ?: ByteArray(65_536)
+        val byteBuf = if (buf === digestHashBuffer) digestByteBuffer ?: ByteBuffer.wrap(buf) else ByteBuffer.wrap(buf)
+        val matched = fileMatchesDigest(
+            file = destFile,
+            expected = entry,
+            parentIsUnredirected = ::hasUnredirectedParent,
+            buffer = buf,
+            byteBuffer = byteBuf,
+            digest = digestMessageDigest ?: MessageDigest.getInstance("SHA-256"),
+            verifiedParent = verifiedParent,
+        )
+        digestCheckNanos += System.nanoTime() - started
+        if (!matched) return false
+        skippedByDigestCount++
+        skippedByDigestBytes += entry.length
+        onBytes?.invoke(entry.length)
+        return true
     }
 
     /**

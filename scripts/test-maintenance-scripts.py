@@ -1927,12 +1927,23 @@ esac
                         archive.writestr("assets/core.bin", b"x" * (apk["assets"] - 600_000))
                         archive.writestr("assets/usr/big.bin", b"x" * 600_000)
                         archive.writestr("assets/nls/messages.bin", b"x" * 1_000)
+                        if apk.get("digest_manifest"):
+                            archive.writestr(
+                                "assets/asset-digests.tsv",
+                                b"0" * apk["digest_manifest"],
+                                compress_type=zipfile.ZIP_DEFLATED,
+                            )
                         archive.writestr("classes.dex", b"")
                     command += ["--apk", str(path)]
                 return run(command, root)
 
         self.assertEqual(check()["status"], 0, check())
         self.assertEqual(check(apk={"assets": 1_000_000})["status"], 0, check(apk={"assets": 1_000_000}))
+        self.assertEqual(
+            check(apk={"assets": 1_000_000, "digest_manifest": 500_000})["status"],
+            0,
+            check(apk={"assets": 1_000_000, "digest_manifest": 500_000}),
+        )
 
         def refused(label, expected, **kwargs):
             result = check(**kwargs)
