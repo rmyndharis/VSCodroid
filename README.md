@@ -5,7 +5,7 @@
 <h1 align="center">VSCodroid</h1>
 
 <p align="center">
-  <strong>VS Code, natively on Android.</strong><br>
+  <strong>A full desktop-class code editor, natively on Android.</strong><br>
   A full-featured IDE on your phone, not a toy editor, not a cloud IDE.<br>
   Download. Open. Code.
 </p>
@@ -93,7 +93,7 @@ If you are **ready to learn**, you should be able to **start today**.
 | Access is still unequal   | In 2025, **6 billion** people are online, but only **23%** of people in low-income countries use the Internet.                                       | Access to coding tools is still uneven, so lower-barrier tooling matters.                |
 | Mobile is the gateway     | In 2025, **82%** of people aged 10+ own a mobile phone globally (but only **53%** in low-income economies).                                          | The most available computing device is already in people's pockets.                      |
 | Cost blocks participation | In 2025, fixed broadband in low-income countries can cost **more than one quarter of average income**.                                               | Local/offline-capable workflows are not a luxury; they are necessary.                    |
-| Familiar tooling wins     | In Stack Overflow Developer Survey 2025, **75.9%** of respondents reported using Visual Studio Code.                                                 | Bringing the real VS Code experience to Android reduces learning and switching friction. |
+| Familiar tooling wins     | In Stack Overflow Developer Survey 2025, **75.9%** of respondents reported using Visual Studio Code.                                                 | Bringing a familiar Code - OSS workbench to Android reduces learning and switching friction. |
 
 ### Data Sources
 
@@ -121,7 +121,7 @@ If you are **ready to learn**, you should be able to **start today**.
 
 ## ✨ Features
 
-- **Real VS Code**: Monaco Editor, Workbench UI, Command Palette, and all the features you know.
+- **Code - OSS Workbench**: Monaco Editor, Command Palette, settings, keybindings, and the workflow you already know.
 - **Extension Support**: Install themes, linters, language support, and more from [Open VSX](https://open-vsx.org).
 - **Interface In Your Language**: The editor's interface follows the phone's language, in thirteen of them (Chinese Simplified and Traditional, Czech, French, German, Italian, Japanese, Korean, Polish, Portuguese (Brazil), Russian, Spanish, Turkish), with no language pack to install. The app's own screens are translated too, and so are VSCodroid's own commands, settings and walkthrough; an extension you install from Open VSX carries its own translations or none.
 - **Integrated Terminal**: Full bash terminal with real PTY support (tmux, bash line editing and the Node and Python REPLs all work).
