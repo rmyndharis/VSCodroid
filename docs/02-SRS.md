@@ -196,7 +196,7 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 | NFR-PERF-04 | File open (< 1MB file) | < 1 second | P0 |
 | NFR-PERF-05 | Extension install + activate | < 30 seconds | P1 |
 | NFR-PERF-06 | Terminal command response | < 100ms input echo | P0 |
-| NFR-PERF-07 | First-run binary extraction | Progress reported throughout, no time target. About 575 MiB across over 23,000 files, unpacked one at a time | P1 |
+| NFR-PERF-07 | First-run binary extraction | Progress reported throughout, no time target. About 584 MiB across over 23,000 files, unpacked one at a time | P1 |
 
 ### 4.2 Resource Usage (NFR-RES)
 
@@ -206,7 +206,7 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 | NFR-RES-02 | RAM usage (4GB device minimum) | Functional without OOM | P0 |
 | NFR-RES-03 | Phantom process count | At or below `IDLE_BASELINE` of `assets/process-monitor.js` with nothing open; the monitor warns at `SOFT_BUDGET` and calls it a problem at 14, against Android's 32; nothing sheds a process | P0 |
 | NFR-RES-04 | AAB base module, compressed download | Under Play's 500 MB cap, which `scripts/check-bundle-size.py` refuses a bundle over. Last measured at 199.6 MiB (209 MB) on the v1.11.0 AAB, so re-measure from the AAB rather than quoting this. **200 MB is not a cap**: it is the size above which a mobile-data user sees a large-download dialog. The on-demand toolchain ZIPs are 11 MB for Ruby and 70 MB for Java 25, per `ToolchainRegistry.available`, and draw on Play's separate on-demand budget rather than this one | P1 |
-| NFR-RES-05 | Runtime storage (core extracted) | About 575 MiB (603 MB), the asset tree that `BuildConfig.EXTRACTED_ASSET_BYTES` is computed from at build time; about 801 MiB (840 MB) with Ruby and Java installed, and about 1,068 MiB (1,120 MB) with C/C++ as well, by the `ToolchainRegistry` estimates. The app shows neither total, and every size it does show, such as the shortfall a storage refusal names, is in decimal MB, the unit a phone's storage screen counts in | P1 |
+| NFR-RES-05 | Runtime storage (core extracted) | About 584 MiB (612 MB), the asset tree that `BuildConfig.EXTRACTED_ASSET_BYTES` is computed from at build time; about 806 MiB (845 MB) with Ruby and Java installed, and about 1,073 MiB (1,125 MB) with C/C++ as well, by the `ToolchainRegistry` estimates. The app shows neither total, and every size it does show, such as the shortfall a storage refusal names, is in decimal MB, the unit a phone's storage screen counts in | P1 |
 | NFR-RES-06 | Battery drain during active session | < 15% per hour | P2 |
 | NFR-RES-06a | Battery drain during idle session (foreground, no input) | < 5% per hour | P2 |
 | NFR-RES-07 | V8 heap limit (default) | An eighth of device RAM, held between 256 MB and 768 MB | P1 |
@@ -329,7 +329,7 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 | Constraint | Details |
 |-----------|---------|
 | RAM on low-end devices | 4GB devices must work without OOM |
-| Storage on 64GB devices | About 600 MB extracted for core and about 800 MB free for a fresh encrypted-f2fs installation. Setup measures block rounding and inode blocks for missing bundled entries, plus a 16 MiB metadata and setup margin, with a minimum 128 MiB reserve. Existing entries are credited, and a complete-tree upgrade retains its previous reserve. A refusal asks for the measured shortfall in decimal MB |
+| Storage on 64GB devices | About 612 MB extracted for core and about 808 MB free for a fresh encrypted-f2fs installation. Setup measures block rounding and inode blocks for missing bundled entries, plus a 16 MiB metadata and setup margin, with a minimum 128 MiB reserve. Existing entries are credited, and a complete-tree upgrade retains its previous reserve. A refusal asks for the measured shortfall in decimal MB |
 | CPU throttling | Android may throttle background processes |
 | Battery optimization | Doze mode may affect background server |
 

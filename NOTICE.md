@@ -131,7 +131,7 @@ verbatim; `docs/LEGAL_NOTICES.md` records which text covers which component.
 | utf8proc | MIT | tmux |
 | xz / liblzma | LGPL-2.1, GPL-2.0, GPL-3.0 | Python |
 | zlib | Zlib | Git, Node.js, OpenSSH, Python, SQLite, libcurl, libssh2, and the on-demand Java, Ruby and C/C++ toolchains |
-| Zstandard | GPL-2.0 | Python, and the on-demand C/C++ toolchain |
+| Zstandard | GPL-2.0 | libcurl, Python, and the on-demand C/C++ toolchain |
 
 ## Toolchain Libraries
 
