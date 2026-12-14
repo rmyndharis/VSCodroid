@@ -182,7 +182,7 @@ flowchart TD
 | Architecture | arm64-v8a                          |
 | WebView      | Chrome 125+                        |
 | RAM          | 4 GB recommended; the editor server's heap limit is set from it |
-| Storage      | ~800 MB free to install            |
+| Storage      | ~808 MB free to install            |
 
 ## 🚀 Getting Started
 
@@ -241,12 +241,12 @@ adb install android/app/build/outputs/apk/debug/app-debug.apk
 
 | Metric                                 | Size                 |
 | -------------------------------------- | -------------------- |
-| Play Store download (core)             | ~210 MB              |
+| Play Store download (core)             | ~220 MB              |
 | + Each toolchain (on-demand)           | 11-153 MB per toolchain |
-| Free space required to install         | ~800 MB              |
-| Extracted to internal storage (core)   | ~603 MB              |
-| Extracted, plus Ruby and Java          | ~840 MB              |
-| Extracted, plus Ruby, Java and C/C++   | ~1,120 MB            |
+| Free space required to install         | ~808 MB              |
+| Extracted to internal storage (core)   | ~612 MB              |
+| Extracted, plus Ruby and Java          | ~845 MB              |
+| Extracted, plus Ruby, Java and C/C++   | ~1,125 MB            |
 | + Codex, on top of any of these        | +395 MB              |
 
 The core figure, which the totals include, is the size of its files; on disk they take more,

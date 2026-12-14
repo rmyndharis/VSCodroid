@@ -400,8 +400,8 @@ licence that asks for the notice to travel with the copy.
 ### OpenSSL
 
 - **Project**: https://www.openssl.org
-- **License**: Apache License 2.0 (OpenSSL 3.x)
-- **Ships**: `libcrypto.so.3` and `libssl.so.3`, and the legacy provider module `ossl-modules/legacy.so`. BoringSSL is not bundled; the bundled Node links these
+- **License**: Apache License 2.0 (OpenSSL 3.x and 4.x)
+- **Ships**: `libcrypto.so.4` and `libssl.so.4` (OpenSSL 4, plus the legacy provider module `ossl-modules/legacy.so`), alongside `libcrypto.so.3` and `libssl.so.3` from Termux's `openssl3` compatibility package for toolchains and wheels still linked against OpenSSL 3. BoringSSL is not bundled; the bundled Node links OpenSSL 4
 - **Used by**: Node.js, Python, Git, OpenSSH, ldns, libcrypt, libcurl, libssh2 and ngtcp2
 
 Git is GPL-2.0 and reaches OpenSSL through libcurl, and the two licenses are
@@ -541,7 +541,7 @@ files that carry terms of their own changes.
 | [ngtcp2](https://github.com/ngtcp2/ngtcp2) | MIT | no | `libngtcp2.so`, `libngtcp2_crypto_ossl.so` |
 | [Node.js](https://nodejs.org) | MIT | no | `libnode.so` |
 | [OpenSSH](https://www.openssh.com) | BSD | no | `libscp.so`, `libsftp.so`, `libssh-keygen.so`, `libssh.so` |
-| [OpenSSL](https://www.openssl.org) | Apache-2.0 | no | `libcrypto.so.3`, `libssl.so.3` |
+| [OpenSSL](https://www.openssl.org) | Apache-2.0 | no | `libcrypto.so.4`, `libssl.so.4`, `libcrypto.so.3`, `libssl.so.3` |
 | [PCRE2](https://www.pcre.org) | BSD-3-Clause | no | `libpcre2-8.so` |
 | [Python](https://www.python.org) | PSF-2.0 | no | `libpython.so`, `libpython3.14.so` |
 | [readline](https://tiswww.case.edu/php/chet/readline/rltop.html) | GPL-3.0 | **yes** | `libreadline.so.8` |
@@ -671,7 +671,7 @@ VSCodroid bundles binaries licensed under the GNU General Public License (GPL). 
 - **libiconv** (LGPL-2.1 / GPL-3.0): Source available at https://github.com/termux/termux-packages (package: `libiconv`), linked by Bash and by every Git executable
 - **gdbm** (GPL-3.0): Source available at https://github.com/termux/termux-packages (package: `gdbm`), linked by Python's `dbm` and `gdbm` modules
 - **xz / liblzma** (LGPL-2.1 / GPL-2.0 / GPL-3.0): Source available at https://github.com/termux/termux-packages (package: `liblzma`), linked by Python's `lzma` module
-- **Zstandard** (GPL-2.0 as packaged by Termux; dual-licensed BSD-3-Clause upstream): Source available at https://github.com/termux/termux-packages (package: `zstd`), linked by Python's `zstd` module
+- **Zstandard** (GPL-2.0 as packaged by Termux; dual-licensed BSD-3-Clause upstream): Source available at https://github.com/termux/termux-packages (package: `zstd`), linked by libcurl and Python's `zstd` module
 - **GMP** (LGPL-3.0): Source available at https://github.com/termux/termux-packages (package: `libgmp`). Shipped inside the Ruby toolchain pack, not the base app, so it reaches only devices where Ruby was installed
 - **OpenJDK 25** (GPL-2.0 with the Classpath Exception): Source available at https://github.com/termux/termux-packages (package: `openjdk-25`), built from https://github.com/openjdk/jdk25u. Shipped inside the Java toolchain pack, not the base app, so it reaches only devices where Java was installed. The Classpath Exception grants an additional permission and removes none of the obligations above.
 - **Mozilla CA certificate list** (MPL-2.0, text at https://mozilla.org/MPL/2.0/): the JDK's trust store, `lib/security/cacerts`, in Java keystore format. Source available at https://curl.se/docs/caextract.html, which is the list itself; it reaches the pack from https://github.com/termux/termux-packages (package: `ca-certificates-java`, built from `ca-certificates`). It is a data file with no code in it. Shipped inside the Java toolchain pack, not the base app, so it reaches only devices where Java was installed.
@@ -843,4 +843,4 @@ For questions about licenses, trademarks, or legal notices:
 
 ---
 
-_This document was last updated on December 8, 2026._
+_This document was last updated on December 14, 2026._

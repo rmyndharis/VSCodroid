@@ -29,7 +29,12 @@ REQUIRED_PACKAGES=(
     pcre2
     libcurl
     openssl
+    # Compatibility runtime for on-demand toolchains (ruby, codex) and wheels
+    # that still link libssl.so.3 / libcrypto.so.3 after Termux moved openssl to 4.x.
+    openssl3
     zlib
+    # libcurl links libzstd.so.1 directly (shared with Python's _zstd module).
+    zstd
     libnghttp2
     libnghttp3
     libngtcp2
@@ -83,7 +88,8 @@ get_sonames() {
         libiconv)          echo "libiconv.so" ;;
         libandroid-support) echo "libandroid-support.so" ;;
         libcurl)           echo "libcurl.so" ;;
-        openssl)           echo "libssl.so.3 libcrypto.so.3" ;;
+        openssl)           echo "libssl.so.4 libcrypto.so.4" ;;
+        openssl3)          echo "libssl.so.3 libcrypto.so.3" ;;
         pcre2)             echo "libpcre2-8.so" ;;
         libexpat)          echo "libexpat.so.1" ;;
         libnghttp2)        echo "libnghttp2.so" ;;
@@ -91,6 +97,7 @@ get_sonames() {
         libngtcp2)         echo "libngtcp2.so libngtcp2_crypto_ossl.so" ;;
         libssh2)           echo "libssh2.so" ;;
         zlib)              echo "libz.so.1" ;;
+        zstd)              echo "libzstd.so.1" ;;
         libevent)          echo "libevent-2.1.so libevent_core-2.1.so" ;;
         utf8proc)          echo "libutf8proc.so.3" ;;
         libandroid-glob)   echo "libandroid-glob.so" ;;
@@ -110,8 +117,8 @@ get_sonames() {
 # Packages that have shared libraries to extract (not bash/git; those go to jniLibs)
 LIB_PACKAGES=(
     readline ncurses libiconv libandroid-support
-    libcurl openssl pcre2 libexpat
-    libnghttp2 libnghttp3 libngtcp2 libssh2 zlib
+    libcurl openssl openssl3 pcre2 libexpat
+    libnghttp2 libnghttp3 libngtcp2 libssh2 zlib zstd
     libevent utf8proc libandroid-glob libedit ldns
     krb5 libresolv-wrapper
     c-ares libicu libc++ libsqlite
