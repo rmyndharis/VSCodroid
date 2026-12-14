@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moving a device folder preserves Git history and interrupted uploads when a rescan or a busy watcher delays the move.
 - Reopening a device folder after an interrupted rename keeps a new empty folder at the old name on filesystems with folder tags.
 - Closing a device folder with a full watcher queue now sends pending folder removals.
+- Replacing a folder that holds unread content with a file right before the app stops now keeps the file beside it on the first reopen.
 - `SECURITY.md` names the permissions 1.13.0 added and says what All files access and Run in Termux open, and a check holds its list to the manifest that ships.
 
 ## [1.13.0] - 2026-12-08
