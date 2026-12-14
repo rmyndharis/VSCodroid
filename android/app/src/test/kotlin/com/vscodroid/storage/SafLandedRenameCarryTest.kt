@@ -14,8 +14,6 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.io.IOException
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /**
  * What the person did in a device folder's copy that the device took only in part when the process ended, or that the
@@ -104,25 +102,6 @@ class SafLandedRenameCarryTest {
         deliveries.getValue(file.parentFile.absolutePath)(event, file.name)
     }
 
-    private fun awaitTrue(condition: () -> Boolean): Boolean {
-        val deadline = System.nanoTime() + 5_000_000_000L
-        while (System.nanoTime() < deadline) {
-            if (condition()) return true
-            Thread.sleep(10)
-        }
-        return condition()
-    }
-
-    /** Waits until the watcher's thread has handled what was told. */
-    private fun SafSyncEngine.dispatched() {
-        val handled = CountDownLatch(1)
-        session.dispatchObserverEvent(observerQueueCapacity) { handled.countDown() }
-        assertTrue(handled.await(10, TimeUnit.SECONDS), "precondition: what was told was never handled")
-    }
-
-    private fun SafSyncEngine.replayOver() =
-        !session.rescanWaitsForReplay && session.worker?.stackTrace?.any { it.methodName.startsWith("runWriteBackLoop") } == true
-
     /**
      * The next process opens the folder and watches it, as the editor does, so that a rescan the open asks for runs.
      * With [hearing], [fire] tells this engine's watches, and its departures wait as the first engine's do.
@@ -137,16 +116,6 @@ class SafLandedRenameCarryTest {
         engine.startWatching(mirror, device.treeUri)
         settle(engine)
         return engine
-    }
-
-    /** Waits until [engine], watching since its open, has sent what that open recorded and what it asked a rescan for. */
-    private fun settle(engine: SafSyncEngine) {
-        assertTrue(
-            awaitTrue { engine.session.let { engine.replayOver() && it.owed == null && !it.overflowPending.get() } },
-            "precondition: what the open found was never rescanned",
-        )
-        engine.dispatched()
-        assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "precondition: what the open recorded was never sent")
     }
 
     /**

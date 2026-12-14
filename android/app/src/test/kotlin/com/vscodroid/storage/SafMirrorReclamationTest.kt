@@ -571,15 +571,6 @@ class SafMirrorReclamationTest {
         assertTrue(awaitTrue { !committed.exists() }, "the background pass never ran")
     }
 
-    private fun awaitTrue(timeoutMs: Long = 5_000, condition: () -> Boolean): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (condition()) return true
-            Thread.sleep(20)
-        }
-        return condition()
-    }
-
     @Test
     fun `a missing mirrors directory is not an error`() {
         // Reached on any install that has never opened a device folder, which is the
