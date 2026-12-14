@@ -365,6 +365,9 @@ jobs:
       - name: Check the shipped documents are not dated before their contents
         run: python3 scripts/check-document-dates.py
 
+      - name: Check that every expected patch still exists
+        run: bash scripts/check-patches-apply.sh --check-expected
+
       # `git apply --stat` parses a patch without needing the tree it applies to,
       # so the one thing that cannot be checked on a pull request -- whether the
       # patches still apply -- is separated here from the thing that can: whether
@@ -393,10 +396,8 @@ jobs:
       - name: Check the device suite can still read what it asserts
         run: bash scripts/device-test.sh --self-check
 
-      # release.yml refuses a tag whose DEVICE_RUN_RECORD no longer describes the tree, and
-      # runs that check on tags only: the record is made last, on the tree to be released, so
-      # on a pull request it would always be missing. What can run here is the check against
-      # throwaway repositories, one record that must pass and each way one must not.
+      # Only release builds require both device runs. Exercise the writer and
+      # checker here with throwaway repositories at both API levels.
       - name: Check the device run record gate still refuses what it exists to refuse
         run: python3 scripts/check-device-run-record.py --self-test
 

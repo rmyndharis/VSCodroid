@@ -21,8 +21,8 @@
 #                    (./gradlew connectedDebugAndroidTest) and exit. Needs a
 #                    booted arm64 emulator or device. After a clean and whole run
 #                    on a tree with nothing uncommitted, against the pinned server,
-#                    it writes DEVICE_RUN_RECORD; commit that file, alone. Only this
-#                    script writes it, and release.yml refuses a tag without it.
+#                    it updates DEVICE_RUN_RECORD. Commit the file alone after
+#                    running at both minSdk and targetSdk.
 #
 # WHEN TO RUN THIS
 #
@@ -758,7 +758,7 @@ else:
     print(f"tests={t} failures={f} errors={e} skipped={s}")
 PY
 )
-    FINGERPRINT=$($ADB ${DEVICE:+-s "$DEVICE"} shell getprop ro.build.fingerprint 2>/dev/null | tr -d '\r')
+    FINGERPRINT=$($ADB shell getprop ro.build.fingerprint 2>/dev/null | tr -d '\r')
 
     # The record a release is held to: DEVICE_RUN_RECORD at the root, which only this script
     # writes (scripts/check-device-run-record.py, which release.yml runs first of all). It is

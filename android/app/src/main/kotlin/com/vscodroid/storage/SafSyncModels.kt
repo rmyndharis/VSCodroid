@@ -20,12 +20,10 @@ import java.util.TreeMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.thread
@@ -342,7 +340,12 @@ internal data class ClaimedDeparture(val relativePath: String, val sameIdentity:
  * [nothingSentBefore] is whether no write under the journal line had been handed a provider
  * stream before this one ([SafSyncEngine.markUnwritten]).
  */
-internal class UploadClaim(var path: String, val nothingSentBefore: Boolean = false)
+internal class UploadClaim(
+    var path: String, val nothingSentBefore: Boolean, val moves: List<HeardRename>,
+    val root: File?, val parentKey: Any?,
+) {
+    val firstMove = moves.size
+}
 
 internal data class InboundScratchKey(val parent: Any, val name: String)
 
@@ -538,11 +541,12 @@ internal class WatchSession(
     @Volatile var keysAtStop: Map<String, Any> = emptyMap()
 
     /**
-     * The directory the watch last heard leave, which an arrival completes the rename of, and what it heard arrive at
-     * each path since, which comes before what the watcher, behind it, knows of that path ([noteHeardEvent]). The
-     * watch's thread only.
+     * The last departure an arrival can still complete. The watch writes it and the closing drain checks
+     * it before sending a delete that could retire the pending rename.
      */
-    var heardLeaving: HeardLeaving? = null
+    @Volatile var heardLeaving: HeardLeaving? = null
+
+    /** What the watch heard arrive at each path before the dispatcher caught up. Watch thread only. */
     val heardArrivals = TreeMap<String, HeardArrival>()
 
     /** The folders heard leaving a name and not yet where they went, by identity, with that name. The watch's thread only. */
@@ -757,28 +761,22 @@ internal class WatchSession(
     private val observerDispatchLock = Any()
     private var observerDispatcher: ThreadPoolExecutor? = null
     private var observerDispatchClosed = false
-    private val pendingOverflowAction = AtomicReference<(() -> Unit)?>(null)
+    private var queuedRescan: Runnable? = null
 
     private fun newObserverDispatcher(capacity: Int) = ThreadPoolExecutor(
         1,
         1,
         0L,
         TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(capacity.coerceAtLeast(1)),
+        // A full live queue must still accept one rescan and the closing callback.
+        ArrayBlockingQueue(capacity.coerceIn(1, Int.MAX_VALUE - 2) + 2),
     ) { runnable ->
         Thread(runnable, "saf-observer-dispatch").apply { isDaemon = true }
     }
 
-    private fun getOrCreateObserverDispatcher(capacity: Int): ThreadPoolExecutor? =
-        synchronized(observerDispatchLock) {
-            if (observerDispatchClosed) return null
-            observerDispatcher ?: newObserverDispatcher(capacity).also { observerDispatcher = it }
-        }
-
-    private fun drainPendingOverflow() {
-        if (synchronized(observerDispatchLock) { observerDispatchClosed }) return
-        pendingOverflowAction.getAndSet(null)?.invoke()
-    }
+    // Called under observerDispatchLock so checking the spare slots and submitting are one operation.
+    private fun observerExecutor(capacity: Int): ThreadPoolExecutor =
+        observerDispatcher ?: newObserverDispatcher(capacity).also { observerDispatcher = it }
 
     /**
      * Submits a live observer callback onto this session's bounded single-thread executor.
@@ -786,55 +784,51 @@ internal class WatchSession(
      * Returns true when accepted or when this session is already closing, and false only when
      * the bounded queue is full so the caller can trigger overflow reconciliation.
      */
-    fun dispatchObserverEvent(capacity: Int, task: () -> Unit): Boolean {
-        val executor = getOrCreateObserverDispatcher(capacity) ?: return true
-        return try {
-            executor.execute {
-                try {
-                    task()
-                } finally {
-                    if (executor.queue.isEmpty()) drainPendingOverflow()
-                }
-            }
+    fun dispatchObserverEvent(capacity: Int, task: () -> Unit): Boolean =
+        synchronized(observerDispatchLock) {
+            if (observerDispatchClosed) return true
+            val executor = observerExecutor(capacity)
+            if (executor.queue.remainingCapacity() <= 2) return false
+            executor.execute(task)
             true
-        } catch (_: RejectedExecutionException) {
-            synchronized(observerDispatchLock) { observerDispatchClosed }
         }
-    }
 
     /**
-     * Schedules overflow reconciliation on this session's single-thread executor.
-     *
-     * Stores [action] before submitting so even if the bounded queue is full and submission is
-     * rejected, the last queued task drains [pendingOverflowAction] once the queue empties.
+     * Put the rescan behind every callback accepted before this request. A departure that saw an
+     * empty queue must not run a later rescan ahead of its arrival and split the rename in two.
      */
     fun scheduleObserverOverflow(capacity: Int, action: () -> Unit) {
-        val executor = getOrCreateObserverDispatcher(capacity) ?: return
-        pendingOverflowAction.set(action)
-        try {
-            executor.execute { drainPendingOverflow() }
-        } catch (_: RejectedExecutionException) {
-            // Queue is either full (the tail task drains pendingOverflowAction) or closing.
+        synchronized(observerDispatchLock) {
+            if (observerDispatchClosed) return
+            val executor = observerExecutor(capacity)
+            queuedRescan?.let { executor.remove(it) }
+            val rescan = object : Runnable {
+                override fun run() {
+                    synchronized(observerDispatchLock) {
+                        // The worker may have taken this task just before a newer request or a stop.
+                        if (queuedRescan !== this) return
+                        queuedRescan = null
+                    }
+                    action()
+                }
+            }
+            queuedRescan = rescan
+            executor.execute(rescan)
         }
     }
 
     /**
      * Stops accepting new observer callbacks for this session and waits up to [graceMs] for
      * already queued callbacks to finish, and then [last], which runs on the same thread after them.
-     * Forces shutdown and detaches if stalled past [graceMs]. [last] is not run where the queue is full.
+     * Forces shutdown and detaches if stalled past [graceMs].
      */
     fun drainObserverDispatcher(graceMs: Long, last: (() -> Unit)? = null) {
         val executor = synchronized(observerDispatchLock) {
+            if (observerDispatchClosed) return
             observerDispatchClosed = true
-            pendingOverflowAction.set(null)
-            (observerDispatcher ?: last?.let { newObserverDispatcher(1).also { observerDispatcher = it } })?.also {
-                if (last != null) {
-                    try {
-                        it.execute(last)
-                    } catch (_: RejectedExecutionException) {
-                        // A full queue: the stop's wait ends before the callbacks ahead of it would.
-                    }
-                }
+            queuedRescan = null
+            (observerDispatcher ?: last?.let { observerExecutor(1) })?.also {
+                if (last != null) it.execute(last)
                 it.shutdown()
             }
         } ?: return

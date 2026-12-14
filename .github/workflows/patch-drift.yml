@@ -1,28 +1,8 @@
 name: Patch drift
 
-# Do the Android adaptations still apply to upstream VS Code?
-#
-# The pinned commit is already covered elsewhere: build-vscode-oss.sh applies
-# every patch in patches/ and set -e fails the build when one stops fitting. That
-# check can only ever speak about the version already built. This one speaks
-# about the next one, which is where the cost lives: without it, the answer
-# arrives all at once, mid-bump, months after the upstream change that caused it.
-#
-# docs/08-RISK_MATRIX.md budgets five to ten days a month for patch maintenance
-# and lists this job as its own mitigation. It stayed unimplemented until now.
-# The version pin also moved exactly once in a year, but for a different reason
-# that this job would not have helped with: the bundled Node was a hand
-# cross-compiled 20.18.1 and no newer VS Code could run on it.
-#
-# ⚠️ Deliberately not run on pull requests, and do NOT add it to branch
-# protection. Patches can only target one upstream version at a time: they must
-# apply to the pinned commit for the build to work, so the moment upstream moves
-# past the pin this job is expected to fail, and it stays failing until the bump.
-# On a pull_request trigger that would paint every unrelated PR red for a reason
-# no PR caused. The state it reports is true and useful; it is not a gate.
-#
-# So read a red run as "there is rebase work queued for the next bump", not as a
-# broken build. The pinned tree is unaffected and still builds.
+# Test the next upstream version independently of the build at the pin.
+# Report the full series every week. Fail for new drift, a lost EditContext
+# premise or an incomplete check. Keep this job out of branch protection.
 
 on:
   schedule:
@@ -78,27 +58,12 @@ jobs:
         # that exact form, so a bare `scripts/...` invocation is invisible to it
         # and the script would count as one CI never runs.
         #
-        # The verdict goes on the run's summary page, not only into the log.
-        # Nothing watches a scheduled job, so its whole output is one mark in a
-        # list, and the mark here does not mean what a red mark usually means:
-        # it means rebase work is queued for the next bump. A reader who has to
-        # open the log to learn WHICH patch stops opening it.
-        #
-        # `|| status=$?` rather than a pipeline, both halves measured. The step
-        # shell is `bash -e`, so without it the script's non-zero exit ends the
-        # step before the summary is written and the page stays empty. And
-        # `tee` would report 0 for a script that exited 1 or 2, losing the
-        # distinction between "a patch failed" and "the check could not run"
-        # that this script's header defines and a reader depends on.
-        #
-        # The summary block the script ends with comes first on the page, cut at its
-        # marker line, and the whole log is folded under it: the counts are the
-        # answer, and 50 patches' worth of log is not what a reader opens the page for.
-        # A run that stopped before the summary (exit 2, the check could not run) has
-        # no such block, and the log is all there is to show.
+        # Preserve the exit status through summary generation. An incomplete
+        # check has a log but may have no summary. Keep a tag supplied by
+        # dispatch separate from checker options.
         run: |
           status=0
-          bash scripts/check-patches-apply.sh "$INPUT_TAG" > drift.txt 2>&1 || status=$?
+          bash scripts/check-patches-apply.sh -- "$INPUT_TAG" > drift.txt 2>&1 || status=$?
           cat drift.txt
           {
             if grep -q '^=== Summary ===$' drift.txt; then

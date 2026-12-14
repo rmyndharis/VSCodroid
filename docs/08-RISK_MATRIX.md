@@ -123,7 +123,7 @@ that does exist.
 **Mitigation**:
 1. **Pin initial version**: Don't chase latest. Pick a VS Code version and stabilize.
 2. **Monthly rebase cadence**: Allocate 5-10 days per month for patch maintenance.
-3. **Automated patch testing**: CI job that attempts to apply patches to latest VS Code and reports failures.
+3. **Automated patch testing** compares the weekly run with `scripts/patch-drift-expected.txt`. Rebase the first failure before judging later misses. Clear the list when updating the pin.
 4. **Modular patches**: Keep patches small and focused. Each patch touches minimal files.
 5. **Upstream monitoring**: Watch VS Code release notes for changes to our patched areas.
 
@@ -247,7 +247,7 @@ These plans cover risks that did not yet have dedicated sections above.
 |-----------|---------|--------|
 | Node.js build time > 2 hours | M0 build stage | Investigate build config, try Termux binary fallback |
 | Phantom process count at or above `ERROR_BUDGET` (14) | M1 integration test, and the status bar item on a device | Review process management. The app already warns the user at that count, and the details view it offers marks idle language servers and names disabling the owning extension as what frees a slot; nothing is swept or killed. The soft budget (`SOFT_BUDGET`) sits above the idle baseline (`IDLE_BASELINE`), both in `process-monitor.js`, so neither threshold fires on an app that is doing nothing |
-| Patch apply failure on new VS Code | CI weekly check (`patch-drift.yml`) | Pause upstream sync, fix patches |
+| New patch drift or a broken EditContext premise | Weekly `patch-drift.yml` run | Investigate the new drift before changing the pin |
 | WebView crash rate > 5% | M2 testing | Profile memory, reduce WebView load |
 | Play Store rejection | M6 submission | Prepare appeal, prepare alternative distribution |
 

@@ -692,12 +692,28 @@ class MaintenanceScriptsTest(unittest.TestCase):
             write(merged, manifest.format(permissions))
             return run([sys.executable, "-I", str(checker), "--require-merged"], self.root)
 
-        valid = check(item, internet + libraries)
-        self.assertEqual(0, valid["status"], valid)
-        with self.subTest("conflicting Permissions items"):
-            duplicate = check(item + "- **Permissions**: `READ_CONTACTS`\n", internet + libraries)
-            self.assertEqual(1, duplicate["status"], duplicate)
-            self.assertIn("SECURITY.md", duplicate["stderr"])
+        for other in ("- **Example**: `READ_CONTACTS`", " - **Example**: `READ_CONTACTS`",
+                      "\nA separate example uses `READ_CONTACTS`."):
+            with self.subTest(other=other):
+                valid = check(item + other + "\n", internet + libraries)
+                self.assertEqual(0, valid["status"], valid)
+        for extra in (
+            "- **Permissions**: `READ_CONTACTS`",
+            "* **Permissions**: `READ_CONTACTS`",
+            "  +  **Permissions**: `READ_CONTACTS`",
+            "-   **Permissions**: `READ_CONTACTS`",
+            "1. __Permissions__: `READ_CONTACTS`",
+            "- **Permissions:** `READ_CONTACTS`",
+            "- **Permissions** `READ_CONTACTS`",
+            "- **Permissions**\n  `READ_CONTACTS`",
+            "  and `READ_CONTACTS`",
+            "and `android.permission.READ_CONTACTS`",
+            "\n  `READ_CONTACTS`",
+        ):
+            with self.subTest(extra=extra):
+                duplicate = check(item + extra + "\n", internet + libraries)
+                self.assertEqual(1, duplicate["status"], duplicate)
+                self.assertIn("SECURITY.md", duplicate["stderr"])
         with self.subTest("source permission lost on merge"):
             missing = check(item, libraries)
             self.assertEqual(1, missing["status"], missing)
@@ -951,6 +967,49 @@ class MaintenanceScriptsTest(unittest.TestCase):
         self.assertNotEqual(0, unkeyed.returncode, unkeyed.stdout + unkeyed.stderr)
         self.assertIn("licenses/LICENSE.ICU", unkeyed.stdout)
         self.assertIn("licenses/COPYRIGHT.musl", unkeyed.stdout)
+
+    def test_workflow_steps_keep_failure_reports_and_check_the_shipped_permissions(self):
+        self.assertTrue(PYYAML or not os.environ.get("CI"), "CI images carry PyYAML")
+        if not PYYAML:
+            self.skipTest("check-workflow-steps.py needs PyYAML")
+        fixture, check = self.step_checks_fixture("reports")
+        unit = "./gradlew testDebugUnitTest --rerun"
+        skips = "python3 scripts/check-unit-test-skips.py android/app/build/test-results/testDebugUnitTest"
+        healthy = check("check-workflow-steps.py")
+        self.assertEqual(0, healthy.returncode, healthy.stdout + healthy.stderr)
+        for name, original, replacement in (
+            ("build.yml", unit, "echo ok"),
+            ("build.yml", skips + " --allow-pack-skips", "echo ok"),
+            ("release.yml", unit, "./gradlew testDebugUnitTest"),
+            ("release.yml", skips, skips + " --allow-pack-skips"),
+            ("build.yml", "Upload unit test results", "Other files"),
+            ("build.yml", "        if: ${{ !cancelled() }}\n", ""),
+            ("build.yml", "android/app/build/reports/tests/testDebugUnitTest/", "missing/"),
+            ("build.yml", "android/app/build/test-results/testDebugUnitTest/", "missing/"),
+            ("build.yml", "unit-test-results", "other-results"),
+            ("build.yml", "if: ${{ !cancelled() }}", "if: success()"),
+            ("lint.yml", "python3 scripts/check-permission-claims.py", "echo ok"),
+            ("release.yml", "python3 scripts/check-permission-claims.py --require-merged",
+             "python3 scripts/check-permission-claims.py"),
+        ):
+            workflow = fixture / ".github/workflows" / name
+            text = workflow.read_text()
+            with self.subTest(name=name, original=original):
+                self.assertEqual(1, text.count(original))
+                workflow.write_text(text.replace(original, replacement))
+                result = check("check-workflow-steps.py")
+                self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertIn(name, result.stdout)
+            workflow.write_text(text)
+
+        build = fixture / ".github/workflows/build.yml"
+        text = build.read_text()
+        skips = text.index("      - name: Check unit test skips")
+        upload = text.index("      - name: Upload unit test results")
+        build.write_text(text[:skips] + text[upload:] + "\n" + text[skips:upload])
+        result = check("check-workflow-steps.py")
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("build.yml", result.stdout)
 
     def test_workflow_step_check_refuses_an_unbounded_package_index_refresh(self):
         """An apt-get update with no bound on it can hold a stalled mirror for the whole job's budget."""
@@ -2121,12 +2180,14 @@ termux_download_packages fixture
     def drift_patch(path, old, new):
         return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-{old}\n+{new}\n")
 
-    def drift_run(self, label, patches, premise_status=0):
+    def drift_run(self, label, patches, premise_status=0, expected="", args=("2.0.0",)):
         """check-patches-apply.sh against a one-commit upstream on disk, tagged 2.0.0, and the given patches."""
         case = self.root / label
         write(case / "scripts/check-patches-apply.sh", (SOURCE / "scripts/check-patches-apply.sh").read_text(),
               executable=True)
         write(case / "scripts/check-editcontext-sync.py", f"import sys\nsys.exit({premise_status})\n")
+        if expected is not None:
+            write(case / "scripts/patch-drift-expected.txt", expected)
         write(case / "VSCODE_VERSION", "1.0.0\n")
         for name, body in patches.items():
             write(case / "patches" / name, body)
@@ -2135,13 +2196,62 @@ termux_download_packages fixture
             write(upstream / name, text + "\n")
         git_env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "HOME": str(case)}
         identity = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"]
-        for args in (["init", "-q"], ["add", "."], [*identity, "commit", "-q", "-m", "upstream"], ["tag", "2.0.0"]):
-            subprocess.run(["git", *args], cwd=upstream, env={**os.environ, **git_env}, check=True,
+        for cmd in (["init", "-q"], ["add", "--", "a.txt", "b.txt", "c.txt"],
+                    [*identity, "commit", "-q", "-m", "upstream"], ["tag", "2.0.0"]):
+            subprocess.run(["git", *cmd], cwd=upstream, env={**os.environ, **git_env}, check=True,
                            capture_output=True)
         (case / "bin").mkdir()
         (case / "bin/python3").symlink_to(sys.executable)
-        return run(["bash", str(case / "scripts/check-patches-apply.sh"), "2.0.0"], case,
+        return run(["bash", str(case / "scripts/check-patches-apply.sh"), *args], case,
                    {"PATH": f"{case / 'bin'}:/usr/bin:/bin", "UPSTREAM": upstream.as_uri(), **git_env})
+
+    def test_patch_drift_reports_only_new_names_but_always_checks_the_premise(self):
+        patches = {"0001-a.patch": self.drift_patch("a.txt", "old", "new"),
+                   "0002-b.patch": self.drift_patch("b.txt", "older", "newer")}
+        known = "0001-a.patch\n0002-b.patch\n"
+        same = self.drift_run("same", patches, expected=known)
+        self.assertEqual(0, same["status"], same)
+        self.assertIn("  not judged            1 (", same["stdout"])
+        self.assertIn("  new drift             0\n", same["stdout"])
+        for i, (expected, unexpected) in enumerate((("0001-a.patch\n", "0002-b.patch"),
+                                                   ("0002-b.patch\n", "0001-a.patch"))):
+            result = self.drift_run(f"extra-{i}", patches, expected=expected)
+            self.assertEqual(1, result["status"], result)
+            summary = result["stdout"].split("=== Summary ===")[-1]
+            self.assertIn("  new drift             1\n", summary)
+            self.assertIn("  new                   " + unexpected + "\n", summary)
+        premise = self.drift_run("changed", patches, expected=known, premise_status=1)
+        self.assertEqual(1, premise["status"], premise)
+        self.assertIn("0022 premise", premise["stdout"])
+        problem = self.drift_run("unreadable", patches, expected=known, premise_status=2)
+        self.assertEqual(2, problem["status"], problem)
+        patches["0002-b.patch"] = self.drift_patch("b.txt", "bravo", "newer")
+        fewer = self.drift_run("fewer", patches, expected=known.rstrip())
+        self.assertEqual(0, fewer["status"], fewer)
+        self.assertIn("  applied               1 of 2", fewer["stdout"])
+        patches["0001-a.patch"] = self.drift_patch("a.txt", "alpha", "new")
+        clear = self.drift_run("clear", patches, expected=known, args=("--", "2.0.0"))
+        self.assertEqual(0, clear["status"], clear)
+        self.assertIn("All 2 patches apply cleanly", clear["stdout"])
+
+    def test_patch_drift_validates_expectations_before_fetching(self):
+        patches = {"0001-a.patch": self.drift_patch("a.txt", "old", "new")}
+        for i, expected in enumerate(("", "0001-a.patch\n")):
+            result = self.drift_run(f"valid-{i}", patches, expected=expected, args=("--check-expected",))
+            self.assertEqual(0, result["status"], result)
+            self.assertNotIn("Fetching", result["stdout"])
+        for i, expected in enumerate((None, "0002-b.patch\n", "0001-a.patch\n0001-a.patch\n",
+                                      "../patches/0001-a.patch\n", "*.patch\n")):
+            result = self.drift_run(f"bad-{i}", patches, expected=expected, args=("--check-expected",))
+            self.assertEqual(2, result["status"], result)
+            self.assertIn("patch-drift-expected.txt", result["stderr"])
+        stale = self.drift_run("stale", patches, expected="0002-b.patch\n")
+        self.assertEqual(2, stale["status"], stale)
+        self.assertNotIn("Fetching", stale["stdout"])
+        invalid = self.drift_run("garbage", {"0001-a.patch": "invalid\n"}, expected="0001-a.patch\n")
+        self.assertEqual(2, invalid["status"], invalid)
+        option = self.drift_run("option", patches, args=("--", "--check-expected"))
+        self.assertEqual(2, option["status"], option)
 
     def test_patch_drift_judges_every_patch_after_the_first_failure(self):
         """A patch that fails stops nothing: the rest are tried against the tree without it, the first failure is
@@ -2166,7 +2276,7 @@ termux_download_packages fixture
                      "  not judged            1 (not applied after an earlier failure, may be a consequence)\n"):
             self.assertIn(line, out, mixed)
         self.assertEqual(1, out.count("  FAILED  "), mixed)
-        self.assertLess(out.index("=== Summary ==="), out.index("bumping to 2.0.0 needs 0002-b.patch rebased"))
+        self.assertLess(out.index("=== Summary ==="), out.index("Before bumping to 2.0.0, rebase 0002-b.patch"))
 
         clean = self.drift_run("drift-clean", {k: v for k, v in patches.items() if k in ("0001-a.patch", "0003-c.patch")})
         self.assertEqual(0, clean["status"], clean)
@@ -2876,6 +2986,7 @@ esac
                                    "android/app/build/\n")
         write(root / "VSCODE_VERSION", "1.2.3\n")
         write(root / "SERVER_SHA256", f"{hashlib.sha256(tarball).hexdigest()}  {name}\n")
+        write(root / "android/app/build.gradle.kts", "minSdk = 29\ntargetSdk = 36\n")
         write(root / "android/app/src/main/Main.kt", "class Main\n")
         write(root / "android/app/src/androidTest/kotlin/ATest.kt",
               "class ATest {\n    @Test fun one() {}\n    @Test fun two() {}\n}\n")
@@ -2901,18 +3012,19 @@ esac
         bin_dir.mkdir()
         (bin_dir / "python3").symlink_to(sys.executable)
         write(bin_dir / "adb", '''#!/bin/bash
+if [ "$1" = "-s" ] && [ "$2" = "emulator-5554" ]; then shift 2; fi
 case "$*" in
     devices) printf 'List of devices attached\\nemulator-5554\\tdevice\\n' ;;
     'shell getprop sys.boot_completed') printf '1\\n' ;;
     'shell getprop ro.product.cpu.abi') printf 'arm64-v8a\\n' ;;
-    'shell getprop ro.build.version.sdk') printf '29\\n' ;;
+    'shell getprop ro.build.version.sdk') echo "$FIXTURE_API" ;;
     'shell getprop ro.build.fingerprint') printf 'fixture/device:16/userdebug\\n' ;;
     *) printf 'Unexpected stub call: %s\\n' "$*" >&2; exit 97 ;;
 esac
 ''', True)
         return root
 
-    def instrumented_run(self, root, xml=None, status=0):
+    def instrumented_run(self, root, xml=None, status=0, api=29, serial=False):
         suite = None
         if xml is not None:
             suite = root / "fixture.xml"
@@ -2920,7 +3032,9 @@ esac
         extra = {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "FIXTURE_STATUS": str(status), **self.GIT_ISOLATED}
         if suite:
             extra["FIXTURE_XML"] = str(suite)
-        return run(["/bin/bash", str(root / "scripts/device-test.sh"), "--instrumented"], root, extra)
+        extra["FIXTURE_API"] = str(api)
+        command = ["/bin/bash", str(root / "scripts/device-test.sh"), "--instrumented"]
+        return run(command + (["--device", "emulator-5554"] if serial else []), root, extra)
 
     def test_instrumented_run_records_what_a_release_is_held_to_and_nothing_less(self):
         clean = ('<testsuites tests="2" failures="0" errors="0" skipped="0"><testsuite name="com.example.ATest" '
@@ -2931,7 +3045,7 @@ esac
         def check(root):
             return run(checker, root, {"PATH": f"{root / 'bin'}:/usr/bin:/bin", **self.GIT_ISOLATED})
 
-        # A clean and whole run on a committed tree writes the record, and the checker then passes on it.
+        # Each device contributes one run. The first run alone cannot clear the release gate.
         root = self.instrumented_checkout("recorded")
         result = self.instrumented_run(root, clean)
         self.assertEqual(0, result["status"], result)
@@ -2942,6 +3056,15 @@ esac
                      f"server-sha256 {server_digest}\n", "server-name vscode-reh-web-linux-arm64-1.2.3.tar.gz\n"):
             self.assertIn(line, record)
         self.assertIn("digest ", record.splitlines()[-1])
+        partial = check(root)
+        self.assertEqual(1, partial["status"], partial)
+        self.assertIn("API 36", partial["stdout"])
+        result = self.instrumented_run(root, clean, api=36, serial=True)
+        self.assertEqual(0, result["status"], result)
+        both = (root / "DEVICE_RUN_RECORD").read_text()
+        self.assertEqual(2, both.count("device fixture/device:16/userdebug\n"), both)
+        self.assertEqual(1, both.count("api 29\n"), both)
+        self.assertEqual(1, both.count("api 36\n"), both)
         self.assertEqual(0, check(root)["status"], check(root))
         # Later work on the app is noticed.
         write(root / "android/app/src/main/Main.kt", "class Main2\n")
@@ -2952,6 +3075,10 @@ esac
         self.assertEqual(1, stale["status"], stale)
         self.assertIn("android/app/src/main is not the tree the run saw", stale["stdout"], stale)
         self.assertIn("scripts/device-test.sh --instrumented --device <serial>", stale["stdout"], stale)
+        self.assertEqual(0, self.instrumented_run(root, clean, api=36)["status"])
+        refreshed = (root / "DEVICE_RUN_RECORD").read_text()
+        self.assertNotIn("api 29\n", refreshed)
+        self.assertIn("API 29", check(root)["stdout"])
 
         # A good run on a tree with something uncommitted stays a good run and records nothing.
         root = self.instrumented_checkout("dirty")

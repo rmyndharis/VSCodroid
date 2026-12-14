@@ -3,6 +3,8 @@ package com.vscodroid.storage
 import com.vscodroid.util.Logger
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import kotlin.concurrent.thread
 import com.vscodroid.storage.SafSyncEngine.Companion.UPLOAD_JOURNAL_HEADER
 import com.vscodroid.storage.SafSyncEngine.Companion.UNWRITTEN_MARK
@@ -27,8 +29,10 @@ internal fun SafSyncEngine.uploadJournal(): File = File(context.filesDir, UPLOAD
  */
 internal fun SafSyncEngine.markUploadInFlightImpl(absolutePath: String): UploadClaim? =
     synchronized(uploadJournalLock) {
+        val watch = session
+        val parentKey = File(absolutePath).parent?.let { watchedDirectoryKeys[it] }
         val nothingSent = recordUploadIntentImpl(absolutePath) ?: return@synchronized null
-        UploadClaim(absolutePath, nothingSent).also { uploadClaims.add(it) }
+        UploadClaim(absolutePath, nothingSent, watch.heardRenames, watch.root, parentKey).also { uploadClaims.add(it) }
     }
 
 
@@ -119,21 +123,12 @@ internal fun SafSyncEngine.markUnwritten(absolutePath: String) = synchronized(up
  * left the mirror, and each of them was the last pass that could reach that line
  * while the file was gone. Deferring to a writer that then fails here left it
  * standing in the journal, which a later initial sync reads. The test here is the
- * one [consumeStaleUploadsUnder]
- * applies, the file being there, asked at the moment this writer is the only party
- * that knows the line is now unowned.
+ * one [consumeStaleUploadsUnder] applies, the file being there, asked at the moment
+ * this writer is the only party that knows the line is now unowned.
  *
- * How long that used to last is worth stating exactly, because the two deferrals
- * differ and only one of them ever healed. A directory departure nobody claimed is
- * never propagated to the device ([handleMirrorEvent] holds it back), so the device
- * still holds the document: the next open of the folder copies it back into the
- * mirror, and the open after that reaches [initialSync]'s repair and consumes the
- * line. That is two whole reopens with the mirror mislabelled in between, and no
- * repair at all where the copy cannot come back, which is a folder never opened
- * again, a document past [MAX_FILE_SIZE], one outside the enumeration cap, or one
- * whose stale old-named copy the user removed on the device first. A delete or rename
- * of the file itself has no such second chance: that one IS propagated, so the device
- * document goes with it and nothing can ever copy it back down.
+ * A folder can already have moved while its rename still waits for the dispatcher.
+ * Keep the line for [renameUploadsUnder] when the watch heard the move during this
+ * write and the file is still there. Earlier moves can belong to another occupant.
  *
  * The other two branches are unchanged and both matter: a line whose file is still in
  * the mirror stands, because that is the edit the next sync retries, and a line
@@ -143,15 +138,52 @@ internal fun SafSyncEngine.markUnwritten(absolutePath: String) = synchronized(up
  * A line that stands after a write that [wroteNothing], with no stream handed to it, is
  * marked ([markUnwritten]) when no write before it under the line had one either.
  */
-internal fun SafSyncEngine.releaseUploadClaimImpl(claim: UploadClaim, wroteNothing: Boolean = false) = synchronized(uploadJournalLock) {
+internal fun SafSyncEngine.releaseUploadClaimImpl(claim: UploadClaim, wroteNothing: Boolean = false) {
+    val missing = synchronized(uploadJournalLock) {
+        val file = File(claim.path)
+        if (file.exists() || claim.movedWithFolder()) return finishFailedUpload(claim, wroteNothing, gone = false)
+        file
+    }
+    // A rename may still be in the kernel and the old name may already be in use.
+    // Look for the original parent outside the lock while the claim protects the line.
+    val root = claim.root
+    val key = claim.parentKey
+    val parent = if (root != null && key != null && missing.parentFile?.let { SafSyncEngine.directoryKeyOf(it) } != key) {
+        directoriesWith(root, setOf(key))[key]
+    } else null
+    synchronized(uploadJournalLock) {
+        // A rename can carry the claim while the lookup runs. Its old name no longer decides.
+        val moved = parent != null && missing.path == claim.path && SafSyncEngine.directoryKeyOf(parent) == key &&
+            Files.isRegularFile(parent.toPath().resolve(missing.name), NOFOLLOW_LINKS)
+        val gone = !moved && !File(claim.path).exists() && !claim.movedWithFolder()
+        finishFailedUpload(claim, wroteNothing, gone)
+    }
+}
+
+/** Caller holds [uploadJournalLock]. */
+private fun SafSyncEngine.finishFailedUpload(claim: UploadClaim, wroteNothing: Boolean, gone: Boolean) {
     uploadClaims.remove(claim)
-    if (uploadClaims.any { it.path == claim.path }) return@synchronized
-    if (!File(claim.path).exists()) {
+    if (uploadClaims.any { it.path == claim.path }) return
+    if (gone) {
         removeJournalLine(claim.path)
     } else if (wroteNothing && claim.nothingSentBefore) {
         // No stream of this write, nor of any before it under the line, reached the provider.
         markUnwritten(claim.path)
     }
+}
+
+private fun UploadClaim.movedWithFolder(): Boolean {
+    var current = path
+    var last: HeardRename? = null
+    // This session's list is append-only. No filesystem operations under its lock.
+    for (i in firstMove until moves.size) {
+        val move = moves[i]
+        if (move.departure == null || !current.startsWith(move.from.path + File.separator)) continue
+        current = move.to.path + current.removePrefix(move.from.path)
+        last = move
+    }
+    return last != null && SafSyncEngine.directoryKeyOf(last.to) == last.key &&
+        Files.isRegularFile(File(current).toPath(), NOFOLLOW_LINKS)
 }
 
 

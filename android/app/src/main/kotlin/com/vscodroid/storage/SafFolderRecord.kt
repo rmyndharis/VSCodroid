@@ -7,6 +7,7 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import com.vscodroid.storage.SafSyncEngine.Companion.MAX_UPLOAD_ENTRIES
+import com.vscodroid.storage.SafSyncEngine.Companion.directoryKeyOf
 import com.vscodroid.storage.SafSyncEngine.Companion.escapeRecordPath
 import com.vscodroid.storage.SafSyncEngine.Companion.shouldWriteBack
 import com.vscodroid.storage.SafSyncEngine.Companion.unescapeRecordPath
@@ -106,9 +107,20 @@ internal fun SafSyncEngine.folderLogEnd(record: File): Long? = synchronized(fold
 }
 
 /**
- * Writes into [record]'s sorted mark the folders [documents], a complete listing, names, each with the tag the mirror's
- * folder of that name has now ([removeEmptiedFolders], and what the next open concludes of a folder that was renamed or
- * made while nothing could tell). With [notesFrom], from [folderLogEnd], the notes made to the mark since that listing
+ * The tag of the listed folder, or null if its name no longer identifies it. A move can still happen
+ * between the copy and the record write. Tagging its replacement would tell [putMirrorOnlyFolders]
+ * the device had already held it, even if the process ended before its create reached the provider.
+ */
+internal fun SafSyncEngine.tagListedFolder(dir: File): String? {
+    val listed = recordingDuringSync.get()?.identityListed(dir)
+    if (listed != null && directoryKeyOf(dir) != listed) return null
+    return folderTags.ensure(dir)
+}
+
+/**
+ * Writes the folders in [documents], a complete listing, with their mirror tags into [record]'s sorted mark.
+ * A rename still to be sent takes the recorded tag with it, even if another folder already occupies its name.
+ * With [notesFrom], from [folderLogEnd], the notes made to the mark since that listing
  * was taken go after the rows, since they are of what the device came to hold after it: a folder this open made there is
  * not in the listing, and left out of the mark, a removal by another app was taken for a folder never made.
  */
@@ -119,10 +131,12 @@ internal fun SafSyncEngine.writeDeviceFolders(
     notesFrom: Long? = null,
 ) {
     val folders = documents.filter { it.isDirectory }
+    val previous by lazy(LazyThreadSafetyMode.NONE) { readDeviceFolders(record, notesFrom)?.tags }
     val text = buildString {
         append(FOLDERS_HEADER).append('\n')
         for (folder in folders) {
-            val tag = folderTags.ensure(File(mirrorDir, folder.relativePath))
+            val dir = File(mirrorDir, folder.relativePath)
+            val tag = tagListedFolder(dir) ?: previous?.get(folder.relativePath).orEmpty()
             append(escapeRecordPath(folder.relativePath)).append('\t').append(tag).append('\n')
         }
         append(FOLDERS_END).append(folders.size).append('\n')

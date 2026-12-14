@@ -574,11 +574,10 @@ first so that a file that cannot parse costs musl clients their DNS rather than
 costing the app its editor server, and it is passed as one token, because
 `process-monitor.js` names a process by its first non-option argument.
 
-The bootstrap also adds four scripts to the workbench page template,
-`vscode-reh/out/vs/code/browser/workbench/workbench.html`, through `extendWorkbenchPage`, because
-the page cannot take them from `product.json`: the trusted link domains, the extension
-recommendations, the configuration defaults the first layout reads, and the theme a page load
-starts on. The last one first reads the settings file of
+The bootstrap uses `extendWorkbenchPage` to add six scripts to
+`vscode-reh/out/vs/code/browser/workbench/workbench.html`. They set trusted link domains,
+the Open VSX resource URL for web extensions, extension recommendations, initial layout defaults,
+the untitled workspace directory and the starting theme. The theme script reads the settings file of
 the window it opens, the folder's `.vscode/settings.json` or the workspace file, with a synchronous
 GET of `/vscode-remote-resource`, because the page has to be coloured before its first paint and the
 workbench reads its configuration element once. The text goes to the workbench as

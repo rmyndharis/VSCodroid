@@ -189,6 +189,9 @@ BOUNDED_REFRESH = re.compile(r"\btimeout\s+\d+\s+apt-get update\b")
 # from lint.yml alone left every other rule green: check-build-steps.py asks only
 # whether something runs a checker, and release.yml still did, while every pull
 # request and every push to main had stopped running it.
+TEST_REPORTS = "Upload unit test results"
+SOURCE_PERMISSIONS = "Check the privacy policy and SECURITY.md match the permissions that ship"
+SHIPPED_PERMISSIONS = "Check the shipped permissions against the privacy policy and SECURITY.md"
 REQUIRED_STEPS = {
     "lint.yml": (
         "Check the documented build steps match the workflows",
@@ -198,7 +201,7 @@ REQUIRED_STEPS = {
         "Check Gradle dependencies are held to checksums",
         "Check the bridge API spec matches the registered signatures",
         "Check local network access survives the targetSdk in use",
-        "Check the privacy policy and SECURITY.md match the permissions that ship",
+        SOURCE_PERMISSIONS,
         "Check no user-facing text is stranded in Kotlin",
         "Check the lint baseline has not grown",
         "Check the tree writes plain punctuation",
@@ -221,6 +224,7 @@ REQUIRED_STEPS = {
         "Check every Markdown table is drawn as written",
         "Check the instrumented suite matches what documents it",
         "Check the shipped documents are not dated before their contents",
+        "Check that every expected patch still exists",
         "Check every patch is still readable by git",
         "Check the device suite can still read what it asserts",
         "Check the device run record gate still refuses what it exists to refuse",
@@ -233,6 +237,7 @@ REQUIRED_STEPS = {
         "Copy the server for unit tests",
         "Run unit tests",
         "Check unit test skips",
+        TEST_REPORTS,
         "Check every shipped library is attributed",
         "Check the wheelhouse matches the bundled Python",
         "Check the bundled extensions match the notices",
@@ -250,14 +255,14 @@ REQUIRED_STEPS = {
         "Print the line that pins this server",
     ),
     "release.yml": (
-        "Check a run of the on-device suite certifies this tree",
+        "Check device runs at minSdk and targetSdk certify this tree",
         "Check the tag matches the app version",
         "Check the published server was built from the same inputs",
         "Check the documented build steps match the workflows",
         "Check every workflow step is runnable and pinned",
         "Check the bridge API spec matches the registered signatures",
         "Check local network access survives the targetSdk in use",
-        "Check the privacy policy and SECURITY.md match the permissions that ship",
+        SOURCE_PERMISSIONS,
         "Check no user-facing text is stranded in Kotlin",
         "Check the lint baseline has not grown",
         "Check the welcome screen states nothing that goes stale",
@@ -298,7 +303,7 @@ REQUIRED_STEPS = {
         "Compare recorded licences against Termux",
         "Refuse an asset the base module and a pack both ship",
         "Hold the user guide's tool versions to what this build resolved",
-        "Check the shipped permissions against the privacy policy and SECURITY.md",
+        SHIPPED_PERMISSIONS,
         "Refuse an asset path that is both a file and a folder",
         "Sign toolchain digest manifest",
         "Require every artifact, and report its size",
@@ -314,6 +319,7 @@ REQUIRED_STEPS = {
 # failing anything. A skipped job skips every job that needs it, and a skipped
 # job passes a required status check. `continue-on-error` is never allowed.
 ALLOWED_CONDITIONS = {
+    "build.yml": {TEST_REPORTS: "${{ !cancelled() }}"},
     "release.yml": {
         "Check the tag matches the app version": "github.event_name == 'push'",
         # The publishing job, whose gate the fourth rule asks about as well.
@@ -437,7 +443,7 @@ def conditioned_steps(name, doc, wanted):
 
 # The check that a device has run what is about to ship comes right after the checkout, ahead of the tag check and of
 # everything that takes time, so that a tag and a dry run both go red for it before anything is built.
-FIRST_GATE = "Check a run of the on-device suite certifies this tree"
+FIRST_GATE = "Check device runs at minSdk and targetSdk certify this tree"
 
 
 def first_gate_problems(doc):
@@ -445,9 +451,57 @@ def first_gate_problems(doc):
     steps = ((doc.get("jobs") or {}).get("build-release") or {}).get("steps") or []
     if len(steps) > 1 and str(steps[0].get("uses", "")).startswith("actions/checkout@") \
             and steps[1].get("name") == FIRST_GATE:
-        return []
+        if steps[1] == {"name": FIRST_GATE, "run": "python3 scripts/check-device-run-record.py"}:
+            return []
+        return ["release.yml must run python3 scripts/check-device-run-record.py unconditionally after checkout"]
     return [f"release.yml: {FIRST_GATE!r} is not the step right after checkout in job build-release, so something "
             f"that takes time or touches a secret can run before a tag with no device run behind it is refused"]
+
+
+def verification_problems(name, doc):
+    """Steps whose name alone cannot tell whether they still check or retain the right files."""
+    job = {"build.yml": "test", "lint.yml": "lint", "release.yml": "build-release"}.get(name)
+    if not job:
+        return []
+    steps = doc.get("jobs", {}).get(job, {}).get("steps", [])
+    names = [step.get("name") for step in steps]
+    where = f"{name}: job {job}"
+    if name in ("build.yml", "release.yml"):
+        order = ["Run unit tests", "Check unit test skips"]
+        skips = "python3 scripts/check-unit-test-skips.py android/app/build/test-results/testDebugUnitTest"
+        if name == "build.yml":
+            order.append(TEST_REPORTS)
+            skips += " --allow-pack-skips"
+        if [label for label in names if label in order] != order:
+            return [f"{where} must run these steps once in order: {', '.join(order)}"]
+        unit = steps[names.index("Run unit tests")]
+        if unit.get("working-directory") != "android" or unit.get("run") != "./gradlew testDebugUnitTest --rerun":
+            return [f"{where} must rerun testDebugUnitTest against the current assets"]
+        if steps[names.index("Check unit test skips")].get("run") != skips:
+            return [f"{where} must run {skips}"]
+    if name == "build.yml":
+        upload = steps[names.index(TEST_REPORTS)]
+        inputs = upload.get("with") or {}
+        paths = {line.strip().rstrip("/") for line in str(inputs.get("path", "")).splitlines()}
+        if (not str(upload.get("uses", "")).startswith("actions/upload-artifact@")
+                or upload.get("if") != ALLOWED_CONDITIONS[name][TEST_REPORTS]
+                or inputs.get("name") != "unit-test-results"
+                or paths != {"android/app/build/test-results/testDebugUnitTest",
+                             "android/app/build/reports/tests/testDebugUnitTest"}):
+            return [f"{where} must upload unit-test-results with both XML and HTML even on failure"]
+        return []
+
+    command = "python3 scripts/check-permission-claims.py"
+    if names.count(SOURCE_PERMISSIONS) != 1 or steps[names.index(SOURCE_PERMISSIONS)].get("run") != command:
+        return [f"{where} must run {command} on the source manifest"]
+    if name == "release.yml":
+        if names.count(SHIPPED_PERMISSIONS) != 1:
+            return [f"{where} must check the shipped permissions once"]
+        check = names.index(SHIPPED_PERMISSIONS)
+        if (steps[check].get("run") != command + " --require-merged"
+                or not any(step.get("run") == "./gradlew bundleRelease" for step in steps[:check])):
+            return [f"{where} must check permissions with --require-merged after bundleRelease"]
+    return []
 
 
 def unbounded_refreshes(name, doc):
@@ -927,7 +981,14 @@ def self_test() -> int:
     if not first_gate_problems(moved) or not first_gate_problems(gone):
         print("  FAIL   self-test: a device run check that is not the step after checkout was admitted")
         return 1
-    print("  ok     self-test: a device run check moved after another step, or removed, is refused as the first gate")
+    for changes in ({"run": "true"}, {"run": "python3 scripts/check-device-run-record.py --self-test"},
+                    {"if": "false"}, {"continue-on-error": True}):
+        edited = copy.deepcopy(docs["release.yml"])
+        edited["jobs"]["build-release"]["steps"][1].update(changes)
+        if not first_gate_problems(edited):
+            print(f"  FAIL   self-test: a release could skip the device check with {changes!r}")
+            return 1
+    print("  ok     self-test: a moved, missing or disabled device check is refused")
 
     refreshing = sorted(name for name, doc in docs.items() if any(
         "apt-get update" in str(step.get("run", "")) for _, _, step in steps_of(doc)))
@@ -1073,6 +1134,7 @@ def main() -> int:
         failures.extend(conditioned_steps(path.name, doc, REQUIRED_STEPS.get(path.name, ())))
         if path.name == "release.yml":
             failures.extend(first_gate_problems(doc))
+        failures.extend(verification_problems(path.name, doc))
         failures.extend(unbounded_refreshes(path.name, doc))
         failures.extend(concurrency_problems(path.name, doc))
         for job_name, job in (doc.get("jobs") or {}).items():

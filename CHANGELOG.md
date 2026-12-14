@@ -10,7 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Web extensions can now install from Open VSX without a local HTTP 403 error.
-- Folder moves during a device folder rescan now preserve Git history and avoid false delete warnings, even if you close the folder.
+- Moving a device folder preserves Git history and interrupted uploads when a rescan or a busy watcher delays the move.
+- Reopening a device folder after an interrupted rename keeps a new empty folder at the old name on filesystems with folder tags.
+- Closing a device folder with a full watcher queue now sends pending folder removals.
 - `SECURITY.md` names the permissions 1.13.0 added and says what All files access and Run in Termux open, and a check holds its list to the manifest that ships.
 
 ## [1.13.0] - 2026-12-08

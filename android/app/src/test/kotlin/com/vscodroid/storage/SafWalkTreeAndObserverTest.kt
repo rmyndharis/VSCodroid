@@ -446,6 +446,35 @@ class SafWalkTreeAndObserverTest {
     }
 
     @Test
+    fun `a pending rescan cannot overtake an arrival queued before the latest request`() {
+        val session = WatchSession()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val scanned = CountDownLatch(1)
+        val order = mutableListOf<String>()
+        try {
+            assertTrue(session.dispatchObserverEvent(2) {
+                order += "departure"
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            })
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            session.scheduleObserverOverflow(2) { order += "superseded" }
+            assertTrue(session.dispatchObserverEvent(2) { order += "arrival" })
+            session.scheduleObserverOverflow(2) {
+                order += "rescan"
+                scanned.countDown()
+            }
+            release.countDown()
+            assertTrue(scanned.await(10, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+            session.drainObserverDispatcher(10_000)
+        }
+        assertEquals(listOf("departure", "arrival", "rescan"), order)
+    }
+
+    @Test
     fun `observer dispatch queue saturation escalates to overflow reconciliation without dropping edits`() {
         val names = listOf("a.txt", "b.txt", "c.txt", "d.txt", "e.txt")
         val files = names.map { File(mirror, it).apply { writeText("before-$it") } }

@@ -1055,11 +1055,14 @@ async function exitingBootstrapPreservesReplacementNote() {
     // check and reach a device suggesting nothing. The starting theme reads the
     // page's storage and has a case of its own below.
     {
-        const settings = {
+        let settings = {
             additionalTrustedDomains: ['https://example.invalid'],
             productConfiguration: {
                 extensionsGallery: {
                     serviceUrl: 'https://open-vsx.org/vscode/gallery',
+                    itemUrl: 'https://open-vsx.org/vscode/item',
+                    controlUrl: '',
+                    nlsBaseUrl: '',
                     resourceUrlTemplate: 'http://127.0.0.1:13337/stable-abc/web-extension-resource/' +
                         'open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}',
                 },
@@ -1067,7 +1070,7 @@ async function exitingBootstrapPreservesReplacementNote() {
         };
         const el = {
             getAttribute: () => JSON.stringify(settings),
-            setAttribute: (_name, value) => Object.assign(settings, JSON.parse(value)),
+            setAttribute: (_name, value) => { settings = JSON.parse(value); },
         };
         const document = { getElementById: (id) => (id === 'vscode-workbench-web-configuration' ? el : null) };
         bodies
@@ -1088,6 +1091,9 @@ async function exitingBootstrapPreservesReplacementNote() {
         );
         assert.deepStrictEqual(settings.productConfiguration.extensionsGallery, {
             serviceUrl: 'https://open-vsx.org/vscode/gallery',
+            itemUrl: 'https://open-vsx.org/vscode/item',
+            controlUrl: '',
+            nlsBaseUrl: '',
             resourceUrlTemplate: 'https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}',
         }, 'web extensions need the Open VSX resource URL without the local server prefix');
         const recommended = settings.productConfiguration?.extensionRecommendations;
@@ -2207,6 +2213,19 @@ async function exitingBootstrapPreservesReplacementNote() {
     );
     assert.ok(!/\n\t\t<script>\n/.test(page), 'a bare <script> was injected into a page trusted by nonce');
     injected.forEach((m) => new Function(m[1])); // eslint-disable-line no-new-func -- a parse check
+
+    // An extracted page can already carry the other scripts when a newer bootstrap starts.
+    const resources = injected.find((m) => m[1].includes('vscodroid-extension-resources'));
+    assert.ok(resources, 'the nonce page is missing the gallery script');
+    const script = '\n\t\t' + resources[0];
+    const carried = page.replace(script, '');
+    assert.notStrictEqual(carried, page);
+    fs.writeFileSync(pagePath, carried);
+    const upgraded = boot(dir, UNTITLED_WORKSPACES_ENV);
+    assert.strictEqual(upgraded.status, 0, upgraded.output);
+    const updated = fs.readFileSync(pagePath, 'utf8');
+    assert.strictEqual(updated.split(script).length, 2, 'the gallery script must be added once with the nonce');
+    assert.strictEqual(updated.replace(script, ''), carried, 'the other scripts changed');
     fs.rmSync(dir, { recursive: true, force: true });
 }
 
