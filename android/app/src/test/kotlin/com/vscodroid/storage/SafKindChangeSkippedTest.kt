@@ -288,16 +288,70 @@ open class SafKindChangeSkippedTest {
 
         folderReplacedByFile("out", heard, ::fire)
         if (heard) {
-            assertTrue(awaitTrue { "out" in kept || journaled("out") }, "precondition: the removal was never heard")
+            engine.dispatched()
+            assertTrue("out" in kept || journaled("out"), "precondition: the removal was never heard")
         }
         nextOpenWatching()
-        // What the open found is settled on the watcher's and the sender's threads, and every wait of
-        // nextOpenWatching() reads where they are at one moment: all of them have passed before the file was
-        // set aside (one run in a loaded build). So this waits for what is asserted, and a copy that never
-        // comes still fails below.
-        awaitTrue { aside("out").size == 1 && deviceAside("out").size == 1 && localCopies.size == 1 }
 
         assertEquals("history", device.text("out/.git/config"), state())
+        val aside = aside("out").single()
+        assertEquals(listOf(aside), deviceAside("out"), state())
+        assertEquals("F", device.text(aside))
+        assertEquals(listOf(aside), localCopies, state())
+        assertNextOpenSettled("out")
+    }
+
+    /**
+     * The process dies after the watch wrote the folder's deletion to the journal and before the observer thread
+     * could mark it kept, while a file already stands at its name. Reopening must still keep the device folder and
+     * set the mirror file aside on that open rather than offering a delete the replay will refuse.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = ["out/.git/config", "out/sub/.git/config"])
+    fun `a folder holding a skipped directory replaced by a file before its removal was marked kept still sets the file aside`(
+        skippedPath: String,
+    ) {
+        device.addFile("out/a.txt", "A")
+        device.addFile(skippedPath, "history")
+        device.addFile("keep.txt", "K")
+        open()
+        val key = SafSyncEngine.directoryKeyOf(File(mirror, "out"))!!
+
+        assertTrue(File(mirror, "out").deleteRecursively())
+        File(mirror, "out").writeText("F")
+        engine.noteDeletePending(File(mirror, "out/a.txt"), isDirectory = false, key = null)
+        engine.noteDeletePending(File(mirror, "out"), isDirectory = true, key = key, unlinked = true)
+
+        nextOpenWatching()
+
+        assertEquals("history", device.text(skippedPath), state())
+        assertEquals(null, device.find("out/a.txt"), state())
+        assertFalse(journaled("out"), "stale delete remained in journal: ${state()}")
+        val aside = aside("out").single()
+        assertEquals(listOf(aside), deviceAside("out"), state())
+        assertEquals("F", device.text(aside))
+        assertEquals(listOf(aside), localCopies, state())
+        assertNextOpenSettled("out")
+    }
+
+    @Test
+    fun `a folder holding an oversized file replaced by a file before its removal was marked kept still sets the file aside`() {
+        device.addFile("out/a.txt", "A")
+        val (unread, text) = unreadIn("out", Unread.OVERSIZED_FILE)
+        device.addFile("keep.txt", "K")
+        open()
+        val key = SafSyncEngine.directoryKeyOf(File(mirror, "out"))!!
+
+        assertTrue(File(mirror, "out").deleteRecursively())
+        File(mirror, "out").writeText("F")
+        engine.noteDeletePending(File(mirror, "out/a.txt"), isDirectory = false, key = null)
+        engine.noteDeletePending(File(mirror, "out"), isDirectory = true, key = key, unlinked = true)
+
+        nextOpenWatching()
+
+        assertEquals(text, device.text(unread), state())
+        assertEquals(null, device.find("out/a.txt"), state())
+        assertFalse(journaled("out"), "stale delete remained in journal: ${state()}")
         val aside = aside("out").single()
         assertEquals(listOf(aside), deviceAside("out"), state())
         assertEquals("F", device.text(aside))

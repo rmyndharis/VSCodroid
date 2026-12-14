@@ -1259,11 +1259,10 @@ internal fun SafSyncEngine.feedPendingDeletes(
     val keysInMirror by lazy { directoriesWith(mirrorDir, keys) { it.toString() } }
     fun claimable(line: PendingDelete) = line.isDirectory && !line.kept && line.tries < MAX_DELETE_TRIES &&
         line !in gone && line.key?.let { it in keysInMirror } == true
-    // What the device lists directly in each folder, the folders it holds something in that it skipped on purpose or
-    // could not read, and the lines by the name they are of.
+    // What the device lists directly in each folder, and the lines by the name they are of.
     val under by lazy { listed.keys.groupBy { it.substringBeforeLast('/', "") } }
-    val skippedIn by lazy { unlisted.mapTo(HashSet()) { it.substringBeforeLast('/', "") } }
     val linesAt by lazy { read.groupBy { it.path.removePrefix(prefix) } }
+    val emptied = HashMap<String, Boolean>()
     // What a folder's departure leaves unjudged of what was written after it ([Shadow]), where the device may hold the
     // departed folder still.
     val shadowed = shadowedBy(read, mirrorDir.absolutePath, ::claimable) { head ->
@@ -1306,6 +1305,20 @@ internal fun SafSyncEngine.feedPendingDeletes(
         renaming += line
         destinations[line] = arrival.absolutePath
     }
+    // Whether the device folder [relative] holds nothing that stays after this open's removals:
+    // the listing is complete, nothing under it was skipped or could not be listed, and every
+    // listed child has a standing removal in the journal (recursively for subfolders).
+    fun folderEmptied(relative: String, stands: (PendingDelete) -> Boolean?): Boolean =
+        emptied.getOrPut(relative) {
+            listingComplete &&
+                unlisted.none { it.isEmpty() || it == relative || it.startsWith("$relative/") } &&
+                under[relative].orEmpty().all { name ->
+                    val child = listed.getValue(name)
+                    linesAt[name].orEmpty().any {
+                        it.isDirectory == child.isDirectory && stands(it) == true
+                    } && (!child.isDirectory || folderEmptied(name, stands))
+                }
+        }
     // Whether [entry] is offered as a removal (true), let go (false) or left for a later open (null).
     fun stands(entry: PendingDelete): Boolean? {
         val relative = entry.path.removePrefix(prefix)
@@ -1331,10 +1344,13 @@ internal fun SafSyncEngine.feedPendingDeletes(
             // A folder the device holds nothing in that stays has nothing to lose whichever way its identity came to be
             // elsewhere: renamed, or taken by the next folder made after it was removed, as `/data` does. What stays is
             // what the journal does not remove, each name with a line that stands, as the open judges it here.
-            else -> entry.key != null && (entry in gone || entry.key !in keysInMirror ||
-                listingComplete && relative !in skippedIn && under[relative].orEmpty().all { name ->
-                    linesAt[name].orEmpty().any { it.isDirectory == listed.getValue(name).isDirectory && stands(it) == true }
-                })
+            // When a file now stands at the folder's name, offering a delete that the device will refuse leaves phase 2
+            // skipping [clearKindConflict] for a removal that never runs; offer it only when nothing inside stays.
+            else -> entry.key != null && if (otherKindAt(File(entry.path), isDirectory = true)) {
+                folderEmptied(relative, ::stands)
+            } else {
+                entry in gone || entry.key !in keysInMirror || folderEmptied(relative, ::stands)
+            }
         }
     }
     // Such removals an earlier open or process still has pending.
