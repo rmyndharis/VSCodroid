@@ -64,7 +64,8 @@ step 10/11 "Building native addons, the compatibility shim and the exec intercep
 "$SCRIPT_DIR/build-native-addons.sh"
 "$SCRIPT_DIR/build-glibc-shim.sh" \
     --scan "$ASSETS/vscode-reh" \
-    --scan "$ASSETS/extensions"
+    --scan "$ASSETS/extensions" \
+    --scan "$ROOT_DIR/server/vscode-reh/extensions/copilot"
 # The exec interceptor the terminals preload. Same constraint as the shim: it
 # lands in assets/usr/lib, so it has to come after the wipe.
 "$SCRIPT_DIR/build-termux-exec.sh"
@@ -103,5 +104,5 @@ echo
 echo "========================================="
 echo "  Build complete"
 echo "  Deploy: ./scripts/deploy.sh"
-echo "  Optional toolchains: ./scripts/download-{ruby,java,cpp,codex}.sh"
+echo "  Optional toolchains: ./scripts/download-{ruby,java,cpp,codex,copilot}.sh"
 echo "========================================="
