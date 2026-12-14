@@ -57,7 +57,13 @@ SITE = ROOT / "docs/site/index.html"
 
 # How the user guide's toolchain table names each pack. A pack the registry lists that is
 # missing here fails the check, so adding a toolchain cannot add one nobody compares.
-LABELS = {"ruby": "Ruby", "java": "Java", "cpp": "C/C++", "codex": "Codex"}
+LABELS = {
+    "ruby": "Ruby",
+    "java": "Java",
+    "cpp": "C/C++",
+    "codex": "Codex",
+    "copilot": "GitHub Copilot Chat",
+}
 
 # A total is quoted to the nearest 10 MB.
 TOTAL_TOLERANCE_MB = 5
@@ -210,6 +216,7 @@ def check_documents(figures):
     readme.expect(r"^\|\s*Extracted, plus Ruby and Java\s*\|\s*~([\d,]+) MB", "total with Ruby and Java", with_java, TOTAL_TOLERANCE_MB)
     readme.expect(r"^\|\s*Extracted, plus Ruby, Java and C/C\+\+\s*\|\s*~([\d,]+) MB", "total with C/C++", with_cpp, TOTAL_TOLERANCE_MB)
     readme.expect(r"^\|\s*\+ Codex, on top of any of these\s*\|\s*\+([\d,]+) MB", "Codex on top", estimated["codex"])
+    readme.expect(r"^\|\s*\+ GitHub Copilot Chat, on top of any of these\s*\|\s*\+([\d,]+) MB", "GitHub Copilot Chat on top", estimated["copilot"])
     readme.expect_all(
         r"^\|\s*\+ Each toolchain \(on-demand\)\s*\|\s*([\d,]+)-([\d,]+) MB per toolchain",
         "toolchain download range",
@@ -218,6 +225,7 @@ def check_documents(figures):
     guide.expect(r"expect around ([\d,]+) MB, and about [\d,]+ MB with C/C\+\+ as well", "total with Ruby and Java", with_java, TOTAL_TOLERANCE_MB)
     guide.expect(r"expect around [\d,]+ MB, and about ([\d,]+) MB with C/C\+\+ as well", "total with C/C++", with_cpp, TOTAL_TOLERANCE_MB)
     guide.expect(r"The Codex toolchain adds about ([\d,]+) MB", "Codex on top", estimated["codex"])
+    guide.expect(r"GitHub Copilot Chat adds about ([\d,]+) MB", "GitHub Copilot Chat on top", estimated["copilot"])
     guide.expect(r"on top of the\s+toolchain's ([\d,]+) MB", "Codex installed size", estimated["codex"])
     srs.expect(r"about [\d,]+ MiB \(([\d,]+) MB\) with Ruby and Java installed", "total with Ruby and Java", with_java, TOTAL_TOLERANCE_MB)
     srs.expect(r"with Ruby and Java installed, and about [\d,]+ MiB \(([\d,]+) MB\) with C/C\+\+ as well", "total with C/C++", with_cpp, TOTAL_TOLERANCE_MB)

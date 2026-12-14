@@ -182,7 +182,7 @@ flowchart TD
 | Architecture | arm64-v8a                          |
 | WebView      | Chrome 125+                        |
 | RAM          | 4 GB recommended; the editor server's heap limit is set from it |
-| Storage      | ~808 MB free to install            |
+| Storage      | ~481 MB free to install            |
 
 ## 🚀 Getting Started
 
@@ -200,7 +200,7 @@ flowchart TD
 | Tier                         | What                                                        | How                                                      |
 | ---------------------------- | ----------------------------------------------------------- | -------------------------------------------------------- |
 | **Core (Base APK)**          | Node.js, npm, Python 3, Git, Bash, SSH, tmux, make, ripgrep | Available immediately                                    |
-| **Toolchains (Asset Packs)** | Ruby, Java 25, C/C++, Codex                                 | Select in Language Picker, or on the Toolchains screen for Codex: Play Asset Delivery, or direct download on sideloaded installs |
+| **Toolchains (Asset Packs)** | Ruby, Java 25, C/C++, Codex, GitHub Copilot Chat            | Select in Language Picker, or on the Toolchains screen for Codex and GitHub Copilot Chat: Play Asset Delivery, or direct download on sideloaded installs |
 
 ## 🔨 Building from Source
 
@@ -241,13 +241,14 @@ adb install android/app/build/outputs/apk/debug/app-debug.apk
 
 | Metric                                 | Size                 |
 | -------------------------------------- | -------------------- |
-| Play Store download (core)             | ~220 MB              |
+| Play Store download (core)             | ~140 MB              |
 | + Each toolchain (on-demand)           | 11-153 MB per toolchain |
-| Free space required to install         | ~808 MB              |
-| Extracted to internal storage (core)   | ~612 MB              |
-| Extracted, plus Ruby and Java          | ~845 MB              |
-| Extracted, plus Ruby, Java and C/C++   | ~1,125 MB            |
+| Free space required to install         | ~481 MB              |
+| Extracted to internal storage (core)   | ~347 MB              |
+| Extracted, plus Ruby and Java          | ~580 MB              |
+| Extracted, plus Ruby, Java and C/C++   | ~860 MB              |
 | + Codex, on top of any of these        | +395 MB              |
+| + GitHub Copilot Chat, on top of any of these | +315 MB       |
 
 The core figure, which the totals include, is the size of its files; on disk they take more,
 because the filesystem allocates every file and directory in whole blocks.

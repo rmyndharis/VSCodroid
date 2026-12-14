@@ -471,17 +471,17 @@ NESTED_LIBRARIES = {
     # Only in server trees built before 1.139.1, like the Copilot runtime entry
     # further down; see there.
     "vscode-reh/node_modules/@github/copilot-linux-arm64/ripgrep/*": ("ripgrep", "MIT"),
-    "vscode-reh/extensions/copilot/node_modules/@github/copilot/sdk/ripgrep/*":
+    "toolchain_copilot/usr/libexec/copilot/node_modules/@github/copilot/sdk/ripgrep/*":
         ("ripgrep", "MIT"),
     # --- WebAssembly the editor loads at run time ---
-    # Grammars, not native code, and shipped in three copies: the server's own,
-    # the Copilot extension's node_modules, and the grammars bundled into that
-    # extension's `dist`. Each is attributed to the package that redistributes
-    # it, which is the same rule the native entries above follow.
+    # Grammars, not native code, and shipped in the server's own tree plus the
+    # optional toolchain_copilot pack. Each is attributed to the package that
+    # redistributes it, which is the same rule the native entries above follow.
     "vscode-reh/node_modules/@vscode/tree-sitter-wasm/*": ("@vscode/tree-sitter-wasm", "MIT"),
-    "vscode-reh/extensions/copilot/node_modules/@vscode/tree-sitter-wasm/*":
+    "toolchain_copilot/usr/libexec/copilot/node_modules/@vscode/tree-sitter-wasm/*":
         ("@vscode/tree-sitter-wasm", "MIT"),
-    "vscode-reh/extensions/copilot/node_modules/web-tree-sitter/*": ("web-tree-sitter", "MIT"),
+    "toolchain_copilot/usr/libexec/copilot/node_modules/web-tree-sitter/*":
+        ("web-tree-sitter", "MIT"),
     # `onig.wasm` is Oniguruma compiled to WebAssembly. The npm wrapper is MIT
     # and the regex engine inside it is BSD-2-Clause; both are recorded, because
     # the wrapper's licence does not cover the code it carries.
@@ -507,7 +507,7 @@ NESTED_LIBRARIES = {
     # once no tree this script is run against carries it.
     "vscode-reh/node_modules/@github/copilot-linux-arm64/*":
         ("@github/copilot (GitHub Copilot CLI)", "GitHub Copilot CLI License (proprietary)"),
-    "vscode-reh/extensions/copilot/node_modules/@github/copilot/*":
+    "toolchain_copilot/usr/libexec/copilot/node_modules/@github/copilot/*":
         ("@github/copilot (GitHub Copilot CLI)", "GitHub Copilot CLI License (proprietary)"),
     # --- the Copilot Chat extension's own bundle ---
     # MIT, and a different component from the proprietary CLI two lines up
@@ -515,8 +515,8 @@ NESTED_LIBRARIES = {
     # and the blackbird WebAssembly that the extension's build inlines, so this
     # entry stands for the extension as redistributor rather than for one
     # upstream project.
-    "vscode-reh/extensions/copilot/dist/*": ("GitHub Copilot Chat extension", "MIT"),
-    "vscode-reh/extensions/copilot/node_modules/@github/blackbird-external-ingest-utils/*":
+    "toolchain_copilot/usr/libexec/copilot/dist/*": ("GitHub Copilot Chat extension", "MIT"),
+    "toolchain_copilot/usr/libexec/copilot/node_modules/@github/blackbird-external-ingest-utils/*":
         ("@github/blackbird-external-ingest-utils", "MIT"),
 }
 
@@ -772,9 +772,17 @@ def shipped():
     return out
 
 
+def _copilot_pack_assets():
+    """Return toolchain_copilot's assets dir when checking the real repo tree."""
+    if TOOLCHAINS not in ASSETS.parents:
+        return None
+    pack_assets = TOOLCHAINS / "toolchain_copilot/src/main/assets"
+    return pack_assets if (pack_assets / "usr/libexec/copilot").is_dir() else None
+
+
 def nested():
-    """Every other redistributed binary in the asset tree, by path relative to
-    `assets/`.
+    """Every other redistributed binary in the asset tree (and toolchain_copilot
+    when populated), by path relative to `assets/` (or `toolchain_copilot/...`).
 
     The path, not the name, because the name is not an identifier here: `rg`,
     `tgrep` and `kerberos.node` each ship more than once from more than one
@@ -786,26 +794,31 @@ def nested():
     still has to be attributed.
     """
     out = []
-    if not ASSETS.is_dir():
-        return out
-    for p in sorted(ASSETS.rglob("*")):
-        if p.is_symlink() or not p.is_file():
-            continue
-        if p.parent == USR_LIB and ".so" in p.name:
-            continue  # counted by shipped()
-        try:
-            with p.open("rb") as f:
-                head = f.read(4)
-        except OSError:
-            continue
-        if head.startswith(BINARY_MAGIC) or p.suffix == ".node":
-            out.append(p.relative_to(ASSETS).as_posix())
+    roots = []
+    if ASSETS.is_dir():
+        roots.append(("", ASSETS))
+    copilot_assets = _copilot_pack_assets()
+    if copilot_assets is not None:
+        roots.append(("toolchain_copilot/", copilot_assets))
+    for prefix, root in roots:
+        for p in sorted(root.rglob("*")):
+            if p.is_symlink() or not p.is_file():
+                continue
+            if not prefix and p.parent == USR_LIB and ".so" in p.name:
+                continue  # counted by shipped()
+            try:
+                with p.open("rb") as f:
+                    head = f.read(4)
+            except OSError:
+                continue
+            if head.startswith(BINARY_MAGIC) or p.suffix == ".node":
+                out.append(prefix + p.relative_to(root).as_posix())
     return out
 
 
 def unnoticed_packages():
-    """The npm packages in the server tree that ship no notice file, as
-    {package name: declared licence}.
+    """The npm packages in the server tree (and toolchain_copilot when populated)
+    that ship no notice file, as {package name: declared licence}.
 
     An MIT or BSD notice normally travels as a file inside the package. For a
     package whose directory holds none, the only text a person holding the app can
@@ -816,25 +829,30 @@ def unnoticed_packages():
     path and not from the manifest, which a package is free to misstate.
     """
     out = {}
-    tree = ASSETS / "vscode-reh"
-    if not tree.is_dir():
-        return out
-    for manifest in sorted(tree.rglob("package.json")):
-        pkg = manifest.parent
-        scope = pkg.parent
-        if scope.name.startswith("@") and scope.parent.name == "node_modules":
-            name = f"{scope.name}/{pkg.name}"
-        elif scope.name == "node_modules":
-            name = pkg.name
-        else:
-            continue
-        if any(f.is_file() and f.name.casefold().startswith(NOTICE_NAMES) for f in pkg.iterdir()):
-            continue
-        try:
-            declared = json.loads(manifest.read_text(encoding="utf-8")).get("license")
-        except (OSError, ValueError):
-            declared = None
-        out.setdefault(name, declared if isinstance(declared, str) and declared else "none declared")
+    trees = []
+    base_tree = ASSETS / "vscode-reh"
+    if base_tree.is_dir():
+        trees.append(base_tree)
+    copilot_assets = _copilot_pack_assets()
+    if copilot_assets is not None:
+        trees.append(copilot_assets / "usr/libexec/copilot")
+    for tree in trees:
+        for manifest in sorted(tree.rglob("package.json")):
+            pkg = manifest.parent
+            scope = pkg.parent
+            if scope.name.startswith("@") and scope.parent.name == "node_modules":
+                name = f"{scope.name}/{pkg.name}"
+            elif scope.name == "node_modules":
+                name = pkg.name
+            else:
+                continue
+            if any(f.is_file() and f.name.casefold().startswith(NOTICE_NAMES) for f in pkg.iterdir()):
+                continue
+            try:
+                declared = json.loads(manifest.read_text(encoding="utf-8")).get("license")
+            except (OSError, ValueError):
+                declared = None
+            out.setdefault(name, declared if isinstance(declared, str) and declared else "none declared")
     return out
 
 
@@ -870,6 +888,12 @@ def subtree_present(prefix):
     not also run download-python.sh was then told its Python entry was stale,
     when Python was simply not there. Measured on exactly that tree.
     """
+    if prefix.startswith("toolchain_") and "/" in prefix:
+        if TOOLCHAINS not in ASSETS.parents:
+            return False
+        pack, rest = prefix.split("/", 1)
+        pack_assets = TOOLCHAINS / pack / "src/main/assets"
+        return any(p.is_dir() for p in pack_assets.glob(rest))
     return any(p.is_dir() for p in ASSETS.glob(prefix))
 
 

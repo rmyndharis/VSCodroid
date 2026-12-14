@@ -497,7 +497,7 @@ android {
     }
 
     // On-demand toolchain asset packs (Play Asset Delivery)
-    assetPacks += listOf(":toolchain_ruby", ":toolchain_java", ":toolchain_cpp", ":toolchain_codex")
+    assetPacks += listOf(":toolchain_ruby", ":toolchain_java", ":toolchain_cpp", ":toolchain_codex", ":toolchain_copilot")
 
     bundle {
         language {
@@ -1349,7 +1349,7 @@ val verifyServerTree = tasks.register<Exec>("verifyServerTree") {
     val isStubAssets = stubAssets
 
     workingDir = rootProject.projectDir.parentFile
-    commandLine("python3", "scripts/verify-server-tree.py", serverTree)
+    commandLine("python3", "scripts/verify-server-tree.py", "--without-copilot", serverTree)
 
     // Fail loudly unless the caller explicitly asked for a stub-asset build.
     // This also guarantees the xterm hook checks in verify-server-tree.py run

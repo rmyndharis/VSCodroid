@@ -9,7 +9,6 @@ Versions are deliberately not listed unless pinned in this repository: most comp
 | Software | License | Source |
 |----------|---------|--------|
 | Code - OSS (VS Code Server + Web) | MIT; `LICENSE.txt` and `ThirdPartyNotices.txt` ship inside the server tree | Built from https://github.com/microsoft/vscode at the commit pinned in `VSCODE_COMMIT`, with the patches in `patches/` and the branding in `branding/` applied before the build |
-| GitHub Copilot Chat extension | See the license files inside `extensions/copilot/` in the server tree; its `@github/copilot` SDK dependency carries GitHub, Inc.'s own `LICENSE.md` | Produced by the same Code - OSS build |
 | VS Code Language Packs (vscode-loc) | MIT; the generated bundles carry no notice of their own, so the copyright and permission text is in `docs/LEGAL_NOTICES.md` | https://github.com/microsoft/vscode-loc at the commit pinned in `VSCODE_LOC_COMMIT`; `scripts/build-nls-bundles.py` merges its translations into the editor's message array and writes `assets/nls/<locale>.json` |
 | Node.js | MIT | Termux build of `nodejs-lts`, https://github.com/nodejs/node |
 | npm | Artistic License 2.0 | https://github.com/npm/cli |
@@ -35,12 +34,12 @@ Versions are deliberately not listed unless pinned in this repository: most comp
 | js-debug | MIT | https://github.com/microsoft/vscode-js-debug, the built-in JavaScript debugger produced by the Code - OSS build |
 | vscode-js-profile-visualizer | MIT | https://github.com/microsoft/vscode-js-profile-visualizer, the built-in profile viewer produced by the Code - OSS build. Its tables are WebAssembly |
 | @vscode/tree-sitter-wasm | MIT | https://github.com/microsoft/vscode-tree-sitter-wasm, bundled by the Code - OSS build. WebAssembly builds of tree-sitter (https://github.com/tree-sitter/tree-sitter) and its grammars |
-| web-tree-sitter | MIT | https://github.com/tree-sitter/tree-sitter, the WebAssembly binding, bundled by the Copilot Chat extension |
+| web-tree-sitter | MIT | https://github.com/tree-sitter/tree-sitter, the WebAssembly binding, carried by the optional GitHub Copilot Chat pack |
 | vscode-oniguruma | MIT | https://github.com/microsoft/vscode-oniguruma, bundled by the Code - OSS build. The regex engine it compiles to WebAssembly is Oniguruma (BSD-2-Clause, https://github.com/kkos/oniguruma) and its notice ships in the package |
-| @github/blackbird-external-ingest-utils | MIT | https://www.npmjs.com/package/@github/blackbird-external-ingest-utils, a WebAssembly dependency of the Copilot Chat extension |
+| @github/blackbird-external-ingest-utils | MIT | https://www.npmjs.com/package/@github/blackbird-external-ingest-utils, a WebAssembly dependency of the optional GitHub Copilot Chat pack |
 | PSReadLine | BSD-2-Clause | https://github.com/PowerShell/PSReadLine. Prebuilt .NET assemblies carried by the terminal's PowerShell shell integration; they have no use on Android and are listed because they are redistributed |
 | distlib | PSF-2.0 | https://github.com/pypa/distlib, vendored inside the bundled pip. Ships six prebuilt Windows launchers, redistributed unused |
-| @github/copilot (GitHub Copilot CLI) | GitHub Copilot CLI License, proprietary | Redistributed under GitHub, Inc.'s own terms as a dependency of the Copilot extension. The full text ships in the server tree; the reasoning is in `docs/LEGAL_NOTICES.md` |
+| @github/copilot (GitHub Copilot CLI) | GitHub Copilot CLI License, proprietary | Redistributed under GitHub, Inc.'s own terms as a dependency of the optional GitHub Copilot Chat pack (`toolchain_copilot`). The full text ships inside that pack; the reasoning is in `docs/LEGAL_NOTICES.md` |
 | musl (dynamic loader) | MIT | Alpine Linux package, https://musl.libc.org, bundled so the Claude Code CLI can run; the CLI itself is installed by the user and is not redistributed here |
 
 ## Bundled Native Components
@@ -175,8 +174,9 @@ base app's `usr/share/doc/python/LICENSE`.
 | Mozilla CA certificate list (the JDK's trust store) | MPL 2.0 | https://curl.se/docs/caextract.html, licence text https://mozilla.org/MPL/2.0/ |
 | LLVM (clang, lld, clangd) | Apache 2.0 with LLVM Exceptions | https://llvm.org |
 | Codex (OpenAI) | Apache 2.0 | https://github.com/openai/codex |
+| GitHub Copilot Chat extension | MIT (extension); GitHub Copilot CLI License, proprietary (`@github/copilot` dependency) | https://github.com/microsoft/vscode-copilot-chat; produced by the Code - OSS build and packaged into `toolchain_copilot` |
 
-OpenJDK's own licence and third-party notice files ship inside the Java pack at `usr/lib/jvm/java-25-openjdk/legal`; Ruby's per-gem licence files likewise ship inside the Ruby pack. LLVM's `LICENSE.TXT` ships inside the C/C++ pack at `usr/share/doc/libllvm`. Codex's `LICENSE` and its `NOTICE`, which names the MIT-licensed Ratatui code it includes, ship inside the Codex pack at `usr/share/doc/codex`.
+OpenJDK's own licence and third-party notice files ship inside the Java pack at `usr/lib/jvm/java-25-openjdk/legal`; Ruby's per-gem licence files likewise ship inside the Ruby pack. LLVM's `LICENSE.TXT` ships inside the C/C++ pack at `usr/share/doc/libllvm`. Codex's `LICENSE` and its `NOTICE`, which names the MIT-licensed Ratatui code it includes, ship inside the Codex pack at `usr/share/doc/codex`. The Copilot Chat pack carries the extension's `LICENSE.txt` and `@github/copilot`'s `LICENSE.md` inside `usr/libexec/copilot`.
 
 ## Mirrored Python Wheels
 
@@ -193,7 +193,7 @@ Prebuilt Android wheels that VSCodroid re-hosts on its own releases, pinned in `
 
 ## Server Packages Without a Notice File
 
-npm packages in the server tree that ship no licence file of their own. The licence is the one each package declares; the paths and the reasoning are in `docs/LEGAL_NOTICES.md`.
+npm packages in the server tree or the optional `toolchain_copilot` pack that ship no licence file of their own. The licence is the one each package declares; the paths and the reasoning are in `docs/LEGAL_NOTICES.md`.
 
 | Package | License | Source |
 |---------|---------|--------|

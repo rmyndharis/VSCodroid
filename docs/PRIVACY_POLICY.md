@@ -1,7 +1,7 @@
 # VSCodroid Privacy Policy
 
 **Effective Date: February 13, 2026**
-**Last Updated: December 8, 2026**
+**Last Updated: December 14, 2026**
 
 ## Summary
 
@@ -9,7 +9,7 @@ VSCodroid is a code editor that runs entirely on your Android device. **We** do 
 
 Three exceptions to "nothing leaves the device", all under your control and none involving us. Android's own backup service copies your editor settings to your Google account if you have backup switched on (see **Android Backup** below). Anything you ask the app to fetch (an extension, a toolchain, an `npm install`) is a request you initiated, alongside several online lookups the editor performs on its own: it checks Open VSX for newer versions of your installed extensions and installs them, when you open a Python file without Black Formatter installed it looks that extension up on Open VSX so it can suggest it, and its built-in language features fetch JSON schemas, `npm` package metadata, and TypeScript type definitions when you work with files that use them (see **Network Access**).
 
-The third is different in kind and worth reading before you use it: the app bundles **GitHub Copilot Chat**, and once you sign in to GitHub and use it, what you ask it and the code it attaches as context go to GitHub. That is the one feature that ships with the app that sends your own work to someone else. It has no account and no chat until you sign in, though while it is enabled it loads and runs in the background from the moment the editor starts, and it can be switched off. The optional Codex toolchain, which you install yourself, does the same toward OpenAI once you have signed in and used it (see **Codex** below).
+The third is different in kind and worth reading before you install either of the optional AI toolchains: **GitHub Copilot Chat** and **Codex** are not part of the base app, and neither is offered in the first-run picker. If you choose to install **GitHub Copilot Chat** on the Toolchains screen and sign in to GitHub, what you ask it and the code it attaches as context go to GitHub (see **GitHub Copilot Chat** below). If you install the optional **Codex** toolchain and sign in to OpenAI or give it an API key, what you ask it goes to OpenAI on the same terms (see **Codex** below). Both can be removed on the Toolchains screen at any time.
 
 ---
 
@@ -85,17 +85,17 @@ What comes back is a single opaque value that the editor itself issued and is wa
 
 Any tokens the editor keeps afterwards are stored locally in the app's private storage on your device.
 
-### GitHub Copilot Chat (Bundled, User-Initiated)
+### GitHub Copilot Chat (Optional Toolchain, User-Initiated)
 
-VSCodroid bundles **GitHub Copilot Chat**, published by GitHub, and the editor is configured to use it as its chat provider. When the extension is enabled, it loads when the editor starts.
+**GitHub Copilot Chat**, published by GitHub, is an optional on-demand toolchain. It is not part of the base app and is not offered in the first-run picker; until you install it on the Toolchains screen and restart VSCodroid, the extension is not present on your device and the editor keeps its built-in AI chat features off by default.
 
-It has no account to work against until you sign in to GitHub, which happens through the browser flow described above, and its features are unavailable until you do.
+Once installed and enabled, the extension loads when the editor starts. It has no account to work against until you sign in to GitHub, which happens through the browser flow described above, and its features are unavailable until you do.
 
-That sign-in does not have to be one you made for the chat. A GitHub session created for anything else in the editor, the built-in GitHub features for example, is available to GitHub Copilot Chat without a second prompt: the editor's product configuration lists it as trusted for GitHub accounts, and it appears as trusted, and cannot be unticked, in the editor's list of extensions with access to an account. So "signing in to GitHub" and "giving the chat an account" are the same act here.
+That sign-in does not have to be one you made for the chat. When the Copilot Chat toolchain is installed, a GitHub session created for anything else in the editor, the built-in GitHub features for example, is available to GitHub Copilot Chat without a second prompt: the editor's product configuration lists it as trusted for GitHub accounts, and it appears as trusted, and cannot be unticked, in the editor's list of extensions with access to an account. So "signing in to GitHub" and "giving the chat an account" are the same act while the toolchain is installed.
 
-Once you are signed in and you use it, **what you send goes to GitHub**. That means the message you type and the material the extension decides to attach as context, which normally includes code from the file you are working in and can include other parts of the project. That exchange is between you and GitHub under GitHub's terms and privacy statement (https://docs.github.com/site-policy). It passes through the same on-device proxy described under Git Operations below, which tunnels the encrypted connection without reading it; VSCodroid does not read it or keep a copy, and this is the only feature in this app that sends anything you write to a service we did not have to name elsewhere in this policy.
+Once you are signed in and you use it, **what you send goes to GitHub**. That means the message you type and the material the extension decides to attach as context, which normally includes code from the file you are working in and can include other parts of the project. That exchange is between you and GitHub under GitHub's terms and privacy statement (https://docs.github.com/site-policy). It passes through the same on-device proxy described under Git Operations below, which tunnels the encrypted connection without reading it; VSCodroid does not read it or keep a copy.
 
-If you would rather it stayed off, use **Disable AI Features** on **GitHub Copilot Chat** in the Extensions view (or set `chat.disableAIFeatures` to `true`); the editor works without it. It ships inside the app rather than being downloaded, so the view offers **Disable AI Features** rather than Uninstall.
+You can remove the toolchain at any time on the Toolchains screen (restart VSCodroid afterwards so the editor drops the extension), or turn it off without removing it via **Disable AI Features** on **GitHub Copilot Chat** in the Extensions view (or by setting `chat.disableAIFeatures` to `true`). The editor works without it.
 
 ### Codex (Optional Toolchain, User-Initiated)
 
@@ -111,7 +111,7 @@ When you push, pull, clone or fetch, the bundled Git client reaches the remote y
 
 ### Toolchain Downloads (User-Initiated)
 
-Additional toolchains (the Ruby, Java 25 and C/C++ languages, and the Codex engine) can be downloaded on-demand. There are two delivery paths, and the app chooses between them at runtime by asking Android which package installed it:
+Additional toolchains (the Ruby, Java 25 and C/C++ languages, the Codex engine, and GitHub Copilot Chat) can be downloaded on-demand. There are two delivery paths, and the app chooses between them at runtime by asking Android which package installed it:
 
 - **Installed from the Google Play Store** (the installing package is `com.android.vending`, or `com.google.android.feedback`, the name older versions of the Play Store install under): the toolchain arrives as a Google Play Asset Delivery pack, handled by the Google Play Store infrastructure. Google's privacy policy applies to Play Store interactions: https://policies.google.com/privacy.
 - **Installed any other way** -- a sideloaded APK, a debug build, `adb install` -- or when the installing package cannot be read at all: the app downloads a ZIP over HTTPS from this project's GitHub Releases (https://github.com/rmyndharis/VSCodroid/releases), following GitHub's redirect to its release-asset host. GitHub's privacy policy applies to that download.
@@ -163,7 +163,7 @@ To turn it off entirely, use Android's own control: **Settings → Google → Ba
 - We do **not** serve advertisements
 - We do **not** collect device identifiers, IP addresses, or location data
 - We do **not** use cookies for tracking purposes
-- We do **not** share any data with third parties. One thing this app ships does, and it is named rather than tucked under this line: GitHub Copilot Chat sends what you ask it, and the code it attaches as context, to GitHub, once you have signed in and used it. The Codex toolchain, which you install yourself, sends what you ask it to OpenAI on the same terms. See the sections above
+- We do **not** share any data with third parties. Neither of the optional AI toolchains ships in the base app: if you install GitHub Copilot Chat from the Toolchains screen and sign in, it sends what you ask it and the code it attaches as context to GitHub; if you install the Codex toolchain and sign in, it sends what you ask it to OpenAI on the same terms. See the sections above
 - We do **not** send Microsoft telemetry. To be exact about how: the telemetry code is still in the editor build, and it is switched off and given nowhere to report to. `telemetryOptIn` is false in the product configuration applied at build time, both `telemetryOptIn` and `enableTelemetry` are set false again at every start, and the built `product.json` carries no telemetry endpoint for it to reach. Disabled and unaddressed, rather than deleted
 
 ## Data Stored on Your Device
@@ -185,7 +185,7 @@ Uninstalling the app or clearing its data through Android Settings removes its p
 
 VSCodroid itself includes no third-party analytics, advertising, or tracking SDKs. The third-party services it integrates are:
 
-- **GitHub Copilot Chat**: Bundled with the app and configured as the editor's chat provider. It has no account and offers you no chat until you sign in to GitHub. While it is enabled it starts with the editor whether or not you are signed in, and whether it sends anything before you sign in is not something we have established. Once you have signed in and used it, what you ask and the code it attaches as context go to GitHub, under GitHub's terms and privacy statement. It can be turned off from the Extensions view (**Disable AI Features**), but not uninstalled, because it ships as a built-in.
+- **GitHub Copilot Chat**: Only if you install the optional GitHub Copilot Chat toolchain on the Toolchains screen. It is absent from the base app and has no account or chat until you install it, restart VSCodroid, and sign in to GitHub. Once installed and enabled, it starts with the editor whether or not you are signed in, and whether it sends anything before you sign in is not something we have established. Once you have signed in and used it, what you ask and the code it attaches as context go to GitHub, under GitHub's terms and privacy statement. It can be removed on the Toolchains screen or turned off from the Extensions view (**Disable AI Features**).
 - **OpenAI (Codex)**: Only if you install the Codex toolchain. On its first start the engine clones a public plugin catalogue from `github.com/openai/plugins`, before you sign in; whether it sends anything else before then is not something we have established. Once you have signed in and used it, what you ask and what it reads or runs to answer go to OpenAI, under OpenAI's terms and privacy policy.
 - **Google Play Asset Delivery**: Used solely for downloading optional language toolchain packs on Play Store installs. This is a Google Play Store feature and is governed by Google's privacy policy.
 - **GitHub Releases and GitHub Pages**: Used for downloading those same toolchain packs on installs that did not come from the Play Store, and for the prebuilt Python packages `pip` is pointed at (see **Package Installation**). Governed by GitHub's privacy policy.

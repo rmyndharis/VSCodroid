@@ -263,8 +263,8 @@ The built-in viewer for CPU and heap profiles, produced by the Code - OSS build.
 ### @vscode/tree-sitter-wasm
 
 The incremental parser behind syntax-aware editing, compiled to WebAssembly
-rather than to a native addon. Two copies ship: the server's own, and the one the
-Copilot Chat extension resolves.
+rather than to a native addon. Two copies ship: the server's own, and the one
+inside the optional GitHub Copilot Chat toolchain pack (`toolchain_copilot`).
 
 - **Project**: https://github.com/microsoft/vscode-tree-sitter-wasm
 - **Upstream**: https://github.com/tree-sitter/tree-sitter, MIT, recorded with its commit in the package's `cgmanifest.json`
@@ -273,7 +273,7 @@ Copilot Chat extension resolves.
 
 ### web-tree-sitter
 
-tree-sitter's own WebAssembly binding, bundled by the Copilot Chat extension.
+tree-sitter's own WebAssembly binding, carried by the optional GitHub Copilot Chat pack.
 
 - **Project**: https://github.com/tree-sitter/tree-sitter
 - **License**: MIT License. The full text ships as `LICENSE` inside the package.
@@ -292,7 +292,7 @@ The regex engine TextMate grammars are matched with, compiled to WebAssembly.
 
 ### @github/blackbird-external-ingest-utils
 
-A WebAssembly helper the Copilot Chat extension uses for code indexing.
+A WebAssembly helper carried by the optional GitHub Copilot Chat pack for code indexing.
 
 - **Project**: https://www.npmjs.com/package/@github/blackbird-external-ingest-utils. The package declares no repository.
 - **Version**: whatever the Copilot Chat extension pins at the Code - OSS tag in `VSCODE_VERSION`
@@ -301,7 +301,7 @@ A WebAssembly helper the Copilot Chat extension uses for code indexing.
 
 ### Server packages without a notice file
 
-These npm packages ship in the server tree with no licence file inside them, and upstream's `ThirdPartyNotices.txt` does not name them either, so no copyright and permission text travels with them. This table is what a reader of the app is given in its place. The licence is the one each package's own `package.json` declares; none of them states a copyright line there, so none is reproduced here. The paths are relative to the server tree (`assets/vscode-reh`). `scripts/check-library-attribution.py` fails a build whose server tree holds a package of this kind that is missing from this table or from `NOTICE.md`.
+These npm packages ship in the server tree or the optional `toolchain_copilot` pack with no licence file inside them, and upstream's `ThirdPartyNotices.txt` does not name them either, so no copyright and permission text travels with them. This table is what a reader of the app is given in its place. The licence is the one each package's own `package.json` declares; none of them states a copyright line there, so none is reproduced here. The paths are relative to the server tree (`assets/vscode-reh`), where `extensions/copilot` resolves to `usr/libexec/copilot` inside `toolchain_copilot` when installed. `scripts/check-library-attribution.py` fails a build whose server tree or `toolchain_copilot` pack holds a package of this kind that is missing from this table or from `NOTICE.md`.
 
 | Package | Where it ships | Declared licence | Source |
 |---------|----------------|------------------|--------|
@@ -324,13 +324,15 @@ These npm packages ship in the server tree with no licence file inside them, and
 ### GitHub Copilot Chat extension
 
 The extension itself, which is open source and MIT, and a different component
-from the proprietary `@github/copilot` CLI it depends on. Its `dist/` bundle
-carries the tree-sitter grammars and the blackbird WebAssembly listed above,
-inlined by its build.
+from the proprietary `@github/copilot` CLI it depends on. It ships in the
+optional `toolchain_copilot` on-demand pack (`usr/libexec/copilot/`, linked at
+`extensions/copilot/` when installed) rather than inside the base APK. Its
+`dist/` bundle carries the tree-sitter grammars and the blackbird WebAssembly
+listed above, inlined by its build.
 
 - **Project**: https://github.com/microsoft/vscode-copilot-chat
 - **Version**: whatever the Code - OSS tag in `VSCODE_VERSION` pins
-- **License**: MIT License. The full text ships as `LICENSE.txt` inside `extensions/copilot/`.
+- **License**: MIT License. The full text ships as `LICENSE.txt` inside `usr/libexec/copilot/` in the `toolchain_copilot` pack (linked at `extensions/copilot/LICENSE.txt` when installed).
 - **Copyright**: Copyright (c) Microsoft Corporation. All rights reserved.
 - **Ships**: `dist/tree-sitter*.wasm` and `dist/external_ingest_utils_bg.wasm`.
 
@@ -560,17 +562,17 @@ files that carry terms of their own changes.
 
 ### @github/copilot (GitHub Copilot CLI)
 
-The built-in GitHub Copilot Chat extension depends on GitHub's `@github/copilot` package. Unlike everything listed above, this component is **not open source**: it is redistributed under GitHub's own terms.
+The optional GitHub Copilot Chat toolchain (`toolchain_copilot`) depends on GitHub's `@github/copilot` package. Unlike everything listed above, this component is **not open source**: it is redistributed under GitHub's own terms.
 
 - **Publisher**: GitHub, Inc.
-- **License**: GitHub Copilot CLI License. The full text ships with the copy in the server tree; read it at `extensions/copilot/node_modules/@github/copilot/LICENSE.md`. It is not reproduced here.
+- **License**: GitHub Copilot CLI License. The full text ships with the copy inside the `toolchain_copilot` pack; read it at `usr/libexec/copilot/node_modules/@github/copilot/LICENSE.md` (linked at `extensions/copilot/node_modules/@github/copilot/LICENSE.md` when installed). It is not reproduced here.
 - **Version**: whatever the Copilot extension pins at the Code - OSS tag in `VSCODE_VERSION`.
 
-**What is redistributed.** One copy, produced by the Code - OSS build:
+**What is redistributed.** One copy, produced by the Code - OSS build and packaged into the optional `toolchain_copilot` pack:
 
-| Location in the server tree | Version | What it is |
+| Location in the pack (and when linked) | Version | What it is |
 |---|---|---|
-| `extensions/copilot/node_modules/@github/copilot` | 1.0.73 | The SDK copy the extension resolves |
+| `usr/libexec/copilot/node_modules/@github/copilot` (`extensions/copilot/node_modules/@github/copilot`) | 1.0.73 | The SDK copy the extension resolves |
 
 Releases 1.1.0 to 1.4.0 (Code - OSS 1.133.0) also carried the chat agent host's copy of the CLI: a loader at `node_modules/@github/copilot` and its runtime at `node_modules/@github/copilot-linux-arm64`, both 1.0.79-6, the runtime being the CLI application as JavaScript run by the bundled Node. Code - OSS 1.139.1 no longer lists `@github/copilot` among the server's dependencies, so neither ships.
 
@@ -579,9 +581,9 @@ Releases 1.1.0 to 1.4.0 (Code - OSS 1.133.0) also carried the chat agent host's 
 | Condition (§2) | Assessment |
 |---|---|
 | Distributed only in unmodified form | **Judgment call (see below).** |
-| Redistributed solely as part of an application providing material functionality beyond the Software | Met. VSCodroid is a full IDE; the Copilot package is a dependency of one built-in extension. |
-| Not distributed standalone or as a primary product | Met. It is not separately installable, not advertised, and not reachable except through the extension, and the standalone executable form is not part of it. |
-| A copy of the license is included and notices retained | Met. `LICENSE.md` travels with the copy in the tree, and `NOTICE.md` attributes the component. |
+| Redistributed solely as part of an application providing material functionality beyond the Software | Met. VSCodroid is a full IDE; the Copilot package is a dependency of one optional extension pack delivered for VSCodroid. |
+| Not distributed standalone or as a primary product | Met. The pack installs only inside VSCodroid through its Toolchains screen, is not advertised as a standalone tool, and is not reachable except through the extension, and the standalone executable form is not part of it. |
+| A copy of the license is included and notices retained | Met. `LICENSE.md` travels with the copy in the pack, and `NOTICE.md` attributes the component. |
 | The application is licensed independently of the Software | Met. VSCodroid's own source is MIT; the root `LICENSE` covers only that. |
 
 **The judgment call on "unmodified form".** The question is not whether the tree matches npm exactly (it does not) but what the differences actually are. Measured file by file against the upstream tarballs:
@@ -815,6 +817,12 @@ The following toolchains are available as optional downloads and have their own 
 - **License**: Apache License 2.0; the `NOTICE` that travels with it names Ratatui, licensed under the MIT license, as code it includes
 - **Copyright**: Copyright 2025 OpenAI; Ratatui: Copyright (c) 2016-2022 Florian Dehau and (c) 2023-2025 The Ratatui Developers
 - **Full license**: `LICENSE` and `NOTICE`, which ship inside the pack at `usr/share/doc/codex`, and https://www.apache.org/licenses/LICENSE-2.0
+
+### GitHub Copilot Chat
+
+- **Project**: https://github.com/microsoft/vscode-copilot-chat (MIT extension) and `@github/copilot` (proprietary CLI SDK dependency, GitHub, Inc.)
+- **License**: MIT License for the extension; GitHub Copilot CLI License for `@github/copilot`. See **GitHub Copilot Chat extension** and **@github/copilot (GitHub Copilot CLI)** above.
+- **Full license**: `LICENSE.txt` and `node_modules/@github/copilot/LICENSE.md` inside the `toolchain_copilot` pack at `usr/libexec/copilot/`.
 
 ---
 

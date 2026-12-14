@@ -104,6 +104,11 @@ const INITIAL_THEME_MARKER = 'vscodroid-initial-theme';
 // adds them.
 const CONFIGURATION_DEFAULTS_MARKER = 'vscodroid-configuration-defaults';
 
+// What says the page carries the dynamic Copilot availability default, refreshed
+// on every server start when the optional toolchain_copilot pack is installed or
+// removed.
+const COPILOT_AVAILABILITY_MARKER = 'vscodroid-copilot-availability';
+
 // What says the page already knows where untitled workspaces go; see the block
 // that adds it.
 const UNTITLED_WORKSPACES_MARKER = 'vscodroid-untitled-workspaces';
@@ -266,6 +271,60 @@ function extendWorkbenchPage(pagePath, marker, lines) {
         '\t\t\t})();',
         '\t\t</script>',
     ].join('\n');
+    writeThroughRename(pagePath, html.replace(anchor, () => anchor + script));
+    return true;
+}
+
+/**
+ * Adds or updates a marker-bounded script block on the workbench page.
+ * Returns true if workbench.html was modified, false if it already matched.
+ *
+ * Used for defaults that depend on runtime installation state (such as whether
+ * the on-demand toolchain_copilot pack is linked under extensions/copilot) and
+ * therefore need to toggle cleanly across restarts without re-extracting assets.
+ */
+function syncWorkbenchPageExtension(pagePath, marker, lines) {
+    const html = fs.existsSync(pagePath) ? fs.readFileSync(pagePath, 'utf8') : null;
+    if (html === null) {
+        return false;
+    }
+    const anchor =
+        '<meta id="vscode-workbench-web-configuration" data-settings="{{WORKBENCH_WEB_CONFIGURATION}}">';
+    const nonce = '{{WORKBENCH_SCRIPT_NONCE}}';
+    const open = html.includes(`<script nonce="${nonce}">`) ? `<script nonce="${nonce}">` : '<script>';
+    const endMarker = `/${marker}`;
+    const script = [
+        '',
+        `\t\t${open}`,
+        `\t\t\t/* ${marker} */`,
+        '\t\t\t(function () {',
+        "\t\t\t\tvar el = document.getElementById('vscode-workbench-web-configuration');",
+        '\t\t\t\tif (!el) { return; }',
+        '\t\t\t\ttry {',
+        "\t\t\t\t\tvar settings = JSON.parse(el.getAttribute('data-settings'));",
+        ...(typeof lines === 'function' ? lines() : lines),
+        "\t\t\t\t\tel.setAttribute('data-settings', JSON.stringify(settings));",
+        '\t\t\t\t} catch (e) { /* a broken configuration is the workbench own report to make */ }',
+        '\t\t\t})();',
+        `\t\t\t/* ${endMarker} */`,
+        '\t\t</script>',
+    ].join('\n');
+
+    const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const existingPattern = new RegExp(
+        `\\n\\t\\t<script(?: nonce="\\{\\{WORKBENCH_SCRIPT_NONCE\\}\\}")?>\\n\\t\\t\\t/\\* ${escaped} \\*/[\\s\\S]*?/\\* /${escaped} \\*/\\n\\t\\t</script>`
+    );
+    const match = html.match(existingPattern);
+    if (match) {
+        if (match[0] === script) {
+            return false;
+        }
+        writeThroughRename(pagePath, html.replace(existingPattern, () => script));
+        return true;
+    }
+    if (!html.includes(anchor)) {
+        throw new Error('the workbench page does not carry the configuration element this extends');
+    }
     writeThroughRename(pagePath, html.replace(anchor, () => anchor + script));
     return true;
 }
@@ -605,6 +664,30 @@ if (!fs.existsSync(rehEntryPoint)) {
     } catch (e) {
         log('error', `Could not add the first-layout defaults: ${e.message}`);
         log('error', 'The editor still works; the Chat bar shows until the welcome extension closes it.');
+    }
+
+    // Gate built-in AI chat defaults on whether the optional toolchain_copilot pack
+    // is installed. Without extensions/copilot on disk, Code - OSS's inlined
+    // defaultChatAgent metadata would offer a Copilot sign-in flow that queries Open
+    // VSX for github.copilot-chat and fails with HTTP 404. Setting the default
+    // configuration layer keeps user-configured settings untouched while hiding the
+    // dead-end prompt until the user installs GitHub Copilot Chat from Toolchains.
+    try {
+        const copilotInstalled = fs.existsSync(path.join(REH_DIR, 'extensions', 'copilot', 'package.json'));
+        const updated = syncWorkbenchPageExtension(workbenchHtmlPath, COPILOT_AVAILABILITY_MARKER, [
+            '\t\t\t\t\tvar defaults = settings.configurationDefaults || {};',
+            "\t\t\t\t\tif (!Object.prototype.hasOwnProperty.call(defaults, 'chat.disableAIFeatures')) {",
+            `\t\t\t\t\t\tdefaults['chat.disableAIFeatures'] = ${copilotInstalled ? 'false' : 'true'};`,
+            '\t\t\t\t\t}',
+            '\t\t\t\t\tsettings.configurationDefaults = defaults;',
+        ]);
+        if (updated) {
+            log('info', copilotInstalled
+                ? 'GitHub Copilot Chat pack detected; default AI chat features enabled'
+                : 'GitHub Copilot Chat pack not installed; default AI chat features disabled');
+        }
+    } catch (e) {
+        log('error', `Could not update Copilot availability defaults: ${e.message}`);
     }
 
     // Keep untitled workspaces where the app can read them.

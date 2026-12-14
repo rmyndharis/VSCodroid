@@ -1735,6 +1735,12 @@ class FirstRunSetup(
         // And @vscode/sandbox-runtime's vendor/seccomp, whose only content was an
         // x86-64 apply-seccomp; the APK now ships vendor/seccomp-src alone.
         pruneUnshippedServerEntries("vscode-reh/node_modules/@vscode/sandbox-runtime/vendor")
+        // Reclaim built-in extensions this APK no longer bundles (such as the old
+        // bundled extensions/copilot directory, ~291 MB) ahead of the storage
+        // pre-flight so devices upgrading from an older release get that space
+        // back before requiredExtractionBytes measures free room. An installed
+        // toolchain_copilot symlink into usr/libexec/copilot is preserved.
+        pruneDroppedBuiltInExtensions()
     }
 
     fun getPreviousVersionCode(): Int {
@@ -1762,11 +1768,30 @@ class FirstRunSetup(
      * both contributing the same views and editors. Upstream has renamed one before
      * (image-preview became media-preview).
      *
-     * Nothing but extraction writes a top-level entry there; the Copilot aliases
-     * go inside `extensions/copilot`, and extensions a user installs live under
-     * `--extensions-dir`.
+     * Nothing but extraction writes a top-level entry there, except the optional
+     * `copilot` symlink maintained by [ToolchainDerivedFiles] when the on-demand
+     * `toolchain_copilot` pack is installed. A regular directory left behind by
+     * an older release that bundled Copilot is removed; a valid symlink pointing
+     * into `usr/libexec/copilot` is kept.
      */
-    private fun pruneDroppedBuiltInExtensions() = pruneUnshippedServerEntries("vscode-reh/extensions")
+    private fun pruneDroppedBuiltInExtensions() = pruneUnshippedServerEntries(
+        "vscode-reh/extensions",
+        keep = { entry -> entry.name == "copilot" && isInstalledCopilotExtensionLink(entry) },
+    )
+
+    private fun isInstalledCopilotExtensionLink(entry: File): Boolean {
+        val path = entry.toPath()
+        if (!Files.isSymbolicLink(path)) return false
+        val target = try {
+            Files.readSymbolicLink(path).toString()
+        } catch (_: Exception) {
+            return false
+        }
+        if (target != ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET) return false
+        val copilotRoot = confinedUsrPath(context.filesDir, ToolchainDerivedFiles.COPILOT_INSTALL_ROOT)
+            ?: return false
+        return File(copilotRoot, "package.json").isFile
+    }
 
     /**
      * Removes each entry directly under `server/<assetDir>` that the APK's own
@@ -1778,7 +1803,13 @@ class FirstRunSetup(
      * builds could be either. [StorageManager.deleteRecursive] unlinks a link and
      * never descends it, so an alias goes without whatever it points at.
      */
-    private fun pruneUnshippedServerEntries(assetDir: String) {
+    private fun pruneUnshippedServerEntries(assetDir: String) =
+        pruneUnshippedServerEntries(assetDir) { false }
+
+    private fun pruneUnshippedServerEntries(
+        assetDir: String,
+        keep: (File) -> Boolean,
+    ) {
         val directory = File(context.filesDir, "server/$assetDir")
         if (!hasUnredirectedParent(directory) || Files.isSymbolicLink(directory.toPath())) return
         val shipped = try {
@@ -1788,7 +1819,7 @@ class FirstRunSetup(
         }
         if (shipped.isNullOrEmpty()) return
         directory.listFiles()
-            ?.filter { it.name !in shipped }
+            ?.filter { it.name !in shipped && !keep(it) }
             ?.forEach {
                 Logger.i(tag, "Removing server/$assetDir/${it.name}, which this build no longer ships")
                 StorageManager.deleteRecursive(it, context.filesDir.parentFile)

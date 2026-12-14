@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - App updates and reinstalls now verify existing extracted files against a build-generated SHA-256 manifest and skip unchanged files instead of rewriting the full tree.
+- GitHub Copilot Chat now installs on demand from the Toolchains screen instead of shipping in the base APK, reducing the core download by about 80 MB and core extracted storage by about 260 MB; upgrading removes the previous bundled copy before setup checks free space.
 
 ### Fixed
 

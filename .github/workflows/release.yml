@@ -731,7 +731,8 @@ jobs:
         run: |
           bash scripts/build-glibc-shim.sh \
             --scan android/app/src/main/assets/vscode-reh \
-            --scan android/app/src/main/assets/extensions
+            --scan android/app/src/main/assets/extensions \
+            --scan server/vscode-reh/extensions/copilot
 
       # The library the terminals preload so a program under the app's own
       # storage, which SELinux will not execve, starts through the system
@@ -872,6 +873,7 @@ jobs:
           bash scripts/download-java.sh
           bash scripts/download-cpp.sh
           bash scripts/download-codex.sh
+          bash scripts/download-copilot.sh
 
       # The unit suite ran on every pull request and on no tag, which put the
       # published build on the wrong side of it. Before the signing keystore is

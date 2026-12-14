@@ -296,7 +296,8 @@ jobs:
         run: |
           bash scripts/build-glibc-shim.sh \
             --scan android/app/src/main/assets/vscode-reh \
-            --scan android/app/src/main/assets/extensions
+            --scan android/app/src/main/assets/extensions \
+            --scan server/vscode-reh/extensions/copilot
 
       # The library the terminals preload so a program under the app's own
       # storage, which SELinux will not execve, starts through the system

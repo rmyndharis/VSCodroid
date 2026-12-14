@@ -1041,7 +1041,7 @@ async function exitingBootstrapPreservesReplacementNote() {
     // server.js, where nothing else would notice a missing bracket until a device
     // silently stopped applying the list.
     const bodies = [...once.matchAll(/<script>\n([\s\S]*?)\n\t\t<\/script>/g)].map((m) => m[1]);
-    assert.strictEqual(bodies.length, 6, `expected the six injected scripts, got ${bodies.length}`);
+    assert.strictEqual(bodies.length, 7, `expected the seven injected scripts, got ${bodies.length}`);
     bodies.forEach((b) => new Function(b)); // eslint-disable-line no-new-func -- a parse check
 
     // The page is also given the extension recommendations, and they have to land
@@ -1122,6 +1122,10 @@ async function exitingBootstrapPreservesReplacementNote() {
             settings.configurationDefaults?.[SECONDARY_SIDE_BAR], 'hidden',
             `${SECONDARY_SIDE_BAR} did not reach the page's configurationDefaults`,
         );
+        assert.strictEqual(
+            settings.configurationDefaults?.['chat.disableAIFeatures'], true,
+            'without extensions/copilot, chat.disableAIFeatures must default to true',
+        );
 
         // The same script on a page that already carries defaults of its own: the
         // entries stay, and a value already given for the key is the page's choice.
@@ -1171,6 +1175,45 @@ async function exitingBootstrapPreservesReplacementNote() {
 
     const strays = fs.readdirSync(path.dirname(pagePath)).filter((n) => n !== 'workbench.html');
     assert.deepStrictEqual(strays, [], `the rewrite left files behind: ${strays.join(', ')}`);
+
+    // Dynamic Copilot availability toggle: when the optional toolchain_copilot
+    // pack is linked under extensions/copilot, the next server start replaces the
+    // existing vscodroid-copilot-availability block in place so AI chat features
+    // re-enable without re-extracting assets, and switches back when removed.
+    const evalCopilotDefault = (htmlText, initialDefaults = {}) => {
+        const scripts = [...htmlText.matchAll(/<script(?: nonce="\{\{WORKBENCH_SCRIPT_NONCE\}\}")?>\n([\s\S]*?)\n\t\t<\/script>/g)]
+            .map((m) => m[1]);
+        assert.strictEqual(scripts.length, 7, `expected 7 scripts after toggle, got ${scripts.length}`);
+        let cfg = { configurationDefaults: { ...initialDefaults } };
+        const el = {
+            getAttribute: () => JSON.stringify(cfg),
+            setAttribute: (_name, value) => { cfg = JSON.parse(value); },
+        };
+        const copilotScript = scripts.find((b) => b.includes('vscodroid-copilot-availability'));
+        assert.ok(copilotScript, 'missing vscodroid-copilot-availability script');
+        new Function('document', copilotScript)({ // eslint-disable-line no-new-func
+            getElementById: (id) => (id === 'vscode-workbench-web-configuration' ? el : null),
+        });
+        return cfg.configurationDefaults['chat.disableAIFeatures'];
+    };
+
+    const copilotPkg = path.join(dir, 'vscode-reh', 'extensions', 'copilot', 'package.json');
+    fs.mkdirSync(path.dirname(copilotPkg), { recursive: true });
+    fs.writeFileSync(copilotPkg, '{"name":"copilot-chat","version":"0.69.0"}');
+    const withPack = boot(dir, UNTITLED_WORKSPACES_ENV);
+    assert.strictEqual(withPack.status, 0, `boot with Copilot pack failed:\n${withPack.output}`);
+    const pageWithPack = fs.readFileSync(pagePath, 'utf8');
+    assert.strictEqual(evalCopilotDefault(pageWithPack), false,
+        'installing extensions/copilot must set chat.disableAIFeatures default to false');
+    assert.strictEqual(evalCopilotDefault(pageWithPack, { 'chat.disableAIFeatures': true }), true,
+        'an explicit page default must not be overwritten');
+
+    fs.rmSync(path.join(dir, 'vscode-reh', 'extensions', 'copilot'), { recursive: true, force: true });
+    const withoutPack = boot(dir, UNTITLED_WORKSPACES_ENV);
+    assert.strictEqual(withoutPack.status, 0, `boot after removing Copilot pack failed:\n${withoutPack.output}`);
+    const pageWithoutPack = fs.readFileSync(pagePath, 'utf8');
+    assert.strictEqual(evalCopilotDefault(pageWithoutPack), true,
+        'removing extensions/copilot must restore chat.disableAIFeatures default to true');
     fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -2208,7 +2251,7 @@ async function exitingBootstrapPreservesReplacementNote() {
     const page = fs.readFileSync(pagePath, 'utf8');
     const injected = [...page.matchAll(/<script nonce="\{\{WORKBENCH_SCRIPT_NONCE\}\}">\n(\t\t\t\/\* vscodroid-[\s\S]*?)\n\t\t<\/script>/g)];
     assert.strictEqual(
-        injected.length, 6,
+        injected.length, 7,
         `the injected scripts do not carry the page's nonce, so its policy refuses them:\n${page}`,
     );
     assert.ok(!/\n\t\t<script>\n/.test(page), 'a bare <script> was injected into a page trusted by nonce');

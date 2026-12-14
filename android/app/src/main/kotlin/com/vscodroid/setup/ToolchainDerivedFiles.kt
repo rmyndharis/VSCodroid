@@ -3,10 +3,12 @@ package com.vscodroid.setup
 import android.system.Os
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
+import com.vscodroid.util.StorageManager
 import com.vscodroid.webview.redactToken
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
 
 /**
  * Generates derived files from `toolchains.json`:
@@ -17,7 +19,13 @@ import java.io.File
  */
 internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
 
-    private companion object {
+    internal companion object {
+        /** Where `toolchain_copilot` unpacks the Copilot Chat extension under `usr/`. */
+        internal const val COPILOT_INSTALL_ROOT = "usr/libexec/copilot"
+
+        /** Relative symlink target from `server/vscode-reh/extensions/copilot` to [COPILOT_INSTALL_ROOT]. */
+        internal const val COPILOT_EXTENSION_LINK_TARGET = "../../../usr/libexec/copilot"
+
         /** Where the built-in git extension keeps the helper scripts it exports. */
         private const val GIT_EXTENSION_DIST = "server/vscode-reh/extensions/git/dist"
 
@@ -114,6 +122,7 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
     fun regenerateDerivedFilesLocked() {
         regenerateEnvFileLocked()
         regenerateExecTableLocked()
+        syncCopilotExtensionLinkLocked()
     }
 
     /**
@@ -696,6 +705,41 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
         val target = Environment.getNodePath(manager.context)
         val current = try { Os.readlink(node.absolutePath) } catch (e: Exception) { null }
         if (current != target) relink(node, target)
+    }
+
+    /**
+     * Maintains `server/vscode-reh/extensions/copilot -> ../../../usr/libexec/copilot`
+     * according to whether the `copilot` toolchain pack is installed, and creates its
+     * `@github/copilot-android-arm64` SDK alias right away when present.
+     */
+    private fun syncCopilotExtensionLinkLocked() {
+        val extensionsDir = File(manager.context.filesDir, "$SERVER_TREE/extensions")
+        if (!extensionsDir.isDirectory || Files.isSymbolicLink(extensionsDir.toPath())) return
+        val link = File(extensionsDir, "copilot")
+        val linkPath = link.toPath()
+        val readable = manager.readableStateFile()
+        val recorded = if (readable != null) {
+            (0 until readable.length()).any { readable.optJSONObject(it)?.optString("name") == "copilot" }
+        } else {
+            Files.isSymbolicLink(linkPath)
+        }
+        val copilotRoot = confinedUsrPath(manager.context.filesDir, COPILOT_INSTALL_ROOT)
+        val present = copilotRoot != null && File(copilotRoot, "package.json").isFile
+        if (recorded && present) {
+            val current = try { Os.readlink(link.absolutePath) } catch (_: Exception) { null }
+            if (current != COPILOT_EXTENSION_LINK_TARGET) {
+                if (!Files.isSymbolicLink(linkPath) && link.exists()) {
+                    StorageManager.deleteRecursive(link, manager.context.filesDir.parentFile)
+                }
+                relink(link, COPILOT_EXTENSION_LINK_TARGET)
+            }
+            setupCopilotExtensionAlias(manager.context.filesDir, manager.tag)
+        } else if (Files.isSymbolicLink(linkPath)) {
+            val current = try { Os.readlink(link.absolutePath) } catch (_: Exception) { null }
+            if (current == COPILOT_EXTENSION_LINK_TARGET) {
+                link.delete()
+            }
+        }
     }
 
     private fun relink(link: File, target: String): Boolean {

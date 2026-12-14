@@ -1857,6 +1857,7 @@ esac
             entries = {
                 "ruby": ("41_000_000", ruby_download), "java": ("192_000_000", "70_000_000"),
                 "cpp": ("280_000_000", "81_000_000"), "codex": ("395_000_000", codex_download),
+                "copilot": ("315_000_000", "85_000_000"),
             }
             return "".join(
                 f'ToolchainInfo(\n    packName = "toolchain_{pack}",\n    estimatedSize = {est},\n'
@@ -1871,6 +1872,7 @@ esac
             "| Extracted, plus Ruby and Java          | ~230 MB              |\n"
             "| Extracted, plus Ruby, Java and C/C++   | ~510 MB            |\n"
             "| + Codex, on top of any of these        | +395 MB              |\n"
+            "| + GitHub Copilot Chat, on top of any of these | +315 MB       |\n"
             "| Storage      | ~6 MB free to install            |\n"
             "| Free space required to install         | ~6 MB              |\n"
         )
@@ -1884,10 +1886,12 @@ esac
             "| Java 25 (OpenJDK) | 70 MB | 192 MB | java |\n"
             "| C/C++ (clang) | 81 MB | 280 MB | cc |\n"
             "| Codex | 153 MB | 395 MB | codex |\n"
+            "| GitHub Copilot Chat | 85 MB | 315 MB | copilot |\n"
             "it runs, which for this one is about 840 MB. Reinstalling\n"
             "once unpacked, on top of the\n  toolchain's 395 MB, and Codex keeps\n"
             "Core installation extracts approximately 1 MB to internal storage. With Ruby and Java installed, "
             "expect around 230 MB, and about 510 MB with C/C++ as well. The Codex toolchain adds about 395 MB. "
+            "GitHub Copilot Chat adds about 315 MB. "
             "These are the sizes of the files; setup counts their allocation and adds a small working margin, "
             "which is why it needs about 6 MB free before it starts.\n"
         )
@@ -1951,7 +1955,13 @@ esac
             self.assertIn(expected, result["stdout"] + result["stderr"], (label, result))
 
         refused("codex on top", "README.md", readme=readme.replace("+395 MB", "+375 MB"))
+        refused("copilot on top", "README.md", readme=readme.replace("+315 MB", "+295 MB"))
         refused("codex row", "Codex row of the toolchain table", guide=guide.replace("| Codex | 153 MB", "| Codex | 134 MB"))
+        refused(
+            "copilot row",
+            "GitHub Copilot Chat row of the toolchain table",
+            guide=guide.replace("| GitHub Copilot Chat | 85 MB", "| GitHub Copilot Chat | 70 MB"),
+        )
         refused("codex free space", "Codex install free space", guide=guide.replace("about 840 MB", "about 770 MB"))
         refused("srs total", "docs/02-SRS.md", srs=srs.replace("(230 MB)", "(200 MB)"))
         refused("total with C/C++", "total with C/C++", readme=readme.replace("~510 MB", "~480 MB"))

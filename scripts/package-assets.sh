@@ -10,11 +10,30 @@ echo "=== Packaging Assets ==="
 
 # VS Code server. The reh-web download carries the web client inside it, so this
 # one tree is both halves; there is no separate vscode-web to copy.
+# extensions/copilot is excluded from the base APK and packaged separately into
+# the on-demand toolchain_copilot asset pack by scripts/download-copilot.sh.
 REH_SRC="$ROOT_DIR/server/vscode-reh"
 if [ -d "$REH_SRC" ]; then
-    echo "Copying vscode-reh..."
+    echo "Copying vscode-reh (excluding extensions/copilot)..."
     rm -rf "$ASSETS_DIR/vscode-reh"
-    cp -r "$REH_SRC" "$ASSETS_DIR/vscode-reh"
+    mkdir -p "$ASSETS_DIR/vscode-reh"
+    shopt -s dotglob nullglob
+    for entry in "$REH_SRC"/*; do
+        name="$(basename "$entry")"
+        if [ "$name" = "extensions" ]; then
+            mkdir -p "$ASSETS_DIR/vscode-reh/extensions"
+            for ext in "$entry"/*; do
+                ext_name="$(basename "$ext")"
+                if [ "$ext_name" = "copilot" ]; then
+                    continue
+                fi
+                cp -r "$ext" "$ASSETS_DIR/vscode-reh/extensions/$ext_name"
+            done
+        else
+            cp -r "$entry" "$ASSETS_DIR/vscode-reh/$name"
+        fi
+    done
+    shopt -u dotglob nullglob
     echo "  ✓ vscode-reh: $(du -sh "$ASSETS_DIR/vscode-reh" | cut -f1)"
 else
     # Fatal rather than a warning: this copy is the only thing that puts the

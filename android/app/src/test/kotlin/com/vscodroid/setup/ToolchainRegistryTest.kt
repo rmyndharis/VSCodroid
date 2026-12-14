@@ -24,8 +24,8 @@ class ToolchainRegistryTest {
     inner class CatalogTest {
 
         @Test
-        fun `has exactly 4 toolchains`() {
-            assertEquals(4, ToolchainRegistry.available.size)
+        fun `has exactly 5 toolchains`() {
+            assertEquals(5, ToolchainRegistry.available.size)
         }
 
         @Test
@@ -254,6 +254,33 @@ class ToolchainRegistryTest {
             )
         }
 
+        @Test
+        fun `contains the Copilot toolchain`() {
+            val copilot = ToolchainRegistry.available.find { it.shortLabel == "Copilot" }
+            assertNotNull(copilot)
+            assertEquals("toolchain_copilot", copilot!!.packName)
+            assertEquals("GitHub Copilot Chat", copilot.displayName)
+            assertEquals(
+                "https://github.com/rmyndharis/VSCodroid/releases/latest/download/toolchain_copilot.zip",
+                copilot.downloadUrl,
+            )
+            assertEquals(false, copilot.offeredInPicker)
+        }
+
+        @Test
+        fun `the Copilot card is described in every locale`() {
+            val res = File("src/main/res")
+            assertTrue(res.isDirectory, "app/src/main/res was not where tests run")
+            val files = res.listFiles { f -> f.isDirectory && f.name.startsWith("values") }
+                .orEmpty().map { File(it, "strings.xml") }.filter { it.isFile }
+            assertTrue(files.size >= 14, "expected the default and thirteen locales, found ${files.size}")
+            for (file in files) {
+                val line = file.readLines().firstOrNull { "name=\"toolchain_copilot_description\"" in it }
+                assertNotNull(line, "${file.parentFile.name} has no toolchain_copilot_description")
+                assertTrue("Copilot" in line!!, "${file.parentFile.name}: the card does not name Copilot: $line")
+            }
+        }
+
         /**
          * A card with no sentence under its name is a defect a translator never
          * sees, because the resource is simply absent from that locale and the
@@ -308,7 +335,7 @@ class ToolchainRegistryTest {
     inner class FindTest {
 
         @ParameterizedTest(name = "find by full pack name: {0}")
-        @ValueSource(strings = ["toolchain_ruby", "toolchain_java", "toolchain_cpp", "toolchain_codex"])
+        @ValueSource(strings = ["toolchain_ruby", "toolchain_java", "toolchain_cpp", "toolchain_codex", "toolchain_copilot"])
         fun `finds by full pack name`(packName: String) {
             val result = ToolchainRegistry.find(packName)
             assertNotNull(result, "Should find toolchain by pack name: $packName")
@@ -316,7 +343,13 @@ class ToolchainRegistryTest {
         }
 
         @ParameterizedTest(name = "find by short name: {0} → toolchain_{0}")
-        @CsvSource("ruby,toolchain_ruby", "java,toolchain_java", "cpp,toolchain_cpp", "codex,toolchain_codex")
+        @CsvSource(
+            "ruby,toolchain_ruby",
+            "java,toolchain_java",
+            "cpp,toolchain_cpp",
+            "codex,toolchain_codex",
+            "copilot,toolchain_copilot",
+        )
         fun `finds by short name`(shortName: String, expectedPack: String) {
             val result = ToolchainRegistry.find(shortName)
             assertNotNull(result, "Should find toolchain by short name: $shortName")

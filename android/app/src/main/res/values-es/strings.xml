@@ -490,6 +490,7 @@
     <string name="toolchain_java_description">OpenJDK 25 (javac, jar, jshell)</string>
     <string name="toolchain_cpp_description">C y C++ (clang, lld, clangd). Necesita el interceptor de exec del terminal: no funciona con LD_PRELOAD establecido en null.</string>
     <string name="toolchain_codex_description">Motor del agente Codex para la extensión Codex y el comando codex</string>
+    <string name="toolchain_copilot_description">Extensión GitHub Copilot Chat y entorno de ejecución CLI. Reinicia la app después de instalar o quitar.</string>
 
     <!-- The checkmark on a selected toolchain card. It is an ImageView with no
          text, so this is the whole of what a screen reader has to announce it. -->
