@@ -162,7 +162,7 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 | FR-DEV-03 | System SHALL bundle Git in APK | P0 | M1 |
 | FR-DEV-04 | System SHALL bundle bash in APK | P0 | M1 |
 | FR-DEV-04a | System SHALL bundle tmux in APK as a standalone tool. The editor's terminals are not wrapped in it: the default profile `FirstRunSetup` writes points at bash, and each terminal spawns bash directly through node-pty on a real PTY. The phantom-process saving comes from running the Extension Host and ptyHost as `worker_thread`s | P1 | M1 |
-| FR-DEV-05 | System SHALL deliver Ruby, Java 25, C/C++ and Codex toolchains as on-demand asset packs. Delivery is not Play-only: `ToolchainManager` reads the installing package name and, for any install that did not come from Play, downloads the same toolchains as ZIPs over HTTPS from this project's GitHub Releases, verified against a published sha256 manifest | P2 | M3 |
+| FR-DEV-05 | System SHALL deliver Ruby, Java 25, C/C++, Codex and GitHub Copilot Chat toolchains as on-demand asset packs. Delivery is not Play-only: `ToolchainManager` reads the installing package name and, for any install that did not come from Play, downloads the same toolchains as ZIPs over HTTPS from this project's GitHub Releases, verified against a published sha256 manifest | P2 | M3 |
 | FR-DEV-06 | A package manager CLI (`vscodroid pkg`) is not built. No such command exists in the app or on the device; additional packages are the user's own business through the terminal. The design it would start from is `docs/04-TECHNICAL_SPEC.md` §8, and it sits on the post-release roadmap | P2 | Post-release |
 | FR-DEV-07 | Prompting for a toolchain by file type is out of scope: nothing watches which files are opened. Discovery is by the welcome walkthrough, which names Ruby, Java 25 and C/C++ and points at the picker, and by the title bar's Run button, which offers the toolchain a Ruby, Java, C or C++ file needs when it is missing, on a tap and not by watching files. The picker is also reachable from the app icon's **Manage toolchains** shortcut and from the **VSCodroid: Manage Toolchains** command | P3 | M3 |
 | FR-DEV-08 | System SHALL provide Language Picker UI during first-run for selecting toolchains to install | P1 | M3 |
@@ -196,7 +196,7 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 | NFR-PERF-04 | File open (< 1MB file) | < 1 second | P0 |
 | NFR-PERF-05 | Extension install + activate | < 30 seconds | P1 |
 | NFR-PERF-06 | Terminal command response | < 100ms input echo | P0 |
-| NFR-PERF-07 | First-run binary extraction | Progress reported throughout, no time target. About 584 MiB across over 23,000 files, unpacked one at a time | P1 |
+| NFR-PERF-07 | First-run binary extraction | Progress reported throughout, no time target. About 331 MiB across roughly 9,600 files, unpacked one at a time | P1 |
 
 ### 4.2 Resource Usage (NFR-RES)
 
@@ -205,8 +205,8 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 | NFR-RES-01 | RAM usage (typical coding session) | < 700 MB | P1 |
 | NFR-RES-02 | RAM usage (4GB device minimum) | Functional without OOM | P0 |
 | NFR-RES-03 | Phantom process count | At or below `IDLE_BASELINE` of `assets/process-monitor.js` with nothing open; the monitor warns at `SOFT_BUDGET` and calls it a problem at 14, against Android's 32; nothing sheds a process | P0 |
-| NFR-RES-04 | AAB base module, compressed download | Under Play's 500 MB cap, which `scripts/check-bundle-size.py` refuses a bundle over. Last measured at 199.6 MiB (209 MB) on the v1.11.0 AAB, so re-measure from the AAB rather than quoting this. **200 MB is not a cap**: it is the size above which a mobile-data user sees a large-download dialog. The on-demand toolchain ZIPs are 11 MB for Ruby and 70 MB for Java 25, per `ToolchainRegistry.available`, and draw on Play's separate on-demand budget rather than this one | P1 |
-| NFR-RES-05 | Runtime storage (core extracted) | About 584 MiB (612 MB), the asset tree that `BuildConfig.EXTRACTED_ASSET_BYTES` is computed from at build time; about 806 MiB (845 MB) with Ruby and Java installed, and about 1,073 MiB (1,125 MB) with C/C++ as well, by the `ToolchainRegistry` estimates. The app shows neither total, and every size it does show, such as the shortfall a storage refusal names, is in decimal MB, the unit a phone's storage screen counts in | P1 |
+| NFR-RES-04 | AAB base module, compressed download | Under Play's 500 MB cap, which `scripts/check-bundle-size.py` refuses a bundle over. Last measured at 130.6 MiB (137 MB) on the release AAB after moving Copilot Chat to an on-demand pack, so re-measure from the AAB rather than quoting this. **200 MB is not a cap**: it is the size above which a mobile-data user sees a large-download dialog. The on-demand toolchain ZIPs are 11 MB for Ruby, 70 MB for Java 25, 81 MB for C/C++, 85 MB for GitHub Copilot Chat and 153 MB for Codex, per `ToolchainRegistry.available`, and draw on Play's separate on-demand budget rather than this one | P1 |
+| NFR-RES-05 | Runtime storage (core extracted) | About 331 MiB (347 MB), the asset tree that `BuildConfig.EXTRACTED_ASSET_BYTES` is computed from at build time; about 553 MiB (580 MB) with Ruby and Java installed, and about 820 MiB (860 MB) with C/C++ as well, by the `ToolchainRegistry` estimates. The app shows neither total, and every size it does show, such as the shortfall a storage refusal names, is in decimal MB, the unit a phone's storage screen counts in | P1 |
 | NFR-RES-06 | Battery drain during active session | < 15% per hour | P2 |
 | NFR-RES-06a | Battery drain during idle session (foreground, no input) | < 5% per hour | P2 |
 | NFR-RES-07 | V8 heap limit (default) | An eighth of device RAM, held between 256 MB and 768 MB | P1 |
@@ -329,7 +329,7 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 | Constraint | Details |
 |-----------|---------|
 | RAM on low-end devices | 4GB devices must work without OOM |
-| Storage on 64GB devices | About 612 MB extracted for core and about 808 MB free for a fresh encrypted-f2fs installation. Setup measures block rounding and inode blocks for missing bundled entries, plus a 16 MiB metadata and setup margin, with a minimum 128 MiB reserve. Existing entries are credited, and a complete-tree upgrade retains its previous reserve. A refusal asks for the measured shortfall in decimal MB |
+| Storage on 64GB devices | About 347 MB extracted for core and about 481 MB free for a fresh encrypted-f2fs installation. Setup measures block rounding and inode blocks for missing bundled entries, plus a 16 MiB metadata and setup margin, with a minimum 128 MiB reserve. Existing entries are credited, and a complete-tree upgrade retains its previous reserve. A refusal asks for the measured shortfall in decimal MB |
 | CPU throttling | Android may throttle background processes |
 | Battery optimization | Doze mode may affect background server |
 

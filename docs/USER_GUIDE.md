@@ -24,8 +24,8 @@ A practical guide to using VSCodroid, the full VS Code IDE running natively on y
 
 ### What Happens on First Open
 
-1. **Install**. Download from the [Play Store](https://play.google.com/store/apps/details?id=com.vscodroid) or [GitHub Releases](https://github.com/rmyndharis/VSCodroid/releases). The core download is roughly 220 MB (the APK on GitHub Releases is 223 MB), and you need about 808 MB free for the extraction that follows.
-2. **Binary extraction**. On first launch, VSCodroid extracts bundled tools (Node.js, Python, Git, Bash, and others) to internal storage. About 612 MB of files are unpacked, one file at a time behind a progress bar, so allow minutes rather than seconds on a slower device. They occupy more than that on disk, because the filesystem allocates every file and directory in whole blocks, and setup counts that allocation and adds a small margin: the ~808 MB above is what it insists on having free before it will start. It happens on the first launch and again after every app update or reinstall, because extraction follows the installed package's version and update timestamp rather than only what is already unpacked. An update needs far less free space than a fresh install (the app credits what it already holds, so roughly 230 MB for a complete tree rather than 808 MB), and skips files whose on-disk SHA-256 matches the packaged digest manifest, rewriting only new, changed, or damaged files. A first run that is interrupted and retried with the same installed package also avoids starting over: files already the right size are left alone.
+1. **Install**. Download from the [Play Store](https://play.google.com/store/apps/details?id=com.vscodroid) or [GitHub Releases](https://github.com/rmyndharis/VSCodroid/releases). The core download is roughly 140 MB (the APK on GitHub Releases is 142 MB), and you need about 481 MB free for the extraction that follows.
+2. **Binary extraction**. On first launch, VSCodroid extracts bundled tools (Node.js, Python, Git, Bash, and others) to internal storage. About 347 MB of files are unpacked, one file at a time behind a progress bar, so allow minutes rather than seconds on a slower device. They occupy more than that on disk, because the filesystem allocates every file and directory in whole blocks, and setup counts that allocation and adds a small margin: the ~481 MB above is what it insists on having free before it will start. It happens on the first launch and again after every app update or reinstall, because extraction follows the installed package's version and update timestamp rather than only what is already unpacked. An update needs far less free space than a fresh install (the app credits what it already holds, so roughly 168 MB for a complete tree rather than 481 MB), and skips files whose on-disk SHA-256 matches the packaged digest manifest, rewriting only new, changed, or damaged files. A first run that is interrupted and retried with the same installed package also avoids starting over: files already the right size are left alone.
 3. **Language Picker**. A prompt asks "What do you code in?" with options for Ruby, Java and C/C++. It comes back at each launch until you answer it with Continue or Skip (a Continue that chose something counts once its downloads have ended, so if the app ends before they finish, the picker comes back at the next launch), and your answer is not final: touch and hold the app icon and pick **Manage toolchains** to add or remove them later. Whatever you select downloads there on the setup screen, one at a time; a download that fails is skipped and the rest continue. Skip goes straight to the editor.
 4. **Ready**. The VS Code editor loads with terminal, file explorer, and all bundled tools available immediately.
 
@@ -902,7 +902,7 @@ What to know before using it:
 
 ### What Is Not Available
 
-Some extensions are exclusive to the Microsoft Marketplace and not published on Open VSX. Notable examples include Microsoft's C/C++ extension. For most cases, open-source alternatives exist on Open VSX. GitHub Copilot Chat is the exception that needs no marketplace: it ships bundled.
+Some extensions are exclusive to the Microsoft Marketplace and not published on Open VSX. Notable examples include Microsoft's C/C++ extension. For most cases, open-source alternatives exist on Open VSX. GitHub Copilot Chat is the exception that needs no marketplace: install it as an on-demand pack from the Toolchains screen.
 
 ---
 
@@ -1259,6 +1259,7 @@ Beyond the bundled tools (Node.js, Python, Git, Bash), VSCodroid offers addition
 | Java 25 (OpenJDK) | 70 MB | 192 MB | java, javac, jar, jshell |
 | C/C++ (clang) | 81 MB | 280 MB | cc, c++, gcc, g++, clang, clang++, ld, ar, ranlib, nm, strip, objdump, objcopy, readelf, size, clangd (the language server), and the C and C++ headers |
 | Codex | 153 MB | 395 MB | codex, OpenAI's coding agent (see [Codex](#codex)); not a language, so the first-run picker does not offer it |
+| GitHub Copilot Chat | 85 MB | 315 MB | GitHub Copilot Chat extension and its Copilot CLI SDK; not a language, so the first-run picker does not offer it (restart VSCodroid after installing or removing it) |
 
 Codex is the largest. Installing a toolchain holds the unpacked copy and the
 installed copy at once, so the install asks for roughly twice the installed size free while
@@ -1300,8 +1301,9 @@ name the `.ts` file in every relative import.
 ### Installing During First Run
 
 The Language Picker appears on first launch. Select the languages you want and they
-download in the background. Codex is a tool and not a language, so the picker does not offer
-it; install it from the Toolchains screen, as described in the next section.
+download in the background. Codex and GitHub Copilot Chat are tools rather than languages, so
+the picker does not offer them; install either from the Toolchains screen, as described in the
+next section.
 
 Toolchains are never bundled inside the APK. Play Store installs fetch them as
 on-demand asset packs; sideloaded installs download them over HTTPS from this app
@@ -1828,7 +1830,7 @@ How much memory VSCodroid uses depends mostly on what you open: each terminal an
 
 ### Microsoft-only Extensions
 
-Extensions exclusive to the Microsoft Marketplace (such as Microsoft C/C++ and some other Microsoft-published extensions) are not available on Open VSX. Check Open VSX for community-maintained alternatives. GitHub Copilot Chat is not affected: it ships built in and works on device.
+Extensions exclusive to the Microsoft Marketplace (such as Microsoft C/C++ and some other Microsoft-published extensions) are not available on Open VSX. Check Open VSX for community-maintained alternatives. GitHub Copilot Chat is not affected: it is available on demand from the Toolchains screen and works on device after a restart.
 
 ### Claude Code Reports "terminated by signal SIGSYS"
 
@@ -1892,8 +1894,8 @@ Activity Bar, but its panel stays empty. The log says `Activating extension
 kilocode.kilo-code failed` with `Unsupported platform: android`, raised by
 Playwright, a library the extension carries, and the engine program it ships
 needs `libstdc++`, which VSCodroid does not provide. Neither is something to
-change on your side. For an AI assistant that runs here, see [Codex](#codex);
-GitHub Copilot Chat is built in.
+change on your side. For an AI assistant that runs here, see [Codex](#codex), or
+install GitHub Copilot Chat from the Toolchains screen.
 
 **One variant is loud rather than silent.** An extension that publishes a
 separate build per platform, with no musl build and no platform-independent one,
@@ -1968,7 +1970,7 @@ A download saved over a file that already exists is copied in two steps, and And
 
 ### Storage
 
-Core installation extracts approximately 612 MB to internal storage. With Ruby and Java installed, expect around 845 MB, and about 1,125 MB with C/C++ as well. The Codex toolchain adds about 395 MB. The core figure, which the totals include, is the size of its files; on disk they take more, because the filesystem allocates every file and directory in whole blocks. Setup counts that allocation for each file it is about to write and adds a small working margin, which is why it needs about 808 MB free before it starts. If it refuses, it asks for the shortfall it measured rather than the whole figure, so a device part of the way through is asked only for what is missing. Beyond it, keep a few hundred MB free for node_modules, build artifacts and caches.
+Core installation extracts approximately 347 MB to internal storage. With Ruby and Java installed, expect around 580 MB, and about 860 MB with C/C++ as well. The Codex toolchain adds about 395 MB. GitHub Copilot Chat adds about 315 MB. The core figure, which the totals include, is the size of its files; on disk they take more, because the filesystem allocates every file and directory in whole blocks. Setup counts that allocation for each file it is about to write and adds a small working margin, which is why it needs about 481 MB free before it starts. If it refuses, it asks for the shortfall it measured rather than the whole figure, so a device part of the way through is asked only for what is missing. Beyond it, keep a few hundred MB free for node_modules, build artifacts and caches.
 
 ---
 
