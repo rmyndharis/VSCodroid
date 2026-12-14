@@ -34,18 +34,21 @@ class ToolchainCardStateTest {
     private fun picker() = ToolchainCardState(ToolchainCardMode.PICKER)
 
     /**
-     * The picker asks "What do you code in?" and is a list of languages. The Codex
-     * engine is a tool, so it is on the management screen only, where a person who
-     * has installed the extension goes to add it.
+     * The picker asks "What do you code in?" and is a list of languages. Tool
+     * packs such as Codex and GitHub Copilot Chat are offered on the management
+     * screen only.
      */
     @Test
-    fun `the picker leaves the Codex engine to the manager`() {
+    fun `the picker leaves tool packs to the manager`() {
         val inPicker = picker().items.map { it.packName }
         val inManager = manager().items.map { it.packName }
+        val managerOnly = listOf("toolchain_codex", "toolchain_copilot")
 
-        assertFalse("toolchain_codex" in inPicker, "the language picker offers the Codex engine: $inPicker")
-        assertTrue("toolchain_codex" in inManager, "the manager does not offer the Codex engine: $inManager")
-        assertEquals(inManager - "toolchain_codex", inPicker, "the picker lost a language the manager has")
+        for (pack in managerOnly) {
+            assertFalse(pack in inPicker, "the language picker offers $pack: $inPicker")
+            assertTrue(pack in inManager, "the manager does not offer $pack: $inManager")
+        }
+        assertEquals(inManager - managerOnly.toSet(), inPicker, "the picker lost a language the manager has")
     }
 
     @Nested

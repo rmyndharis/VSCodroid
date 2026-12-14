@@ -360,9 +360,10 @@ class FirstRunEditorDefaultsTest {
     }
 
     /**
-     * The premise the reason above rests on. If Copilot stops shipping the bar
-     * is empty and the reason for hiding it is a different one, which is worth
-     * being told by a red case rather than by a reader who trusted the comment.
+     * The premise the reason above rests on. Copilot now ships as an optional
+     * on-demand asset pack (`toolchain_copilot`) sourced from the pinned server
+     * tarball, so `verify-server-tree.py` still requires its SDK entry in
+     * `COPILOT_REQUIRED` for full server trees and `download-copilot.sh`.
      */
     @Test
     fun `the chat view this default hides has a provider`() {
@@ -371,17 +372,12 @@ class FirstRunEditorDefaultsTest {
             "${gate.absolutePath} not found; a case reading it would pass by looking at nothing"
         }
 
-        // The REQUIRED list alone, not the whole file: the gate also names the
-        // extension's licence path outside that list, in a read that is not a
-        // failure when the file is absent, and the self-test names it too. A
-        // whole-file search stayed green with both REQUIRED entries deleted.
-        val required = gate.readText().substringAfter("REQUIRED = [", "").substringBefore("\n]")
-        assertTrue(required.isNotEmpty()) { "verify-server-tree.py no longer has a REQUIRED list" }
+        val required = gate.readText().substringAfter("COPILOT_REQUIRED = [", "").substringBefore("\n]")
+        assertTrue(required.isNotEmpty()) { "verify-server-tree.py no longer has a COPILOT_REQUIRED list" }
         assertTrue(
             required.contains("\"extensions/copilot/node_modules/@github/copilot/sdk/index.js\""),
-            "the server tree is no longer required to carry the Copilot extension, so " +
-                "the chat view has no provider and the reason this file gives for hiding " +
-                "the secondary side bar is stale",
+            "the server tree is no longer required to carry the Copilot extension for " +
+                "toolchain_copilot packaging, so the chat provider check is stale",
         )
     }
 

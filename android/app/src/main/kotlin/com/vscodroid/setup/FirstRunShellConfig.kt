@@ -489,62 +489,58 @@ internal fun FirstRunSetup.setupRipgrepVscodeSymlinkImpl() {
  */
 internal fun FirstRunSetup.setupCopilotAndroidAliasesImpl() {
     val serverRoot = File(context.filesDir, "server/vscode-reh")
-
-    /**
-     * Creates the alias, and repoints one whose target has moved.
-     *
-     * Presence was the whole test, which is what its three siblings
-     * (setupToolSymlinks, setupGitCore, setupRipgrepVscodeSymlink) all
-     * readlink and compare precisely to avoid. Nothing rewrites this
-     * directory: it is built at runtime under the server tree rather than
-     * carried in the assets, so extraction never touches it and only the
-     * pre-pivot migration ever removed it. An alias written by an earlier
-     * release, or one whose upstream entry was renamed, therefore kept
-     * pointing where it always had for the life of the install.
-     *
-     * A path that is present and is NOT a symlink is left alone rather than
-     * deleted: readlink answering nothing means a real file or directory,
-     * which is not ours to remove on a guess.
-     */
-    fun linkTo(link: File, target: String) {
-        val present = try { Os.lstat(link.absolutePath); true } catch (e: Exception) { false }
-        if (present) {
-            val current = runCatching { Os.readlink(link.absolutePath) }.getOrNull()
-            if (current == null || current == target) return
-            if (!unlinkStale(link, "Copilot platform alias ${link.name}")) return
-        }
-        try {
-            Os.symlink(target, link.absolutePath)
-        } catch (e: Exception) {
-            Logger.d(tag, "copilot alias symlink failed for ${link.name}: ${e.message}")
-        }
-    }
-
-    // Only meaningful when the tree keeps sdk/index.js (patch 0010); without
-    // it the alias would resolve to a directory with no entry point.
-    val extCopilot = File(serverRoot, "extensions/copilot/node_modules/@github/copilot")
-    if (File(extCopilot, "sdk/index.js").exists()) {
-        try {
-            val version = org.json.JSONObject(File(extCopilot, "package.json").readText())
-                .getString("version")
-            val alias = File(extCopilot.parentFile, "copilot-android-arm64")
-            alias.mkdirs()
-            linkTo(File(alias, "sdk"), "../copilot/sdk")
-            val manifest = """{"name":"@github/copilot-android-arm64","version":"$version","type":"module","exports":{"./sdk":{"import":"./sdk/index.js"}}}"""
-            val aliasManifest = File(alias, "package.json")
-            if (!aliasManifest.exists() || aliasManifest.readText() != manifest) {
-                aliasManifest.writeText(manifest)
-                Logger.i(tag, "copilot alias: extension copilot-android-arm64 pinned to $version")
-            }
-        } catch (e: Exception) {
-            Logger.d(tag, "copilot extension alias failed: ${e.message}")
-        }
-    }
+    setupCopilotExtensionAlias(context.filesDir, tag)
 
     // ripgrep-universal directory alias; its rg is the Bionic symlink.
     val rgBin = File(serverRoot, "node_modules/@vscode/ripgrep-universal/bin")
     if (File(rgBin, "linux-arm64").isDirectory) {
-        linkTo(File(rgBin, "android-arm64"), "linux-arm64")
+        relinkCopilotAlias(File(rgBin, "android-arm64"), "linux-arm64", tag)
+    }
+}
+
+/**
+ * Ensures `extensions/copilot/node_modules/@github/copilot-android-arm64` resolves
+ * into the sibling `copilot/sdk` directory whenever the Copilot extension is present
+ * (either directly or via the `toolchain_copilot` symlink into `usr/libexec/copilot`).
+ */
+internal fun setupCopilotExtensionAlias(filesDir: File, tag: String) {
+    val extCopilot = File(filesDir, "server/vscode-reh/extensions/copilot/node_modules/@github/copilot")
+    if (!File(extCopilot, "sdk/index.js").exists()) return
+    try {
+        val version = org.json.JSONObject(File(extCopilot, "package.json").readText())
+            .getString("version")
+        val alias = File(extCopilot.parentFile, "copilot-android-arm64")
+        alias.mkdirs()
+        relinkCopilotAlias(File(alias, "sdk"), "../copilot/sdk", tag)
+        val manifest = """{"name":"@github/copilot-android-arm64","version":"$version","type":"module","exports":{"./sdk":{"import":"./sdk/index.js"}}}"""
+        val aliasManifest = File(alias, "package.json")
+        if (!aliasManifest.exists() || aliasManifest.readText() != manifest) {
+            aliasManifest.writeText(manifest)
+            Logger.i(tag, "copilot alias: extension copilot-android-arm64 pinned to $version")
+        }
+    } catch (e: Exception) {
+        Logger.d(tag, "copilot extension alias failed: ${e.message}")
+    }
+}
+
+/**
+ * Creates [link] pointing to [target], or repoints it if it is already a symlink
+ * naming a different target. Leaves non-symlink files or directories untouched.
+ */
+private fun relinkCopilotAlias(link: File, target: String, tag: String) {
+    val present = try { Os.lstat(link.absolutePath); true } catch (e: Exception) { false }
+    if (present) {
+        val current = runCatching { Os.readlink(link.absolutePath) }.getOrNull()
+        if (current == null || current == target) return
+        if (!link.delete()) {
+            Logger.w(tag, "Could not remove the stale Copilot platform alias ${link.name} at ${link.absolutePath}; it keeps its old target")
+            return
+        }
+    }
+    try {
+        Os.symlink(target, link.absolutePath)
+    } catch (e: Exception) {
+        Logger.d(tag, "copilot alias symlink failed for ${link.name}: ${e.message}")
     }
 }
 

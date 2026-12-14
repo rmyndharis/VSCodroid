@@ -19,6 +19,8 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
 
 /**
  * The reclaim of the pre-pivot trees has to happen before the storage check, not
@@ -273,6 +275,33 @@ class PreExtractionReclaimTest {
      * `previousVersionCode > 0` and `0 < PIVOT_VERSION_CODE` is true, reading
      * the second test alone, a fresh install looks like it should qualify.
      */
+    @Test
+    fun `an upgrade short of space reclaims old bundled copilot before preflight while keeping an installed pack link`() {
+        val extensions = File(tmp, "server/vscode-reh/extensions")
+        assertTrue(File(extensions, "copilot/node_modules").mkdirs())
+        File(extensions, "copilot/package.json").writeText("{}")
+        assertTrue(File(extensions, "git").mkdirs())
+        every { assets.list("vscode-reh/extensions") } returns arrayOf("git")
+
+        val result = runBlocking { FirstRunSetup(context(previousVersionCode = 11)).runSetup() }
+
+        assertEquals(FirstRunSetup.SetupResult.LOW_STORAGE, result)
+        assertFalse(
+            File(extensions, "copilot").exists(),
+            "old bundled extensions/copilot survived a low-storage refusal ahead of preflight",
+        )
+        assertTrue(File(extensions, "git").isDirectory, "a shipped built-in extension was removed")
+
+        val packDir = File(tmp, "usr/libexec/copilot").apply { mkdirs() }
+        File(packDir, "package.json").writeText("""{"name":"copilot-chat","version":"0.69.0"}""")
+        val link = File(extensions, "copilot").toPath()
+        Files.createSymbolicLink(link, Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET))
+
+        val second = runBlocking { FirstRunSetup(context(previousVersionCode = 11)).runSetup() }
+        assertEquals(FirstRunSetup.SetupResult.LOW_STORAGE, second)
+        assertTrue(Files.isSymbolicLink(link), "pre-extraction prune removed an installed toolchain_copilot symlink")
+    }
+
     @Test
     fun `a fresh install reclaims nothing`() {
         val (server, web) = stalePivotTrees()

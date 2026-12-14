@@ -17,6 +17,9 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
 
 /**
  * That an upgrade removes a built-in extension its server tree dropped, and nothing
@@ -77,5 +80,58 @@ class DroppedBuiltInExtensionTest {
         every { assets.list("vscode-reh/extensions") } returns emptyArray()
         prune()
         assertTrue(File(builtIns, "git").isDirectory, "an empty listing removed every built-in")
+    }
+
+    @Test
+    fun `a bundled copilot directory is removed when no longer shipped in base assets`() {
+        every { assets.list("vscode-reh/extensions") } returns arrayOf("git", "media-preview")
+
+        prune()
+
+        assertFalse(File(builtIns, "copilot").exists(), "old bundled copilot directory was not reclaimed")
+        assertTrue(File(builtIns, "git").isDirectory, "a shipped built-in was removed")
+    }
+
+    @Test
+    fun `an installed toolchain_copilot symlink is preserved during upgrade pruning`() {
+        File(builtIns, "copilot").deleteRecursively()
+        val packDir = File(filesDir, "usr/libexec/copilot").apply { mkdirs() }
+        File(packDir, "package.json").writeText("""{"name":"copilot-chat","version":"0.69.0"}""")
+        val link = File(builtIns, "copilot").toPath()
+        Files.createSymbolicLink(link, Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET))
+        every { assets.list("vscode-reh/extensions") } returns arrayOf("git", "media-preview")
+
+        prune()
+
+        assertTrue(
+            Files.isSymbolicLink(link),
+            "upgrade pruning removed the installed toolchain_copilot symlink",
+        )
+        assertTrue(File(packDir, "package.json").isFile, "the pack payload under usr/libexec/copilot was touched")
+    }
+
+    @Test
+    fun `dangling or redirected copilot symlinks are unlinked without touching their target`() {
+        File(builtIns, "copilot").deleteRecursively()
+        val link = File(builtIns, "copilot").toPath()
+        Files.createSymbolicLink(link, Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET))
+        every { assets.list("vscode-reh/extensions") } returns arrayOf("git", "media-preview")
+
+        prune()
+        assertFalse(
+            Files.exists(link, LinkOption.NOFOLLOW_LINKS),
+            "a dangling copilot symlink with no installed pack survived pruning",
+        )
+
+        val outside = File(filesDir, "home/keep").apply { mkdirs() }
+        File(outside, "sentinel.txt").writeText("keep")
+        Files.createSymbolicLink(link, Path.of("../../../home/keep"))
+
+        prune()
+        assertFalse(
+            Files.exists(link, LinkOption.NOFOLLOW_LINKS),
+            "a foreign copilot symlink survived pruning",
+        )
+        assertTrue(File(outside, "sentinel.txt").isFile, "pruning followed the foreign symlink")
     }
 }

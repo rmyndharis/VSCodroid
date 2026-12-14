@@ -187,6 +187,21 @@ object ToolchainRegistry {
             downloadUrl = "https://github.com/rmyndharis/VSCodroid/releases/latest/download/toolchain_codex.zip",
             offeredInPicker = false,
         ),
+        ToolchainInfo(
+            packName = "toolchain_copilot",
+            displayName = "GitHub Copilot Chat",
+            shortLabel = "Copilot",
+            descriptionRes = R.string.toolchain_copilot_description,
+            // Measured on Code - OSS 1.141.2 (copilot-chat 0.69.0): the pack's `usr/`
+            // tree is 304,828,416 bytes in 4 KiB blocks across 13,445 files (265.7 MB
+            // of file bytes) and the ZIP is 81,713,542 bytes. Both figures leave roughly
+            // 3 to 4 percent headroom for a minor Copilot bump; package-toolchains.sh
+            // refuses a tree or a ZIP above them at release time.
+            estimatedSize = 315_000_000,
+            downloadSize = 85_000_000,
+            downloadUrl = "https://github.com/rmyndharis/VSCodroid/releases/latest/download/toolchain_copilot.zip",
+            offeredInPicker = false,
+        ),
     )
 
     /** Look up toolchain info by pack name (e.g. "toolchain_ruby") or short name (e.g. "ruby"). */

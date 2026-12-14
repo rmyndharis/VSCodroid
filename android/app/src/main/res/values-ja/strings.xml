@@ -476,6 +476,7 @@
     <string name="toolchain_java_description">OpenJDK 25 (javac、jar、jshell)</string>
     <string name="toolchain_cpp_description">C と C++ (clang、lld、clangd)。ターミナルの exec インターセプターが必要です。LD_PRELOAD を null にすると動作しません。</string>
     <string name="toolchain_codex_description">Codex エージェントエンジン (Codex 拡張機能と codex コマンド用)</string>
+    <string name="toolchain_copilot_description">GitHub Copilot Chat 拡張機能と CLI ランタイム。インストールまたは削除後にアプリを再起動してください。</string>
 
     <!-- The checkmark on a selected toolchain card. It is an ImageView with no
          text, so this is the whole of what a screen reader has to announce it. -->
