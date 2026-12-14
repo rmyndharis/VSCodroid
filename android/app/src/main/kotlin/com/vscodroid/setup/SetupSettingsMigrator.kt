@@ -1271,10 +1271,11 @@ private fun rootBraceIndex(content: String): Int {
  * and nothing would look wrong. The wheels themselves ARE release assets; this
  * page links to them.
  *
- * Keyed by the interpreter's minor version, because one page serves every APK
- * in circulation: when the bundled Python moves from 3.14 to 3.15, the 3.15
- * page is added beside the 3.14 one, and a device that has not updated keeps
- * reading wheels its interpreter can install.
+ * Keyed by the interpreter's minor version and, from OpenSSL 4 onward, the
+ * bundled OpenSSL major version, because one page serves every APK in
+ * circulation: when the bundled Python moves from 3.14 to 3.15 or OpenSSL moves
+ * from 3 to 4, the new page is added beside the old one, and a device that has
+ * not updated keeps reading wheels its own runtime can load.
  *
  * The release tag is baked into the links on that page rather than into this
  * URL, so a new wheelhouse release is published by regenerating the page, not
@@ -1283,19 +1284,25 @@ private fun rootBraceIndex(content: String): Int {
  * and GitHub moves `latest` onto the newest non-prerelease whenever the release
  * holding it is withdrawn, whatever `make_latest` said when it was created.
  */
-internal fun wheelhouseUrl(pythonMinor: String) =
-    "https://rmyndharis.github.io/VSCodroid/wheels/$pythonMinor/wheels.html"
+internal fun wheelhouseUrl(pythonMinor: String, opensslMajor: Int? = null): String {
+    val slot = if (opensslMajor != null && opensslMajor >= 4) {
+        "$pythonMinor-openssl$opensslMajor"
+    } else {
+        pythonMinor
+    }
+    return "https://rmyndharis.github.io/VSCodroid/wheels/$slot/wheels.html"
+}
 
 
 /** First line of the pip.conf this app owns; a file without it is the user's. */
 internal const val PIP_CONF_HEADER = "# Written by VSCodroid on every launch."
 
 
-internal fun pipConfigContent(pythonMinor: String): String = """$PIP_CONF_HEADER
+internal fun pipConfigContent(pythonMinor: String, opensslMajor: Int? = null): String = """$PIP_CONF_HEADER
 # Your own settings belong in ~/.config/pip/pip.conf, which pip reads after this
 # file and which overrides any key set here.
 [global]
-find-links = ${wheelhouseUrl(pythonMinor)}
+find-links = ${wheelhouseUrl(pythonMinor, opensslMajor)}
 prefer-binary = true
 """
 

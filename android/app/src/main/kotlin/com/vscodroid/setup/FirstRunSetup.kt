@@ -1459,6 +1459,22 @@ class FirstRunSetup(
         }
 
     /**
+     * Highest OpenSSL major (`libcrypto.so.<N>`) this APK carries, or null if
+     * none. When a build ships a compatibility runtime alongside a newer major
+     * (for example `libcrypto.so.3` beside `libcrypto.so.4`), the newest major
+     * is what the bundled Python links.
+     */
+    internal fun opensslMajorInAssets(): Int? =
+        try {
+            context.assets.list("usr/lib")
+                ?.mapNotNull { OPENSSL_CRYPTO_NAME.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
+                ?.maxOrNull()
+        } catch (e: IOException) {
+            Logger.w(tag, "Could not list usr/lib assets: ${e.message}")
+            null
+        }
+
+    /**
      * Where the system trust store lives, as an injectable list so the bundle
      * builder can be exercised against a directory a test controls.
      *
