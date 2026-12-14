@@ -258,7 +258,10 @@ def check_apk(apk_path, readme, guide, constants):
     with zipfile.ZipFile(apk_path) as archive:
         assets = [entry for entry in archive.infolist()
                   if not entry.is_dir() and entry.filename.startswith("assets/")]
-    unpacked = [entry for entry in assets if not entry.filename.startswith("assets/nls/")]
+    unpacked = [
+        entry for entry in assets
+        if not entry.filename.startswith("assets/nls/") and entry.filename != "assets/asset-digests.tsv"
+    ]
     extracted = sum(entry.file_size for entry in unpacked)
     apk_bytes = pathlib.Path(apk_path).stat().st_size
     problems = []
@@ -266,8 +269,10 @@ def check_apk(apk_path, readme, guide, constants):
     # What FirstRunSetup.requiredExtractionBytes asks for. A fresh install allocates every file it
     # writes, block-rounded and with one more block of its own, and every directory: extractionSpace()
     # charges the same. The largest file is taken over the whole tree, as the Gradle build takes
-    # LARGEST_ASSET_BYTES. The few assets the APK carries that setup never writes (the notices, a
-    # baseline profile) are counted too, which moves the result by well under a megabyte.
+    # LARGEST_ASSET_BYTES. The few remaining assets the APK carries that setup never writes (the
+    # notices, a baseline profile) are counted too, which moves the result by well under a megabyte;
+    # translation bundles and the asset digest manifest are excluded above because they are never
+    # unpacked.
     block = constants["EXTRACTION_BLOCK_BYTES"]
     slack = constants["EXTRACTION_SLACK_BYTES"]
     directories = set()
