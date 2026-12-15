@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added a status bar globe button (**VSCodroid: Open Local Server in Browser**) to open active local dev servers or the last opened URL directly in the device browser, and made **VSCodroid: Open in Browser** remember the last opened URL.
+
 ### Changed
 
 - Upgraded Code - OSS from 1.141.2 to 1.150.0, refreshing translations across all 13 bundled locales and updating `node-pty` to 1.2.0-beta.19.

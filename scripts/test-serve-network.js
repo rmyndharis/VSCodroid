@@ -26,6 +26,7 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const Module = require('module');
@@ -35,9 +36,10 @@ const Module = require('module');
 // reading the extension's real l10n bundles when a non-English locale is active.
 let activeLocale = 'en';
 const registeredCommands = new Map();
-const uiEvents = { info: [], warning: [], picks: [], progress: [], clipboard: [] };
+const uiEvents = { info: [], warning: [], picks: [], progress: [], clipboard: [], executed: [] };
 let nextPick = () => undefined;
 let nextInput = () => undefined;
+let executeResult;
 function translate(message, ...args) {
     let text = message;
     if (activeLocale !== 'en') {
@@ -56,6 +58,10 @@ const vscodeStub = {
         registerCommand: (id, fn) => {
             registeredCommands.set(id, fn);
             return { dispose() {} };
+        },
+        executeCommand: async (id, ...args) => {
+            uiEvents.executed.push([id, ...args]);
+            return typeof executeResult === 'function' ? executeResult(id, ...args) : executeResult;
         },
     },
     window: {
@@ -232,6 +238,197 @@ function defaultsAreSane() {
             `${port} is not a usable TCP port`,
         );
     }
+    assert.ok(
+        ext.COMMON_DEV_PORTS.includes(5500) && ext.COMMON_DEV_PORTS.includes(5501),
+        'Live Server default ports 5500 and 5501 must be in COMMON_DEV_PORTS',
+    );
+}
+
+function parseLocalhostUrlChecks() {
+    assert.deepStrictEqual(
+        ext.parseLocalhostUrl('http://localhost:5500'),
+        { url: 'http://localhost:5500', port: 5500, isRoot: true },
+    );
+    assert.deepStrictEqual(
+        ext.parseLocalhostUrl('http://localhost:5500/'),
+        { url: 'http://localhost:5500/', port: 5500, isRoot: true },
+    );
+    assert.deepStrictEqual(
+        ext.parseLocalhostUrl('http://127.0.0.1:3000'),
+        { url: 'http://127.0.0.1:3000', port: 3000, isRoot: true },
+    );
+    assert.deepStrictEqual(
+        ext.parseLocalhostUrl('http://[::1]:5173'),
+        { url: 'http://[::1]:5173', port: 5173, isRoot: true },
+    );
+    assert.deepStrictEqual(
+        ext.parseLocalhostUrl('http://localhost:5500/app/index.html?x=1'),
+        { url: 'http://localhost:5500/app/index.html?x=1', port: 5500, isRoot: false },
+    );
+    assert.deepStrictEqual(
+        ext.parseLocalhostUrl('https://localhost:8443'),
+        { url: 'https://localhost:8443', port: 8443, isRoot: false },
+    );
+    assert.deepStrictEqual(
+        ext.parseLocalhostUrl('http://localhost'),
+        { url: 'http://localhost', port: 80, isRoot: true },
+    );
+    for (const rejected of [
+        null,
+        undefined,
+        '',
+        'not a url',
+        'http://192.168.1.5:3000',
+        'https://example.com',
+        'file:///tmp/index.html',
+    ]) {
+        assert.strictEqual(
+            ext.parseLocalhostUrl(rejected),
+            null,
+            `expected null for ${JSON.stringify(rejected)}`,
+        );
+    }
+}
+
+async function scanLocalPortsChecks() {
+    const { connect, dialled } = fakeConnector(new Set(['127.0.0.1:5500', '::1:5173']));
+    const found = await ext.scanLocalPorts([8080, 5500, 5173], connect);
+    assert.deepStrictEqual(found, [5173, 5500], 'scanLocalPorts should find IPv4 and IPv6 loopback servers sorted');
+    assert.ok(
+        dialled.includes('127.0.0.1:5173') && dialled.includes('::1:5173'),
+        'scanLocalPorts should probe both 127.0.0.1 and ::1',
+    );
+}
+
+function buildLocalServerItemsChecks() {
+    // Active port matching a root lastUrl is promoted first without duplicating the port.
+    const rootPromoted = ext.buildLocalServerItems({
+        activePorts: [3000, 5500],
+        lastUrl: 'http://localhost:5500/',
+        probedCount: 18,
+    });
+    assert.deepStrictEqual(
+        rootPromoted.map((i) => i.url),
+        ['http://localhost:5500', 'http://localhost:3000', null],
+        'active root lastUrl should be promoted first without duplicating port 5500',
+    );
+    assert.strictEqual(rootPromoted[2].manual, true);
+
+    // Active port matching a specific path keeps the exact path first, then active ports.
+    const pathPromoted = ext.buildLocalServerItems({
+        activePorts: [3000, 5500],
+        lastUrl: 'http://localhost:5500/app.html',
+        probedCount: 18,
+    });
+    assert.deepStrictEqual(
+        pathPromoted.map((i) => i.url),
+        ['http://localhost:5500/app.html', 'http://localhost:3000', 'http://localhost:5500', null],
+        'non-root lastUrl on an active port should appear first ahead of active port roots',
+    );
+
+    // Inactive or external lastUrl appears after active ports and before manual entry.
+    const externalLast = ext.buildLocalServerItems({
+        activePorts: [5500],
+        lastUrl: 'https://example.com/docs',
+        probedCount: 18,
+    });
+    assert.deepStrictEqual(
+        externalLast.map((i) => i.url),
+        ['http://localhost:5500', 'https://example.com/docs', null],
+    );
+
+    // No active ports and no lastUrl shows only the manual entry naming probedCount.
+    const empty = ext.buildLocalServerItems({
+        activePorts: [],
+        lastUrl: '',
+        probedCount: 18,
+    });
+    assert.strictEqual(empty.length, 1);
+    assert.strictEqual(empty[0].manual, true);
+    assert.ok(empty[0].detail.includes('18'));
+}
+
+async function openLocalServerEndToEndChecks() {
+    const startServer = () => new Promise((resolve, reject) => {
+        const server = net.createServer();
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
+    });
+    const dev = await startServer();
+    const editor = await startServer();
+    const prevEditorPort = process.env.VSCODROID_PORT;
+    const realIfaces = os.networkInterfaces;
+    const globalStore = new Map();
+    try {
+        process.env.VSCODROID_PORT = String(editor.port);
+        // Works completely offline (loopback only, no Wi-Fi required).
+        os.networkInterfaces = () => ({ lo: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }] });
+        for (const list of Object.values(uiEvents)) list.length = 0;
+        registeredCommands.clear();
+        ext.activate({
+            subscriptions: [],
+            globalState: {
+                get: (k, d) => (globalStore.has(k) ? globalStore.get(k) : d),
+                update: async (k, v) => { globalStore.set(k, v); },
+            },
+        });
+        const openLocal = registeredCommands.get('vscodroid.openLocalServer');
+        assert.ok(openLocal, 'openLocalServer command was not registered');
+
+        // 1. Live dev server port passed via hintUrl is detected; VSCODROID_PORT is excluded.
+        executeResult = true;
+        nextPick = (items) => items.find((i) => i.url === `http://localhost:${dev.port}`);
+        await openLocal(`http://localhost:${dev.port}`);
+        const firstPickItems = uiEvents.picks[0].items;
+        assert.ok(
+            firstPickItems.some((i) => i.url === `http://localhost:${dev.port}`),
+            'listening dev server port was not listed in Quick Pick',
+        );
+        assert.ok(
+            !firstPickItems.some((i) => i.url === `http://localhost:${editor.port}`),
+            'VSCODROID_PORT leaked into the local server Quick Pick',
+        );
+        assert.deepStrictEqual(
+            uiEvents.executed,
+            [['vscodroid.openInBrowser', `http://localhost:${dev.port}`]],
+            'picking an active local server did not invoke vscodroid.openInBrowser with its URL',
+        );
+        assert.strictEqual(
+            globalStore.get('openLocalServer.lastUrl'),
+            `http://localhost:${dev.port}`,
+            'openLocalServer did not persist the opened URL',
+        );
+
+        // 2. If openInBrowser returns false (declined), globalState is not overwritten.
+        uiEvents.executed.length = 0;
+        executeResult = false;
+        nextPick = (items) => items.find((i) => i.url === 'https://declined.example');
+        await openLocal('https://declined.example');
+        assert.strictEqual(
+            globalStore.get('openLocalServer.lastUrl'),
+            `http://localhost:${dev.port}`,
+            'declined URL overwrote stored openLocalServer.lastUrl',
+        );
+
+        // 3. Picking manual entry invokes vscodroid.openInBrowser with no URL argument.
+        uiEvents.executed.length = 0;
+        executeResult = true;
+        nextPick = (items) => items.find((i) => i.manual);
+        await openLocal();
+        assert.deepStrictEqual(
+            uiEvents.executed,
+            [['vscodroid.openInBrowser']],
+            'picking Enter a URL did not invoke vscodroid.openInBrowser without arguments',
+        );
+    } finally {
+        executeResult = undefined;
+        nextPick = () => undefined;
+        os.networkInterfaces = realIfaces;
+        if (prevEditorPort === undefined) delete process.env.VSCODROID_PORT;
+        else process.env.VSCODROID_PORT = prevEditorPort;
+        await new Promise((r) => dev.server.close(r));
+        await new Promise((r) => editor.server.close(r));
+    }
 }
 
 function bindGuidancePrefersSpecificLanAddress() {
@@ -347,6 +544,17 @@ async function localizedRenderingChecks() {
             [deBundle['This device is not on a network right now. Connect to Wi-Fi, then run this again.']],
             'offline warning was not localized in German',
         );
+
+        // Localized Open Local Server Quick Pick items in German.
+        const deItems = ext.buildLocalServerItems({
+            activePorts: [5500],
+            lastUrl: 'http://localhost:5500/app',
+            probedCount: ext.COMMON_DEV_PORTS.length,
+        });
+        assert.strictEqual(deItems[0].detail, deBundle['Last opened URL, select to open in browser']);
+        assert.strictEqual(deItems[1].detail, deBundle['Listening on this device, select to open in browser']);
+        assert.strictEqual(deItems[2].label, `$(edit) ${deBundle['Enter a URL…']}`);
+        assert.strictEqual(deItems[2].detail, deBundle['Open another address in your device browser']);
     } finally {
         activeLocale = 'en';
         os.networkInterfaces = realIfaces;
@@ -363,6 +571,10 @@ async function main() {
     await noLanAddressMeansLocalOnly();
     candidatesMergeAndSort();
     defaultsAreSane();
+    parseLocalhostUrlChecks();
+    await scanLocalPortsChecks();
+    buildLocalServerItemsChecks();
+    await openLocalServerEndToEndChecks();
     bindGuidancePrefersSpecificLanAddress();
     await localizedRenderingChecks();
 

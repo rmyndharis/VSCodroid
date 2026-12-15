@@ -2155,7 +2155,7 @@ then not shown, but they are not lost:
 If the preview tab or the device browser opens but the page does not load:
 
 1. Verify the server is running in the terminal (check for errors).
-2. Use the host and port the dev server printed. `http://localhost:PORT` and
+2. Tap the globe icon in the status bar (or run **VSCodroid: Open Local Server in Browser**) to pick an active local server or reopen the last opened URL directly in your device browser. **VSCodroid: Open in Browser** also remembers the last URL you opened. `http://localhost:PORT` and
    `http://127.0.0.1:PORT` reach the same loopback server, and either works.
    `0.0.0.0` is an address to bind to, not one to browse to.
 3. To reach the server from **another device** on the same network, restart it

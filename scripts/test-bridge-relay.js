@@ -265,6 +265,7 @@ const shown = { info: [], error: [] };
 // Every warning shown, with the options and the buttons it was shown with.
 const warnings = [];
 let inputBoxAnswer = null;
+let lastInputBoxOptions = null;
 // The folders the extension activates into, the listeners it leaves for a folder
 // added afterwards, and the commands it runs on its own.
 let workspaceFolders = [];
@@ -338,7 +339,7 @@ const vscodeStub = {
         },
     },
     window: {
-        showInputBox: async () => inputBoxAnswer,
+        showInputBox: async (options) => { lastInputBoxOptions = options; return inputBoxAnswer; },
         showInformationMessage: async (m, ...items) => {
             shown.info.push(m);
             return infoChoice ? infoChoice(items) : undefined;
@@ -912,19 +913,111 @@ async function main() {
     // The control. Without it, a relay that reported failure unconditionally
     // would satisfy the assertion above and put an error in front of every
     // successful open.
+    const browserBar = statusItems.filter((item) => item.args[0] === 'openInBrowser').pop();
+    assert.ok(browserBar && browserBar.shown, 'openInBrowser status bar item was not created and shown');
+    assert.deepStrictEqual(
+        browserBar.args,
+        ['openInBrowser', vscodeStub.StatusBarAlignment.Right, -90],
+        'openInBrowser status bar item should sit on the right with its own id',
+    );
+    assert.strictEqual(browserBar.text, '$(globe)', 'openInBrowser status bar text should be compact');
+    assert.deepStrictEqual(
+        browserBar.command,
+        { title: 'Open in Browser', command: 'vscodroid.openLocalServer', arguments: [] },
+        'openInBrowser status bar item should invoke vscodroid.openLocalServer',
+    );
+    // Declined URLs above must never replace the default input value.
+    assert.strictEqual(
+        lastInputBoxOptions && lastInputBoxOptions.value,
+        'http://localhost:',
+        'a declined URL polluted the remembered Open in Browser input value',
+    );
+
     const opened = await run('http://localhost:3000', '');
     assert.strictEqual(opened.calls.length, 1, 'the relay never reached the bridge');
     assert.strictEqual(
         opened.error.length, 0,
         'a URL the bridge opened must not surface an error; got ' + JSON.stringify(opened.error),
     );
+    assert.strictEqual(
+        state.get('openInBrowser.lastUrl'),
+        'http://localhost:3000',
+        'successful Open in Browser did not persist the last URL',
+    );
+    assert.strictEqual(
+        browserBar.tooltip,
+        'Open in Browser (http://localhost:3000)',
+        'status bar tooltip did not reflect the last opened URL',
+    );
+    assert.deepStrictEqual(
+        browserBar.command.arguments,
+        ['http://localhost:3000'],
+        'status bar command did not carry the last opened URL',
+    );
 
-    // Cancelling the input box must not reach Android at all.
+    // Cancelling the input box must not reach Android at all, and the prompt
+    // must now pre-fill the last successfully opened URL.
     for (const [label, value] of [['cancelled', undefined], ['whitespace', '   ']]) {
+        lastInputBoxOptions = null;
         const inert = await run(value, '');
+        assert.strictEqual(
+            lastInputBoxOptions && lastInputBoxOptions.value,
+            'http://localhost:3000',
+            `next Open in Browser prompt (${label}) did not pre-fill the remembered URL`,
+        );
         assert.strictEqual(inert.calls.length, 0, `${label} input still called the bridge`);
         assert.strictEqual(inert.error.length, 0, `${label} input surfaced an error`);
     }
+
+    // Passing a URL string directly (from the local server picker) skips the
+    // input box, opens via the bridge, updates the status bar, and survives a
+    // fresh activation.
+    lastInputBoxOptions = null;
+    shown.error.length = 0; bridgeCalls.length = 0; bridgeAnswer = '';
+    const directOk = await openInBrowser('http://localhost:5500/index.html');
+    assert.strictEqual(directOk, true, 'direct openInBrowser should return true on success');
+    assert.strictEqual(lastInputBoxOptions, null, 'direct openInBrowser should not prompt with showInputBox');
+    assert.deepStrictEqual(
+        bridgeCalls,
+        [{ url: 'http://localhost:5500/index.html', token: 'test-token' }],
+        'direct openInBrowser did not forward the URL to the bridge',
+    );
+    assert.strictEqual(shown.error.length, 0, 'direct openInBrowser surfaced an unexpected error');
+    assert.strictEqual(browserBar.tooltip, 'Open in Browser (http://localhost:5500/index.html)');
+    assert.deepStrictEqual(browserBar.command.arguments, ['http://localhost:5500/index.html']);
+
+    // Non-string arguments (such as a Uri or menu context object) fall back to
+    // the input box pre-filled with the remembered URL.
+    lastInputBoxOptions = null;
+    inputBoxAnswer = undefined;
+    const ignoredArg = await openInBrowser({ notAString: true });
+    assert.strictEqual(ignoredArg, false);
+    assert.strictEqual(
+        lastInputBoxOptions && lastInputBoxOptions.value,
+        'http://localhost:5500/index.html',
+        'non-string argument did not fall back to the pre-filled input box',
+    );
+
+    // A globalState persistence error after Android already opened the browser
+    // must not surface a false "Failed to open browser" error.
+    shown.error.length = 0; bridgeCalls.length = 0; bridgeAnswer = '';
+    storageUpdate = async () => { throw new Error('storage full'); };
+    try {
+        const persistedErrOk = await openInBrowser('http://localhost:5501');
+        assert.strictEqual(persistedErrOk, true);
+        assert.strictEqual(
+            shown.error.length, 0,
+            'globalState.update failure after openExternalUrl surfaced an error: ' + JSON.stringify(shown.error),
+        );
+    } finally {
+        storageUpdate = undefined;
+    }
+
+    // A fresh activation restores the persisted URL into the status bar item.
+    await pageLoad([]);
+    const restoredBar = statusItems.filter((item) => item.args[0] === 'openInBrowser').pop();
+    assert.strictEqual(restoredBar.tooltip, 'Open in Browser (http://localhost:5501)');
+    assert.deepStrictEqual(restoredBar.command.arguments, ['http://localhost:5501']);
 
     // The other reader of the same answer. `injectWindowOpenOverride` calls the
     // same bridge method and decides from its answer whether the click was
@@ -1720,7 +1813,7 @@ async function main() {
     // report is closed.
     // Every page load activates the extension again; the command run above is
     // the newest activation's, and so is its item.
-    const copyItem = statusItems.filter((item) => item.shown).pop();
+    const copyItem = statusItems.filter((item) => item.args[0] === 'copyBugReport' && item.shown).pop();
     const itemRuns = copyItem && copyItem.command;
     assert.ok(
         itemRuns && itemRuns.command === 'vscodroid.copyBugReport' && itemRuns.arguments[0] === openedDocs[0],
@@ -2258,7 +2351,7 @@ async function main() {
                 }
                 return items.includes(deCopyBtn) ? deCopyBtn : undefined;
             });
-            const deStatusItem = statusItems.filter((item) => item.shown).pop();
+            const deStatusItem = statusItems.filter((item) => item.args[0] === 'copyBugReport' && item.shown).pop();
             assert.strictEqual(
                 deStatusItem.text,
                 `$(copy) ${deBundle['Copy Bug Report']}`,
@@ -2283,6 +2376,12 @@ async function main() {
             assert.strictEqual(
                 warnings[0].message,
                 deBundle['Android hides the files other apps saved in {0}.'].replace('{0}', 'de-notes'),
+            );
+            const deBrowserBar = statusItems.filter((item) => item.args[0] === 'openInBrowser').pop();
+            assert.strictEqual(
+                deBrowserBar.tooltip,
+                deBundle['Open in Browser ({0})'].replace('{0}', 'http://localhost:5501'),
+                'openInBrowser status bar tooltip was not localized in German: ' + deBrowserBar.tooltip,
             );
             assert.deepStrictEqual(
                 warnings[0].items, [deOpenBtn, deBundle['Allow All Files Access'], deDontShowBtn],
