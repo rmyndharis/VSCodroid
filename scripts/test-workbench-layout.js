@@ -254,6 +254,11 @@ function bars() {
       assert.equal(status.call(layout, {}), !hidden, 'main-window compression must not hide auxiliary bars');
     }
   }
+
+  // Rebuilding the workbench grid (e.g. applyPartsLayoutState) in a short window must keep status bar hidden.
+  const gridStatusVisible = text.match(/data: \{ type: Parts\.STATUSBAR_PART \},[\s\S]+?visible: ([^\n]+)/)?.[1]?.trim();
+  assert.equal(gridStatusVisible, 'this.isVisible(Parts.STATUSBAR_PART, mainWindow)',
+    'createGridDescriptor must use isVisible for STATUSBAR_PART so short-window hides survive grid rebuild');
 }
 
 function panel() {
@@ -479,6 +484,48 @@ function panelRoundTrip() {
   assert.equal(closed.grid.height, 176, 'a second short window replaced the remembered height of a closed panel with its squeezed size');
 }
 
+function partsLayoutState() {
+  const text = source('0034');
+  const panelBlock = text.match(/panel: \{\n([\s\S]+?)\n\t\t\t\},/)[1];
+  const visibleExpr = panelBlock.match(/visible: ([^,\n]+),/)[1];
+  const sizeExpr = panelBlock.match(/size: ([\s\S]+?),\n\t\t\t\tposition:/)[1];
+  const getVisible = vm.runInNewContext(`(function(restored) { return ${visibleExpr}; })`, context);
+  const getSize = vm.runInNewContext(`(function(panelPosition, panelMaximized) { return ${sizeExpr}; })`, context);
+
+  assert.equal(getVisible.call({ panelYielded: true, isVisible: () => false }, undefined), true,
+    'getPartsLayoutState must report a yielded panel as visible');
+  assert.equal(getVisible.call({ panelYielded: false, isVisible: () => false }, undefined), false,
+    'getPartsLayoutState must report a user-closed panel as hidden');
+  assert.equal(getVisible.call({ panelYielded: true, isVisible: () => false }, { panelVisible: false }), false,
+    'getPartsLayoutState must honor auxiliary bar restored visibility when maximized');
+
+  for (const panelMaximized of [false, true]) {
+    const layout = {
+      panelHeightBeforeShort: 203,
+      panelPartView: {},
+      stateModel: { getRuntimeValue: key => key === 'PANEL_LAST_NON_MAXIMIZED_HEIGHT' ? 77 : 292 },
+      getPartSize: (_view, _part, isHeight) => isHeight ? 77 : 292,
+    };
+    assert.equal(getSize.call(layout, 'bottom', panelMaximized), 203,
+      `getPartsLayoutState must report panelHeightBeforeShort for horizontal panel (maximized=${panelMaximized})`);
+    assert.equal(getSize.call(layout, 'right', panelMaximized), 292,
+      `getPartsLayoutState must not use horizontal panelHeightBeforeShort for vertical panel (maximized=${panelMaximized})`);
+  }
+
+  const heightAssign = text.match(/this\.panelHeightBeforeShort = (this\.shortWindow[\s\S]+?);/)[1];
+  const computeHeight = vm.runInNewContext(`(function(state) { return ${heightAssign}; })`, context);
+  assert.equal(computeHeight.call({ shortWindow: true }, { panel: { position: 'bottom', size: 220 } }), 220,
+    'applyPartsLayoutState in a short window remembers applied horizontal panel size');
+  assert.equal(computeHeight.call({ shortWindow: true }, { panel: { position: 'right', size: 280 } }), undefined,
+    'applyPartsLayoutState for a vertical panel clears horizontal panelHeightBeforeShort');
+  assert.equal(computeHeight.call({ shortWindow: false }, { panel: { position: 'bottom', size: 220 } }), undefined,
+    'applyPartsLayoutState in a tall window clears stale panelHeightBeforeShort');
+  assert.ok(text.includes('this.panelYielded = false;\n\t\tthis.panelHeightBeforeShort ='),
+    'applyPartsLayoutState resets panelYielded before rebuilding the grid');
+  assert.ok(text.includes('if (focusMoves) {\n\t\t\tthis.focus();\n\t\t}\n\n\t\tthis.updatePanelYield();'),
+    'applyPartsLayoutState re-evaluates updatePanelYield after focus settles');
+}
+
 function panelMinimumWidth() {
   const text = source('0041');
   for (const android of [false, true]) {
@@ -597,7 +644,7 @@ function swatchTap() {
   assert.match(text, /getContainerDomNode\(\), TouchEventType\.Tap,[\s\S]+\}, true\)\);/, 'listen on the container, in the capture phase');
 }
 
-const sections = { activity, 'activity-lifecycle': activityLifecycle, 'activity-overflow': activityOverflow, modal, bars, panel, sash, 'status-toggle': statusToggle, 'panel-save': panelSave, 'panel-round-trip': panelRoundTrip, 'panel-minimum-width': panelMinimumWidth, 'terminal-ranges': terminalRanges, 'gesture-target': gestureTarget, 'swatch-tap': swatchTap };
+const sections = { activity, 'activity-lifecycle': activityLifecycle, 'activity-overflow': activityOverflow, modal, bars, panel, sash, 'status-toggle': statusToggle, 'panel-save': panelSave, 'panel-round-trip': panelRoundTrip, 'parts-layout-state': partsLayoutState, 'panel-minimum-width': panelMinimumWidth, 'terminal-ranges': terminalRanges, 'gesture-target': gestureTarget, 'swatch-tap': swatchTap };
 for (const name of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(sections)) {
   assert.ok(sections[name], `Unknown section ${name}`);
   sections[name]();

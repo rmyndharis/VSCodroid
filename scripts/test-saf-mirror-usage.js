@@ -121,23 +121,27 @@ function browserFixture(nativeAnswer = true) {
 }
 function serviceFixture(helper, workspace, publish, warnings = []) {
     class Workspace {
-        constructor(id, folders, transient, configuration) {
+        constructor(id, folders, transient, configuration, _ignorePathCasing, _remoteAuthority, uri) {
             this.id = id;
             this.folders = folders;
             this.transient = transient;
             this.configuration = configuration;
+            this.uri = uri;
             this.initialized = false;
         }
     }
     const context = { claimSafMirrorPaths: helper.claimSafMirrorPaths, mark() {},
-        toWorkspaceFolders, Workspace,
+        toWorkspaceFolders, Workspace, WorkspaceFolder,
+        WorkbenchState: { EMPTY: 1, FOLDER: 2, WORKSPACE: 3 },
         ConfigurationTarget: { WORKSPACE_FOLDER: 1, WORKSPACE: 2 } };
     vm.runInNewContext(transpile(configurationSource, 'configurationService.ts') + '\nglobalThis.SelectedWorkspaceService = WorkspaceService;', context);
     return Object.assign(new context.SelectedWorkspaceService(), {
         initialized: false,
         initialWorkspaceSettings: undefined,
         logService: { warn: (message, error) => warnings.push(error ?? message) },
-        workspace: { folders: [], configuration: undefined },
+        workspace: { id: 'single', folders: [], configuration: undefined, uri: undefined },
+        uriIdentityService: { extUri: { ...extUri, isEqual: (a, b) => a?.toString() === b?.toString(), ignorePathCasing: () => false } },
+        getWorkbenchState() { return this.workspace?.folders?.length === 1 && !this.workspace?.configuration ? 2 : 3; },
         _configuration: { toData: () => ({}), compareAndUpdateWorkspaceConfiguration: () => ({}) },
         _onDidChangeWorkspaceFolders: { fire: () => publish('member-event') },
         async createWorkspace() { return workspace; },
@@ -719,6 +723,59 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
         assert.deepEqual(refusedPublishInUpdate.publications, [['/a', configPath.path]]);
         assert.equal(refusedPublishInUpdate.warnings.length, 1);
         assert.match(refusedPublishInUpdate.warnings[0].message, /local copy/i);
+        cases++;
+    }
+    {
+        // doSetFolderLocation must claim the destination path before applying configuration
+        // and publish the updated workspace folder root immediately after.
+        const fixture = browserFixture();
+        delete fixture.browser.__vscodroid.authToken;
+        const primary = remote(`${filesRoot}/saf-mirrors/aaaaaaaaaaaa`);
+        const alternate = remote(memberB);
+        const service = serviceFixture(fixture.helper, null, type => fixture.events.push({ type }));
+        service.workspace = {
+            id: 'single',
+            folders: [new WorkspaceFolder({ uri: primary, name: 'a', index: 0 }, { uri: primary.toString() })],
+            configuration: null,
+            uri: primary,
+        };
+        const switching = service.doSetFolderLocation(alternate, true);
+        await settle();
+        assert.deepEqual(fixture.events, [], 'folder location switch published before native acknowledgement');
+        fixture.ready();
+        await switching;
+        assert.deepEqual(fixture.events.map(event => event.type), ['claim', 'initial-publication', 'claim']);
+        assert.deepEqual(fixture.events[0].paths, [memberB]);
+        assert.deepEqual(fixture.publications, [[memberB]]);
+        assert.equal(service.workspace.folders[0].uri.path, memberB);
+        cases++;
+    }
+    {
+        // Refused claim during doSetFolderLocation warns and does not publish the refused root.
+        const fixture = browserFixture(false);
+        const warnings = [];
+        const primary = remote(`${filesRoot}/saf-mirrors/aaaaaaaaaaaa`);
+        const alternate = remote(memberB);
+        const service = serviceFixture(fixture.helper, null, type => fixture.events.push({ type }), warnings);
+        service.workspace = {
+            id: 'single',
+            folders: [new WorkspaceFolder({ uri: primary, name: 'a', index: 0 }, { uri: primary.toString() })],
+            configuration: null,
+            uri: primary,
+        };
+        await service.doSetFolderLocation(alternate, true);
+        assert.deepEqual(fixture.publications, [], 'refused folder location root was published');
+        assert.equal(warnings.length, 2);
+        warnings.forEach(warning => assert.match(warning.message, /local copy/i));
+        cases++;
+    }
+    {
+        // Patch 0056 must guard doSetFolderLocation with addedFoldersAreTrusted before touching workspace state.
+        const trustPatch = fs.readFileSync(hostPath.join(root, 'patches/0056-ask-before-adding-a-folder-in-place.patch'), 'utf8');
+        const guardIdx = trustPatch.indexOf('if (!addedFoldersAreTrusted([location]))');
+        assert.ok(guardIdx > 0, 'patch 0056 is missing addedFoldersAreTrusted guard in doSetFolderLocation');
+        const hunkSnippet = trustPatch.slice(guardIdx, guardIdx + 120);
+        assert.match(hunkSnippet, /throw new Error\('Folder location is not trusted'\)/);
         cases++;
     }
     console.log(JSON.stringify({ cases, result: 'passed', scope: 'selected actual methods and functions with bounded dependency stubs' }));

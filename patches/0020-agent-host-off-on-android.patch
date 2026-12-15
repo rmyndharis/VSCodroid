@@ -51,11 +51,48 @@ Android, and its workbench is only ever shown by the app's WebView on the
 same device. A desktop browser reaching the server some other way would
 still start the host, and get the host process without a backend.
 
-The log line is also the only text in the hunk that survives minification,
-so it is what the Verify stage greps workbench.js for. The injected
-ILogService is one upstream's own unit test for this class does not supply;
-no gate here runs that test.
+The log line is also the only text in the enablement hunk that survives
+minification, so it is what the Verify stage greps workbench.js for. The
+injected ILogService is one upstream's own unit test for this class does not
+supply; no gate here runs that test.
 
+EditorRemoteAgentHostServiceClient.startAgentHost() is also guarded by
+IAgentHostEnablementService.enabled.get() so direct callers outside the
+constructor autorun (such as Microsoft account setup and Mission Control
+sharing) cannot connect to the remote agent host when it is disabled on Android.
+
+diff --git a/src/vs/workbench/services/agentHost/browser/editorRemoteAgentHostServiceClient.ts b/src/vs/workbench/services/agentHost/browser/editorRemoteAgentHostServiceClient.ts
+index 04194cd9..a6d19b82 100644
+--- a/src/vs/workbench/services/agentHost/browser/editorRemoteAgentHostServiceClient.ts
++++ b/src/vs/workbench/services/agentHost/browser/editorRemoteAgentHostServiceClient.ts
+@@ -101,7 +101,7 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
+ 
+ 	constructor(
+ 		@IRemoteAgentService private readonly _remoteAgentService: IRemoteAgentService,
+-		@IAgentHostEnablementService agentHostEnablementService: IAgentHostEnablementService,
++		@IAgentHostEnablementService private readonly _agentHostEnablementService: IAgentHostEnablementService,
+ 		@IInstantiationService instantiationService: IInstantiationService,
+ 		@ILogService private readonly _logService: ILogService,
+ 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+@@ -190,7 +190,7 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
+ 		}));
+ 
+ 		this._register(autorun(reader => {
+-			if (agentHostEnablementService.enabled.read(reader)) {
++			if (this._agentHostEnablementService.enabled.read(reader)) {
+ 				this.startAgentHost();
+ 			}
+ 		}));
+@@ -249,6 +249,9 @@ export class EditorRemoteAgentHostServiceClient extends Disposable implements IA
+ 	}
+ 
+ 	startAgentHost(): void {
++		if (!this._agentHostEnablementService.enabled.get()) {
++			return;
++		}
+ 		this._connect().catch(err => this._logService.warn(`${LOG_PREFIX} Connect failed`, err));
+ 	}
+ 
 diff --git a/src/vs/workbench/services/agentHost/browser/webAgentHostEnablementService.ts b/src/vs/workbench/services/agentHost/browser/webAgentHostEnablementService.ts
 index d50f022c..de242a0d 100644
 --- a/src/vs/workbench/services/agentHost/browser/webAgentHostEnablementService.ts

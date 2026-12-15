@@ -11,6 +11,36 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 
 class WorkspaceService {
+	private async doSetFolderLocation(location: URI, trusted: boolean | undefined): Promise<void> {
+		if (this.getWorkbenchState() !== WorkbenchState.FOLDER) {
+			throw new Error('Folder locations are only supported in single-folder workspaces');
+		}
+
+		const folder = this.workspace.folders[0];
+		if (this.uriIdentityService.extUri.isEqual(folder.uri, location)) {
+			return; // already there
+		}
+
+		const workspace = new Workspace(
+			this.workspace.id,
+			[new WorkspaceFolder({ uri: location, name: folder.name, index: 0 }, { uri: location.toString() })],
+			false,
+			null,
+			uri => this.uriIdentityService.extUri.ignorePathCasing(uri),
+			undefined,
+			this.workspace.uri);
+		workspace.initialized = true;
+		if (trusted !== undefined) {
+			this.isWorkspaceTrusted = trusted;
+		}
+		// Keep session (memory) settings: the workspace is the same, only its folder location changed
+		await this.updateWorkspaceAndInitializeConfiguration(workspace, true, true, true);
+	}
+
+	public isInsideWorkspace(resource: URI): boolean {
+		return !!this.getWorkspaceFolder(resource);
+	}
+
 	async initialize(arg: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<void> {
 		mark('code/willInitWorkspaceService');
 

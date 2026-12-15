@@ -18,11 +18,14 @@ show still ends the yield. Moving a yielded panel to a side preserves its rememb
 height instead of saving the height squeezed by the short grid.
 Moving a side panel back above or below the editor in a short window also remembers the requested
 horizontal height before the grid squeezes it, so a subsequent focus resize can restore it.
+getPartsLayoutState reports a yielded panel as visible and prefers the remembered horizontal
+height when set, and applyPartsLayoutState resets the yield state, remembers the applied
+horizontal height in a short window, and re-evaluates updatePanelYield once focus is settled.
 
 Measured on an API 33 emulator (WebView 149, 411dp wide, landscape) with the keyboard up and the panel out: Ctrl+J used to do nothing the first time and show the panel at 97px, with the editor at 13px, the second time, and the panel was still 97px once the keyboard was away. Now the first press shows it, and a 203px panel is 203px after the keyboard goes away whether it was out, shown in the short window, closed there and shown again in a tall one, focused through it, or maximized when the window turned short and un-maximized in it. Killing the last terminal while the panel is out leaves it closed when the window turns tall.
 
 diff --git a/src/vs/workbench/browser/layout.ts b/src/vs/workbench/browser/layout.ts
-index 30f664d8..f04e9ab1 100644
+index b5a08f5f..752f7db2 100644
 --- a/src/vs/workbench/browser/layout.ts
 +++ b/src/vs/workbench/browser/layout.ts
 @@ -327,12 +327,14 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
@@ -97,7 +100,60 @@ index 30f664d8..f04e9ab1 100644
  			const auxiliaryBarSize = this.stateModel.getRuntimeValue(LayoutStateKeys.AUXILIARYBAR_HIDDEN)
  				? this.workbenchGrid.getViewCachedVisibleSize(this.auxiliaryBarPartView)
  				: this.workbenchGrid.getViewSize(this.auxiliaryBarPartView).width;
-@@ -2243,12 +2249,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -1923,16 +1929,18 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 			sideBar: {
+ 				visible: restored ? restored.sideBarVisible : this.isVisible(Parts.SIDEBAR_PART),
+ 				size: this.getPartSize(this.sideBarPartView, Parts.SIDEBAR_PART, false, LayoutStateKeys.SIDEBAR_SIZE),
+ 				...this.getViewContainerState(ViewContainerLocation.Sidebar)
+ 			},
+ 			panel: {
+-				visible: restored ? restored.panelVisible : this.isVisible(Parts.PANEL_PART),
+-				size: panelMaximized
+-					? this.stateModel.getRuntimeValue(isHorizontal(panelPosition) ? LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_HEIGHT : LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_WIDTH)
+-					: this.getPartSize(this.panelPartView, Parts.PANEL_PART, isHorizontal(panelPosition), LayoutStateKeys.PANEL_SIZE),
++				visible: restored ? restored.panelVisible : (this.isVisible(Parts.PANEL_PART) || this.panelYielded),
++				size: isHorizontal(panelPosition) && this.panelHeightBeforeShort !== undefined
++					? this.panelHeightBeforeShort
++					: panelMaximized
++						? this.stateModel.getRuntimeValue(isHorizontal(panelPosition) ? LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_HEIGHT : LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_WIDTH)
++						: this.getPartSize(this.panelPartView, Parts.PANEL_PART, isHorizontal(panelPosition), LayoutStateKeys.PANEL_SIZE),
+ 				position: panelPosition,
+ 				maximized: panelMaximized,
+ 				...this.getViewContainerState(ViewContainerLocation.Panel)
+ 			},
+ 			auxiliaryBar: {
+ 				visible: this.isVisible(Parts.AUXILIARYBAR_PART),
+@@ -2025,12 +2033,14 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 		this.stateModel.setRuntimeValue(LayoutStateKeys.EDITOR_HIDDEN, auxiliaryBarMaximized || panelMaximized || editorHiddenByChat);
+ 
+ 		// Maximized parts take the room of the hidden parts in the grid
+ 		this.stateModel.setInitializationValue(LayoutStateKeys.SIDEBAR_SIZE, state.sideBar.size);
+ 		this.stateModel.setInitializationValue(LayoutStateKeys.PANEL_SIZE, state.panel.size);
+ 		this.stateModel.setInitializationValue(LayoutStateKeys.AUXILIARYBAR_SIZE, state.auxiliaryBar.size);
++		this.panelYielded = false;
++		this.panelHeightBeforeShort = this.shortWindow && isHorizontal(state.panel.position) && state.panel.size > 0 ? state.panel.size : undefined;
+ 
+ 		// Creating the grid again moves the parts in the DOM, which takes the focus from what had it in them. Some
+ 		// parts show content outside their element, as an editor does for a notebook (see `hasFocus`)
+ 		const focused = getActiveElement();
+ 		const focusedView = isHTMLElement(focused)
+ 			? coalesce([this.titleBarPartView, this.bannerPartView, this.activityBarPartView, this.sideBarPartView, this.editorPartView, this.panelPartView, this.auxiliaryBarPartView, this.statusBarPartView, this.chatPartView]).find(view => isAncestorUsingFlowTo(focused, view.element))
+@@ -2095,12 +2105,14 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 
+ 		// The focus goes where it goes when the part that had it hides, once the view containers that can open at once did
+ 		if (focusMoves) {
+ 			this.focus();
+ 		}
+ 
++		this.updatePanelYield();
++
+ 		if (state.panel.position !== previousPanelPosition) {
+ 			this._onDidChangePanelPosition.fire(positionToString(state.panel.position));
+ 		}
+ 		if (auxiliaryBarMaximized !== wasAuxiliaryBarMaximized) {
+ 			this._onDidChangeAuxiliaryBarMaximized.fire();
+ 		}
+@@ -2243,12 +2255,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  			this.updateShortWindow(this._mainContainerDimension.height);
  
  			size(this.mainContainer, this._mainContainerDimension.width, this._mainContainerDimension.height);
@@ -111,7 +167,7 @@ index 30f664d8..f04e9ab1 100644
  			this.handleContainerDidLayout(this.mainContainer, this._mainContainerDimension);
  		}
  	}
-@@ -2670,12 +2677,16 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -2670,12 +2683,16 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  			return; // return: leaving maximised auxiliary bar made this part visible
  		}
  
@@ -128,7 +184,7 @@ index 30f664d8..f04e9ab1 100644
  
  		// Adjust CSS
  		if (hidden) {
-@@ -2691,12 +2702,22 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -2691,12 +2708,22 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  			this.toggleMaximizedPanel();
  		}
  
@@ -151,7 +207,7 @@ index 30f664d8..f04e9ab1 100644
  			this.paneCompositeService.hideActivePaneComposite(ViewContainerLocation.Panel);
  			if (
  				!isIOS &&						// do not auto focus on iOS (https://github.com/microsoft/vscode/issues/127832)
-@@ -2787,13 +2808,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -2787,13 +2814,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  		}
  
  		if (maximized) {
@@ -166,7 +222,7 @@ index 30f664d8..f04e9ab1 100644
  
  			// Taken before a hidden secondary side bar shows, as it takes its room from a chat part that fills the editor area
  			const chatPartOwnWidth = this.getChatPartOwnWidth();
-@@ -2988,12 +3009,23 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -2988,12 +3015,23 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  
  	/** Follows the parts of the grid as they show and hide. Called once, when the layout is created; protected for tests. */
  	protected listenToGridPartVisibility(): void {
@@ -190,7 +246,7 @@ index 30f664d8..f04e9ab1 100644
  
  				this._onDidChangePartVisibility.fire({ partId: part.getId(), visible });
  				this.handleContainerDidLayout(this.mainContainer, this._mainContainerDimension);
-@@ -3022,12 +3054,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -3022,12 +3060,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  
  		switch (part) {
  			case Parts.SIDEBAR_PART:
@@ -206,7 +262,7 @@ index 30f664d8..f04e9ab1 100644
  				this.setAuxiliaryBarHidden(!visible, true);
  				break;
  			case Parts.EDITOR_PART:
-@@ -3419,22 +3454,109 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -3419,22 +3460,109 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  	}
  
  	private shouldShowTitleBar(targetWindow: Window = mainWindow): boolean {
@@ -318,7 +374,7 @@ index 30f664d8..f04e9ab1 100644
  	updateMenubarVisibility(skipLayout: boolean): void {
  		const shouldShowTitleBar = this.shouldShowTitleBar();
  		if (!skipLayout && this.workbenchGrid && shouldShowTitleBar !== this.isVisible(Parts.TITLEBAR_PART, mainWindow)) {
-@@ -3509,13 +3631,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -3509,13 +3637,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  			// Save the current size of the panel for the new orthogonal direction
  			// If moving down, save the width of the panel
  			// Otherwise, save the height of the panel
@@ -333,7 +389,7 @@ index 30f664d8..f04e9ab1 100644
  		if (isHorizontal(position) && this.getPanelAlignment() !== 'center' && editorHidden) {
  			this.toggleMaximizedPanel();
  			editorHidden = false;
-@@ -3525,12 +3647,17 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -3525,12 +3653,17 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  
  		const sideBarVisible = this.isVisible(Parts.SIDEBAR_PART);
  		const auxiliaryBarVisible = this.isVisible(Parts.AUXILIARYBAR_PART);
@@ -351,7 +407,7 @@ index 30f664d8..f04e9ab1 100644
  			this.workbenchGrid.moveView(this.panelPartView, editorHidden ? size.height : this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_HEIGHT), this.editorPartView, Direction.Up);
  		} else if (position === Position.RIGHT) {
  			this.workbenchGrid.moveView(this.panelPartView, editorHidden ? size.width : this.stateModel.getRuntimeValue(LayoutStateKeys.PANEL_LAST_NON_MAXIMIZED_WIDTH), this.getChatPartOrEditorView(Direction.Right), Direction.Right);
-@@ -3558,12 +3685,14 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -3558,12 +3691,14 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  
  		if (isHorizontal(position)) {
  			this.adjustPartPositions(this.getSideBarPosition(), this.getPanelAlignment(), position);
