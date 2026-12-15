@@ -519,14 +519,15 @@ fi
 
 step "Tests the patches add"
 # Patches 0004, 0024, 0037, 0056, 0057, 0058, 0059 and 0060 add tests to upstream's own suites, and until this step nothing
-# ran them: core-ci type-checks and bundles, the Copilot compile and the package task run nothing, and upstream's
+# ran them: core-ci-pr type-checks and transpiles, the server-web bundle compiles the shipping output, the Copilot compile
+# and the package task run nothing, and upstream's
 # node runner (test/unit/node/index.js), which nothing here runs either, leaves out every `browser` directory,
 # which is where most of them are.
-# They need no Electron and no browser. core-ci transpiles them with the rest of the tree to out-build, but a plain import
+# They need no Electron and no browser. core-ci-pr transpiles them with the rest of the tree to out-build, but a plain import
 # of that cannot load the editor's browser layer in Node (it imports stylesheets), so each file is bundled
 # from src/ with the tree's own esbuild and run under its mocha, with a page of stand-ins for what the
-# editor's modules ask for when they load. Before core-ci, so that a failing test costs seconds and not the
-# minutes of that build; it needs the dependencies and the patched source and nothing core-ci makes. Written
+# editor's modules ask for when they load. Before core-ci-pr, so that a failing test costs seconds and not the
+# minutes of that build; it needs the dependencies and the patched source and nothing core-ci-pr makes. Written
 # here and not in a script of its own on purpose: this file is in the key of the server cache (hashFiles in
 # codeoss-build.yml) and a new one in scripts/ would not be.
 #
@@ -813,33 +814,46 @@ try {
 JS
 elapsed $(( SECONDS - t0 ))
 
-step "Build (core-ci)"
-# Two tasks, in the order Microsoft's own pipelines run them, and NOT the single
-# `vscode-reh-web-linux-$ARCH-min` that looks like the obvious entry point.
+step "Build (core-ci-pr + server-web bundle)"
+# Run `core-ci-pr` and then only the `server-web` bundle, followed by the
+# `-min-ci` packaging tail, rather than `core-ci` or the single
+# `vscode-reh-web-linux-$ARCH-min` task.
 #
-# That task still exists but nothing at Microsoft calls it: every shipping
-# pipeline runs `core-ci` and then the `-min-ci` packaging tail
-# (product-build-linux-compile.yml:211,311, and the darwin/win32/alpine
-# equivalents). `core-ci` is esbuild -- tsgo type-check, transpile, then bundle
-# straight into out-vscode-reh-web-min. The legacy gulp-and-mangler chain was
-# renamed `core-ci-old` (gulpfile.vscode.ts:195 at 1.138.0), invoked by nothing,
-# and is gone at 1.139.1.
+# `core-ci` (build/gulpfile.vscode.ts) runs `core-ci-pr` (API proposal check,
+# codicons, non-native extensions, extension media, build date, tsgo type-check,
+# and transpilation to out-build) and then launches all three shipping esbuild
+# targets in parallel: `esbuild-vscode-min` (desktop), `esbuild-vscode-reh-min`
+# (headless server), and `esbuild-vscode-reh-web-min` (server-web). Only
+# `out-vscode-reh-web-min` is packaged here. Running the desktop and headless
+# bundles concurrently alongside `server-web` hits the Linux OOM killer on
+# 16 GB `ubuntu-24.04-arm` runners during the mangle-privates and NLS
+# post-processing peak, and wastes build time on two trees this script discards.
 #
-# Calling `-min` cost eight failed builds, and every failure was in that
-# abandoned path: the mangler's protected-fields gate, 168 compile errors from
-# tests indexing private fields the mangler had renamed, 14 more from
-# dynamic-import destructuring, and a non-ASCII check inside a minify step
-# core-ci never runs. Microsoft says as much in
-# .github/instructions/buildNext.instructions.md: "The new build doesn't do
-# TypeScript-based mangling yet."
+# Calling `runEsbuildBundle` from `build/lib/esbuild.ts` keeps the exact
+# production flags upstream's `core-ci` and `gulpfile.reh.ts` pass to
+# `build/next/index.ts` (minify, mangle-privates, NLS, and the sourceMapBaseUrl
+# that the Prune stage later strips), while keeping `core-ci-pr`'s tsgo
+# type-check ahead of packaging, which `vscode-reh-web-linux-$ARCH-min` skips.
 t0=$SECONDS
-pnpm run gulp core-ci
+pnpm run gulp core-ci-pr
+node --input-type=module - "$VSCODE_COMMIT" <<'JS'
+import { runEsbuildBundle } from './build/lib/esbuild.ts';
+
+const commit = process.argv[2];
+await runEsbuildBundle(
+    'out-vscode-reh-web-min',
+    true,
+    true,
+    'server-web',
+    `https://main.vscode-cdn.net/sourcemaps/${commit}/core`,
+);
+JS
 elapsed $(( SECONDS - t0 ))
 
 step "Copilot extension (compile-copilot-extension-build)"
-# Not in core-ci. The reh-web package task reads built-in extensions out of
+# Not in core-ci-pr. The reh-web package task reads built-in extensions out of
 # .build/extensions (the extensionPaths glob of packageTask in gulpfile.reh.ts),
-# and the copilot extension is excluded from core-ci's non-native extension pass.
+# and the copilot extension is excluded from core-ci-pr's non-native extension pass.
 # Running compile-copilot-extension-build before packaging populates
 # .build/extensions/copilot so the reh-web package carries the built-in Copilot
 # Chat extension (which package-assets.sh later splits into toolchain_copilot).
@@ -862,8 +876,8 @@ done
 echo "  .build/extensions/copilot verified (package.json, dist/extension.js, LICENSE.txt)"
 
 step "Package (vscode-reh-web-linux-$ARCH-min-ci)"
-# Packaging only -- native extensions, the node download, the copy into place.
-# Correct precisely because core-ci has already produced out-vscode-reh-web-min.
+# Packaging only: native extensions, the node download, the copy into place.
+# Correct precisely because the Build stage has already produced out-vscode-reh-web-min.
 #
 # On failure, print both sides of the copy. This stage's errors name the output
 # tree, so without the input beside it there is nothing to tell "packaging did

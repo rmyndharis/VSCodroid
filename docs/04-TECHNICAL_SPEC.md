@@ -163,10 +163,12 @@ pnpm install --frozen-lockfile
 #    esbuild and run under its mocha in Node. One that fails, or does not run,
 #    stops the build.
 
-# 6. Build.
-npm run gulp core-ci
-npm run gulp compile-copilot-extension-build
-npm run gulp "vscode-reh-web-linux-arm64-min-ci"
+# 6. Build (type-check and non-native extensions via core-ci-pr, then only the
+#    server-web bundle via build/lib/esbuild.ts, Copilot extension, and packaging).
+pnpm run gulp core-ci-pr
+node --input-type=module -e "import { runEsbuildBundle } from './build/lib/esbuild.ts'; await runEsbuildBundle('out-vscode-reh-web-min', true, true, 'server-web', 'https://main.vscode-cdn.net/sourcemaps/' + process.argv[1] + '/core');" "$VSCODE_COMMIT"
+pnpm run gulp compile-copilot-extension-build
+pnpm run gulp "vscode-reh-web-linux-arm64-min-ci"
 
 # 7. Finish the packaged tree ($OUT, vscode-reh-web-linux-arm64). Prune removes
 #    the GNU/Linux node binary, the unreferenced embedder bundle, the agent
