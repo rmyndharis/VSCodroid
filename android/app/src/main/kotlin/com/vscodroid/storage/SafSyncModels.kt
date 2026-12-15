@@ -74,6 +74,7 @@ internal data class DocumentInfo(
 internal class ListingGaps {
     val unreadFolders = LinkedHashSet<String>()
     val skippedFolders = ArrayList<String>()
+    val unsafeNameFolders = LinkedHashSet<String>()
     var unusableNames = 0
     var waitedMs = 0L
 }

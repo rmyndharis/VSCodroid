@@ -128,6 +128,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     for (relative in skippedDirs) {
         unfetched.add(File(mirrorDir, relative).absolutePath)
     }
+    for (relative in listingGaps.unsafeNameFolders) {
+        if (relative.isNotEmpty()) unfetched.add(File(mirrorDir, relative).absolutePath)
+    }
 
     // What phase 2 is about to fetch, against what there is room for. Nothing is
     // refused on the strength of it: these are the sizes the provider reported, and a
@@ -295,6 +298,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     if (changes != null) {
         feedPendingDeletes(
             mirrorDir, documents, enumerationComplete, skippedDirs, { previousRecord }, { previousLineFor }, changes,
+            unsafeNameFolders = listingGaps.unsafeNameFolders,
         )
     }
 

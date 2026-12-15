@@ -1238,6 +1238,7 @@ internal fun SafSyncEngine.feedPendingDeletes(
     record: () -> Map<String, ByteArray?>?,
     lineFor: () -> Map<String, String>?,
     changes: ChangesDuringOpen,
+    unsafeNameFolders: Collection<String> = emptyList(),
 ) {
     val prefix = mirrorDir.absolutePath + File.separator
     val listed = documents.associateBy { it.relativePath }
@@ -1305,20 +1306,67 @@ internal fun SafSyncEngine.feedPendingDeletes(
         renaming += line
         destinations[line] = arrival.absolutePath
     }
+    // Whether [relative] and its entire subtree were listed completely without skipped,
+    // repeated, unreadable, or unsafe-named entries.
+    fun subtreeListedCompletely(relative: String) =
+        (listingComplete || unlisted.isNotEmpty()) &&
+            unlisted.none { it.isEmpty() || it == relative || it.startsWith("$relative/") || relative.startsWith("$it/") } &&
+            unsafeNameFolders.none { it == relative || it.startsWith("$relative/") }
     // Whether the device folder [relative] holds nothing that stays after this open's removals:
-    // the listing is complete, nothing under it was skipped or could not be listed, and every
-    // listed child has a standing removal in the journal (recursively for subfolders).
+    // requires a complete tree listing (no unseen folder may hold this identity's rename), no
+    // skipped/unlisted/unsafe-named entries under [relative], and every listed child removed or renamed.
     fun folderEmptied(relative: String, stands: (PendingDelete) -> Boolean?): Boolean =
         emptied.getOrPut(relative) {
             listingComplete &&
-                unlisted.none { it.isEmpty() || it == relative || it.startsWith("$relative/") } &&
+                subtreeListedCompletely(relative) &&
                 under[relative].orEmpty().all { name ->
                     val child = listed.getValue(name)
-                    linesAt[name].orEmpty().any {
-                        it.isDirectory == child.isDirectory && stands(it) == true
-                    } && (!child.isDirectory || folderEmptied(name, stands))
+                    if (child.isDirectory && name in renames) {
+                        true
+                    } else {
+                        linesAt[name].orEmpty().any {
+                            it.isDirectory == child.isDirectory && stands(it) == true
+                        } && (!child.isDirectory || folderEmptied(name, stands))
+                    }
                 }
         }
+    // Whether a device folder at [relative] whose name a local file now occupies will actually be
+    // deleted by replay rather than refused by [directoryDeleteIsSafe]. Covers both explicit
+    // per-child deletes (`rm -r`), moved-out folders (`MOVED_FROM` where only the folder line was
+    // journaled and each listed file must match the previous record and predate the removal), and
+    // child folders whose pending rename runs ahead of this folder's delete.
+    fun folderClearForReplacement(
+        relative: String,
+        seenAt: Long,
+        movedOut: Boolean,
+        stands: (PendingDelete) -> Boolean?,
+    ): Boolean {
+        if (!subtreeListedCompletely(relative)) return false
+        return under[relative].orEmpty().all { name ->
+            val child = listed.getValue(name)
+            if (child.isDirectory) {
+                if (name in renames) {
+                    true
+                } else {
+                    val dirLines = linesAt[name].orEmpty().filter { it.isDirectory }
+                    val standingMovedOut = dirLines.firstOrNull { !it.unlinked && stands(it) == true }
+                    val childMovedOut = movedOut || standingMovedOut != null
+                    val childSeenAt = if (!movedOut && standingMovedOut != null) standingMovedOut.seenAt else seenAt
+                    (movedOut || dirLines.any { stands(it) == true }) &&
+                        folderClearForReplacement(name, childSeenAt, childMovedOut, stands)
+                }
+            } else {
+                val fileLines = linesAt[name].orEmpty().filter { !it.isDirectory }
+                if (fileLines.isNotEmpty()) {
+                    fileLines.any { stands(it) == true }
+                } else {
+                    movedOut &&
+                        lineFor()?.get(escapeRecordPath(name))?.let { record()?.get(it) } != null &&
+                        (child.lastModified == 0L || child.lastModified <= seenAt)
+                }
+            }
+        }
+    }
     // Whether [entry] is offered as a removal (true), let go (false) or left for a later open (null).
     fun stands(entry: PendingDelete): Boolean? {
         val relative = entry.path.removePrefix(prefix)
@@ -1335,8 +1383,16 @@ internal fun SafSyncEngine.feedPendingDeletes(
             Files.exists(File(entry.path).toPath(), LinkOption.NOFOLLOW_LINKS) &&
                 !otherKindAt(File(entry.path), entry.isDirectory) -> false
             // A file listed is what the device holds there, whatever else could not be listed; a folder may hold more.
+            // If a local file already stands at a listed device folder whose subtree is unlisted, let the removal go
+            // rather than holding it in [removedDirectories], so phase 2 sets the file aside immediately instead of
+            // trapping it unpreserved across opens.
             (doc == null || entry.isDirectory) &&
-                unlisted.any { it.isEmpty() || relative == it || relative.startsWith("$it/") } -> null
+                unlisted.any { it.isEmpty() || relative == it || relative.startsWith("$it/") } ->
+                if (doc != null && entry.isDirectory && doc.isDirectory && otherKindAt(File(entry.path), isDirectory = true)) {
+                    false
+                } else {
+                    null
+                }
             doc == null -> if (listingComplete) false else null
             doc.isDirectory != entry.isDirectory -> false
             record() == null && (entry.isDirectory || entry.deviceCopy() == null) -> false
@@ -1345,9 +1401,10 @@ internal fun SafSyncEngine.feedPendingDeletes(
             // elsewhere: renamed, or taken by the next folder made after it was removed, as `/data` does. What stays is
             // what the journal does not remove, each name with a line that stands, as the open judges it here.
             // When a file now stands at the folder's name, offering a delete that the device will refuse leaves phase 2
-            // skipping [clearKindConflict] for a removal that never runs; offer it only when nothing inside stays.
+            // skipping [clearKindConflict] for a removal that never runs; offer it only when replay can clear the tree.
             else -> entry.key != null && if (otherKindAt(File(entry.path), isDirectory = true)) {
-                folderEmptied(relative, ::stands)
+                (entry in gone || entry.key !in keysInMirror || folderEmptied(relative, ::stands)) &&
+                    folderClearForReplacement(relative, entry.seenAt, movedOut = !entry.unlinked, ::stands)
             } else {
                 entry in gone || entry.key !in keysInMirror || folderEmptied(relative, ::stands)
             }

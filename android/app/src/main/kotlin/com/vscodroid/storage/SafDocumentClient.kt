@@ -413,6 +413,9 @@ internal fun SafSyncEngine.walkTreeImpl(
     }
     skipped.addAll(answer.skippedOnPurpose)
     gaps.skippedFolders.addAll(answer.skippedOnPurpose)
+    if (answer.hasUnsafeNames) {
+        gaps.unsafeNameFolders.add(parentRelPath)
+    }
 
     // Cursor is closed before caching or descending so at most one CursorWindow is held open
     // at any depth, and duplicated names are filtered out before populating docIdCache.
@@ -482,6 +485,8 @@ private class DirectoryAnswer(
     val repeatedNames: Set<String>,
     /** Rows left out for a name that cannot stand as a path segment, and the later rows of each repeated name. */
     val leftOutByName: Int,
+    /** Whether at least one child in this directory was skipped because its name failed [isSafeSegment]. */
+    val hasUnsafeNames: Boolean,
     /** Directories skipped on purpose ([SafSyncEngine.SKIP_DIRECTORIES]), by relative path. */
     val skippedOnPurpose: List<String>,
     /** The provider says more rows are coming. */
@@ -505,6 +510,7 @@ private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentR
     val repeatedNames = LinkedHashSet<String>()
     val skippedOnPurpose = ArrayList<String>()
     var leftOutByName = 0
+    var hasUnsafeNames = false
     var loading = false
     var failed = false
 
@@ -549,6 +555,7 @@ private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentR
                 if (!isSafeSegment(name)) {
                     Logger.w(tag, "Skipped a document whose display name is not a path segment")
                     leftOutByName++
+                    hasUnsafeNames = true
                     continue
                 }
 
@@ -603,7 +610,7 @@ private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentR
         )
         return null
     }
-    return DirectoryAnswer(entries, repeatedNames, leftOutByName, skippedOnPurpose, loading, failed)
+    return DirectoryAnswer(entries, repeatedNames, leftOutByName, hasUnsafeNames, skippedOnPurpose, loading, failed)
 }
 
 
