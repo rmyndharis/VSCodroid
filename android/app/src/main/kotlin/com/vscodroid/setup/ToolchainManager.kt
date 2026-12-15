@@ -22,6 +22,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
 
@@ -186,6 +187,22 @@ class ToolchainManager(internal val context: Context) {
 
         /** Serialises every read-modify-write cycle on `toolchains.json` and derived files. */
         internal val stateLock = Any()
+
+        /**
+         * Set when [repairInstalledToolchains] defers derived-file regeneration because
+         * [FirstRunSetup.runSetup] is actively unpacking `server/` and `usr/`, or when
+         * [FirstRunSetup.runSetup] finishes unpacking new files whose trampoline links and
+         * extension symlinks need regenerating. Flushed by [reconcileDeliveredPacks].
+         */
+        private val derivedFilesRefreshNeeded = AtomicBoolean(false)
+
+        /** Waits for any in-flight derived-file pass holding [stateLock] to finish before setup writes. */
+        internal fun awaitDerivedFilesBarrier() = synchronized(stateLock) {}
+
+        /** Records that derived files must be regenerated once setup completes. */
+        internal fun markDerivedFilesRefreshNeeded() {
+            derivedFilesRefreshNeeded.set(true)
+        }
 
         /** Process-wide coordination across multiple [ToolchainManager] instances. */
         internal val installsInFlight = ConcurrentHashMap.newKeySet<String>()
@@ -527,6 +544,13 @@ class ToolchainManager(internal val context: Context) {
      */
     fun reconcileDeliveredPacks() {
         ioExecutor.execute {
+            if (derivedFilesRefreshNeeded.getAndSet(false)) {
+                try {
+                    regenerateDerivedFiles()
+                } catch (e: Exception) {
+                    Logger.w(tag, "Could not refresh the toolchain environment after setup: ${e.message}")
+                }
+            }
             if (shouldUseHttpFallback()) return@execute
             try {
                 val installed = getInstalledToolchains()
@@ -1066,7 +1090,13 @@ class ToolchainManager(internal val context: Context) {
                 Logger.w(tag, "Could not add a toolchain's new environment: ${e.message}")
             }
             try {
-                regenerateDerivedFiles()
+                synchronized(stateLock) {
+                    if (FirstRunSetup.isSetupActive()) {
+                        derivedFilesRefreshNeeded.set(true)
+                    } else {
+                        derivedFiles.regenerateDerivedFilesLocked()
+                    }
+                }
             } catch (e: Exception) {
                 Logger.w(tag, "Could not refresh the toolchain environment: ${e.message}")
             }

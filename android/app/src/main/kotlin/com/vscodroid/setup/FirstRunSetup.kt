@@ -198,8 +198,11 @@ class FirstRunSetup(
         try {
             if (!isFirstRun()) return@withLock SetupResult.SUCCESS
             beforeUnpack()
+            setupActive.set(true)
+            ToolchainManager.awaitDerivedFilesBarrier()
             runSetupLocked()
         } finally {
+            setupActive.set(false)
             synchronized(progressLock) { lastProgress = null }
         }
     }
@@ -806,6 +809,7 @@ class FirstRunSetup(
             flushWritesToMedia()
 
             markSetupComplete()
+            ToolchainManager.markDerivedFilesRefreshNeeded()
 
             val elapsed = System.currentTimeMillis() - startTime
             if (assetDigests != null) {
@@ -985,32 +989,19 @@ class FirstRunSetup(
         destPath: String,
         assets: Array<String>,
         onBytes: ((Long) -> Unit)?,
-        parentVerified: VerifiedParentDir? = null,
     ): Boolean {
         val destDir = File(context.filesDir, destPath)
-        val canonicalDir: String?
-        if (parentVerified != null) {
-            // Parent was already verified unredirected; verifying destDir itself is not a symlink
-            // proves destDir is also unredirected without repeating realpath on every subdir.
-            if (Files.isSymbolicLink(destDir.toPath())) {
-                Logger.w(tag, "Not extracting assets through a redirected directory")
-                if (firstWriteFailure == null) firstWriteFailure = "$destPath is, or sits behind, a symbolic link"
-                return false
-            }
-            canonicalDir = "${parentVerified.canonicalPath}${File.separator}${destDir.name}"
-        } else {
-            if (!hasUnredirectedParent(destDir) || Files.isSymbolicLink(destDir.toPath())) {
-                Logger.w(tag, "Not extracting assets through a redirected directory")
-                // Named, because a link the user made is not cleared by Retry and
-                // the abort would otherwise print only which tree was incomplete.
-                if (firstWriteFailure == null) firstWriteFailure = "$destPath is, or sits behind, a symbolic link"
-                return false
-            }
-            canonicalDir = try {
-                destDir.canonicalPath
-            } catch (_: IOException) {
-                null
-            }
+        if (!hasUnredirectedParent(destDir) || Files.isSymbolicLink(destDir.toPath())) {
+            Logger.w(tag, "Not extracting assets through a redirected directory")
+            // Named, because a link the user made is not cleared by Retry and
+            // the abort would otherwise print only which tree was incomplete.
+            if (firstWriteFailure == null) firstWriteFailure = "$destPath is, or sits behind, a symbolic link"
+            return false
+        }
+        val canonicalDir = try {
+            destDir.canonicalPath
+        } catch (_: IOException) {
+            null
         }
         val dirExisted = destDir.isDirectory
         destDir.mkdirs()
@@ -1056,7 +1047,7 @@ class FirstRunSetup(
                     null
                 }
                 if (!listed.isNullOrEmpty()) {
-                    return extractAssetChildren(assetPath, destPath, listed, onBytes, parentVerified = verifiedParent)
+                    return extractAssetChildren(assetPath, destPath, listed, onBytes)
                 }
             }
         }
@@ -1066,7 +1057,7 @@ class FirstRunSetup(
             // Only open() failing may fall back to directory listing; an I/O
             // failure while inspecting or copying an opened stream fails only
             // this child so sibling entries are still attempted.
-            return extractAssetListedDirectory(assetPath, destPath, onBytes, openError, parentVerified = verifiedParent)
+            return extractAssetListedDirectory(assetPath, destPath, onBytes, openError)
         }
         val availableBytes = try {
             opened.available()
@@ -1088,7 +1079,7 @@ class FirstRunSetup(
             }
             if (assets.isNotEmpty()) {
                 closeStreamQuietly(opened)
-                return extractAssetChildren(assetPath, destPath, assets, onBytes, parentVerified = verifiedParent)
+                return extractAssetChildren(assetPath, destPath, assets, onBytes)
             }
         }
         return try {
@@ -1106,7 +1097,6 @@ class FirstRunSetup(
         destPath: String,
         onBytes: ((Long) -> Unit)?,
         openError: IOException,
-        parentVerified: VerifiedParentDir? = null,
     ): Boolean {
         val assets = try {
             context.assets.list(assetPath)
@@ -1124,7 +1114,7 @@ class FirstRunSetup(
             Logger.w(tag, "Could not open listed asset $assetPath: ${openError.message}")
             return false
         }
-        return extractAssetChildren(assetPath, destPath, assets, onBytes, parentVerified = parentVerified)
+        return extractAssetChildren(assetPath, destPath, assets, onBytes)
     }
 
     /** Closes [stream] when discarding an unused opening without masking an earlier result. */
@@ -1744,9 +1734,18 @@ class FirstRunSetup(
         pruneUnshippedServerEntries("vscode-reh/node_modules/@github")
         pruneUnshippedServerEntries("vscode-reh/node_modules/@microsoft")
         pruneUnshippedServerEntries("vscode-reh/node_modules/@microsoft/mxc-sdk")
-        // And @vscode/sandbox-runtime's vendor/seccomp, whose only content was an
-        // x86-64 apply-seccomp; the APK now ships vendor/seccomp-src alone.
+        // And @vscode/sandbox-runtime's vendor/seccomp (x86-64 apply-seccomp) and
+        // nested node_modules packages dropped between Code - OSS releases.
         pruneUnshippedServerEntries("vscode-reh/node_modules/@vscode/sandbox-runtime/vendor")
+        pruneUnshippedServerEntries("vscode-reh/node_modules/@vscode/sandbox-runtime/node_modules")
+        // Reclaim reorganized built-in extension webview bundles and dropped katex files
+        // (mermaid-markdown-features collapsed three webview output dirs into webview-out
+        // in 1.150.0, and markdown-editor-out rotates hashed chunks across upgrades).
+        pruneUnshippedServerEntries("vscode-reh/extensions/mermaid-markdown-features")
+        pruneUnshippedServerEntries("vscode-reh/extensions/markdown-language-features/markdown-editor-out")
+        pruneUnshippedServerEntries("vscode-reh/node_modules/katex")
+        pruneUnshippedServerEntries("vscode-reh/node_modules/katex/src")
+        pruneUnshippedServerEntries("vscode-reh/node_modules/katex/contrib")
         // Reclaim built-in extensions this APK no longer bundles (such as the old
         // bundled extensions/copilot directory, ~291 MB) ahead of the storage
         // pre-flight so devices upgrading from an older release get that space
@@ -2086,6 +2085,11 @@ class FirstRunSetup(
          * memory only, since a notice is raised once, by the repair that changed something, and what it
          * describes is already done.
          */
+        private val setupActive = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        /** Whether [runSetup] is currently unpacking `server/` and `usr/`. */
+        internal fun isSetupActive(): Boolean = setupActive.get()
+
         private val repairNotices = java.util.concurrent.ConcurrentLinkedQueue<Int>()
 
         internal fun noteRepair(@androidx.annotation.StringRes message: Int) {

@@ -1,6 +1,10 @@
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
+import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Properties
 import javax.inject.Inject
@@ -145,19 +149,30 @@ abstract class GenerateAssetDigestManifestTask : DefaultTask() {
         }
 
         val candidates = ArrayList<Pair<String, File>>()
-        for (file in assetFiles.files) {
-            if (!file.isFile) continue
-            val normalized = file.toPath().toAbsolutePath().normalize()
-            if (!normalized.startsWith(root)) {
-                throw GradleException("generateAssetDigestManifest: asset outside assetsRootDir: $file")
-            }
-            val relPath = root.relativize(normalized).toString().replace(File.separatorChar, '/')
-            if (isAaptIgnoredAssetPath(relPath)) continue
-            if (Files.isSymbolicLink(normalized)) {
-                throw GradleException("generateAssetDigestManifest: symlink not permitted in assets: $relPath")
-            }
-            if (!isAllowedExtractedPath(relPath)) continue
-            candidates.add(relPath to file)
+        if (Files.exists(root)) {
+            Files.walkFileTree(root, emptySet(), Int.MAX_VALUE, object : SimpleFileVisitor<Path>() {
+                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    if (dir == root) return FileVisitResult.CONTINUE
+                    val relPath = root.relativize(dir).toString().replace(File.separatorChar, '/')
+                    if (isAaptIgnoredAssetPath(relPath)) return FileVisitResult.SKIP_SUBTREE
+                    if (attrs.isSymbolicLink) {
+                        throw GradleException("generateAssetDigestManifest: symlink not permitted in assets: $relPath")
+                    }
+                    return FileVisitResult.CONTINUE
+                }
+
+                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                    val relPath = root.relativize(file).toString().replace(File.separatorChar, '/')
+                    if (isAaptIgnoredAssetPath(relPath)) return FileVisitResult.CONTINUE
+                    if (attrs.isSymbolicLink) {
+                        throw GradleException("generateAssetDigestManifest: symlink not permitted in assets: $relPath")
+                    }
+                    if (!attrs.isRegularFile) return FileVisitResult.CONTINUE
+                    if (!isAllowedExtractedPath(relPath)) return FileVisitResult.CONTINUE
+                    candidates.add(relPath to file.toFile())
+                    return FileVisitResult.CONTINUE
+                }
+            })
         }
         candidates.sortBy { it.first }
 
@@ -230,7 +245,7 @@ abstract class GenerateAssetDigestManifestTask : DefaultTask() {
             }
         }
 
-        private fun isAaptIgnoredAssetPath(relPath: String): Boolean {
+        fun isAaptIgnoredAssetPath(relPath: String): Boolean {
             for (segment in relPath.split('/')) {
                 val lower = segment.lowercase()
                 if (
@@ -346,7 +361,14 @@ android {
         // subset of the first walk, so they are derived from it by path prefix
         // rather than enumerated and stat'ed again.
         val assetsDir = file("src/main/assets")
-        val assetSizes = fileTree(assetsDir).files.associate { it.path to it.length() }
+        val assetsRoot = assetsDir.toPath().toAbsolutePath().normalize()
+        val assetSizes = fileTree(assetsDir).files
+            .filter { file ->
+                val rel = assetsRoot.relativize(file.toPath().toAbsolutePath().normalize())
+                    .toString().replace(File.separatorChar, '/')
+                !GenerateAssetDigestManifestTask.isAaptIgnoredAssetPath(rel)
+            }
+            .associate { it.path to it.length() }
         val assetBytesUnder = { subdir: String ->
             val prefix = File(assetsDir, subdir).path + File.separator
             assetSizes.entries.filter { it.key.startsWith(prefix) }.sumOf { it.value }
@@ -359,11 +381,11 @@ android {
         // Charging the tree for them would ask a first run for 16 MiB it never
         // writes, so they come off the total and nothing goes back.
         val nlsPrefix = File(assetsDir, "nls").path + File.separator
-        val nlsSizes = assetSizes.filterKeys { it.startsWith(nlsPrefix) }.values
+        val extractedAssetSizes = assetSizes.filterKeys { !it.startsWith(nlsPrefix) }.values
         buildConfigField(
             "long",
             "EXTRACTED_ASSET_BYTES",
-            "${assetSizes.values.sum() - nlsSizes.sum()}L"
+            "${extractedAssetSizes.sum()}L"
         )
 
         // The biggest single file in that tree, which is what an install that
@@ -383,7 +405,7 @@ android {
         buildConfigField(
             "long",
             "LARGEST_ASSET_BYTES",
-            "${assetSizes.values.maxOrNull() ?: 0L}L"
+            "${extractedAssetSizes.maxOrNull() ?: 0L}L"
         )
 
         // The two subtrees extraction writes into ground it does not own alone.

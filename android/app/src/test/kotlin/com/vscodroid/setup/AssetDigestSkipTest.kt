@@ -781,5 +781,59 @@ class AssetDigestSkipTest {
             "GenerateAssetDigestManifestTask::outputDir" in componentsBody,
             "task outputDir must be wired via addGeneratedSourceDirectory",
         )
+        assertTrue(
+            "Files.walkFileTree" in taskBody && "attrs.isSymbolicLink" in taskBody,
+            "manifest task must walk without following symlinks and reject both directory and dangling leaf symlinks",
+        )
+        val defaultConfigBody = SourceScan.withoutComments(SourceScan.body(source, "defaultConfig"))
+        assertTrue(
+            "isAaptIgnoredAssetPath" in defaultConfigBody,
+            "EXTRACTED_ASSET_BYTES must filter AAPT-ignored paths identically to GenerateAssetDigestManifestTask",
+        )
+        assertTrue(
+            "extractedAssetSizes.maxOrNull()" in defaultConfigBody,
+            "LARGEST_ASSET_BYTES must exclude unextracted nls bundles",
+        )
+    }
+
+    @Test
+    fun `fileMatchesDigest rejects FIFOs without blocking and POSIX open passes O_NONBLOCK`() {
+        val manifestSource = SourceScan.withoutComments(
+            File("src/main/kotlin/com/vscodroid/setup/AssetDigestManifest.kt").readText(),
+        )
+        assertTrue(
+            "OsConstants.O_NONBLOCK" in manifestSource,
+            "POSIX digest open must pass O_NONBLOCK so a FIFO at an extracted path cannot hang setup",
+        )
+
+        val fifo = File(filesDir, "server/vscode-reh/pipe.js").apply { parentFile!!.mkdirs() }
+        val mkfifo = runCatching { ProcessBuilder("mkfifo", fifo.absolutePath).start().waitFor() }.getOrNull()
+        if (mkfifo == 0) {
+            val expected = AssetDigestManifest.Entry(0L, sha256Bytes(ByteArray(0)))
+            val executor = Executors.newSingleThreadExecutor()
+            try {
+                val future = executor.submit<Boolean> {
+                    fileMatchesDigest(fifo, expected, { true })
+                }
+                assertFalse(
+                    future.get(3, TimeUnit.SECONDS),
+                    "fileMatchesDigest must return false on a FIFO without blocking",
+                )
+            } finally {
+                executor.shutdownNow()
+            }
+        }
+    }
+
+    @Test
+    fun `addGitHelperRows locks link path without following symlink target`() {
+        val derivedSource = SourceScan.withoutComments(
+            File("src/main/kotlin/com/vscodroid/setup/ToolchainDerivedFiles.kt").readText(),
+        )
+        val helperBody = SourceScan.body(derivedSource, "private fun addGitHelperRows(")
+        assertTrue(
+            "holdingWriteLock(link, throughLink = false)" in helperBody,
+            "addGitHelperRows must lock the link path itself (throughLink = false) to serialize with extraction",
+        )
     }
 }

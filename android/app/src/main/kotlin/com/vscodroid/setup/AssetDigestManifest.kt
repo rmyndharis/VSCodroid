@@ -339,7 +339,7 @@ private fun fileMatchesDigestPosix(
     return holdingWriteLock(file, throughLink = false, knownLockKey = knownLockKey) {
         if (verifiedParent == null && !parentIsUnredirected(file)) return@holdingWriteLock false
         val fd = try {
-            Os.open(filePath, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW, 0)
+            Os.open(filePath, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0)
         } catch (_: ErrnoException) {
             return@holdingWriteLock false
         }
