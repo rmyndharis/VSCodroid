@@ -38,10 +38,10 @@ productService.enableTelemetry, which the branding overlay sets to false, so it
 never renders here.
 
 diff --git a/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts b/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts
-index b06c588b..ca633e52 100644
+index 318a83fa..9faa4952 100644
 --- a/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts
 +++ b/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts
-@@ -989,8 +989,8 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
+@@ -933,8 +933,8 @@ class ExtensionsContributions extends Disposable implements IWorkbenchContributi
  				if (requireReload) {
  					notificationService.prompt(
  						Severity.Info,
@@ -53,10 +53,10 @@ index b06c588b..ca633e52 100644
  							label: localize('InstallVSIXAction.reloadNow', "Reload Now"),
  							run: () => hostService.reload()
 diff --git a/src/vs/workbench/contrib/extensions/browser/extensionsActions.ts b/src/vs/workbench/contrib/extensions/browser/extensionsActions.ts
-index 79468b8c..84f1d25f 100644
+index 9f1984fa..950d8cab 100644
 --- a/src/vs/workbench/contrib/extensions/browser/extensionsActions.ts
 +++ b/src/vs/workbench/contrib/extensions/browser/extensionsActions.ts
-@@ -945,7 +945,7 @@ export class UninstallAction extends ExtensionAction {
+@@ -994,7 +994,7 @@ export class UninstallAction extends ExtensionAction {
  
  		try {
  			await this.extensionsWorkbenchService.uninstall(this.extension);
@@ -66,10 +66,10 @@ index 79468b8c..84f1d25f 100644
  			if (!isCancellationError(error)) {
  				this.dialogService.error(getErrorMessage(error));
 diff --git a/src/vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent.ts b/src/vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent.ts
-index 168a3d01..5a5b0d6b 100644
+index 7a870e40..34de061a 100644
 --- a/src/vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent.ts
 +++ b/src/vs/workbench/contrib/welcomeGettingStarted/common/gettingStartedContent.ts
-@@ -288,13 +288,13 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
+@@ -277,13 +277,13 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
  
  	{
  		id: 'SetupWeb',
@@ -85,7 +85,7 @@ index 168a3d01..5a5b0d6b 100644
  		content: {
  			type: 'steps',
  			steps: [
-@@ -375,12 +375,12 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
+@@ -364,12 +364,12 @@ export const walkthroughs: GettingStartedWalkthroughContent = [
  	{
  		id: 'SetupAccessibility',
  		title: localize('gettingStarted.setupAccessibility.title', "Get Started with Accessibility Features"),
@@ -101,10 +101,10 @@ index 168a3d01..5a5b0d6b 100644
  			type: 'steps',
  			steps: [
 diff --git a/src/vs/workbench/contrib/welcomeOnboarding/browser/onboardingVariationA.ts b/src/vs/workbench/contrib/welcomeOnboarding/browser/onboardingVariationA.ts
-index ff993368..ff79fb0d 100644
+index db39420d..86fb97e6 100644
 --- a/src/vs/workbench/contrib/welcomeOnboarding/browser/onboardingVariationA.ts
 +++ b/src/vs/workbench/contrib/welcomeOnboarding/browser/onboardingVariationA.ts
-@@ -183,7 +183,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
+@@ -188,7 +188,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
  		this.overlay = append(container, $('.onboarding-a-overlay'));
  		this.overlay.setAttribute('role', 'dialog');
  		this.overlay.setAttribute('aria-modal', 'true');
@@ -113,7 +113,7 @@ index ff993368..ff79fb0d 100644
  
  		// Card
  		this.card = append(this.overlay, $('.onboarding-a-card'));
-@@ -486,7 +486,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
+@@ -505,7 +505,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
  		const content = append(wrapper, $('.onboarding-a-signin-content'));
  		const contentMain = append(content, $('.onboarding-a-signin-content-main'));
  		const title = append(contentMain, $('h2.onboarding-a-signin-title'));
@@ -121,12 +121,12 @@ index ff993368..ff79fb0d 100644
 +		title.textContent = localize('onboarding.signIn.heroTitle', "Welcome to VSCodroid");
  
  		const subtitle = append(contentMain, $('p.onboarding-a-signin-subtitle'));
- 		subtitle.textContent = localize('onboarding.signIn.heroSubtitle', "Sign in to use GitHub Copilot.");
+ 		subtitle.textContent = this.signInUiState.kind === 'copilotService'
 diff --git a/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts b/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts
-index 43da4619..68b0bbe4 100644
+index 2c995456..8b8aa705 100644
 --- a/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts
 +++ b/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts
-@@ -197,7 +197,7 @@ export class UserDataProfileManagementService extends Disposable implements IUse
+@@ -207,7 +207,7 @@ export class UserDataProfileManagementService extends Disposable implements IUse
  		if (shouldRestartExtensionHosts) {
  			if (isRemoteWindow) {
  				const { confirmed } = await this.dialogService.confirm({

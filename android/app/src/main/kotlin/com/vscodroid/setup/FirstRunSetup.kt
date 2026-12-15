@@ -1734,19 +1734,15 @@ class FirstRunSetup(
 
         // On every upgrade, with no record of its own: it removes only names this
         // APK does not ship, so a retry cannot take anything an earlier attempt of
-        // this build wrote. Until Code - OSS 1.139 the tree shipped the agent
-        // host's Copilot CLI here, @github/copilot and copilot-linux-arm64, about
-        // 175 MB, and earlier releases linked copilot-android-arm64 over it. The
-        // tree no longer ships either package and patch 0020 keeps the host from
-        // starting, so nothing loads them, and extraction would have kept them for
-        // good. Ahead of the pre-flight they are measured as free space rather
-        // than credited as tree already unpacked.
+        // this build wrote. Top-level node_modules and @microsoft cover whole
+        // scopes/packages dropped by newer Code - OSS releases (such as @github
+        // and @microsoft/mxc-sdk from 1.150.0 onward, whose own asset dirs no
+        // longer exist); the narrower paths still clean older trees that keep
+        // shipping a subset of those directories. Ahead of the pre-flight they are
+        // measured as free space rather than credited as tree already unpacked.
+        pruneUnshippedServerEntries("vscode-reh/node_modules")
         pruneUnshippedServerEntries("vscode-reh/node_modules/@github")
-        // The same for @microsoft/mxc-sdk's bin/: Windows, macOS and glibc
-        // helpers nothing on Android can start, which server trees built before
-        // build-vscode-oss.sh pruned them left on the device. About 19 MB in the
-        // 1.133.0 tree that v1.1.0 to v1.4.0 shipped; the unreleased 1.138 and
-        // 1.139 builds carried about 29 MB.
+        pruneUnshippedServerEntries("vscode-reh/node_modules/@microsoft")
         pruneUnshippedServerEntries("vscode-reh/node_modules/@microsoft/mxc-sdk")
         // And @vscode/sandbox-runtime's vendor/seccomp, whose only content was an
         // x86-64 apply-seccomp; the APK now ships vendor/seccomp-src alone.

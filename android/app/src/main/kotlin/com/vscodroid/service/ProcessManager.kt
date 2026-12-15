@@ -841,7 +841,11 @@ class ProcessManager internal constructor(
         // The bootstrap receives the public origin and private backend transport separately.
         // It forwards extensions-dir, user-data-dir, server-data-dir and logsPath,
         // and supplies the remaining editor flags.
+        // From Code - OSS 1.150.0, server.main.ts honours --user-data-dir instead of
+        // always deriving <server-data-dir>/data, so pass <userDataDir>/data explicitly
+        // to keep token, Machine/settings.json, and User/ profiles at the established path.
         val heapMb = heapCeilingForDevice()
+        val userDataDir = Environment.getUserDataDir(context)
         val command = listOf(
             nodePath,
             "--max-old-space-size=$heapMb",
@@ -850,8 +854,8 @@ class ProcessManager internal constructor(
             "--port=$origin",
             "--socket-path=${backendSocket.path}",
             "--extensions-dir=${Environment.getExtensionsDir(context)}",
-            "--user-data-dir=${Environment.getUserDataDir(context)}",
-            "--server-data-dir=${Environment.getUserDataDir(context)}",
+            "--user-data-dir=$userDataDir/data",
+            "--server-data-dir=$userDataDir",
             "--logsPath=${Environment.getLogsDir(context)}",
             "--log=info"
         )

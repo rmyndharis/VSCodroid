@@ -42,7 +42,7 @@ flowchart TD
 
 The last edge is drawn because this document did not name it until 2026-08-23, and a threat model
 that omits an optional first-party pack which sends the user's source somewhere is not a threat model.
-GitHub Copilot Chat (`GitHub.copilot-chat` 0.69.0 in the 1.141.2 tree, 266 MB) is delivered as the
+GitHub Copilot Chat (`GitHub.copilot-chat` 0.78.0 in the 1.150.0 tree, ~41 MB) is delivered as the
 optional `toolchain_copilot` on-demand pack (extracted to `usr/libexec/copilot` and symlinked at
 `server/vscode-reh/extensions/copilot` only while installed). When absent, `server.js` defaults
 `chat.disableAIFeatures` to `true` and the extension is not on disk; when installed, the packaged

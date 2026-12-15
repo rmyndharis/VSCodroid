@@ -1005,8 +1005,8 @@ fails the build instead of being skipped.
    still pass on a patch narrowed back to the plain `'linux'` test, which leaves patch 0009's
    branch unreachable with every row printing ok.
 
-   Only the diff body is hashed, from the first `diff --git` down (from the first `---`/`+++`
-   pair in a bare unified diff, which is how 0010 is written), so the prose above a patch is
+   Only the diff body is hashed, from the first `diff --git` down (or from the first `---`/`+++`
+   pair in a bare unified diff), so the prose above a patch is
    free to rewrite. Editing a line inside the diff means the server has to be built and refetched
    before any APK can be packaged, because until then the manifest in the tree names the old text
    and the check says so.

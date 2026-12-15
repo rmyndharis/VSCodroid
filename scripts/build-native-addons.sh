@@ -35,14 +35,14 @@ OUTPUT_ROOT="${OUTPUT_ROOT:-$ROOT_DIR/android/app/src/main/assets/vscode-reh}"
 # ZEROMQ_PREBUILD in Environment.kt, relative to filesDir.
 ZEROMQ_OUTPUT="${ZEROMQ_OUTPUT:-$ROOT_DIR/android/app/src/main/assets/usr/lib/node-addons/zeromq}"
 
-# Must have the major of remote/.npmrc `target` at the VS Code tag and of the
-# bundled libnode.so. NODE_MODULE_VERSION moves with the major, and a different
-# one gets every addon here rejected at load with no useful message: terminals
-# stop working and the log says only that a module could not be loaded. The rest
-# of the version may differ, and does at the 1.141.2 pin (`target` 24.21.0,
-# these headers 24.18.0). The check at the end compares the major of these
-# headers with the runtime actually being shipped, so those two cannot drift
-# apart silently; nothing here reads remote/.npmrc.
+# Must have the major of remote/package.json `nativeBuild.target` at the VS Code
+# tag and of the bundled libnode.so. NODE_MODULE_VERSION moves with the major,
+# and a different one gets every addon here rejected at load with no useful
+# message: terminals stop working and the log says only that a module could not
+# be loaded. The rest of the version may differ, and does at the 1.150.0 pin
+# (`nativeBuild.target` 24.22.3, these headers 24.18.0). The check at the end
+# compares the major of these headers with the runtime actually being shipped,
+# so those two cannot drift apart silently; nothing here reads remote/package.json.
 NODE_VERSION="${NODE_VERSION:-24.18.0}"
 
 # What node-v$NODE_VERSION-headers.tar.gz must hash to, for the version on the
@@ -422,10 +422,10 @@ failed=0
 # is not a degraded terminal, it is no terminal at all.
 echo ""
 echo "node-pty..."
-PTY_VERSION=1.2.0-beta.15
+PTY_VERSION=1.2.0-beta.19
 # Move this with PTY_VERSION; see fetch() for why the value is stated here
 # rather than read from the registry beside the payload.
-PTY_SHA256=114ac80c3fe075eff76217a4122d135576582695f49c03a5da3835cdfc2f89c5
+PTY_SHA256=f0b9389d043f9419d6891b863738cc1bb74978e8eadf20a4af60b0fc510ffc8c
 # node-pty declares ^7.1.0, so this is the top of that range.
 PTY_ADDON_API=7.1.1
 # sha256 of node-addon-api-7.1.1.tgz as `npm pack` wrote it on 2026-08-24,

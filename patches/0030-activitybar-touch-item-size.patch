@@ -15,9 +15,10 @@ and ActivityBarItemSizeTest compares it with the stylesheet's.
 0008 measures the room the bar has; this measures what an item takes of it.
 
 diff --git a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts b/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
+index ae0a09c3..88ffaf2d 100644
 --- a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
 +++ b/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts
-@@ -1,162 +1,179 @@
+@@ -1,493 +1,511 @@
  /*---------------------------------------------------------------------------------------------
   *  Copyright (c) Microsoft Corporation. All rights reserved.
   *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -29,7 +30,7 @@ diff --git a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts b/src
  import { ActionsOrientation } from '../../../../base/browser/ui/actionbar/actionbar.js';
  import { Part } from '../../part.js';
  import { mainWindow } from '../../../../base/browser/window.js';
- import { ActivityBarPosition, IWorkbenchLayoutService, LayoutSettings, Parts, Position, FLOATING_PANEL_INNER_MARGIN, FLOATING_PANEL_MARGIN, getFloatingPanelMargin, getFloatingPanelOuterMargin, isFloatingTopEdgeExposed } from '../../../services/layout/browser/layoutService.js';
+ import { ActivityBarPosition, IWorkbenchLayoutService, LayoutSettings, Parts, Position, FLOATING_PANEL_INNER_MARGIN, FLOATING_PANEL_MARGIN, getFloatingPanelMargin, getFloatingPanelOuterMargin, isFloatingTopEdgeExposed, isCompactMenuInTitlebar } from '../../../services/layout/browser/layoutService.js';
  import { IInstantiationService, ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
  import { DisposableStore, MutableDisposable } from '../../../../base/common/lifecycle.js';
  import { ToggleSidebarPositionAction, ToggleSidebarVisibilityAction } from '../../actions/layoutActions.js';
@@ -40,7 +41,8 @@ diff --git a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts b/src
  import { assertReturnsDefined } from '../../../../base/common/types.js';
  import { CustomMenubarControl } from '../titlebar/menubarControl.js';
  import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
- import { getMenuBarVisibility, MenuSettings } from '../../../../platform/window/common/window.js';
+ import { getMenuBarVisibility, MenuSettings, TitleBarSetting } from '../../../../platform/window/common/window.js';
+ import { onDidChangeFullscreen } from '../../../../base/browser/browser.js';
  import { IAction, Separator, SubmenuAction, toAction } from '../../../../base/common/actions.js';
  import { StandardKeyboardEvent } from '../../../../base/browser/keyboardEvent.js';
  import { KeyCode } from '../../../../base/common/keyCodes.js';
@@ -90,14 +92,14 @@ diff --git a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts b/src
  	static readonly ICON_SIZE = 24;
  	static readonly COMPACT_ICON_SIZE = 16;
  
- 	/**
++	/**
 +	 * The height VSCodroid draws an item at for a finger pointer: the touch stylesheet in
 +	 * MainActivity floors .activitybar .action-item at this, above the 28px a compact item
 +	 * gets here. ActivityBarItemSizeTest keeps the two numbers equal.
 +	 */
 +	static readonly TOUCH_ACTION_HEIGHT = 44;
 +
-+	/**
+ 	/**
  	 * Base gutter reserved around the activity bar under the floating panels
  	 * experiment. Must match the margins applied in `floatingPanels.css`.
  	 */
@@ -163,8 +165,8 @@ diff --git a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts b/src
  		}
  
  		return this.layoutService.isModernUICompact() ? ActivitybarPart.FLOATING_COMPACT_ACTION_GAP : ActivitybarPart.FLOATING_ACTION_GAP;
-+	}
-+
+ 	}
+ 
 +	/**
 +	 * The height an item is really drawn at. Sizing the overflow from actionHeight alone is
 +	 * wrong on a finger pointer, where the floor above makes a compact item taller than the
@@ -173,8 +175,8 @@ diff --git a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts b/src
 +	 */
 +	private get drawnActionHeight(): number {
 +		return mainWindow.matchMedia('(pointer: coarse)').matches ? Math.max(this.actionHeight, ActivitybarPart.TOUCH_ACTION_HEIGHT) : this.actionHeight;
- 	}
- 
++	}
++
  	/**
  	 * The vertical space a single item occupies in the bar (its height plus the gap that
  	 * separates it from the next one). This drives the overflow computation, so it has to
@@ -198,7 +200,19 @@ diff --git a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts b/src
  			+ (this.needsFloatingLeadingGap ? getFloatingPanelMargin(this.layoutService) : 0);
  	}
  
-@@ -176,197 +193,198 @@
+ 	/**
+ 	 * Whether the rail has to supply the gap to the card before it. Under this system's
+ 	 * leading-margin convention each card owns the gap on its leading edge, so a rail that
+ 	 * follows the editor — on the right, with no side bar to connect to — reserves one more
+ 	 * margin than it does when it leads. Compact density keeps its cards joined, so it never
+ 	 * needs the gap. Mirrors `.nosidebar .part.activitybar.right` in `floatingPanels.css`.
+ 	 */
+ 	private get needsFloatingLeadingGap(): boolean {
+ 		return !this.layoutService.isModernUICompact()
+ 			&& this.layoutService.getSideBarPosition() === Position.RIGHT
+ 			&& !this.layoutService.isVisible(Parts.SIDEBAR_PART);
+ 	}
+ 
  	private readonly compositeBar = this._register(new MutableDisposable<PaneCompositeBar>());
  	private content: HTMLElement | undefined;
  	private _isCompact: boolean;
@@ -398,3 +412,123 @@ diff --git a/src/vs/workbench/browser/parts/activitybar/activitybarPart.ts b/src
  
  		this.compositeBar.clear();
  
+ 		if (this.content) {
+ 			clearNode(this.content);
+ 		}
+ 	}
+ 
+ 	override layout(width: number, height: number): void {
+ 		super.layout(width, height, 0, 0);
+ 
+ 		if (!this.content) {
+ 			return; // not created yet
+ 		}
+ 
+ 		const { top, bottom } = this.getFloatingGutters();
+ 		const contentWidth = Math.max(0, width - this.floatingHorizontalGutter);
+ 		const contentHeight = Math.max(0, height - top - bottom);
+ 
+ 		// Layout contents
+ 		const contentAreaSize = super.layoutContents(contentWidth, contentHeight).contentSize;
+ 
+ 		// The first item has no preceding gap, so give one gap back to the composite bar.
+ 		this.compositeBar.value?.layout(contentWidth, contentAreaSize.height + this.actionGap);
+ 	}
+ 
+ 	/**
+ 	 * Vertical gutters (in pixels) mirroring the margins in `floatingPanels.css`, plus the
+ 	 * card's 1px border on each edge (drawn inside the box, as `.monaco-workbench .part` is
+ 	 * `box-sizing: border-box`). The top is flush with title/banner chrome and doubles only at
+ 	 * an exposed window edge.
+ 	 */
+ 	private getFloatingGutters(): { top: number; bottom: number } {
+ 		if (!this.layoutService.isFloatingPanelsEnabled()) {
+ 			return { top: 0, bottom: 0 };
+ 		}
+ 
+ 		const outerMargin = getFloatingPanelOuterMargin(this.layoutService);
+ 		const border = ActivitybarPart.FLOATING_BORDER;
+ 		return {
+ 			top: border + (isFloatingTopEdgeExposed(this.layoutService, mainWindow) ? outerMargin : FLOATING_PANEL_INNER_MARGIN),
+ 			bottom: border + outerMargin
+ 		};
+ 	}
+ 
+ 	toJSON(): object {
+ 		return {
+ 			type: Parts.ACTIVITYBAR_PART
+ 		};
+ 	}
+ }
+ 
+ export class ActivityBarCompositeBar extends PaneCompositeBar {
+ 
+ 	private element: HTMLElement | undefined;
+ 
+ 	private readonly menuBar = this._register(new MutableDisposable<CustomMenubarControl>());
+ 	private menuBarContainer: HTMLElement | undefined;
+ 	private compositeBarContainer: HTMLElement | undefined;
+ 	private readonly globalCompositeBar: GlobalCompositeBar | undefined;
+ 	private lastLayoutDimensions: Dimension | undefined;
+ 
+ 	private readonly keyboardNavigationDisposables = this._register(new DisposableStore());
+ 	private readonly menuBarKeyboardNavigation = this._register(new MutableDisposable<DisposableStore>());
+ 
+ 	constructor(
+ 		location: ViewContainerLocation,
+ 		options: IPaneCompositeBarOptions,
+ 		part: Parts,
+ 		paneCompositePart: IPaneCompositePart,
+ 		private readonly globalActivities: { readonly actionHeight: number; readonly actionGap: number } | undefined,
+ 		@IInstantiationService instantiationService: IInstantiationService,
+ 		@IStorageService storageService: IStorageService,
+ 		@IExtensionService extensionService: IExtensionService,
+ 		@IViewDescriptorService viewDescriptorService: IViewDescriptorService,
+ 		@IViewsService viewService: IViewsService,
+ 		@IContextKeyService contextKeyService: IContextKeyService,
+ 		@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
+ 		@IConfigurationService private readonly configurationService: IConfigurationService,
+ 		@IMenuService private readonly menuService: IMenuService,
+ 		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService,
+ 	) {
+ 		super(location,
+ 			{
+ 				...options,
+ 				fillExtraContextMenuActions: (actions, e) => {
+ 					options.fillExtraContextMenuActions(actions, e);
+ 					this.fillContextMenuActions(actions, e);
+ 				}
+ 			}, part, paneCompositePart, instantiationService, storageService, extensionService, viewDescriptorService, viewService, contextKeyService, environmentService, layoutService, configurationService);
+ 
+ 		if (globalActivities) {
+ 			this.globalCompositeBar = this._register(instantiationService.createInstance(GlobalCompositeBar, () => this.getContextMenuActions(), (theme: IColorTheme) => this.options.colors(theme), this.options.activityHoverOptions));
+ 			this._register(this.globalCompositeBar.onDidChange(() => {
+ 				if (this.lastLayoutDimensions) {
+ 					this.layout(this.lastLayoutDimensions.width, this.lastLayoutDimensions.height);
+ 				}
+ 			}));
+ 		}
+ 
+ 		// Register for configuration changes
+ 		this._register(this.configurationService.onDidChangeConfiguration(e => {
+ 			if (
+ 				e.affectsConfiguration(MenuSettings.MenuBarVisibility) ||
+ 				e.affectsConfiguration(LayoutSettings.ACTIVITY_BAR_LOCATION) ||
+ 				e.affectsConfiguration(TitleBarSetting.CUSTOM_TITLE_BAR_VISIBILITY) ||
+ 				e.affectsConfiguration(TitleBarSetting.TITLE_BAR_STYLE)
+ 			) {
+ 				this.updateMenubar();
+ 			}
+ 		}));
+ 
+ 		// Menu ownership depends on whether the custom title bar is shown, which can change with full screen
+ 		this._register(onDidChangeFullscreen(windowId => {
+ 			if (windowId === mainWindow.vscodeWindowId) {
+ 				this.updateMenubar();
+ 			}
+ 		}));
+ 	}
+ 
+ 	private updateMenubar(): void {
+ 		if (!this.element) {
+ 			return;

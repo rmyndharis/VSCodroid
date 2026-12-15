@@ -11,13 +11,14 @@ import { IFileService } from '../../../../platform/files/common/files.js';
 import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
 
 class WorkspaceService {
-	async initialize(arg: IAnyWorkspaceIdentifier): Promise<void> {
+	async initialize(arg: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<void> {
 		mark('code/willInitWorkspaceService');
 
 		const trigger = this.initialized;
+		const preserveMemory = this.workspace?.id === arg.id;
 		this.initialized = false;
-		const workspace = await this.createWorkspace(arg);
-		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger);
+		const workspace = await this.createWorkspace(arg, folderLocation);
+		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger, preserveMemory);
 		this.checkAndMarkWorkspaceComplete(false);
 		// Read for the workspace the page opened, so for no other.
 		this.initialWorkspaceSettings = undefined;
@@ -30,7 +31,7 @@ class WorkspaceService {
 		const workspaceConfigPath = workspaceIdentifier.configPath;
 		const workspaceFolders = toWorkspaceFolders(this.workspaceConfiguration.getFolders(), workspaceConfigPath, this.uriIdentityService.extUri);
 		const workspaceId = workspaceIdentifier.id;
-		const workspace = new Workspace(workspaceId, workspaceFolders, this.workspaceConfiguration.isTransient(), workspaceConfigPath, uri => this.uriIdentityService.extUri.ignorePathCasing(uri));
+		const workspace = new Workspace(workspaceId, workspaceFolders, this.workspaceConfiguration.isTransient(), workspaceConfigPath, uri => this.uriIdentityService.extUri.ignorePathCasing(uri), undefined);
 		workspace.initialized = this.workspaceConfiguration.initialized;
 		return workspace;
 	}

@@ -20,12 +20,24 @@ picker, a tap and a drag inside it changed the color in the file as they went,
 and a tap on other text closed it. The tap still places the caret, as the
 click does.
 
+diff --git a/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPicker.ts b/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPicker.ts
+index 8a8f610d..e9ac3177 100644
+--- a/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPicker.ts
++++ b/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPicker.ts
+@@ -8,7 +8,7 @@ import { IRange } from '../../../../common/core/range.js';
+ import { ColorDecorationInjectedTextMarker } from '../colorDetector.js';
+ 
+ 
+-export function isOnColorDecorator(mouseEvent: IPartialEditorMouseEvent): boolean {
++export function isOnColorDecorator(mouseEvent: Pick<IPartialEditorMouseEvent, 'target'>): boolean {
+ 	const target = mouseEvent.target;
+ 	return !!target
+ 		&& target.type === MouseTargetType.CONTENT_TEXT
 diff --git a/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPickerContribution.ts b/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPickerContribution.ts
+index bef71cbf..ac623f38 100644
 --- a/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPickerContribution.ts
 +++ b/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPickerContribution.ts
-@@ -1,11 +1,13 @@
- /*---------------------------------------------------------------------------------------------
-  *  Copyright (c) Microsoft Corporation. All rights reserved.
+@@ -3,6 +3,8 @@
   *  Licensed under the MIT License. See License.txt in the project root for license information.
   *--------------------------------------------------------------------------------------------*/
  
@@ -34,13 +46,7 @@ diff --git a/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverCol
  import { Disposable } from '../../../../../base/common/lifecycle.js';
  import { ICodeEditor, IEditorMouseEvent } from '../../../../browser/editorBrowser.js';
  import { EditorOption } from '../../../../common/config/editorOptions.js';
- import { Range } from '../../../../common/core/range.js';
- import { IEditorContribution } from '../../../../common/editorCommon.js';
- import { ContentHoverController } from '../../../hover/browser/contentHoverController.js';
-@@ -19,19 +21,38 @@ export class HoverColorPickerContribution extends Disposable implements IEditorC
- 	static readonly RECOMPUTE_TIME = 1000; // ms
- 
- 	constructor(private readonly _editor: ICodeEditor,
+@@ -22,13 +24,32 @@ export class HoverColorPickerContribution extends Disposable implements IEditorC
  	) {
  		super();
  		this._register(_editor.onMouseDown((e) => this.onMouseDown(e)));
@@ -74,23 +80,3 @@ diff --git a/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverCol
  
  		const colorDecoratorsActivatedOn = this._editor.getOption(EditorOption.colorDecoratorsActivatedOn);
  		if (colorDecoratorsActivatedOn !== 'click' && colorDecoratorsActivatedOn !== 'clickAndHover') {
- 			return;
- 		}
- 		if (!isOnColorDecorator(mouseEvent)) {
-diff --git a/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPicker.ts b/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPicker.ts
---- a/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPicker.ts
-+++ b/src/vs/editor/contrib/colorPicker/browser/hoverColorPicker/hoverColorPicker.ts
-@@ -4,12 +4,12 @@
-  *--------------------------------------------------------------------------------------------*/
- 
- import { IPartialEditorMouseEvent, MouseTargetType } from '../../../../browser/editorBrowser.js';
- import { ColorDecorationInjectedTextMarker } from '../colorDetector.js';
- 
- 
--export function isOnColorDecorator(mouseEvent: IPartialEditorMouseEvent): boolean {
-+export function isOnColorDecorator(mouseEvent: Pick<IPartialEditorMouseEvent, 'target'>): boolean {
- 	const target = mouseEvent.target;
- 	return !!target
- 		&& target.type === MouseTargetType.CONTENT_TEXT
- 		&& target.detail.injectedText?.options.attachedData === ColorDecorationInjectedTextMarker;
- }

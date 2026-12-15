@@ -231,14 +231,6 @@ project, different licence, nearly the same name.
 - **License**: Apache License 2.0. The full text ships at `node_modules/kerberos/LICENSE`.
 - **Ships**: `build/Release/kerberos.node`, and a second copy under `build/Release/obj.target/`
 
-### @microsoft/mxc-sdk
-
-- **Project**: https://www.npmjs.com/package/@microsoft/mxc-sdk. The package declares no repository.
-- **Version**: whatever the server tree ships (`node_modules/@microsoft/mxc-sdk/package.json`)
-- **License**: MIT License
-- **Copyright**: Copyright (c) Microsoft Corporation.
-- **Ships**: JavaScript only. `build-vscode-oss.sh` removes the package's `bin/` directory (a glibc `lxc-exec`, two Mach-O and ten Windows helpers), none of which can run on Android.
-
 ### js-debug
 
 The built-in JavaScript and Node.js debugger extension, produced by the Code - OSS
@@ -260,25 +252,25 @@ The built-in viewer for CPU and heap profiles, produced by the Code - OSS build.
 - **Copyright**: Copyright (c) Microsoft Corporation. All rights reserved.
 - **Ships**: two `*.module.wasm` table renderers under `out/`.
 
+### @vscode/diff
+
+The WebAssembly diff engine bundled by the Code - OSS build.
+
+- **Project**: https://github.com/microsoft/vscode-packages (`vscode-diff`)
+- **Version**: whatever the server tree ships (`node_modules/@vscode/diff/package.json`)
+- **License**: MIT License. The full text ships as `LICENSE` inside the package.
+- **Copyright**: Copyright (c) Microsoft Corporation.
+- **Ships**: `dist/diff_wasm_bg-*.wasm`.
+
 ### @vscode/tree-sitter-wasm
 
 The incremental parser behind syntax-aware editing, compiled to WebAssembly
-rather than to a native addon. Two copies ship: the server's own, and the one
-inside the optional GitHub Copilot Chat toolchain pack (`toolchain_copilot`).
+rather than to a native addon.
 
 - **Project**: https://github.com/microsoft/vscode-tree-sitter-wasm
 - **Upstream**: https://github.com/tree-sitter/tree-sitter, MIT, recorded with its commit in the package's `cgmanifest.json`
 - **License**: MIT License. The full text ships as `LICENSE` inside the package.
 - **Ships**: `tree-sitter.wasm` and the grammar modules beside it (bash, css, ini, powershell, regex, typescript in the server copy).
-
-### web-tree-sitter
-
-tree-sitter's own WebAssembly binding, carried by the optional GitHub Copilot Chat pack.
-
-- **Project**: https://github.com/tree-sitter/tree-sitter
-- **License**: MIT License. The full text ships as `LICENSE` inside the package.
-- **Copyright**: Copyright (c) 2018-2024 Max Brunsfeld
-- **Ships**: `tree-sitter.wasm`.
 
 ### vscode-oniguruma
 
@@ -290,14 +282,15 @@ The regex engine TextMate grammars are matched with, compiled to WebAssembly.
 - **Copyright**: Copyright (c) Microsoft Corporation (wrapper); Copyright (c) 2002-2020 K. Kosako (Oniguruma)
 - **Ships**: `release/onig.wasm`.
 
-### @github/blackbird-external-ingest-utils
+### vscode-textmate
 
-A WebAssembly helper carried by the optional GitHub Copilot Chat pack for code indexing.
+The TextMate grammar tokenization engine bundled by the Code - OSS build, with a WebAssembly runtime module.
 
-- **Project**: https://www.npmjs.com/package/@github/blackbird-external-ingest-utils. The package declares no repository.
-- **Version**: whatever the Copilot Chat extension pins at the Code - OSS tag in `VSCODE_VERSION`
-- **License**: MIT License, declared by the package
-- **Ships**: `external_ingest_utils_bg.wasm`, both inside the package and inlined into the extension's `dist/`.
+- **Project**: https://github.com/microsoft/vscode-textmate
+- **Upstream**: Oniguruma 6.9.8 (https://github.com/kkos/oniguruma, **BSD-2-Clause**) and `rustc-hash` 2.1.3 (https://github.com/rust-lang/rustc-hash, **MIT**), compiled into `release/wasm/vscode-textmate.wasm`. Full notices ship as `ThirdPartyNotices.txt` inside the package.
+- **License**: MIT License for `vscode-textmate` (`LICENSE.md` inside the package); BSD-2-Clause for Oniguruma.
+- **Copyright**: Copyright (c) Microsoft Corporation (`vscode-textmate`); Copyright (c) 2002-2021 K. Kosako (Oniguruma); Copyright (c) The Rust Project Developers (`rustc-hash`).
+- **Ships**: `release/wasm/vscode-textmate.wasm`.
 
 ### Server packages without a notice file
 
@@ -305,35 +298,28 @@ These npm packages ship in the server tree or the optional `toolchain_copilot` p
 
 | Package | Where it ships | Declared licence | Source |
 |---------|----------------|------------------|--------|
-| @github/copilot-sdk | `node_modules/@github/copilot-sdk` | MIT | https://www.npmjs.com/package/@github/copilot-sdk, authored by GitHub. The repository its `package.json` names, https://github.com/github/copilot-agent-runtime, is not publicly readable |
-| @microsoft/fast-element | `extensions/copilot/node_modules` | MIT | https://github.com/Microsoft/fast |
-| @microsoft/fast-foundation | `extensions/copilot/node_modules` | MIT | https://github.com/Microsoft/fast |
-| @microsoft/fast-react-wrapper | `extensions/copilot/node_modules` | MIT | https://github.com/Microsoft/fast |
-| @microsoft/fast-web-utilities | `extensions/copilot/node_modules` | MIT | https://github.com/Microsoft/fast |
+| @microsoft/copilot-sdk | `node_modules/@microsoft/copilot-sdk` | MIT | https://www.npmjs.com/package/@microsoft/copilot-sdk, authored by Microsoft/GitHub. The repository its `package.json` names, https://github.com/github/copilot-agent-runtime, is not publicly readable |
 | @vscode/copilot-typescript-server-plugin | `extensions/copilot/node_modules` | MIT | A private package of the Copilot Chat extension, which is MIT (`extensions/copilot/LICENSE.txt`); it declares no repository |
 | @vscode/fs-copyfile | `node_modules` and `extensions/git/node_modules` | MIT | https://www.npmjs.com/package/@vscode/fs-copyfile; it declares no repository |
-| @vscode/l10n | `extensions/copilot/node_modules` | MIT | https://github.com/Microsoft/vscode-l10n |
 | @xterm/addon-serialize | `node_modules` | MIT | https://github.com/xtermjs/xterm.js, authored by The xterm.js authors |
-| @xterm/headless | `node_modules` and `extensions/copilot/node_modules`, in two versions | MIT | https://github.com/xtermjs/xterm.js |
-| data-uri-to-buffer | `extensions/copilot/node_modules` | MIT | https://github.com/TooTallNate/node-data-uri-to-buffer |
-| emitter-listener | `extensions/copilot/node_modules` | BSD-2-Clause | https://github.com/othiym23/emitter-listener |
+| @xterm/headless | `node_modules` | MIT | https://github.com/xtermjs/xterm.js |
 | https-proxy-agent | `node_modules` | MIT | https://github.com/TooTallNate/proxy-agents |
 | typescript | `extensions/node_modules/typescript` | Apache-2.0; the licence text is at https://www.apache.org/licenses/LICENSE-2.0 | https://github.com/microsoft/TypeScript |
-| vscode-tas-client | `extensions/copilot/node_modules` | MIT | https://www.npmjs.com/package/vscode-tas-client; it declares no repository |
 
 ### GitHub Copilot Chat extension
 
-The extension itself, which is open source and MIT, and a different component
-from the proprietary `@github/copilot` CLI it depends on. It ships in the
-optional `toolchain_copilot` on-demand pack (`usr/libexec/copilot/`, linked at
-`extensions/copilot/` when installed) rather than inside the base APK. Its
-`dist/` bundle carries the tree-sitter grammars and the blackbird WebAssembly
-listed above, inlined by its build.
+The built-in GitHub Copilot Chat extension, which is open source and MIT. It
+ships in the optional `toolchain_copilot` on-demand pack (`usr/libexec/copilot/`,
+linked at `extensions/copilot/` when installed) rather than inside the base APK.
+From Code - OSS 1.150.0, upstream removed the proprietary `@github/copilot` CLI
+dependency from the extension, leaving only the MIT extension bundle and its
+inlined tree-sitter and blackbird WebAssembly modules in `dist/`.
 
 - **Project**: https://github.com/microsoft/vscode-copilot-chat
 - **Version**: whatever the Code - OSS tag in `VSCODE_VERSION` pins
 - **License**: MIT License. The full text ships as `LICENSE.txt` inside `usr/libexec/copilot/` in the `toolchain_copilot` pack (linked at `extensions/copilot/LICENSE.txt` when installed).
 - **Copyright**: Copyright (c) Microsoft Corporation. All rights reserved.
+- **Inlined WebAssembly**: `dist/tree-sitter.wasm` and its grammar modules bundle `web-tree-sitter` / tree-sitter (MIT License, https://github.com/tree-sitter/tree-sitter, Copyright (c) 2018-2024 Max Brunsfeld); `dist/external_ingest_utils_bg.wasm` bundles `@github/blackbird-external-ingest-utils` (MIT License, https://www.npmjs.com/package/@github/blackbird-external-ingest-utils).
 - **Ships**: `dist/tree-sitter*.wasm` and `dist/external_ingest_utils_bg.wasm`.
 
 ### PSReadLine
@@ -558,58 +544,6 @@ files that carry terms of their own changes.
 
 ---
 
-## Proprietary Redistributed Components
-
-### @github/copilot (GitHub Copilot CLI)
-
-The optional GitHub Copilot Chat toolchain (`toolchain_copilot`) depends on GitHub's `@github/copilot` package. Unlike everything listed above, this component is **not open source**: it is redistributed under GitHub's own terms.
-
-- **Publisher**: GitHub, Inc.
-- **License**: GitHub Copilot CLI License. The full text ships with the copy inside the `toolchain_copilot` pack; read it at `usr/libexec/copilot/node_modules/@github/copilot/LICENSE.md` (linked at `extensions/copilot/node_modules/@github/copilot/LICENSE.md` when installed). It is not reproduced here.
-- **Version**: whatever the Copilot extension pins at the Code - OSS tag in `VSCODE_VERSION`.
-
-**What is redistributed.** One copy, produced by the Code - OSS build and packaged into the optional `toolchain_copilot` pack:
-
-| Location in the pack (and when linked) | Version | What it is |
-|---|---|---|
-| `usr/libexec/copilot/node_modules/@github/copilot` (`extensions/copilot/node_modules/@github/copilot`) | 1.0.73 | The SDK copy the extension resolves |
-
-Releases 1.1.0 to 1.4.0 (Code - OSS 1.133.0) also carried the chat agent host's copy of the CLI: a loader at `node_modules/@github/copilot` and its runtime at `node_modules/@github/copilot-linux-arm64`, both 1.0.79-6, the runtime being the CLI application as JavaScript run by the bundled Node. Code - OSS 1.139.1 no longer lists `@github/copilot` among the server's dependencies, so neither ships.
-
-**Why we believe redistribution is permitted.** Section 1 of the license grants the right to reproduce and redistribute unmodified copies of the Software as part of an application or service, subject to the five conditions in Section 2. Our position on each:
-
-| Condition (§2) | Assessment |
-|---|---|
-| Distributed only in unmodified form | **Judgment call (see below).** |
-| Redistributed solely as part of an application providing material functionality beyond the Software | Met. VSCodroid is a full IDE; the Copilot package is a dependency of one optional extension pack delivered for VSCodroid. |
-| Not distributed standalone or as a primary product | Met. The pack installs only inside VSCodroid through its Toolchains screen, is not advertised as a standalone tool, and is not reachable except through the extension, and the standalone executable form is not part of it. |
-| A copy of the license is included and notices retained | Met. `LICENSE.md` travels with the copy in the pack, and `NOTICE.md` attributes the component. |
-| The application is licensed independently of the Software | Met. VSCodroid's own source is MIT; the root `LICENSE` covers only that. |
-
-**The judgment call on "unmodified form".** The question is not whether the tree matches npm exactly (it does not) but what the differences actually are. Measured file by file against the upstream tarballs:
-
-*The SDK copy* (`@github/copilot@1.0.73`, the version the extension's lockfile also pins at 1.141.2). Measured on December 2, 2026, against the published `server-1.141.2` asset (built from commit ee56747e, sha256 `9ff8842f88dda95c24af7e4c30d8365ea1153b94e434d1d59fc22c4af46bc22b`, the digest the `build-manifest.txt` of release v1.11.0 records for its server tarball) and the two npm tarballs the copy is assembled from, `@github/copilot@1.0.73` and its platform package `@github/copilot-linux-arm64@1.0.73`: 99 files. 96 of them are byte-identical to a file in one of those tarballs. 35 of the 96 sit under `sdk/` at a path the platform package does not use: 33 are the second copies the extension's own `postinstall` makes there of the package's agent definitions, built-in skill, tree-sitter queries and `tgrep`, and two are the native prebuilds in `sdk/prebuilds/linux-arm64/`, taken from the platform package's `prebuilds/linux-arm64`. The other three files:
-
-- `package.json` is the `@github/copilot` package's own manifest with one key added, an `exports` map for `./sdk`, which the extension's `postinstall` writes so the extension can import the SDK.
-- `sdk/ripgrep/bin/linux-arm64/rg` is not the `ripgrep` the platform package carries, which the pruning leaves out, but the editor's own, placed by the upstream packaging step `prepareBuiltInCopilotRipgrepShim`. It is byte-identical to `@vscode/ripgrep-universal`'s `rg`, sha256 `e152ea689d6e8420357e592f0d8253b96476c164118ca3e6e13074fa1705ddda`.
-- `shims.txt` is the 26-byte marker that same step writes.
-
-Nothing else from the two tarballs is in the copy: the extension's `postinstall` takes only some of the platform package's directories, and the pruning, which follows the upstream build's own `build/.moduleignore` and `build/lib/copilot.ts`, leaves out part of what it takes and the loader package's `README.md`.
-
-Every change of content or layout above is made by GitHub's or Microsoft's own build tooling. VSCodroid runs that tooling as published except in three places, and none of them changes a byte of the Software:
-
-- `patches/0010-moduleignore-keep-copilot-sdk-entry.patch` only narrows a pruning rule. From 1.139 upstream's `.moduleignore` strips the extension's whole `@github/copilot` package, `LICENSE.md` included; the patch puts back the per-directory list 1.138 used, minus its line for `sdk/index.js`, so the native and optional payload directories are still stripped and the rest is kept. The result is closer to the published package than upstream's rule would leave it, not further from it.
-- `scripts/build-vscode-oss.sh` runs the extension's compile task, `compile-copilot-extension-build`, a second time when the staged copy has no `sdk/index.js` after the first. That is the same upstream task run again.
-- Once that compile has exited, `scripts/build-vscode-oss.sh` completes the staged copy, `.build/extensions/copilot/node_modules/@github/copilot`, from the package the compile left in the source tree. The extension's build runs its `postinstall` a second time while the packaging copies that package, and the `postinstall` deletes and rewrites each of the package's directories, so a build used to ship whatever part of a directory the copy happened to read: published servers came out without two of the agent definitions, or without the sixteen `sdk/queries` files. The step copies, byte for byte, every file that the packaging's own rules keep (`build/.moduleignore` and `build/.moduleignore.<platform>`, applied as the packaging applies them) and that the staged copy lacks or holds with other bytes, and it stops the build when the staged copy holds a file those rules leave out. It adds nothing the packaging would not have copied and edits no file. `scripts/verify-server-tree.py` then holds the shipped copy to the 99 files its `COPILOT_PACKAGE_FILES` list names.
-
-We read "unmodified form" as directed at the redistributor altering the Software, not at the vendor's own build tooling producing the embedded shape it was designed to produce. To be precise about which mode of that tooling is in play: Microsoft's own CI does **not** compile this extension; it downloads it as a VSIX from an internal feed, and `compile-copilot-extension-build` is described upstream as the path "used by non-CI local builds where copilot is not downloaded as a VSIX" (`gulpfile.extensions.ts:288`). That is the path this build takes, and it is a mode Microsoft ships for building from source; it is not the identical pipeline behind their released desktop binaries.
-
-The weakest point in our reading is the `ripgrep` substitution, because a binary component is replaced rather than merely omitted.
-
-**This is a reasoned engineering position, not legal advice.** It records how the maintainers understand the terms and why the component is bundled. Anyone redistributing VSCodroid, or building a product on it, should reach their own conclusion and take their own advice.
-
----
-
 ## Mirrored Python Wheels
 
 `pip` on the device is pointed at a page listing prebuilt Android wheels that VSCodroid re-hosts on the `wheels-<python-version>-<n>` prereleases of this repository. `wheelhouse.json` pins each one and records where it came from. One of them, cffi, is compiled by this project, because nobody publishes an Android build of it. They are not bundled in the APK; pip downloads one only when a user installs that package.
@@ -820,9 +754,9 @@ The following toolchains are available as optional downloads and have their own 
 
 ### GitHub Copilot Chat
 
-- **Project**: https://github.com/microsoft/vscode-copilot-chat (MIT extension) and `@github/copilot` (proprietary CLI SDK dependency, GitHub, Inc.)
-- **License**: MIT License for the extension; GitHub Copilot CLI License for `@github/copilot`. See **GitHub Copilot Chat extension** and **@github/copilot (GitHub Copilot CLI)** above.
-- **Full license**: `LICENSE.txt` and `node_modules/@github/copilot/LICENSE.md` inside the `toolchain_copilot` pack at `usr/libexec/copilot/`.
+- **Project**: https://github.com/microsoft/vscode-copilot-chat
+- **License**: MIT License. See **GitHub Copilot Chat extension** above.
+- **Full license**: `LICENSE.txt` inside the `toolchain_copilot` pack at `usr/libexec/copilot/`.
 
 ---
 

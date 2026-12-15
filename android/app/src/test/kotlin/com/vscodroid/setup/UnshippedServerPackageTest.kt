@@ -236,6 +236,36 @@ class UnshippedServerPackageTest {
     }
 
     @Test
+    fun `an upgrade removes dropped top-level scopes and microsoft packages`() {
+        val ms = File(filesDir, "server/vscode-reh/node_modules/@microsoft")
+        File(ms, "mxc-sdk/dist").mkdirs()
+        File(ms, "mxc-sdk/package.json").writeText("{}")
+        File(ms, "copilot-sdk/dist").mkdirs()
+        File(ms, "copilot-sdk/package.json").writeText("{}")
+        File(filesDir, "server/vscode-reh/node_modules/web-tree-sitter").mkdirs()
+
+        // Code - OSS 1.150.0 no longer ships @github or @microsoft/mxc-sdk at all.
+        every { assets.list("vscode-reh/node_modules") } returns arrayOf("@microsoft", "@vscode", "node-pty")
+        every { assets.list("vscode-reh/node_modules/@microsoft") } returns arrayOf("copilot-sdk")
+
+        FirstRunSetup::class.java
+            .getDeclaredMethod("runPreExtractionMigrations", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+            .invoke(FirstRunSetup(context), 11)
+
+        assertFalse(gh.exists(), "dropped @github scope survived when node_modules/@github disappeared")
+        assertFalse(
+            File(filesDir, "server/vscode-reh/node_modules/web-tree-sitter").exists(),
+            "dropped top-level server package survived upgrade",
+        )
+        assertEquals(
+            listOf("copilot-sdk"), ms.list()!!.sorted(),
+            "dropped @microsoft/mxc-sdk survived when its asset dir disappeared",
+        )
+        assertTrue(File(extensionGh, "copilot/sdk/index.js").isFile, "extension packages were touched")
+    }
+
+    @Test
     fun `the Copilot extension's own packages are untouched`() {
         shipping("copilot-sdk")
 

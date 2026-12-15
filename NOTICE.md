@@ -30,16 +30,14 @@ Versions are deliberately not listed unless pinned in this repository: most comp
 | @vscode/sandbox-runtime | Apache-2.0 | https://github.com/anthropic-experimental/sandbox-runtime, bundled by the Code - OSS build |
 | @vscode/spdlog | MIT | https://github.com/microsoft/node-spdlog, bundled by the Code - OSS build. Its native addon does not ship: `scripts/build-native-addons.sh` deletes it and replaces `index.js` with a JavaScript logger from this repository |
 | kerberos (Node addon) | Apache-2.0 | https://github.com/mongodb-js/kerberos. The npm addon, not the MIT Kerberos 5 C libraries listed below |
-| @microsoft/mxc-sdk | MIT | https://www.npmjs.com/package/@microsoft/mxc-sdk, bundled by the Code - OSS build |
 | js-debug | MIT | https://github.com/microsoft/vscode-js-debug, the built-in JavaScript debugger produced by the Code - OSS build |
 | vscode-js-profile-visualizer | MIT | https://github.com/microsoft/vscode-js-profile-visualizer, the built-in profile viewer produced by the Code - OSS build. Its tables are WebAssembly |
+| @vscode/diff | MIT | https://github.com/microsoft/vscode-packages (`vscode-diff`), bundled by the Code - OSS build. Includes a WebAssembly diff module (`dist/diff_wasm_bg-*.wasm`) |
 | @vscode/tree-sitter-wasm | MIT | https://github.com/microsoft/vscode-tree-sitter-wasm, bundled by the Code - OSS build. WebAssembly builds of tree-sitter (https://github.com/tree-sitter/tree-sitter) and its grammars |
-| web-tree-sitter | MIT | https://github.com/tree-sitter/tree-sitter, the WebAssembly binding, carried by the optional GitHub Copilot Chat pack |
 | vscode-oniguruma | MIT | https://github.com/microsoft/vscode-oniguruma, bundled by the Code - OSS build. The regex engine it compiles to WebAssembly is Oniguruma (BSD-2-Clause, https://github.com/kkos/oniguruma) and its notice ships in the package |
-| @github/blackbird-external-ingest-utils | MIT | https://www.npmjs.com/package/@github/blackbird-external-ingest-utils, a WebAssembly dependency of the optional GitHub Copilot Chat pack |
+| vscode-textmate | MIT | https://github.com/microsoft/vscode-textmate, bundled by the Code - OSS build. `release/wasm/vscode-textmate.wasm` compiles in Oniguruma (BSD-2-Clause) and `rustc-hash` (MIT), with full notices in `ThirdPartyNotices.txt` inside the package |
 | PSReadLine | BSD-2-Clause | https://github.com/PowerShell/PSReadLine. Prebuilt .NET assemblies carried by the terminal's PowerShell shell integration; they have no use on Android and are listed because they are redistributed |
 | distlib | PSF-2.0 | https://github.com/pypa/distlib, vendored inside the bundled pip. Ships six prebuilt Windows launchers, redistributed unused |
-| @github/copilot (GitHub Copilot CLI) | GitHub Copilot CLI License, proprietary | Redistributed under GitHub, Inc.'s own terms as a dependency of the optional GitHub Copilot Chat pack (`toolchain_copilot`). The full text ships inside that pack; the reasoning is in `docs/LEGAL_NOTICES.md` |
 | musl (dynamic loader) | MIT | Alpine Linux package, https://musl.libc.org, bundled so the Claude Code CLI can run; the CLI itself is installed by the user and is not redistributed here |
 
 ## Bundled Native Components
@@ -174,9 +172,9 @@ base app's `usr/share/doc/python/LICENSE`.
 | Mozilla CA certificate list (the JDK's trust store) | MPL 2.0 | https://curl.se/docs/caextract.html, licence text https://mozilla.org/MPL/2.0/ |
 | LLVM (clang, lld, clangd) | Apache 2.0 with LLVM Exceptions | https://llvm.org |
 | Codex (OpenAI) | Apache 2.0 | https://github.com/openai/codex |
-| GitHub Copilot Chat extension | MIT (extension); GitHub Copilot CLI License, proprietary (`@github/copilot` dependency) | https://github.com/microsoft/vscode-copilot-chat; produced by the Code - OSS build and packaged into `toolchain_copilot` |
+| GitHub Copilot Chat extension | MIT | https://github.com/microsoft/vscode-copilot-chat; produced by the Code - OSS build and packaged into `toolchain_copilot` |
 
-OpenJDK's own licence and third-party notice files ship inside the Java pack at `usr/lib/jvm/java-25-openjdk/legal`; Ruby's per-gem licence files likewise ship inside the Ruby pack. LLVM's `LICENSE.TXT` ships inside the C/C++ pack at `usr/share/doc/libllvm`. Codex's `LICENSE` and its `NOTICE`, which names the MIT-licensed Ratatui code it includes, ship inside the Codex pack at `usr/share/doc/codex`. The Copilot Chat pack carries the extension's `LICENSE.txt` and `@github/copilot`'s `LICENSE.md` inside `usr/libexec/copilot`.
+OpenJDK's own licence and third-party notice files ship inside the Java pack at `usr/lib/jvm/java-25-openjdk/legal`; Ruby's per-gem licence files likewise ship inside the Ruby pack. LLVM's `LICENSE.TXT` ships inside the C/C++ pack at `usr/share/doc/libllvm`. Codex's `LICENSE` and its `NOTICE`, which names the MIT-licensed Ratatui code it includes, ship inside the Codex pack at `usr/share/doc/codex`. The Copilot Chat pack carries the extension's `LICENSE.txt` inside `usr/libexec/copilot`.
 
 ## Mirrored Python Wheels
 
@@ -197,21 +195,13 @@ npm packages in the server tree or the optional `toolchain_copilot` pack that sh
 
 | Package | License | Source |
 |---------|---------|--------|
-| @github/copilot-sdk | MIT | https://www.npmjs.com/package/@github/copilot-sdk |
-| @microsoft/fast-element | MIT | https://github.com/Microsoft/fast |
-| @microsoft/fast-foundation | MIT | https://github.com/Microsoft/fast |
-| @microsoft/fast-react-wrapper | MIT | https://github.com/Microsoft/fast |
-| @microsoft/fast-web-utilities | MIT | https://github.com/Microsoft/fast |
+| @microsoft/copilot-sdk | MIT | https://www.npmjs.com/package/@microsoft/copilot-sdk |
 | @vscode/copilot-typescript-server-plugin | MIT | A private package of the Copilot Chat extension |
 | @vscode/fs-copyfile | MIT | https://www.npmjs.com/package/@vscode/fs-copyfile |
-| @vscode/l10n | MIT | https://github.com/Microsoft/vscode-l10n |
 | @xterm/addon-serialize | MIT | https://github.com/xtermjs/xterm.js |
 | @xterm/headless | MIT | https://github.com/xtermjs/xterm.js |
-| data-uri-to-buffer | MIT | https://github.com/TooTallNate/node-data-uri-to-buffer |
-| emitter-listener | BSD-2-Clause | https://github.com/othiym23/emitter-listener |
 | https-proxy-agent | MIT | https://github.com/TooTallNate/proxy-agents |
 | typescript | Apache-2.0 | https://github.com/microsoft/TypeScript |
-| vscode-tas-client | MIT | https://www.npmjs.com/package/vscode-tas-client |
 
 ## Extension Marketplace
 

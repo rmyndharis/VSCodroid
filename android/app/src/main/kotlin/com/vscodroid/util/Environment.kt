@@ -492,14 +492,14 @@ object Environment {
     /**
      * The settings file the workbench actually reads from this side.
      *
-     * Not `<user-data-dir>/User/settings.json`, which is what this app wrote for
-     * its first year and which nothing has ever read. The path is derived in three
-     * steps, none of them where you would look first:
-     * `server.main.ts:39-40` sets `USER_DATA_PATH = <server-data-dir>/data`,
-     * ignoring `--user-data-dir` entirely; `environmentService.ts:86` puts machine
+     * Not `<server-data-dir>/User/settings.json`, which is what this app wrote for
+     * its first year and which nothing has ever read. `server.main.ts` places
+     * `USER_DATA_PATH` at `<server-data-dir>/data` (and `ProcessManager` passes
+     * `--user-data-dir=<server-data-dir>/data` explicitly because Code - OSS
+     * 1.150.0 honours `--user-data-dir`); `environmentService.ts` puts machine
      * settings at `<USER_DATA_PATH>/Machine/settings.json`; and
-     * `remoteAgentEnvironmentImpl.ts:112` hands exactly that to the client as the
-     * remote `settingsPath`.
+     * `remoteAgentEnvironmentImpl.ts` hands that to the client as the remote
+     * `settingsPath`.
      *
      * Only REMOTE_MACHINE_SCOPES are taken from it: MACHINE, APPLICATION_MACHINE,
      * WINDOW, RESOURCE, LANGUAGE_OVERRIDABLE and MACHINE_OVERRIDABLE, every scope
@@ -540,13 +540,12 @@ object Environment {
     /**
      * The file the server keeps its connection token in.
      *
-     * Under `data/`, not directly under the user-data dir, and for exactly the
-     * reason [getMachineSettingsPath] documents: `server.main.ts:39-40` sets
-     * `USER_DATA_PATH = <server-data-dir>/data` and the token resolver reads the
-     * already-rewritten value, so `--user-data-dir` never names this path
-     * itself. Deriving it by hand from that flag puts it one directory too high,
-     * where nothing writes it -- the same shape of mistake as writing settings to
-     * `User/settings.json`.
+     * Under `data/`, not directly under `getUserDataDir()`, matching
+     * [getMachineSettingsPath]: `ProcessManager` passes
+     * `--user-data-dir=<server-data-dir>/data`, and the server's token resolver
+     * reads `<user-data-dir>/token`. Keeping both under `data/` preserves
+     * continuity with earlier releases where `server.main.ts` unconditionally
+     * derived `USER_DATA_PATH = <server-data-dir>/data`.
      *
      * The server creates it with mode 0600 when it is absent.
      * `ProcessManager.startServer` rewrites it before every spawn, so each

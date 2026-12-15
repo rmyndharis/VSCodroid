@@ -39,7 +39,7 @@ survive this bundle, so that read is the token the row matches. Reading the
 option anywhere else, or into a local first, deletes it; move the row with it.
 
 diff --git a/src/vs/workbench/browser/web.api.ts b/src/vs/workbench/browser/web.api.ts
-index 5d52998..42f0191 100644
+index 5d529989..42f01914 100644
 --- a/src/vs/workbench/browser/web.api.ts
 +++ b/src/vs/workbench/browser/web.api.ts
 @@ -314,6 +314,16 @@ export interface IWorkbenchConstructionOptions {
@@ -60,10 +60,10 @@ index 5d52998..42f0191 100644
  
  	//#region Profile options
 diff --git a/src/vs/workbench/services/configuration/browser/configuration.ts b/src/vs/workbench/services/configuration/browser/configuration.ts
-index aeb45e3..62d5baa 100644
+index 90e1cfd9..309593e9 100644
 --- a/src/vs/workbench/services/configuration/browser/configuration.ts
 +++ b/src/vs/workbench/services/configuration/browser/configuration.ts
-@@ -662,12 +662,13 @@ export class WorkspaceConfiguration extends Disposable {
+@@ -670,12 +670,13 @@ export class WorkspaceConfiguration extends Disposable {
  		this._workspaceConfiguration = this._cachedConfiguration = new CachedWorkspaceConfiguration(configurationCache, logService);
  	}
  
@@ -78,7 +78,7 @@ index aeb45e3..62d5baa 100644
  				this.waitAndInitialize(this._workspaceIdentifier);
  			} else {
  				this.doInitialize(new FileServiceBasedWorkspaceConfiguration(this.fileService, this.uriIdentityService, this.logService));
-@@ -854,6 +855,9 @@ class CachedWorkspaceConfiguration {
+@@ -868,6 +869,9 @@ class CachedWorkspaceConfiguration {
  	workspaceConfigurationModelParser: WorkspaceConfigurationModelParser;
  	workspaceSettings: ConfigurationModel;
  
@@ -88,7 +88,7 @@ index aeb45e3..62d5baa 100644
  	constructor(
  		private readonly configurationCache: IConfigurationCache,
  		private readonly logService: ILogService
-@@ -865,7 +869,7 @@ class CachedWorkspaceConfiguration {
+@@ -879,7 +883,7 @@ class CachedWorkspaceConfiguration {
  	async load(workspaceIdentifier: IWorkspaceIdentifier, configurationParseOptions: ConfigurationParseOptions): Promise<void> {
  		try {
  			const key = this.getKey(workspaceIdentifier);
@@ -97,7 +97,7 @@ index aeb45e3..62d5baa 100644
  			const parsed: { content: string } = JSON.parse(contents);
  			if (parsed.content) {
  				this.workspaceConfigurationModelParser = new WorkspaceConfigurationModelParser(key.key, this.logService);
-@@ -945,7 +949,8 @@ class CachedFolderConfiguration {
+@@ -959,7 +963,8 @@ class CachedFolderConfiguration {
  		configFolderRelativePath: string,
  		configurationParseOptions: ConfigurationParseOptions,
  		private readonly configurationCache: IConfigurationCache,
@@ -107,7 +107,7 @@ index aeb45e3..62d5baa 100644
  	) {
  		this.key = { type: 'folder', key: hash(joinPath(folder, configFolderRelativePath).toString()).toString(16) };
  		this._folderSettingsModelParser = new ConfigurationModelParser('CachedFolderConfiguration', logService);
-@@ -972,6 +977,14 @@ class CachedFolderConfiguration {
+@@ -986,6 +991,14 @@ class CachedFolderConfiguration {
  			this.consolidate();
  		} catch (e) {
  		}
@@ -122,28 +122,26 @@ index aeb45e3..62d5baa 100644
  		return this.configurationModel;
  	}
  
-@@ -1032,13 +1045,14 @@ export class FolderConfiguration extends Disposable {
- 		fileService: IFileService,
- 		uriIdentityService: IUriIdentityService,
+@@ -1048,12 +1061,13 @@ export class FolderConfiguration extends Disposable {
  		logService: ILogService,
--		private readonly configurationCache: IConfigurationCache
-+		private readonly configurationCache: IConfigurationCache,
-+		initialSettings?: string | null
+ 		private readonly configurationCache: IConfigurationCache,
+ 		private exclude: string[] = [],
++		initialSettings?: string | null,
  	) {
  		super();
  
  		this.scopes = WorkbenchState.WORKSPACE === this.workbenchState ? FOLDER_SCOPES : WORKSPACE_SCOPES;
  		this.configurationFolder = uriIdentityService.extUri.joinPath(workspaceFolder.uri, configFolderRelativePath);
--		this.cachedFolderConfiguration = new CachedFolderConfiguration(workspaceFolder.uri, configFolderRelativePath, { scopes: this.scopes, skipRestricted: this.isUntrusted() }, configurationCache, logService);
-+		this.cachedFolderConfiguration = new CachedFolderConfiguration(workspaceFolder.uri, configFolderRelativePath, { scopes: this.scopes, skipRestricted: this.isUntrusted() }, configurationCache, logService, initialSettings);
+-		this.cachedFolderConfiguration = new CachedFolderConfiguration(workspaceFolder.uri, configFolderRelativePath, this.getParseOptions(), configurationCache, logService);
++		this.cachedFolderConfiguration = new CachedFolderConfiguration(workspaceFolder.uri, configFolderRelativePath, this.getParseOptions(), configurationCache, logService, initialSettings);
  		if (useCache && this.configurationCache.needsCaching(workspaceFolder.uri)) {
  			this.folderConfiguration = this.cachedFolderConfiguration;
  			whenProviderRegistered(workspaceFolder.uri, fileService)
 diff --git a/src/vs/workbench/services/configuration/browser/configurationService.ts b/src/vs/workbench/services/configuration/browser/configurationService.ts
-index e33753b..5629748 100644
+index a6d76df7..04b3fa03 100644
 --- a/src/vs/workbench/services/configuration/browser/configurationService.ts
 +++ b/src/vs/workbench/services/configuration/browser/configurationService.ts
-@@ -82,6 +82,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -84,6 +84,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  	private readonly remoteUserConfiguration: RemoteUserConfiguration | null = null;
  	private readonly workspaceConfiguration: WorkspaceConfiguration;
  	private cachedFolderConfigs: DisposableMap<URI, FolderConfiguration> = this._register(new DisposableMap(new ResourceMap()));
@@ -152,7 +150,7 @@ index e33753b..5629748 100644
  	private readonly workspaceEditingQueue: Queue<void>;
  
  	private readonly _onDidChangeConfiguration: Emitter<IConfigurationChangeEvent> = this._register(new Emitter<IConfigurationChangeEvent>());
-@@ -125,6 +127,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -133,6 +135,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		super();
  
  		this.configurationRegistry = Registry.as<IConfigurationRegistry>(Extensions.Configuration);
@@ -160,16 +158,16 @@ index e33753b..5629748 100644
  
  		this.initRemoteUserConfigurationBarrier = new Barrier();
  		this.completeWorkspaceBarrier = new Barrier();
-@@ -452,6 +455,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
- 		const workspace = await this.createWorkspace(arg);
- 		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger);
+@@ -565,6 +568,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 		const workspace = await this.createWorkspace(arg, folderLocation);
+ 		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger, preserveMemory);
  		this.checkAndMarkWorkspaceComplete(false);
 +		// Read for the workspace the page opened, so for no other.
 +		this.initialWorkspaceSettings = undefined;
  
  		mark('code/didInitWorkspaceService');
  	}
-@@ -523,7 +528,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -659,7 +664,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  	}
  
  	private async createMultiFolderWorkspace(workspaceIdentifier: IWorkspaceIdentifier): Promise<Workspace> {
@@ -178,13 +176,13 @@ index e33753b..5629748 100644
  		const workspaceConfigPath = workspaceIdentifier.configPath;
  		const workspaceFolders = toWorkspaceFolders(this.workspaceConfiguration.getFolders(), workspaceConfigPath, this.uriIdentityService.extUri);
  		const workspaceId = workspaceIdentifier.id;
-@@ -968,7 +973,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -1135,7 +1140,8 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		return Promise.all([...folders.map(folder => {
  			let folderConfiguration = this.cachedFolderConfigs.get(folder.uri);
  			if (!folderConfiguration) {
 -				folderConfiguration = new FolderConfiguration(!this.initialized, folder, FOLDER_CONFIG_FOLDER_NAME, this.getWorkbenchState(), this.isWorkspaceTrusted, this.fileService, this.uriIdentityService, this.logService, this.configurationCache);
 +				folderConfiguration = new FolderConfiguration(!this.initialized, folder, FOLDER_CONFIG_FOLDER_NAME, this.getWorkbenchState(), this.isWorkspaceTrusted, this.fileService, this.uriIdentityService, this.logService, this.configurationCache,
-+					!this.initialized && this.getWorkbenchState() === WorkbenchState.FOLDER ? this.initialWorkspaceSettings : undefined);
++					undefined, !this.initialized && this.getWorkbenchState() === WorkbenchState.FOLDER ? this.initialWorkspaceSettings : undefined);
  				folderConfiguration.addRelated(folderConfiguration.onDidChange(() => this.onWorkspaceFolderConfigurationChanged(folder)));
  				this.cachedFolderConfigs.set(folder.uri, folderConfiguration);
  			}

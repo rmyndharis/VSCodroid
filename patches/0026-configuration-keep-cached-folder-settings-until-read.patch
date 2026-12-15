@@ -62,10 +62,10 @@ something the new shape introduces and check the replacement occurs zero times
 in an unpatched bundle first.
 
 diff --git a/src/vs/workbench/services/configuration/browser/configuration.ts b/src/vs/workbench/services/configuration/browser/configuration.ts
-index a83c04f..aeb45e3 100644
+index 92c55431..90e1cfd9 100644
 --- a/src/vs/workbench/services/configuration/browser/configuration.ts
 +++ b/src/vs/workbench/services/configuration/browser/configuration.ts
-@@ -1018,6 +1018,7 @@ export class FolderConfiguration extends Disposable {
+@@ -1032,6 +1032,7 @@ export class FolderConfiguration extends Disposable {
  	readonly onDidChange: Event<void> = this._onDidChange.event;
  
  	private folderConfiguration: CachedFolderConfiguration | FileServiceBasedConfiguration;
@@ -73,7 +73,7 @@ index a83c04f..aeb45e3 100644
  	private readonly scopes: ConfigurationScope[];
  	private readonly configurationFolder: URI;
  	private cachedFolderConfiguration: CachedFolderConfiguration;
-@@ -1053,7 +1054,11 @@ export class FolderConfiguration extends Disposable {
+@@ -1068,7 +1069,11 @@ export class FolderConfiguration extends Disposable {
  	}
  
  	loadConfiguration(): Promise<ConfigurationModel> {
@@ -86,16 +86,20 @@ index a83c04f..aeb45e3 100644
  	}
  
  	updateWorkspaceTrust(trusted: boolean): ConfigurationModel {
-@@ -1062,7 +1067,11 @@ export class FolderConfiguration extends Disposable {
+@@ -1077,7 +1082,15 @@ export class FolderConfiguration extends Disposable {
  	}
  
  	reparse(): ConfigurationModel {
--		const configurationModel = this.folderConfiguration.reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });
+-		const configurationModel = this.folderConfiguration.reparse(this.getParseOptions());
++		const parseOptions = this.getParseOptions();
++		if (this.loadedFolderConfiguration && this.loadedFolderConfiguration !== this.folderConfiguration) {
++			this.folderConfiguration.reparse(parseOptions);
++		}
 +		// Reparse the configuration whose settings were last loaded, which are the ones in use.
 +		// The file based configuration is swapped in before it has read the folder's files and
 +		// holds no settings until then, so reparsing it, as every change to the default
 +		// configuration does, would drop the folder's settings until the read ends.
-+		const configurationModel = (this.loadedFolderConfiguration ?? this.folderConfiguration).reparse({ scopes: this.scopes, skipRestricted: this.isUntrusted() });
++		const configurationModel = (this.loadedFolderConfiguration ?? this.folderConfiguration).reparse(parseOptions);
  		this.updateCache();
  		return configurationModel;
  	}

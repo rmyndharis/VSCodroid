@@ -466,26 +466,19 @@ NESTED_LIBRARIES = {
     # licence, confusingly similar name -- hence the qualifier, which has to
     # read the same way in both documents for the attribution check to find it.
     "vscode-reh/node_modules/kerberos/*": ("kerberos (Node addon)", "Apache-2.0"),
-    # --- the search binary, wherever it is bundled from ---
+    # --- the search binary ---
     "vscode-reh/node_modules/@vscode/ripgrep-universal/*": ("ripgrep", "MIT"),
-    # Only in server trees built before 1.139.1, like the Copilot runtime entry
-    # further down; see there.
-    "vscode-reh/node_modules/@github/copilot-linux-arm64/ripgrep/*": ("ripgrep", "MIT"),
-    "toolchain_copilot/usr/libexec/copilot/node_modules/@github/copilot/sdk/ripgrep/*":
-        ("ripgrep", "MIT"),
     # --- WebAssembly the editor loads at run time ---
-    # Grammars, not native code, and shipped in the server's own tree plus the
-    # optional toolchain_copilot pack. Each is attributed to the package that
-    # redistributes it, which is the same rule the native entries above follow.
+    # Grammars, diffing and regex engines compiled to WebAssembly. Each is
+    # attributed to the package that redistributes it, which is the same rule
+    # the native entries above follow.
+    "vscode-reh/node_modules/@vscode/diff/*": ("@vscode/diff", "MIT"),
     "vscode-reh/node_modules/@vscode/tree-sitter-wasm/*": ("@vscode/tree-sitter-wasm", "MIT"),
-    "toolchain_copilot/usr/libexec/copilot/node_modules/@vscode/tree-sitter-wasm/*":
-        ("@vscode/tree-sitter-wasm", "MIT"),
-    "toolchain_copilot/usr/libexec/copilot/node_modules/web-tree-sitter/*":
-        ("web-tree-sitter", "MIT"),
-    # `onig.wasm` is Oniguruma compiled to WebAssembly. The npm wrapper is MIT
-    # and the regex engine inside it is BSD-2-Clause; both are recorded, because
-    # the wrapper's licence does not cover the code it carries.
+    # `onig.wasm` and `vscode-textmate.wasm` compile Oniguruma (BSD-2-Clause)
+    # to WebAssembly. Both licences are recorded because the MIT wrapper's
+    # licence does not cover Oniguruma inside the module.
     "vscode-reh/node_modules/vscode-oniguruma/*": ("vscode-oniguruma", "MIT, BSD-2-Clause"),
+    "vscode-reh/node_modules/vscode-textmate/*": ("vscode-textmate", "MIT, BSD-2-Clause"),
     # --- built-in extensions that carry binaries of their own ---
     "vscode-reh/extensions/ms-vscode.js-debug/*": ("js-debug", "MIT"),
     "vscode-reh/extensions/ms-vscode.vscode-js-profile-table/*":
@@ -496,28 +489,11 @@ NESTED_LIBRARIES = {
     # licence cares about.
     "vscode-reh/out/vs/workbench/contrib/terminal/common/scripts/psreadline/*":
         ("PSReadLine", "BSD-2-Clause"),
-    # --- redistributed under GitHub's own terms, not an open source licence ---
-    # Its full reasoning is the "Proprietary Redistributed Components" section of
-    # LEGAL_NOTICES.md; what this line adds is that the binaries are counted.
-    #
-    # The copilot-linux-arm64 pair covers the chat agent host's runtime, which
-    # server trees built before 1.139.1 carry and 1.139.1 does not. On a tree
-    # without the package both match nothing and are not reported, because
-    # `stale_anchor` asks for a directory that is no longer there. Delete both
-    # once no tree this script is run against carries it.
-    "vscode-reh/node_modules/@github/copilot-linux-arm64/*":
-        ("@github/copilot (GitHub Copilot CLI)", "GitHub Copilot CLI License (proprietary)"),
-    "toolchain_copilot/usr/libexec/copilot/node_modules/@github/copilot/*":
-        ("@github/copilot (GitHub Copilot CLI)", "GitHub Copilot CLI License (proprietary)"),
     # --- the Copilot Chat extension's own bundle ---
-    # MIT, and a different component from the proprietary CLI two lines up
-    # despite sharing a directory tree. `dist/` holds the tree-sitter grammars
-    # and the blackbird WebAssembly that the extension's build inlines, so this
-    # entry stands for the extension as redistributor rather than for one
-    # upstream project.
+    # MIT. `dist/` holds the tree-sitter grammars and the blackbird WebAssembly
+    # that the extension's build inlines, so this entry stands for the extension
+    # as redistributor rather than for one upstream project.
     "toolchain_copilot/usr/libexec/copilot/dist/*": ("GitHub Copilot Chat extension", "MIT"),
-    "toolchain_copilot/usr/libexec/copilot/node_modules/@github/blackbird-external-ingest-utils/*":
-        ("@github/blackbird-external-ingest-utils", "MIT"),
 }
 
 # Longest pattern first, so a subtree entry beats the package entry containing

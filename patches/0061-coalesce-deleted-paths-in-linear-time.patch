@@ -95,10 +95,10 @@ index 53c4a2fe..a484980d 100644
  
  export function isFiltered(event: IFileChange, filter: FileChangeFilter | undefined): boolean {
 diff --git a/src/vs/platform/files/test/common/watcher.test.ts b/src/vs/platform/files/test/common/watcher.test.ts
-index 2d8584fa..fcf53c63 100644
+index 54db967b..aba781c8 100644
 --- a/src/vs/platform/files/test/common/watcher.test.ts
 +++ b/src/vs/platform/files/test/common/watcher.test.ts
-@@ -430,5 +430,51 @@ suite('Watcher Events Normalizer', () => {
+@@ -426,4 +426,49 @@ suite('Watcher Events Normalizer', () => {
  		assert.strictEqual(isFiltered({ resource, type: FileChangeType.UPDATED }, FileChangeFilter.ADDED | FileChangeFilter.DELETED | FileChangeFilter.UPDATED), false);
  	});
  
@@ -147,6 +147,4 @@ index 2d8584fa..fcf53c63 100644
 +		assert.strictEqual(coalesced.length, 20001);
 +		assert.ok(took < 1000, `coalescing ${changes.length} deletes took ${took} ms`);
 +	});
-+
- 	ensureNoDisposablesAreLeakedInTestSuite();
  });

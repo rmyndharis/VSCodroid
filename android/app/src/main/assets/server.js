@@ -959,9 +959,9 @@ if (!fs.existsSync(rehEntryPoint)) {
     // No connection-token flag of any kind, and that absence is the security
     // property rather than an omission. With none of --without-connection-token,
     // --connection-token or --connection-token-file present, the server reads
-    // <server-data-dir>/data/token -- not <user-data-dir>/token, because
-    // server.main.ts rewrites the user-data path to <server-data-dir>/data
-    // before the token resolver sees it -- generates one with crypto.randomUUID
+    // <user-data-dir>/token (which ProcessManager sets to <server-data-dir>/data
+    // so Code - OSS 1.150.0+ keeps the same layout earlier releases derived from
+    // --server-data-dir), generates one with crypto.randomUUID
     // if it is absent, writes it back with mode 0600, and then requires it on
     // editor routes except /version, /delay-shutdown and /callback. The callback
     // is reached by the system browser at the end of an OAuth redirect and carries

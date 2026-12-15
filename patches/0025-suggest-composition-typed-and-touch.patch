@@ -55,7 +55,7 @@ closed it, and a tap on a file in the tree opened the file. Each time the
 file held what was typed.
 
 diff --git a/src/vs/editor/contrib/suggest/browser/suggestModel.ts b/src/vs/editor/contrib/suggest/browser/suggestModel.ts
-index 69dc36a..22d9ec5 100644
+index 80f64fd3..663b2303 100644
 --- a/src/vs/editor/contrib/suggest/browser/suggestModel.ts
 +++ b/src/vs/editor/contrib/suggest/browser/suggestModel.ts
 @@ -3,6 +3,7 @@
@@ -74,7 +74,7 @@ index 69dc36a..22d9ec5 100644
  import { getLeadingWhitespace, isHighSurrogate, isLowSurrogate } from '../../../../base/common/strings.js';
  import { assertType } from '../../../../base/common/types.js';
  import { IClipboardService } from '../../../../platform/clipboard/common/clipboardService.js';
-@@ -145,6 +147,11 @@ export class SuggestModel implements IDisposable {
+@@ -162,6 +164,11 @@ export class SuggestModel implements IDisposable {
  
  	private _completionModel: CompletionModel | undefined;
  	private readonly _completionDisposables = new DisposableStore();
@@ -86,7 +86,7 @@ index 69dc36a..22d9ec5 100644
  	private readonly _onDidCancel = new Emitter<ICancelEvent>();
  	private readonly _onDidTrigger = new Emitter<ITriggerEvent>();
  	private readonly _onDidSuggest = new Emitter<ISuggestEvent>();
-@@ -186,16 +193,20 @@ export class SuggestModel implements IDisposable {
+@@ -203,16 +210,20 @@ export class SuggestModel implements IDisposable {
  		let editorIsComposing = false;
  		this._toDispose.add(this._editor.onDidCompositionStart(() => {
  			editorIsComposing = true;
@@ -108,7 +108,7 @@ index 69dc36a..22d9ec5 100644
  		}));
  		this._toDispose.add(this._editor.onDidChangeModelContent(() => {
  			// only filter completions when the editor isn't composing a character
-@@ -206,6 +217,26 @@ export class SuggestModel implements IDisposable {
+@@ -223,6 +234,26 @@ export class SuggestModel implements IDisposable {
  			}
  		}));
  
@@ -135,7 +135,7 @@ index 69dc36a..22d9ec5 100644
  		this._updateTriggerCharacters();
  	}
  
-@@ -298,7 +329,12 @@ export class SuggestModel implements IDisposable {
+@@ -284,7 +315,12 @@ export class SuggestModel implements IDisposable {
  		};
  
  		this._triggerCharacterListener.add(this._editor.onDidType(checkTriggerCharacter));
@@ -148,8 +148,8 @@ index 69dc36a..22d9ec5 100644
 +		}));
  	}
  
- 	// --- trigger/retrigger/cancel suggest
-@@ -382,10 +418,12 @@ export class SuggestModel implements IDisposable {
+ 	/**
+@@ -419,10 +455,12 @@ export class SuggestModel implements IDisposable {
  		}
  	}
  

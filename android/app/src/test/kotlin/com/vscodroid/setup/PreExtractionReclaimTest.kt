@@ -303,6 +303,23 @@ class PreExtractionReclaimTest {
     }
 
     @Test
+    fun `an upgrade short of space reclaims dropped top-level scopes and microsoft packages ahead of preflight`() {
+        val nodeModules = File(tmp, "server/vscode-reh/node_modules")
+        assertTrue(File(nodeModules, "@github/copilot-sdk").mkdirs())
+        assertTrue(File(nodeModules, "@microsoft/mxc-sdk").mkdirs())
+        assertTrue(File(nodeModules, "@microsoft/copilot-sdk").mkdirs())
+        every { assets.list("vscode-reh/node_modules") } returns arrayOf("@microsoft")
+        every { assets.list("vscode-reh/node_modules/@microsoft") } returns arrayOf("copilot-sdk")
+
+        val result = runBlocking { FirstRunSetup(context(previousVersionCode = 11)).runSetup() }
+
+        assertEquals(FirstRunSetup.SetupResult.LOW_STORAGE, result)
+        assertFalse(File(nodeModules, "@github").exists(), "dropped @github scope survived low-storage refusal")
+        assertFalse(File(nodeModules, "@microsoft/mxc-sdk").exists(), "dropped mxc-sdk survived low-storage refusal")
+        assertTrue(File(nodeModules, "@microsoft/copilot-sdk").isDirectory, "shipped @microsoft/copilot-sdk was removed")
+    }
+
+    @Test
     fun `a fresh install reclaims nothing`() {
         val (server, web) = stalePivotTrees()
 

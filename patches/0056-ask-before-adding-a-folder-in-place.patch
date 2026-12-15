@@ -162,10 +162,10 @@ index 00000000..22054287
 +	return true;
 +}
 diff --git a/src/vs/workbench/services/configuration/browser/configuration.ts b/src/vs/workbench/services/configuration/browser/configuration.ts
-index 0ad11d3a..1192bb05 100644
+index 64c5bd67..75561a71 100644
 --- a/src/vs/workbench/services/configuration/browser/configuration.ts
 +++ b/src/vs/workbench/services/configuration/browser/configuration.ts
-@@ -663,12 +663,13 @@ export class WorkspaceConfiguration extends Disposable {
+@@ -671,12 +671,13 @@ export class WorkspaceConfiguration extends Disposable {
  		this._workspaceConfiguration = this._cachedConfiguration = new CachedWorkspaceConfiguration(configurationCache, logService);
  	}
  
@@ -182,10 +182,10 @@ index 0ad11d3a..1192bb05 100644
  				this._cachedConfiguration.initialContents = initialContents;
  				this.waitAndInitialize(this._workspaceIdentifier, generation);
 diff --git a/src/vs/workbench/services/configuration/browser/configurationService.ts b/src/vs/workbench/services/configuration/browser/configurationService.ts
-index d7b32bee..eb9c5350 100644
+index 23b41eff..35e5c5c0 100644
 --- a/src/vs/workbench/services/configuration/browser/configurationService.ts
 +++ b/src/vs/workbench/services/configuration/browser/configurationService.ts
-@@ -25,6 +25,7 @@ import { WorkspaceConfiguration, FolderConfiguration, RemoteUserConfiguration, U
+@@ -26,6 +26,7 @@ import { WorkspaceConfiguration, FolderConfiguration, RemoteUserConfiguration, U
  import { IJSONSchema, IJSONSchemaMap } from '../../../../base/common/jsonSchema.js';
  import { mark } from '../../../../base/common/performance.js';
  import { claimSafMirrorPaths } from '../../../browser/safMirrorUsage.js';
@@ -193,7 +193,7 @@ index d7b32bee..eb9c5350 100644
  import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
  import { IFileService } from '../../../../platform/files/common/files.js';
  import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-@@ -85,6 +86,10 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -87,6 +88,10 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  	private cachedFolderConfigs: DisposableMap<URI, FolderConfiguration> = this._register(new DisposableMap(new ResourceMap()));
  	// The settings the page read for the workspace the first load opens; see IWorkbenchConstructionOptions.initialWorkspaceSettings.
  	private initialWorkspaceSettings: string | null | undefined;
@@ -204,11 +204,11 @@ index d7b32bee..eb9c5350 100644
  	private readonly workspaceEditingQueue: Queue<void>;
  
  	private readonly _onDidChangeConfiguration: Emitter<IConfigurationChangeEvent> = this._register(new Emitter<IConfigurationChangeEvent>());
-@@ -453,7 +458,19 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
- 
- 		const trigger = this.initialized;
+@@ -566,7 +571,19 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 		// A window that shows another workspace under its own workspace id keeps its session (memory) settings
+ 		const preserveMemory = this.workspace?.id === arg.id;
  		this.initialized = false;
--		const workspace = await this.createWorkspace(arg);
+-		const workspace = await this.createWorkspace(arg, folderLocation);
 +		/* A reload for folders that joined a workspace in place ends with this load: a load of that workspace means the app let them through, a load of anything else that the answer was no */
 +		const reload = trigger ? undefined : takeReload();
 +		if (reload && isWorkspaceIdentifier(arg) && this.uriIdentityService.extUri.isEqual(arg.configPath, reload.workspace)) {
@@ -216,28 +216,28 @@ index d7b32bee..eb9c5350 100644
 +		} else if (reload) {
 +			takeFoldersOut(reload.workspace, reload.folders, this.fileService, this.uriIdentityService.extUri).catch(error => this.logService.warn('Could not take refused folders out of their workspace', error));
 +		}
-+		const workspace = await this.createWorkspace(arg, trigger);
++		const workspace = await this.createWorkspace(arg, trigger, folderLocation);
 +		/* A workspace this page enters opens with a load of its own, where the app asks: until then the page keeps the folders it has and takes no other it does not trust */
 +		if (trigger) {
 +			this.enteredInPlace = true;
 +			workspace.folders = foldersEnteringInPlace(workspace.folders, this.workspace.folders);
 +		}
  		await claimSafMirrorPaths([...workspace.folders.map(folder => folder.uri), ...(workspace.configuration ? [workspace.configuration] : [])]).catch(error => this.logService.warn('Could not claim initial workspace paths', error));
- 		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger);
+ 		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger, preserveMemory);
  		await claimSafMirrorPaths([...this.workspace.folders.map(folder => folder.uri), ...(this.workspace.configuration ? [this.workspace.configuration] : [])], true).catch(error => this.logService.warn('Could not publish workspace resource roots', error));
-@@ -518,9 +535,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -654,9 +671,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		return Array.isArray(allProfilesSettings) && allProfilesSettings.includes(key);
  	}
  
--	private async createWorkspace(arg: IAnyWorkspaceIdentifier): Promise<Workspace> {
-+	private async createWorkspace(arg: IAnyWorkspaceIdentifier, inPlace: boolean): Promise<Workspace> {
+-	private async createWorkspace(arg: IAnyWorkspaceIdentifier, folderLocation?: URI): Promise<Workspace> {
++	private async createWorkspace(arg: IAnyWorkspaceIdentifier, inPlace: boolean, folderLocation?: URI): Promise<Workspace> {
  		if (isWorkspaceIdentifier(arg)) {
 -			return this.createMultiFolderWorkspace(arg);
 +			return this.createMultiFolderWorkspace(arg, inPlace);
  		}
  
  		if (isSingleFolderWorkspaceIdentifier(arg)) {
-@@ -530,8 +547,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -666,8 +683,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		return this.createEmptyWorkspace(arg);
  	}
  
@@ -249,7 +249,7 @@ index d7b32bee..eb9c5350 100644
  		const workspaceConfigPath = workspaceIdentifier.configPath;
  		const workspaceFolders = toWorkspaceFolders(Array.isArray(this.workspaceConfiguration.getFolders()) ? this.workspaceConfiguration.getFolders() : [], workspaceConfigPath, this.uriIdentityService.extUri);
  		const workspaceId = workspaceIdentifier.id;
-@@ -846,6 +864,18 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -1012,6 +1030,18 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  			if (this.workspace.initialized) {
  				const { added, removed, changed } = this.compareFolders(this.workspace.folders, newFolders);
  
@@ -269,7 +269,7 @@ index d7b32bee..eb9c5350 100644
  				if (added.length || removed.length || changed.length) {
  					newFolders = await this.toValidWorkspaceFolders(newFolders);
 diff --git a/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts b/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
-index 1fd36ebe..2bb26301 100644
+index f2216313..9d501dcf 100644
 --- a/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
 +++ b/src/vs/workbench/services/configuration/test/browser/configurationStartup.test.ts
 @@ -82,6 +82,26 @@ suite('Remote configuration completion order', () => {

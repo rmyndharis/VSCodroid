@@ -480,8 +480,9 @@ android {
     // present in the release APK and none read at runtime. What would make this
     // wrong is a load-bearing dotfile arriving in the server tree, which would
     // ship in the repository, pass verify-server-tree.py and be absent on
-    // device. Patch 0010 is the near miss: it exists because a .moduleignore
-    // matters, and the file it keeps is sdk/index.js, which is not a dotfile.
+    // device. Historically, retired patch 0010 was the near miss: it existed
+    // because a .moduleignore mattered, and the file it kept was sdk/index.js,
+    // which is not a dotfile.
     aaptOptions {
         ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*.orig:*~"
     }

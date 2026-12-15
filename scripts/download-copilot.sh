@@ -1,17 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Package the GitHub Copilot Chat extension and CLI runtime into the
-# toolchain_copilot on-demand asset pack module for Play Asset Delivery and
-# sideloaded ZIP distribution.
+# Package the GitHub Copilot Chat extension into the toolchain_copilot
+# on-demand asset pack module for Play Asset Delivery and sideloaded ZIP
+# distribution.
 #
 # Source: server/vscode-reh/extensions/copilot, fetched and verified as part of
 # the pinned Code - OSS server tarball by scripts/fetch-vscode-oss.sh.
 # scripts/package-assets.sh excludes extensions/copilot from the base APK so
-# devices that do not use Copilot avoid its ~266 MB unpacked footprint, while
-# scripts/build-glibc-shim.sh still scans the source directory so the base
-# libglibc-shim.so exports every glibc symbol runtime.node and cli-native.node
-# require when the pack is installed on demand.
+# devices that do not use Copilot avoid its unpacked footprint, while
+# scripts/build-glibc-shim.sh still scans the source directory when present so
+# any glibc native addon shipped by an extension version has its symbols covered.
 #
 # Layout on device:
 #   filesDir/usr/libexec/copilot/                  (installed by ToolchainManager)
@@ -101,16 +100,33 @@ python3 "$SCRIPT_DIR/verify-server-tree.py" --copilot-only "$TARGET_DIR"
 
 echo ""
 echo "=== Verifying Copilot ELF alignment and interpreters ==="
-python3 "$SCRIPT_DIR/verify-android-elf.py" --tree "$PACK_ASSETS"
-
-echo ""
-echo "=== Verifying Copilot glibc symbols against base usr/lib ==="
-if [ -d "$BASE_USR/lib" ]; then
-    python3 "$SCRIPT_DIR/gen-glibc-forwarders.py" \
-        --scan "$TARGET_DIR" \
-        --verify-against "$BASE_USR/lib"
+# From Code - OSS 1.150.0, extensions/copilot ships pure JavaScript and
+# WebAssembly with no ELF binaries. Check with verify-android-elf.py and
+# gen-glibc-forwarders.py whenever any ELF is present, and confirm none exist
+# otherwise so an unexpected foreign binary can never slip through silently.
+elf_count="$(python3 -I - "$PACK_ASSETS" <<'PYEOF'
+import pathlib, sys
+count = 0
+for p in pathlib.Path(sys.argv[1]).rglob("*"):
+    if p.is_file() and not p.is_symlink():
+        if p.open("rb").read(4) == b"\x7fELF":
+            count += 1
+print(count)
+PYEOF
+)"
+if [ "$elf_count" -gt 0 ]; then
+    python3 "$SCRIPT_DIR/verify-android-elf.py" --tree "$PACK_ASSETS"
+    echo ""
+    echo "=== Verifying Copilot glibc symbols against base usr/lib ==="
+    if [ -d "$BASE_USR/lib" ]; then
+        python3 "$SCRIPT_DIR/gen-glibc-forwarders.py" \
+            --scan "$TARGET_DIR" \
+            --verify-against "$BASE_USR/lib"
+    else
+        echo "  skipped: $BASE_USR/lib is absent, so glibc shim symbols could not be compared"
+    fi
 else
-    echo "  skipped: $BASE_USR/lib is absent, so glibc shim symbols could not be compared"
+    echo "  ok     0 ELF binaries in Copilot pack (pure JS/WASM)"
 fi
 
 echo ""

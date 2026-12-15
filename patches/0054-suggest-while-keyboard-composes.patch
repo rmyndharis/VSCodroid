@@ -124,10 +124,10 @@ the server published before this patch and opened the list with กัน with
 it.
 
 diff --git a/src/vs/editor/contrib/suggest/browser/suggestModel.ts b/src/vs/editor/contrib/suggest/browser/suggestModel.ts
-index 625b0d55..bc1926f1 100644
+index 70d84bee..6659c59a 100644
 --- a/src/vs/editor/contrib/suggest/browser/suggestModel.ts
 +++ b/src/vs/editor/contrib/suggest/browser/suggestModel.ts
-@@ -207,6 +207,20 @@ export class SuggestModel implements IDisposable {
+@@ -224,6 +224,20 @@ export class SuggestModel implements IDisposable {
  			}
  			this._typedWhileComposing = e.selection.isEmpty() && e.reason === CursorChangeReason.NotSet
  				&& (e.source === 'keyboard' || e.source === 'deleteLeft');
@@ -148,7 +148,7 @@ index 625b0d55..bc1926f1 100644
  		}));
  		this._toDispose.add(this._editor.onDidChangeModelContent(() => {
  			// only filter completions when the editor isn't composing a character
-@@ -435,8 +449,8 @@ export class SuggestModel implements IDisposable {
+@@ -508,8 +522,8 @@ export class SuggestModel implements IDisposable {
  	// of one open composition, and the filter above skips them all, so an open list kept the items
  	// of the word as it stood when the list was computed, and Tab or a hardware Enter replaced
  	// everything typed since with the focused item. An open list follows the composed word here as
@@ -159,8 +159,8 @@ index 625b0d55..bc1926f1 100644
  	private _refilterWhileComposing(): void {
  		if (this._triggerState === undefined) {
  			return;
-@@ -444,6 +458,24 @@ export class SuggestModel implements IDisposable {
- 		this._refilterCompletionItems();
+@@ -517,6 +531,24 @@ export class SuggestModel implements IDisposable {
+ 		this._refilterCompletionItems(true);
  	}
  
 +	// Whether the word a keyboard is composing before the caret is text as it was typed: it ends in a

@@ -42,7 +42,8 @@ build-vscode-oss.sh:
 
   * It walks patches/, not the table. The old loop iterated its own rows, so a
     patch added without a row produced a run of "ok" lines and passed. Some
-    patches legitimately have no fingerprint (0010 today), and their absence
+    patches legitimately have no fingerprint (for example build-config rules
+    such as retired 0010), and their absence
     looked identical to an oversight -- the gate could not tell deliberate from
     forgotten, so exemptions are now written down as lines that say how the
     patch is proven instead.
@@ -156,8 +157,8 @@ def diff_body(patch_path):
 
     Two shapes occur in patches/: `git format-patch`-style, which opens each file
     with `diff --git`, and a bare unified diff, which opens with the `---`/`+++`
-    pair. 0010 is the second kind, so keying only on `diff --git` would hash an
-    empty string for it and quietly stop covering it.
+    pair (historically 0010 was the second kind), so keying only on `diff --git`
+    would hash an empty string for a bare unified diff and quietly stop covering it.
     """
     lines = patch_path.read_text(errors="ignore").splitlines(keepends=True)
     for i, line in enumerate(lines):
