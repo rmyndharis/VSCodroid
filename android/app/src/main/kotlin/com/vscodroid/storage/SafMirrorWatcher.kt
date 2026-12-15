@@ -730,20 +730,32 @@ private class TakingHold(private val owner: WatchSession) {
  * delete's own guards. Not where something stands at the name again, which undoes the removal as it does in the replay,
  * nor of a folder the device does not hold: such a line stays pending for the open that can judge it.
  */
-private fun SafSyncEngine.sendRemovalsBehindRenames(rootDir: File, safTreeUri: Uri, owner: WatchSession, ended: () -> Boolean) {
+private fun SafSyncEngine.sendRemovalsBehindRenames(
+    rootDir: File,
+    safTreeUri: Uri,
+    owner: WatchSession,
+    ended: () -> Boolean,
+): Set<File> {
     val lines = owner.removalsBehindRenames
     owner.removalsBehindRenames = emptyList()
+    val replaced = HashSet<File>()
     for (line in lines) {
-        if (ended()) return
+        if (ended()) return replaced
         val dir = File(line.path)
-        if (Files.exists(dir.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+        val kindReplaced = SafSyncEngine.otherKindAt(dir, isDirectory = true)
+        if (Files.exists(dir.toPath(), LinkOption.NOFOLLOW_LINKS) && !kindReplaced ||
             cachedDocId(safTreeUri, dir.toRelativeString(rootDir)) == null
         ) continue
         handleMirrorEvent(
             FileObserver.DELETE or IN_ISDIR, dir, rootDir, safTreeUri, owner, lineKey = line.key.orEmpty(),
             movedOut = !line.unlinked,
         )
+        if (kindReplaced) {
+            handleMirrorEvent(FileObserver.CREATE, dir, rootDir, safTreeUri, owner)
+            replaced += dir
+        }
     }
+    return replaced
 }
 
 /** How many entries a rescan looks at between asking whether its folder is still the open one. */
@@ -925,7 +937,7 @@ private fun SafSyncEngine.rescanMirror(
             handleMirrorEvent(FileObserver.MOVED_TO or IN_ISDIR, File(rootDir, step.to), rootDir, safTreeUri, owner)
         }
     }
-    sendRemovalsBehindRenames(rootDir, safTreeUri, owner, ended)
+    val replacedBehindRenames = sendRemovalsBehindRenames(rootDir, safTreeUri, owner, ended)
 
     // What was deleted while events were lost: a row whose copy has gone from the mirror, for a document the device
     // still holds as far as this engine knows (a delete already sent forgot it). Each goes out as the DELETE event
@@ -1068,7 +1080,7 @@ private fun SafSyncEngine.rescanMirror(
             inside = parent.absolutePath in createdDirs
             parent = parent.parentFile
         }
-        if (inside || entry in tookNames) continue
+        if (inside || entry in tookNames || entry in replacedBehindRenames) continue
         // In a renamed folder, what the record names unchanged under the old name is carried by the rename and is
         // not sent again; the folder itself went with its rename above.
         val before = if (steps.isEmpty()) null else movedFrom(entry.toRelativeString(rootDir))
@@ -1098,6 +1110,7 @@ private fun SafSyncEngine.rescanMirror(
     }
     for (file in tookNames) {
         if (ended()) throw RescanEnded()
+        if (file in replacedBehindRenames) continue
         handleMirrorEvent(FileObserver.CREATE, file, rootDir, safTreeUri, owner)
     }
 }

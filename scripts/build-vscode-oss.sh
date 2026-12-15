@@ -835,6 +835,8 @@ step "Build (core-ci-pr + server-web bundle)"
 # that the Prune stage later strips), while keeping `core-ci-pr`'s tsgo
 # type-check ahead of packaging, which `vscode-reh-web-linux-$ARCH-min` skips.
 t0=$SECONDS
+# Clear stale compiled extensions when reusing a local build volume across versions.
+rm -rf "$SRC/.build/extensions"
 pnpm run gulp core-ci-pr
 node --input-type=module - "$VSCODE_COMMIT" <<'JS'
 import { runEsbuildBundle } from './build/lib/esbuild.ts';

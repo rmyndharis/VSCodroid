@@ -6,9 +6,10 @@ out/nls.messages.js against out/nls.metadata.json finds 150 strings carrying
 application referring to ITSELF by Microsoft's name on a surface a user of this
 app reaches. Those are what this changes:
 
-  * the onboarding overlay's hero title and its dialog aria-label,
-    "Welcome to VS Code" and "Welcome to Visual Studio Code", which is the first
-    screen of the 2026 onboarding
+  * the onboarding overlay's hero title, dialog aria-label, and personalize
+    command palette tip ("Welcome to VS Code", "Welcome to Visual Studio Code",
+    and " to access all VS Code commands."), which are the first screens of the
+    2026 onboarding
   * the three reload prompts after installing or uninstalling an extension,
     "Please reload Visual Studio Code to enable it", and its plural and
     uninstall variants
@@ -101,7 +102,7 @@ index 7a870e40..34de061a 100644
  			type: 'steps',
  			steps: [
 diff --git a/src/vs/workbench/contrib/welcomeOnboarding/browser/onboardingVariationA.ts b/src/vs/workbench/contrib/welcomeOnboarding/browser/onboardingVariationA.ts
-index db39420d..86fb97e6 100644
+index db39420d..71eb4f05 100644
 --- a/src/vs/workbench/contrib/welcomeOnboarding/browser/onboardingVariationA.ts
 +++ b/src/vs/workbench/contrib/welcomeOnboarding/browser/onboardingVariationA.ts
 @@ -188,7 +188,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
@@ -122,6 +123,15 @@ index db39420d..86fb97e6 100644
  
  		const subtitle = append(contentMain, $('p.onboarding-a-signin-subtitle'));
  		subtitle.textContent = this.signInUiState.kind === 'copilotService'
+@@ -1015,7 +1015,7 @@ export class OnboardingVariationA extends Disposable implements IOnboardingServi
+ 			this._createKbd(localize('onboarding.personalize.tip.shift', "Shift")),
+ 			'+',
+ 			this._createKbd(localize('onboarding.personalize.tip.p', "P")),
+-			localize('onboarding.personalize.tip.suffix', " to access all VS Code commands."),
++			localize('onboarding.personalize.tip.suffix', " to access all VSCodroid commands."),
+ 		);
+ 	}
+ 
 diff --git a/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts b/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts
 index 2c995456..8b8aa705 100644
 --- a/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts

@@ -497,7 +497,10 @@
     <string name="toolchain_java_description">OpenJDK 25 (javac, jar, jshell)</string>
     <string name="toolchain_cpp_description">C и C++ (clang, lld, clangd). Нужен перехватчик exec терминала: не работает, если LD_PRELOAD установлен в null.</string>
     <string name="toolchain_codex_description">Движок агента Codex для расширения Codex и команды codex</string>
-    <string name="toolchain_copilot_description">Расширение GitHub Copilot Chat. Перезапустите приложение после установки или удаления.</string>
+    <string name="toolchain_copilot_description">Расширение GitHub Copilot Chat. Перезапустите сервер после установки или удаления.</string>
+    <string name="toolchain_copilot_restart_banner">Перезапустите сервер, чтобы применить изменения GitHub Copilot Chat.</string>
+    <string name="toolchain_restart_server">Перезапустить сервер</string>
+    <string name="toolchain_server_restarting">Перезапуск сервера…</string>
 
     <!-- The checkmark on a selected toolchain card. It is an ImageView with no
          text, so this is the whole of what a screen reader has to announce it. -->

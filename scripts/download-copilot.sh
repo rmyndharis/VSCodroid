@@ -48,7 +48,20 @@ if not isinstance(version, str) or not version.strip():
     sys.exit("missing version in package.json")
 print(version.strip())
 ' "$SRC_DIR/package.json")"
-echo "  Copilot Chat version: $COPILOT_VERSION"
+SERVER_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VSCODE_VERSION")"
+if [ -z "$SERVER_VERSION" ]; then
+    echo "  ERROR: VSCODE_VERSION is empty at $ROOT_DIR/VSCODE_VERSION" >&2
+    exit 1
+fi
+COPILOT_MAJOR_MINOR="$(python3 -I -c '
+import sys
+parts = sys.argv[1].split(".")
+if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+    sys.exit("unexpected Copilot version format: " + sys.argv[1])
+print(f"{parts[0]}.{parts[1]}")
+' "$COPILOT_VERSION")"
+COPILOT_DISPLAY_NAME="GitHub Copilot Chat $COPILOT_MAJOR_MINOR"
+echo "  Copilot Chat version: $COPILOT_VERSION (displayName: $COPILOT_DISPLAY_NAME, server: $SERVER_VERSION)"
 
 # --- Step 2: place the extension tree into the asset pack ---
 echo ""
@@ -60,10 +73,10 @@ cp -R "$SRC_DIR" "$TARGET_DIR"
 # --- Step 3: write toolchain_copilot.json ---
 echo ""
 echo "Writing toolchain_copilot.json..."
-python3 -I - "$PACK_ASSETS" "$COPILOT_VERSION" "$INSTALL_ROOT" <<'PYEOF'
-import json, os, sys
+python3 -I - "$PACK_ASSETS" "$COPILOT_VERSION" "$COPILOT_DISPLAY_NAME" "$SERVER_VERSION" "$INSTALL_ROOT" "$ROOT_DIR/android/app/src/main/kotlin/com/vscodroid/setup/ToolchainRegistry.kt" <<'PYEOF'
+import json, os, re, sys
 
-pack, version, root = sys.argv[1], sys.argv[2], sys.argv[3]
+pack, version, display_name, server_version, root, registry_path = sys.argv[1:7]
 usr = os.path.join(pack, "usr")
 
 problems = []
@@ -78,11 +91,29 @@ if problems:
         print("  ERROR: " + p, file=sys.stderr)
     sys.exit(1)
 
+if os.path.isfile(registry_path):
+    reg_src = open(registry_path, encoding="utf-8").read()
+    m = re.search(
+        r'packName\s*=\s*"toolchain_copilot".*?displayName\s*=\s*"([^"]+)"',
+        reg_src,
+        flags=re.S,
+    )
+    if not m or m.group(1) != display_name:
+        actual = m.group(1) if m else "<missing>"
+        print(
+            f"  ERROR: ToolchainRegistry.kt displayName for toolchain_copilot is {actual!r}, "
+            f"expected {display_name!r} to match Copilot Chat {version}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
 manifest = {
     "name": "copilot",
-    "displayName": "GitHub Copilot Chat",
+    "displayName": display_name,
     "version": version,
+    "serverVersion": server_version,
     "installRoot": root,
+    "cleanInstallRoot": True,
     "binaries": [],
     "env": {},
     "ownedPaths": [],
@@ -90,7 +121,10 @@ manifest = {
 with open(os.path.join(pack, "toolchain_copilot.json"), "w", encoding="utf-8") as f:
     json.dump(manifest, f, indent=4)
     f.write("\n")
-print("  toolchain_copilot.json written (version %s, installRoot %s)" % (version, root))
+print(
+    "  toolchain_copilot.json written (displayName %s, version %s, serverVersion %s, installRoot %s)"
+    % (display_name, version, server_version, root)
+)
 PYEOF
 
 # --- Step 4: verify the packaged Copilot tree, ELFs, glibc shim, overlap, shells, and symlinks ---

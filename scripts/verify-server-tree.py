@@ -359,18 +359,17 @@ def copilot_only(copilot_root):
         except OSError as e:
             check(False, f"{path.relative_to(copilot_root)} could not be examined", str(e))
             continue
-        if path.suffix != ".node" and path.name != "rg":
-            continue
-        if any(part in str(path) for part in
-               ("/linux-x64/", "/darwin-", "/win32-", "-x64-", "/x64/")):
-            continue
+        is_known_native = path.suffix == ".node" or path.name == "rg"
         try:
             head = path.open("rb").read(64)
+            if head[:4] != b"\x7fELF":
+                if is_known_native and len(head) < 64:
+                    check(False, f"{path.relative_to(copilot_root)} is {len(head)} bytes",
+                          "truncated: too short to be an executable of any format")
+                continue
             if len(head) < 64:
                 check(False, f"{path.relative_to(copilot_root)} is {len(head)} bytes",
-                      "truncated: too short to be an executable of any format")
-                continue
-            if head[:4] != b"\x7fELF":
+                      "truncated: too short to be an ELF64 executable")
                 continue
             machine = struct.unpack_from("<H", head, 18)[0]
         except (OSError, struct.error, IndexError) as e:
@@ -987,6 +986,7 @@ def main(tree, without_copilot=False):
     if messages is not None:
         for phrase in ("Welcome to VS Code",
                        "Welcome to Visual Studio Code",
+                       "to access all VS Code commands",
                        "reload Visual Studio Code",
                        "reloading VS Code",
                        "Get Started with VS Code for the Web",
@@ -1189,6 +1189,25 @@ def self_test() -> int:
         if status != 0:
             print(f"  FAIL   self-test: --copilot-only rejected valid Copilot tree:\n{out.getvalue()}")
             return 1
+        helper_bin = copilot_dir / "bin/helper"
+        helper_bin.parent.mkdir(parents=True)
+        helper_bin.write_bytes(b"\x7fELF" + b"\x00" * 14 + struct.pack("<H", 0x3E) + b"\x00" * 44)
+        out = io.StringIO()
+        failed = False
+        with contextlib.redirect_stdout(out):
+            status = copilot_only(copilot_dir)
+        if status == 0 or "FAIL    bin/helper is x86-64, not aarch64" not in out.getvalue():
+            print(f"  FAIL   self-test: --copilot-only accepted foreign x86-64 ELF without .node suffix:\n{out.getvalue()}")
+            return 1
+        helper_bin.write_bytes(b"\x7fELF" + b"\x00" * 14 + struct.pack("<H", AARCH64) + b"\x00" * 44)
+        out = io.StringIO()
+        failed = False
+        with contextlib.redirect_stdout(out):
+            status = copilot_only(copilot_dir)
+        if status != 0 or "ok      1 native binaries in Copilot tree are aarch64" not in out.getvalue():
+            print(f"  FAIL   self-test: --copilot-only rejected aarch64 ELF helper:\n{out.getvalue()}")
+            return 1
+        helper_bin.unlink()
         (copilot_dir / "dist/extension.js").unlink()
         out = io.StringIO()
         failed = False

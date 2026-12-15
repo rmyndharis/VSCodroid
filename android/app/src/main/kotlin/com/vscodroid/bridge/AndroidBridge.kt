@@ -846,7 +846,11 @@ class AndroidBridge(
                 Logger.w(tag, "Refused to open this app's own sign-in callback")
                 return context.getString(OPEN_URL_FAILED, uri.scheme)
             }
-            val isLocalhost = uri.host == "127.0.0.1" || uri.host == "localhost"
+            val normalizedHost = uri.host?.lowercase(java.util.Locale.ROOT)
+            val isLocalhost = normalizedHost == "127.0.0.1" ||
+                normalizedHost == "localhost" ||
+                normalizedHost == "[::1]" ||
+                normalizedHost == "::1"
             // Recorded before the launch, not after: both halves below hand off to
             // another process, and a browser that answers instantly would otherwise
             // be able to return before the window it needs is open. Both, and not

@@ -441,6 +441,26 @@ class StartCommandTest {
             ),
         )
     }
+
+    @Test
+    fun `a restart action restarts a serving service without re-promoting and promotes when stopped`() {
+        assertEquals(
+            StartCommand.RESTART_REQUESTED,
+            startCommand(NodeService.ACTION_RESTART, serviceRunning = true, promote = promoting(true)),
+        )
+        assertEquals(0, promotions, "restarting an already-serving service must not re-promote")
+
+        assertEquals(
+            StartCommand.RESTART_REQUESTED,
+            startCommand(NodeService.ACTION_RESTART, serviceRunning = false, promote = promoting(true)),
+        )
+        assertEquals(1, promotions, "restarting a stopped service must promote to foreground")
+
+        assertEquals(
+            StartCommand.STAND_DOWN,
+            startCommand(NodeService.ACTION_RESTART, serviceRunning = false, promote = promoting(false)),
+        )
+    }
 }
 
 /**

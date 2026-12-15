@@ -359,6 +359,128 @@ open class SafKindChangeSkippedTest {
         assertNextOpenSettled("out")
     }
 
+    @Test
+    fun `a clean non-empty folder moved away and replaced by a file before crash is still replaced on reopen`() {
+        device.addFile("out/a.txt", "A")
+        device.addFile("out/sub/b.txt", "B")
+        device.addFile("keep.txt", "K")
+        open()
+        val key = SafSyncEngine.directoryKeyOf(File(mirror, "out"))!!
+
+        assertTrue(File(mirror, "out").deleteRecursively())
+        File(mirror, "out").writeText("F")
+        // MOVED_FROM (e.g. Explorer delete or mv outside mirror) journals only the folder line.
+        engine.noteDeletePending(File(mirror, "out"), isDirectory = true, key = key, unlinked = false)
+
+        nextOpenWatching()
+
+        val node = device.find("out")
+        assertTrue(node != null && !node.isDirectory, "expected regular file out on device: ${state()}")
+        assertEquals("F", device.text("out"), state())
+        assertEquals(emptyList<String>(), aside("out") + deviceAside("out"), state())
+        assertTrue(localCopies.isEmpty() && kept.isEmpty() && lost.isEmpty(), state())
+        assertNextOpenSettled("out")
+    }
+
+    @Test
+    fun `a folder whose child folder was renamed out and then replaced by a file before crash preserves the rename and file`() {
+        device.addFile("out/a.txt", "A")
+        device.addFile("out/sub/b.txt", "B")
+        device.addFile("keep.txt", "K")
+        open()
+        val outKey = SafSyncEngine.directoryKeyOf(File(mirror, "out"))!!
+        val subKey = SafSyncEngine.directoryKeyOf(File(mirror, "out/sub"))!!
+
+        assertTrue(File(mirror, "out/sub").renameTo(File(mirror, "moved_sub")))
+        assertTrue(File(mirror, "out").deleteRecursively())
+        File(mirror, "out").writeText("F")
+        engine.noteDeletePending(File(mirror, "out/sub"), isDirectory = true, key = subKey, unlinked = false)
+        engine.noteDeletePending(File(mirror, "out/a.txt"), isDirectory = false, key = null)
+        engine.noteDeletePending(File(mirror, "out"), isDirectory = true, key = outKey, unlinked = true)
+
+        nextOpenWatching()
+
+        assertEquals("B", device.text("moved_sub/b.txt"), state())
+        val node = device.find("out")
+        assertTrue(node != null && !node.isDirectory, "expected regular file out on device: ${state()}")
+        assertEquals("F", device.text("out"), state())
+        assertEquals(emptyList<String>(), aside("out") + deviceAside("out"), state())
+        assertTrue(localCopies.isEmpty() && kept.isEmpty() && lost.isEmpty(), state())
+        assertNextOpenSettled("out")
+    }
+
+    @Test
+    fun `a folder holding an unreadable subfolder replaced by a file before its removal was marked kept sets the file aside`() {
+        device.addFile("out/a.txt", "A")
+        val (unread, text) = unreadIn("out", Unread.UNREADABLE_FOLDER)
+        device.addFile("keep.txt", "K")
+        open()
+        val key = SafSyncEngine.directoryKeyOf(File(mirror, "out"))!!
+
+        assertTrue(File(mirror, "out").deleteRecursively())
+        File(mirror, "out").writeText("F")
+        engine.noteDeletePending(File(mirror, "out/a.txt"), isDirectory = false, key = null)
+        engine.noteDeletePending(File(mirror, "out"), isDirectory = true, key = key, unlinked = true)
+
+        nextOpenWatching()
+
+        assertEquals(text, device.text(unread), state())
+        assertFalse(journaled("out"), "stale delete remained in journal: ${state()}")
+        val aside = aside("out").single()
+        assertEquals("F", File(mirror, aside).readText(), state())
+        assertEquals(listOf(aside), localCopies, state())
+        assertEquals(listOf("1/0/0"), leftOut, state())
+        assertNextOpenSettled("out")
+    }
+
+    @Test
+    fun `a folder holding an unsafe child name replaced by a file before its removal was marked kept sets the file aside`() {
+        device.addFile("out/a.txt", "A")
+        device.addFile("out/bad\\name", "unsafe")
+        device.addFile("keep.txt", "K")
+        open()
+        val key = SafSyncEngine.directoryKeyOf(File(mirror, "out"))!!
+
+        assertTrue(File(mirror, "out").deleteRecursively())
+        File(mirror, "out").writeText("F")
+        engine.noteDeletePending(File(mirror, "out/a.txt"), isDirectory = false, key = null)
+        engine.noteDeletePending(File(mirror, "out"), isDirectory = true, key = key, unlinked = true)
+
+        nextOpenWatching()
+
+        assertEquals("unsafe", device.text("out/bad\\name"), state())
+        assertEquals(null, device.find("out/a.txt"), state())
+        assertFalse(journaled("out"), "stale delete remained in journal: ${state()}")
+        val aside = aside("out").single()
+        assertEquals(listOf(aside), deviceAside("out"), state())
+        assertEquals("F", device.text(aside), state())
+        assertEquals(listOf(aside), localCopies, state())
+        assertNextOpenSettled("out")
+    }
+
+    @Test
+    fun `a clean folder replaced by a file before crash still succeeds when an unrelated folder is unreadable`() {
+        device.addFile("out/a.txt", "A")
+        device.addFile("other/sub/x.txt", "X")
+        unlistable(device.find("other/sub")!!.id)
+        device.addFile("keep.txt", "K")
+        open()
+        val key = SafSyncEngine.directoryKeyOf(File(mirror, "out"))!!
+
+        assertTrue(File(mirror, "out").deleteRecursively())
+        File(mirror, "out").writeText("F")
+        engine.noteDeletePending(File(mirror, "out/a.txt"), isDirectory = false, key = null)
+        engine.noteDeletePending(File(mirror, "out"), isDirectory = true, key = key, unlinked = true)
+
+        nextOpenWatching()
+
+        val node = device.find("out")
+        assertTrue(node != null && !node.isDirectory, "expected regular file out on device: ${state()}")
+        assertEquals("F", device.text("out"), state())
+        assertEquals(emptyList<String>(), aside("out") + deviceAside("out"), state())
+        assertNextOpenSettled("out")
+    }
+
     // A file the open left unread, replaced by a folder in the editor.
 
     @ParameterizedTest

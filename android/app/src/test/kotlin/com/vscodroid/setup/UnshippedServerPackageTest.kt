@@ -277,4 +277,53 @@ class UnshippedServerPackageTest {
             "the extension's alias was removed",
         )
     }
+
+    @Test
+    fun `an upgrade prunes reorganized extension webview outputs, katex files, and sandbox-runtime modules`() {
+        val mermaid = File(filesDir, "server/vscode-reh/extensions/mermaid-markdown-features")
+        File(mermaid, "notebook-out").mkdirs()
+        File(mermaid, "notebook-out/index.js").writeText("// old")
+        File(mermaid, "markdown-preview-out").mkdirs()
+        File(mermaid, "chat-webview-out").mkdirs()
+        File(mermaid, "webview-out").mkdirs()
+        File(mermaid, "webview-out/index.js").writeText("// new")
+
+        val mdOut = File(filesDir, "server/vscode-reh/extensions/markdown-language-features/markdown-editor-out")
+        mdOut.mkdirs()
+        File(mdOut, "chunk-old123.js").writeText("// old chunk")
+        File(mdOut, "chunk-new456.js").writeText("// new chunk")
+
+        val katex = File(filesDir, "server/vscode-reh/node_modules/katex")
+        File(katex, "src").mkdirs()
+        File(katex, "contrib").mkdirs()
+        File(katex, "katex.js").writeText("// old root file")
+        File(katex, "cli.js").writeText("// kept root file")
+        File(katex, "src/old.js").writeText("// dropped src")
+        File(katex, "src/fontMetricsData.js").writeText("// kept src")
+        File(katex, "contrib/old-ext").mkdirs()
+        File(katex, "contrib/auto-render").mkdirs()
+
+        val sandboxMods = File(filesDir, "server/vscode-reh/node_modules/@vscode/sandbox-runtime/node_modules")
+        File(sandboxMods, "commander").mkdirs()
+        File(sandboxMods, "zod").mkdirs()
+
+        every { assets.list("vscode-reh/extensions/mermaid-markdown-features") } returns arrayOf("webview-out", "package.json")
+        every { assets.list("vscode-reh/extensions/markdown-language-features/markdown-editor-out") } returns arrayOf("chunk-new456.js")
+        every { assets.list("vscode-reh/node_modules/katex") } returns arrayOf("cli.js", "src", "contrib")
+        every { assets.list("vscode-reh/node_modules/katex/src") } returns arrayOf("fontMetricsData.js")
+        every { assets.list("vscode-reh/node_modules/katex/contrib") } returns arrayOf("auto-render")
+        every { assets.list("vscode-reh/node_modules/@vscode/sandbox-runtime/node_modules") } returns arrayOf("zod")
+
+        FirstRunSetup::class.java
+            .getDeclaredMethod("runPreExtractionMigrations", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+            .invoke(FirstRunSetup(context), 11)
+
+        assertEquals(listOf("webview-out"), mermaid.list()!!.sorted())
+        assertEquals(listOf("chunk-new456.js"), mdOut.list()!!.sorted())
+        assertEquals(listOf("cli.js", "contrib", "src"), katex.list()!!.sorted())
+        assertEquals(listOf("fontMetricsData.js"), File(katex, "src").list()!!.sorted())
+        assertEquals(listOf("auto-render"), File(katex, "contrib").list()!!.sorted())
+        assertEquals(listOf("zod"), sandboxMods.list()!!.sorted())
+    }
 }

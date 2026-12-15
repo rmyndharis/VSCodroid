@@ -38,6 +38,11 @@ class ShortWindowYieldPatchTest {
         WorkbenchPatchBehavior.run("panel-round-trip")
     }
 
+    @Test
+    fun `parts layout state preserves yielded panel visibility and remembered height`() {
+        WorkbenchPatchBehavior.run("parts-layout-state")
+    }
+
     /** The repository root is two levels above `android/app`, this suite's working directory. */
     private val patch: String = File("../../patches/0034-short-window-yields-the-panel.patch").also {
         check(it.isFile) {
@@ -140,12 +145,12 @@ class ShortWindowYieldPatchTest {
     }
 
     @Test
-    fun `zen mode and a maximized secondary side bar remember a panel that was out as open`() {
+    fun `zen mode, parts layout state, and a maximized secondary side bar remember a panel that was out as open`() {
         assertEquals(
-            2,
+            3,
             addedLines.count { it.contains("this.isVisible(Parts.PANEL_PART) || this.panelYielded") },
-            "isVisible answers false for a yielded panel, so both would record it closed and leave it " +
-                "closed for good when they end",
+            "isVisible answers false for a yielded panel, so all three would record it closed and leave it " +
+                "closed for good when they restore",
         )
     }
 
@@ -187,7 +192,7 @@ class ShortWindowYieldPatchTest {
     fun `showing or hiding the panel ends the yield, after wasHidden is read`() {
         val all = patch.lines()
         val wasHidden = all.indexOfFirst { it.contains("const wasHidden = !this.isVisible(Parts.PANEL_PART);") }
-        val end = all.indexOfFirst { it.startsWith("+") && it.contains("this.panelYielded = false;") }
+        val end = all.withIndex().indexOfFirst { (i, l) -> i > wasHidden && l.startsWith("+") && l.contains("this.panelYielded = false;") }
         assertTrue(wasHidden >= 0 && end > wasHidden, "the flag must be cleared after wasHidden is read: a yielded panel was hidden")
         val state = all.indexOfFirst { it.contains("this.stateModel.setRuntimeValue(LayoutStateKeys.PANEL_HIDDEN, hidden);") }
         assertTrue(state > end, "the flag must be cleared before the grid is told, or the visibility listener reads the change")
@@ -198,7 +203,7 @@ class ShortWindowYieldPatchTest {
         val all = patch.lines()
         val remember = all.indexOfFirst { it.startsWith("+") && it.contains("this.rememberPanelHeight();") }
         val flag = all.indexOfFirst { it.contains("this.shortWindow = shortWindow;") }
-        val yield = all.indexOfFirst { it.startsWith("+") && it.contains("this.updatePanelYield();") }
+        val yield = all.withIndex().indexOfFirst { (i, l) -> i > flag && l.startsWith("+") && l.contains("this.updatePanelYield();") }
         // Two call sites: one when a panel is shown in a tall window, one at the tall flip.
         val restores = all.withIndex().filter { (_, l) -> l.startsWith("+") && l.contains("this.restorePanelHeight();") }.map { it.index }
         assertEquals(2, restores.size, "the tall flip and a show in a tall window")
@@ -291,12 +296,12 @@ class ShortWindowYieldPatchTest {
         // The status bar call is a context line of the hunk, so the whole patch is searched.
         val all = patch.lines()
         val update = all.indexOfFirst { it.contains("this.updateStatusBarVisibility();") }
-        val yield = all.indexOfFirst { it.startsWith("+") && it.contains("this.updatePanelYield();") }
+        val yield = all.withIndex().indexOfFirst { (i, l) -> i > update && l.startsWith("+") && l.contains("this.updatePanelYield();") }
         assertTrue(update >= 0 && yield > update, "updatePanelYield must follow the bars' update in updateShortWindow")
         assertEquals(
-            2,
+            3,
             addedLines.count { it.contains("this.updatePanelYield();") },
-            "two call sites: the flip, and a move of the panel to another side",
+            "three call sites: the flip, applying a parts layout state, and a move of the panel to another side",
         )
     }
 }

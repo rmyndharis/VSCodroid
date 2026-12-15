@@ -1,8 +1,9 @@
 Protect device folder copies before workspace use
 
-Claim resolved workspace members before publication and remote filesystem
-paths before dispatch. Forward refused claims through the existing operation
-and stream error paths, and order watch teardown after registration.
+Claim resolved workspace members and single-folder location switches before
+publication and remote filesystem paths before dispatch. Forward refused claims
+through the existing operation and stream error paths, and order watch teardown
+after registration.
 
 Workspace initialization catches a refused claim so that the page still opens;
 each filesystem call claims again and reports the error where it is made.
@@ -139,7 +140,7 @@ index 6ddf8a17..fd603511 100644
  		// Default Account
  		const defaultAccountService = this._register(new DefaultAccountService(productService));
 diff --git a/src/vs/workbench/services/configuration/browser/configurationService.ts b/src/vs/workbench/services/configuration/browser/configurationService.ts
-index 04b3fa03..b12aace6 100644
+index 04b3fa03..1b6c88a1 100644
 --- a/src/vs/workbench/services/configuration/browser/configurationService.ts
 +++ b/src/vs/workbench/services/configuration/browser/configurationService.ts
 @@ -25,6 +25,7 @@ import { ConfigurationEditing, EditableConfigurationTarget } from '../common/con
@@ -150,7 +151,15 @@ index 04b3fa03..b12aace6 100644
  import { IRemoteAgentService } from '../../remote/common/remoteAgentService.js';
  import { IFileService } from '../../../../platform/files/common/files.js';
  import { IWorkbenchEnvironmentService } from '../../environment/common/environmentService.js';
-@@ -566,6 +567,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -319,6 +320,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 		if (trusted !== undefined) {
+ 			this.isWorkspaceTrusted = trusted;
+ 		}
++		await claimSafMirrorPaths([location]).catch(error => this.logService.warn('Could not claim folder location path', error));
+ 		// Keep session (memory) settings: the workspace is the same, only its folder location changed
+ 		await this.updateWorkspaceAndInitializeConfiguration(workspace, true, true, true);
+ 	}
+@@ -566,6 +568,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		const preserveMemory = this.workspace?.id === arg.id;
  		this.initialized = false;
  		const workspace = await this.createWorkspace(arg, folderLocation);
@@ -158,7 +167,7 @@ index 04b3fa03..b12aace6 100644
  		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger, preserveMemory);
  		this.checkAndMarkWorkspaceComplete(false);
  		// Read for the workspace the page opened, so for no other.
-@@ -1074,6 +1076,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -1074,6 +1077,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  	}
  
  	private async updateWorkspaceConfiguration(workspaceFolders: WorkspaceFolder[], configuration: ConfigurationModel, fromCache: boolean): Promise<void> {

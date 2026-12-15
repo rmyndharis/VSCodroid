@@ -923,8 +923,8 @@ async function main() {
     assert.strictEqual(browserBar.text, '$(globe)', 'openInBrowser status bar text should be compact');
     assert.deepStrictEqual(
         browserBar.command,
-        { title: 'Open in Browser', command: 'vscodroid.openLocalServer', arguments: [] },
-        'openInBrowser status bar item should invoke vscodroid.openLocalServer',
+        { title: 'Open in Browser', command: 'vscodroid.openInBrowser', arguments: [{ fromStatusBar: true }] },
+        'openInBrowser status bar item should route through vscodroid.openInBrowser with fromStatusBar',
     );
     // Declined URLs above must never replace the default input value.
     assert.strictEqual(
@@ -951,8 +951,13 @@ async function main() {
     );
     assert.deepStrictEqual(
         browserBar.command.arguments,
-        ['http://localhost:3000'],
-        'status bar command did not carry the last opened URL',
+        [{ fromStatusBar: true }],
+        'status bar command should keep the fromStatusBar routing argument',
+    );
+    assert.strictEqual(
+        await openInBrowser({ queryLastUrl: true }),
+        'http://localhost:3000',
+        'queryLastUrl did not return the persisted browser URL',
     );
 
     // Cancelling the input box must not reach Android at all, and the prompt
@@ -984,7 +989,54 @@ async function main() {
     );
     assert.strictEqual(shown.error.length, 0, 'direct openInBrowser surfaced an unexpected error');
     assert.strictEqual(browserBar.tooltip, 'Open in Browser (http://localhost:5500/index.html)');
-    assert.deepStrictEqual(browserBar.command.arguments, ['http://localhost:5500/index.html']);
+    assert.deepStrictEqual(browserBar.command.arguments, [{ fromStatusBar: true }]);
+
+    // Tapping the status bar delegates to vscodroid.openLocalServer with the current
+    // remembered URL, and falls back to the direct URL prompt if serve-network is unavailable.
+    ranWith.length = 0;
+    const prevCommandRun = commandRun;
+    commandRun = async () => undefined;
+    try {
+        assert.strictEqual(await openInBrowser({ fromStatusBar: true }), true);
+        assert.deepStrictEqual(
+            ranWith,
+            [['vscodroid.openLocalServer', 'http://localhost:5500/index.html']],
+            'status bar click did not forward the latest URL to vscodroid.openLocalServer',
+        );
+    } finally {
+        commandRun = prevCommandRun;
+    }
+
+    lastInputBoxOptions = null;
+    inputBoxAnswer = 'http://localhost:7777';
+    bridgeCalls.length = 0; bridgeAnswer = '';
+    commandRun = async () => { throw new Error('command vscodroid.openLocalServer not found'); };
+    try {
+        const fallbackOk = await openInBrowser({ fromStatusBar: true });
+        assert.strictEqual(fallbackOk, true, 'status bar fallback did not open manually entered URL');
+        assert.deepStrictEqual(
+            bridgeCalls,
+            [{ url: 'http://localhost:7777', token: 'test-token' }],
+            'status bar fallback did not open URL via bridge when serve-network failed',
+        );
+    } finally {
+        commandRun = prevCommandRun;
+    }
+
+    // returnUrl mode returns the exact opened URL string (or null on cancel) for manual picker sync.
+    inputBoxAnswer = 'http://localhost:5500/index.html';
+    bridgeCalls.length = 0; bridgeAnswer = '';
+    assert.strictEqual(
+        await openInBrowser({ returnUrl: true }),
+        'http://localhost:5500/index.html',
+        'returnUrl mode did not return the opened URL string',
+    );
+    inputBoxAnswer = undefined;
+    assert.strictEqual(
+        await openInBrowser({ returnUrl: true }),
+        null,
+        'cancelled returnUrl mode should return null',
+    );
 
     // Non-string arguments (such as a Uri or menu context object) fall back to
     // the input box pre-filled with the remembered URL.
@@ -1017,7 +1069,7 @@ async function main() {
     await pageLoad([]);
     const restoredBar = statusItems.filter((item) => item.args[0] === 'openInBrowser').pop();
     assert.strictEqual(restoredBar.tooltip, 'Open in Browser (http://localhost:5501)');
-    assert.deepStrictEqual(restoredBar.command.arguments, ['http://localhost:5501']);
+    assert.deepStrictEqual(restoredBar.command.arguments, [{ fromStatusBar: true }]);
 
     // The other reader of the same answer. `injectWindowOpenOverride` calls the
     // same bridge method and decides from its answer whether the click was

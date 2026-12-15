@@ -18,6 +18,51 @@
         app:title="@string/toolchain_settings_title"
         app:titleTextColor="@color/colorOnSurface" />
 
+    <!-- Action banner shown after installing or removing GitHub Copilot Chat -->
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/copilotRestartBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="18dp"
+        android:layout_marginTop="12dp"
+        android:layout_marginEnd="18dp"
+        android:visibility="gone"
+        app:cardBackgroundColor="@color/colorSurface"
+        app:cardCornerRadius="8dp"
+        app:cardElevation="0dp"
+        app:strokeColor="@color/colorPrimary"
+        app:strokeWidth="1dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:id="@+id/copilotRestartText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/toolchain_copilot_restart_banner"
+                android:textColor="@color/colorOnSurface"
+                android:textSize="13sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/copilotRestartButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end"
+                android:layout_marginTop="8dp"
+                android:minHeight="48dp"
+                android:text="@string/toolchain_restart_server"
+                android:textAllCaps="false"
+                android:textColor="@android:color/white"
+                app:backgroundTint="@color/colorPrimary" />
+
+        </LinearLayout>
+
+    </com.google.android.material.card.MaterialCardView>
+
     <!-- Toolchain cards grid -->
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/toolchainGrid"

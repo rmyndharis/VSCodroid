@@ -14,6 +14,7 @@ import androidx.core.app.ServiceCompat
 import com.vscodroid.R
 import com.vscodroid.VSCodroidApp
 import com.vscodroid.MainActivity
+import com.vscodroid.setup.ToolchainManager
 import com.vscodroid.util.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -227,10 +228,19 @@ class NodeService : Service() {
                 START_NOT_STICKY
             }
 
+            StartCommand.RESTART_REQUESTED -> {
+                Logger.i(tag, "Restart requested; stopping current server before launching a fresh one")
+                shutdown()
+                isServiceRunning = true
+                servingProcessWide = true
+                START_STICKY
+            }
+
             StartCommand.ALREADY_SERVING -> START_STICKY
 
             StartCommand.SERVE -> {
                 isServiceRunning = true
+                servingProcessWide = true
                 // A stop still ending the last server would have this start refused as one
                 // already running; [stopEnded] launches it once that stop is over.
                 if (!stopInFlight) launchServer()
@@ -315,6 +325,7 @@ class NodeService : Service() {
     override fun onDestroy() {
         Logger.i(tag, "Service destroying")
         isServiceRunning = false
+        servingProcessWide = false
         // Scope first, then the process (the same order [shutdown] uses), for the
         // reason it writes down: a coroutine still inside the readiness poll
         // would otherwise get a window in which it can observe a server being
@@ -547,6 +558,7 @@ class NodeService : Service() {
     private fun shutdown() {
         Logger.i(tag, "Stop requested from the notification")
         isServiceRunning = false
+        servingProcessWide = false
         cancelLaunch()
         // This run is over. A recovery chain already waiting out its backoff
         // cannot be cancelled from here -- it is not [launchJob] -- so it is
@@ -597,6 +609,7 @@ class NodeService : Service() {
             launchServer()
             return
         }
+        ToolchainManager.clearCopilotRestartNeeded()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         removeNotification()
         stopSelf()
@@ -699,6 +712,7 @@ class NodeService : Service() {
      * than relying on the caller having read this paragraph.
      */
     private fun launchServer() {
+        ToolchainManager.clearCopilotRestartNeeded()
         // A crash during startup restarts the server while the previous attempt is
         // still inside waitForReady()'s 30s poll. Without this the two overlap and
         // both report readiness for the same server.
@@ -1268,6 +1282,7 @@ class NodeService : Service() {
      */
     private fun stopServingRecoverably() {
         isServiceRunning = false
+        servingProcessWide = false
         // This run is over too, for the same reason [shutdown] says so.
         runId++
         // A fresh budget and a fresh first message for whoever starts it next.
@@ -1432,6 +1447,16 @@ class NodeService : Service() {
     companion object {
         /** Intent action to gracefully stop the server and this service. */
         const val ACTION_STOP = "com.vscodroid.action.STOP_SERVER"
+
+        /** Intent action to stop any running server and launch a fresh one in place. */
+        const val ACTION_RESTART = "com.vscodroid.action.RESTART_SERVER"
+
+        @Volatile
+        private var servingProcessWide = false
+
+        /** Whether this process's [NodeService] is currently serving. */
+        internal val isServing: Boolean
+            get() = servingProcessWide
 
         /**
          * Hold the process while first-run setup writes, without starting a server.
@@ -1691,6 +1716,9 @@ internal enum class StartCommand {
 
     /** Give that hold back. */
     RELEASE_HOLD,
+
+    /** Stop any existing server and launch a fresh one without closing the editor. */
+    RESTART_REQUESTED,
 }
 
 /**
@@ -1721,6 +1749,11 @@ internal fun startCommand(
 ): StartCommand = when {
     action == NodeService.ACTION_STOP -> StartCommand.STOP_REQUESTED
     action == NodeService.ACTION_RELEASE_HOLD -> StartCommand.RELEASE_HOLD
+    action == NodeService.ACTION_RESTART -> when {
+        serviceRunning -> StartCommand.RESTART_REQUESTED
+        promote() -> StartCommand.RESTART_REQUESTED
+        else -> StartCommand.STAND_DOWN
+    }
     // Ahead of the `serviceRunning` arm on purpose. A hold asked for while a
     // server is already up needs no promotion and must not be mistaken for one:
     // the process is held by that server, and answering SERVE here would start a

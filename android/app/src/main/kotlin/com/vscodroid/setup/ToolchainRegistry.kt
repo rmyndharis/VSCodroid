@@ -189,8 +189,8 @@ object ToolchainRegistry {
         ),
         ToolchainInfo(
             packName = "toolchain_copilot",
-            displayName = "GitHub Copilot Chat",
-            shortLabel = "Copilot",
+            displayName = "GitHub Copilot Chat 0.78",
+            shortLabel = "Copilot 0.78",
             descriptionRes = R.string.toolchain_copilot_description,
             // Measured on Code - OSS 1.150.0 (copilot-chat 0.78.0): the pack's `usr/`
             // tree is 41,271,296 bytes in 4 KiB blocks across 59 files (41.1 MB of

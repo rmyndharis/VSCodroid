@@ -17,9 +17,10 @@ shouldShowCustomTitleBar for the title bar now asks Layout#shouldShowTitleBar, w
 short window to the answer, so a settings change while the keyboard is up cannot bring it back.
 
 Status bar visibility also reports the temporary main-window hide, so editor dimensions and
-notification sizing reclaim its height. Auxiliary title and status bars keep their own window's
-visibility while the main window is short. The status bar command toggles the saved setting
-instead of the temporary rendered visibility.
+notification sizing reclaim its height, and createGridDescriptor reads isVisible for the status
+bar so rebuilding the workbench grid while the window is short does not bring it back. Auxiliary
+title and status bars keep their own window's visibility while the main window is short. The
+status bar command toggles the saved setting instead of the temporary rendered visibility.
 
 diff --git a/src/vs/workbench/browser/actions/layoutActions.ts b/src/vs/workbench/browser/actions/layoutActions.ts
 index 0e91fcc4..bd632020 100644
@@ -46,7 +47,7 @@ index 0e91fcc4..bd632020 100644
  
  		return configurationService.updateValue(ToggleStatusbarVisibilityAction.statusbarVisibleKey, newVisibilityValue);
 diff --git a/src/vs/workbench/browser/layout.ts b/src/vs/workbench/browser/layout.ts
-index e28b3b12..30f664d8 100644
+index e28b3b12..b5a08f5f 100644
 --- a/src/vs/workbench/browser/layout.ts
 +++ b/src/vs/workbench/browser/layout.ts
 @@ -9,7 +9,7 @@ import { onUnexpectedError } from '../../base/common/errors.js';
@@ -192,3 +193,12 @@ index e28b3b12..30f664d8 100644
  	}
  
  	private arrangeEditorNodes(nodes: { editor: ISerializedNode; chat?: ISerializedNode; sideBar?: ISerializedNode; auxiliaryBar?: ISerializedNode }, availableHeight: number, availableWidth: number): ISerializedNode {
+@@ -3849,7 +3883,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 						type: 'leaf',
+ 						data: { type: Parts.STATUSBAR_PART },
+ 						size: statusBarHeight,
+-						visible: !this.stateModel.getRuntimeValue(LayoutStateKeys.STATUSBAR_HIDDEN)
++						visible: this.isVisible(Parts.STATUSBAR_PART, mainWindow)
+ 					}
+ 				]
+ 			},

@@ -483,7 +483,10 @@
     <string name="toolchain_java_description">OpenJDK 25 (javac, jar, jshell)</string>
     <string name="toolchain_cpp_description">C ve C++ (clang, lld, clangd). Terminalin exec yakalayıcısını gerektirir: LD_PRELOAD null olarak ayarlıysa çalışmaz.</string>
     <string name="toolchain_codex_description">Codex uzantısı ve codex komutu için Codex ajan motoru</string>
-    <string name="toolchain_copilot_description">GitHub Copilot Chat uzantısı. Yükledikten veya kaldırdıktan sonra uygulamayı yeniden başlatın.</string>
+    <string name="toolchain_copilot_description">GitHub Copilot Chat uzantısı. Yükledikten veya kaldırdıktan sonra sunucuyu yeniden başlatın.</string>
+    <string name="toolchain_copilot_restart_banner">GitHub Copilot Chat değişikliklerini uygulamak için sunucuyu yeniden başlatın.</string>
+    <string name="toolchain_restart_server">Sunucuyu yeniden başlat</string>
+    <string name="toolchain_server_restarting">Sunucu yeniden başlatılıyor…</string>
 
     <!-- The checkmark on a selected toolchain card. It is an ImageView with no
          text, so this is the whole of what a screen reader has to announce it. -->

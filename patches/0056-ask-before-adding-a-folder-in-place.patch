@@ -21,11 +21,13 @@ A page that enters another workspace without a load (Add Folder to Workspace
 in a folder window, Save Workspace As) loads it right after, and that load
 asks. Until then the page keeps the folders it has, takes no other folder it
 does not trust, and does not reload: a reload would load the page's old
-address and drop the workspace it was entering. The workbench reloads a
-remote page itself when the first folder changes, so the page also reads the
-entered workspace from its file and not from the configuration cache, which
-misses for an untitled workspace just made: from the cache its folders came
-seconds later, as such a change.
+address and drop the workspace it was entering. Switching a single-folder
+workspace in place via doSetFolderLocation also checks addedFoldersAreTrusted
+and throws before updating configuration if the destination is not trusted. The
+workbench reloads a remote page itself when the first folder changes, so the
+page also reads the entered workspace from its file and not from the
+configuration cache, which misses for an untitled workspace just made: from the
+cache its folders came seconds later, as such a change.
 
 diff --git a/src/vs/workbench/browser/androidFolderTrust.ts b/src/vs/workbench/browser/androidFolderTrust.ts
 new file mode 100644
@@ -182,7 +184,7 @@ index 64c5bd67..75561a71 100644
  				this._cachedConfiguration.initialContents = initialContents;
  				this.waitAndInitialize(this._workspaceIdentifier, generation);
 diff --git a/src/vs/workbench/services/configuration/browser/configurationService.ts b/src/vs/workbench/services/configuration/browser/configurationService.ts
-index 23b41eff..35e5c5c0 100644
+index 42ca4928..99a2140f 100644
 --- a/src/vs/workbench/services/configuration/browser/configurationService.ts
 +++ b/src/vs/workbench/services/configuration/browser/configurationService.ts
 @@ -26,6 +26,7 @@ import { WorkspaceConfiguration, FolderConfiguration, RemoteUserConfiguration, U
@@ -204,7 +206,17 @@ index 23b41eff..35e5c5c0 100644
  	private readonly workspaceEditingQueue: Queue<void>;
  
  	private readonly _onDidChangeConfiguration: Emitter<IConfigurationChangeEvent> = this._register(new Emitter<IConfigurationChangeEvent>());
-@@ -566,7 +571,19 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -307,6 +312,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 		if (this.uriIdentityService.extUri.isEqual(folder.uri, location)) {
+ 			return; // already there
+ 		}
++		if (!addedFoldersAreTrusted([location])) {
++			throw new Error('Folder location is not trusted');
++		}
+ 
+ 		const workspace = new Workspace(
+ 			this.workspace.id,
+@@ -568,7 +576,19 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		// A window that shows another workspace under its own workspace id keeps its session (memory) settings
  		const preserveMemory = this.workspace?.id === arg.id;
  		this.initialized = false;
@@ -225,7 +237,7 @@ index 23b41eff..35e5c5c0 100644
  		await claimSafMirrorPaths([...workspace.folders.map(folder => folder.uri), ...(workspace.configuration ? [workspace.configuration] : [])]).catch(error => this.logService.warn('Could not claim initial workspace paths', error));
  		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger, preserveMemory);
  		await claimSafMirrorPaths([...this.workspace.folders.map(folder => folder.uri), ...(this.workspace.configuration ? [this.workspace.configuration] : [])], true).catch(error => this.logService.warn('Could not publish workspace resource roots', error));
-@@ -654,9 +671,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -656,9 +676,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		return Array.isArray(allProfilesSettings) && allProfilesSettings.includes(key);
  	}
  
@@ -237,7 +249,7 @@ index 23b41eff..35e5c5c0 100644
  		}
  
  		if (isSingleFolderWorkspaceIdentifier(arg)) {
-@@ -666,8 +683,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -668,8 +688,9 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		return this.createEmptyWorkspace(arg);
  	}
  
@@ -249,7 +261,7 @@ index 23b41eff..35e5c5c0 100644
  		const workspaceConfigPath = workspaceIdentifier.configPath;
  		const workspaceFolders = toWorkspaceFolders(Array.isArray(this.workspaceConfiguration.getFolders()) ? this.workspaceConfiguration.getFolders() : [], workspaceConfigPath, this.uriIdentityService.extUri);
  		const workspaceId = workspaceIdentifier.id;
-@@ -1012,6 +1030,18 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -1014,6 +1035,18 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  			if (this.workspace.initialized) {
  				const { added, removed, changed } = this.compareFolders(this.workspace.folders, newFolders);
  

@@ -2,13 +2,16 @@ package com.vscodroid
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.View
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.MaterialToolbar
+import com.google.android.material.button.MaterialButton
 import com.google.android.play.core.assetpacks.model.AssetPackStatus
+import com.vscodroid.service.NodeService
 import com.vscodroid.setup.FirstRunSetup
 import com.vscodroid.setup.ToolchainManager
 import com.vscodroid.setup.ToolchainDownloadProgress
@@ -50,6 +53,8 @@ class ToolchainActivity : AppCompatActivity() {
 
     /** Held as a field because the poll below posts on it and takes it back. */
     private lateinit var grid: RecyclerView
+
+    private lateinit var copilotRestartBanner: View
 
     /**
      * What [ToolchainManager.packsDownloading] said the last time this screen
@@ -179,12 +184,19 @@ class ToolchainActivity : AppCompatActivity() {
         val toolbar = findViewById<MaterialToolbar>(R.id.toolbar)
         toolbar.setNavigationOnClickListener { finish() }
 
+        copilotRestartBanner = findViewById(R.id.copilotRestartBanner)
+        findViewById<MaterialButton>(R.id.copilotRestartButton).setOnClickListener {
+            restartServerForCopilot()
+        }
+        updateCopilotRestartBanner()
+
         // Set up grid with MANAGER mode adapter
         adapter = ToolchainPickerAdapter(ToolchainCardMode.MANAGER)
         adapter.setInstalled(
             toolchainManager.getInstalledToolchains(), toolchainManager.installedLabels(),
             toolchainManager.getIncompleteToolchains(),
         )
+        updateCopilotRestartBanner()
 
         adapter.onAction = { packName, action ->
             when (action) {
@@ -302,6 +314,9 @@ class ToolchainActivity : AppCompatActivity() {
         // user comes back. Only the half that interrupts them is gated.
         if (transferId == null) refreshDownloads()
         adapter.updateState(packName, status, percent, transferId)
+        if (packName == ToolchainManager.COPILOT_PACK_NAME) {
+            updateCopilotRestartBanner()
+        }
 
         // Everything past here puts something in front of whoever is looking at
         // the device, and that is no longer necessarily this screen. `onStop`
@@ -398,6 +413,7 @@ class ToolchainActivity : AppCompatActivity() {
             toolchainManager.getInstalledToolchains(), toolchainManager.installedLabels(),
             toolchainManager.getIncompleteToolchains(),
         )
+        updateCopilotRestartBanner()
         // And what is downloading, which this screen is not told about at all when
         // another manager began the transfer: the cards started empty and offered
         // Install for a pack already downloading, with no progress and no Cancel.
@@ -527,10 +543,13 @@ class ToolchainActivity : AppCompatActivity() {
         // for something that has just finished installing. Reading the record on
         // every percentage tick instead would be a file read a second for an
         // answer that cannot have changed.
-        if (refresh.rereadInstalled) adapter.setInstalled(
-            toolchainManager.getInstalledToolchains(), toolchainManager.installedLabels(),
-            toolchainManager.getIncompleteToolchains(),
-        )
+        if (refresh.rereadInstalled) {
+            adapter.setInstalled(
+                toolchainManager.getInstalledToolchains(), toolchainManager.installedLabels(),
+                toolchainManager.getIncompleteToolchains(),
+            )
+            updateCopilotRestartBanner()
+        }
     }
 
     private fun requestInstall(packName: String) {
@@ -590,6 +609,42 @@ class ToolchainActivity : AppCompatActivity() {
             // has nothing to dismiss for a question the user already closed.
             .setOnDismissListener { removeDialog = null }
             .show()
+    }
+
+    private fun updateCopilotRestartBanner() {
+        copilotRestartBanner.visibility =
+            if (ToolchainManager.isCopilotRestartNeeded()) View.VISIBLE else View.GONE
+    }
+
+    private fun restartServerForCopilot() {
+        ToolchainManager.clearCopilotRestartNeeded()
+        updateCopilotRestartBanner()
+        val restartIntent = Intent(this, NodeService::class.java).setAction(NodeService.ACTION_RESTART)
+        try {
+            if (NodeService.isServing) {
+                startService(restartIntent)
+            } else {
+                startForegroundService(restartIntent)
+            }
+        } catch (e: Exception) {
+            Logger.w(tag, "Could not start NodeService for restart: ${e.message}")
+            try {
+                startService(restartIntent)
+            } catch (e2: Exception) {
+                Logger.e(tag, "Failed to restart NodeService", e2)
+                AppNotices.showNotice(this, getString(R.string.error_server_start), Toast.LENGTH_LONG)
+                return
+            }
+        }
+        AppNotices.showNotice(this, getString(R.string.toolchain_server_restarting), Toast.LENGTH_SHORT)
+        if (isTaskRoot) {
+            startActivity(
+                Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                },
+            )
+        }
+        finish()
     }
 }
 

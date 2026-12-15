@@ -406,8 +406,8 @@ function activate(context) {
             : title;
         openInBrowserItem.command = {
             title,
-            command: 'vscodroid.openLocalServer',
-            arguments: url ? [url] : []
+            command: 'vscodroid.openInBrowser',
+            arguments: [{ fromStatusBar: true }]
         };
     };
     updateOpenInBrowserItem(lastBrowserUrl);
@@ -417,7 +417,31 @@ function activate(context) {
 
     const openInBrowserCmd = vscode.commands.registerCommand(
         'vscodroid.openInBrowser',
-        async (/** @type {unknown} */ directUrl) => {
+        async (/** @type {unknown} */ arg) => {
+            if (arg && typeof arg === 'object') {
+                const opts = /** @type {*} */ (arg);
+                if (opts.queryLastUrl === true) {
+                    return lastBrowserUrl;
+                }
+                if (opts.fromStatusBar === true) {
+                    try {
+                        await vscode.commands.executeCommand(
+                            'vscodroid.openLocalServer',
+                            lastBrowserUrl || undefined
+                        );
+                        return true;
+                    } catch {
+                        // Remote Node extension host unavailable or serve-network disabled;
+                        // fall through to the direct URL prompt on this browser host.
+                    }
+                }
+            }
+            const returnOpenedUrl = Boolean(arg && typeof arg === 'object' && /** @type {*} */ (arg).returnUrl === true);
+            const directUrl = typeof arg === 'string'
+                ? arg
+                : (arg && typeof arg === 'object' && typeof /** @type {*} */ (arg).url === 'string'
+                    ? /** @type {*} */ (arg).url
+                    : undefined);
             const rawUrl = typeof directUrl === 'string' && directUrl.trim()
                 ? directUrl
                 : await vscode.window.showInputBox({
@@ -425,7 +449,7 @@ function activate(context) {
                     prompt: vscode.l10n.t('Enter a URL to open in your device browser'),
                     value: lastBrowserUrl || 'http://localhost:'
                 });
-            if (!rawUrl || !rawUrl.trim()) return false;
+            if (!rawUrl || !rawUrl.trim()) return returnOpenedUrl ? null : false;
             const targetUrl = rawUrl.trim();
 
             try {
@@ -434,7 +458,7 @@ function activate(context) {
                 vscode.window.showErrorMessage(
                     vscode.l10n.t('Failed to open browser: {0}', err.message)
                 );
-                return false;
+                return returnOpenedUrl ? null : false;
             }
 
             // Persist only after Android accepts the URL so typos and declined
@@ -448,7 +472,7 @@ function activate(context) {
             } catch {
                 // Browser already opened; ignore storage errors.
             }
-            return true;
+            return returnOpenedUrl ? targetUrl : true;
         }
     );
 

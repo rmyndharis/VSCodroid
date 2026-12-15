@@ -1,7 +1,8 @@
 Publish the current workspace resource roots
 
 Publish resolved members for the current document separately from mirror
-usage claims, replacing the complete set on workspace changes and close.
+usage claims, replacing the complete set on workspace changes, single-folder
+location switches, and close.
 
 diff --git a/src/vs/workbench/browser/safMirrorUsage.ts b/src/vs/workbench/browser/safMirrorUsage.ts
 index b32fb889..d2ba5835 100644
@@ -49,10 +50,18 @@ index b32fb889..d2ba5835 100644
  	};
  	if (claim()) return;
 diff --git a/src/vs/workbench/services/configuration/browser/configurationService.ts b/src/vs/workbench/services/configuration/browser/configurationService.ts
-index b12aace6..9602b1d4 100644
+index 1b6c88a1..ba1e2ec4 100644
 --- a/src/vs/workbench/services/configuration/browser/configurationService.ts
 +++ b/src/vs/workbench/services/configuration/browser/configurationService.ts
-@@ -569,6 +569,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -323,6 +323,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+ 		await claimSafMirrorPaths([location]).catch(error => this.logService.warn('Could not claim folder location path', error));
+ 		// Keep session (memory) settings: the workspace is the same, only its folder location changed
+ 		await this.updateWorkspaceAndInitializeConfiguration(workspace, true, true, true);
++		await claimSafMirrorPaths(this.workspace.folders.map(folder => folder.uri), true).catch(error => this.logService.warn('Could not publish workspace resource roots', error));
+ 	}
+ 
+ 	public isInsideWorkspace(resource: URI): boolean {
+@@ -570,6 +571,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		const workspace = await this.createWorkspace(arg, folderLocation);
  		await claimSafMirrorPaths([...workspace.folders.map(folder => folder.uri), ...(workspace.configuration ? [workspace.configuration] : [])]).catch(error => this.logService.warn('Could not claim initial workspace paths', error));
  		await this.updateWorkspaceAndInitializeConfiguration(workspace, trigger, preserveMemory);
@@ -60,7 +69,7 @@ index b12aace6..9602b1d4 100644
  		this.checkAndMarkWorkspaceComplete(false);
  		// Read for the workspace the page opened, so for no other.
  		this.initialWorkspaceSettings = undefined;
-@@ -1082,6 +1083,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
+@@ -1083,6 +1085,7 @@ export class WorkspaceService extends Disposable implements IWorkbenchConfigurat
  		const changes = this.compareFolders(this.workspace.folders, workspaceFolders);
  		if (changes.added.length || changes.removed.length || changes.changed.length) {
  			this.workspace.folders = workspaceFolders;

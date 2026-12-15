@@ -70,7 +70,11 @@ function canConnect(host, port, timeoutMs = PROBE_TIMEOUT_MS) {
         socket.once('connect', () => done(true));
         socket.once('timeout', () => done(false));
         socket.once('error', () => done(false));
-        socket.connect(port, host);
+        try {
+            socket.connect(port, host);
+        } catch {
+            done(false);
+        }
     });
 }
 
@@ -245,7 +249,14 @@ function parseLocalhostUrl(rawUrl) {
         ? Number(parsed.port)
         : (parsed.protocol === 'https:' ? 443 : 80);
     if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    // True only when the URL is already equivalent to the canonical port-scan entry
+    // `http://localhost:<port>` so promoting it never rewrites 127.0.0.1, [::1],
+    // credentials, non-root paths, https, or implicit port 80.
     const isRoot = parsed.protocol === 'http:'
+        && host === 'localhost'
+        && parsed.port !== ''
+        && !parsed.username
+        && !parsed.password
         && (parsed.pathname === '' || parsed.pathname === '/')
         && !parsed.search
         && !parsed.hash;
@@ -501,12 +512,25 @@ function activate(context) {
     const openLocalCommand = vscode.commands.registerCommand(
         'vscodroid.openLocalServer',
         async (hintUrl) => {
-            const storedUrl = typeof context.globalState?.get === 'function'
-                ? String(context.globalState.get(LAST_LOCAL_URL, '') || '')
-                : '';
-            const lastUrl = typeof hintUrl === 'string' && hintUrl.trim()
+            let lastUrl = typeof hintUrl === 'string' && hintUrl.trim()
                 ? hintUrl.trim()
-                : storedUrl;
+                : '';
+            if (!lastUrl) {
+                try {
+                    const queried = await vscode.commands.executeCommand(
+                        'vscodroid.openInBrowser',
+                        { queryLastUrl: true },
+                    );
+                    if (typeof queried === 'string' && queried.trim()) {
+                        lastUrl = queried.trim();
+                    }
+                } catch {
+                    // Fall back to local globalState if saf-bridge is unavailable.
+                }
+            }
+            if (!lastUrl && typeof context.globalState?.get === 'function') {
+                lastUrl = String(context.globalState.get(LAST_LOCAL_URL, '') || '');
+            }
 
             const editorPort = parseInt(process.env.VSCODROID_PORT || '', 10);
             const extras = new Set(remembered);
@@ -540,21 +564,27 @@ function activate(context) {
             });
             if (!picked) return;
 
+            let openedUrl = null;
             if (picked.manual) {
-                await vscode.commands.executeCommand('vscodroid.openInBrowser');
-                return;
+                const manualResult = await vscode.commands.executeCommand(
+                    'vscodroid.openInBrowser',
+                    { returnUrl: true },
+                );
+                if (typeof manualResult !== 'string' || !manualResult.trim()) return;
+                openedUrl = manualResult.trim();
+            } else {
+                const opened = await vscode.commands.executeCommand('vscodroid.openInBrowser', picked.url);
+                if (opened !== true) return;
+                openedUrl = picked.url;
             }
 
-            const opened = await vscode.commands.executeCommand('vscodroid.openInBrowser', picked.url);
-            if (opened === false) return;
-
-            const pickedLocal = parseLocalhostUrl(picked.url);
+            const pickedLocal = parseLocalhostUrl(openedUrl);
             if (pickedLocal && pickedLocal.port !== editorPort) {
                 remembered.add(pickedLocal.port);
             }
             try {
                 if (typeof context.globalState?.update === 'function') {
-                    await context.globalState.update(LAST_LOCAL_URL, picked.url);
+                    await context.globalState.update(LAST_LOCAL_URL, openedUrl);
                 }
             } catch {
                 // Opening the browser does not depend on persisting the hint.
