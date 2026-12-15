@@ -220,6 +220,9 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             manager.releasePackInternal(packName, expectedGeneration = releaseGen)
         }
 
+        if (packName == ToolchainManager.COPILOT_PACK_NAME) {
+            ToolchainManager.markCopilotRestartNeeded()
+        }
         Logger.i(manager.tag, "Uninstalled toolchain: $name")
         manager.reportState(packName, AssetPackStatus.NOT_INSTALLED, 0)
     }

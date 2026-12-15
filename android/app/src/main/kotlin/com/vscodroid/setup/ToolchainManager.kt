@@ -185,6 +185,26 @@ class ToolchainManager(internal val context: Context) {
          */
         internal const val MAX_ROW_ARGS = 8
 
+        internal const val COPILOT_PACK_NAME = "toolchain_copilot"
+
+        /**
+         * Set when `toolchain_copilot` finishes installing or uninstalling, and cleared once
+         * [com.vscodroid.service.NodeService] starts a fresh server (or stops cleanly).
+         * Lets [com.vscodroid.ToolchainActivity] keep its restart banner visible across rotations
+         * and re-entries until the server actually restarts.
+         */
+        private val copilotRestartNeeded = AtomicBoolean(false)
+
+        internal fun markCopilotRestartNeeded() {
+            copilotRestartNeeded.set(true)
+        }
+
+        internal fun clearCopilotRestartNeeded() {
+            copilotRestartNeeded.set(false)
+        }
+
+        internal fun isCopilotRestartNeeded(): Boolean = copilotRestartNeeded.get()
+
         /** Serialises every read-modify-write cycle on `toolchains.json` and derived files. */
         internal val stateLock = Any()
 
@@ -336,7 +356,12 @@ class ToolchainManager(internal val context: Context) {
             val pack = "toolchain_${entry.optString("name")}"
             val recorded = entry.optString("displayName")
             val current = ToolchainRegistry.find(pack)?.displayName ?: continue
-            if (recorded.isNotEmpty() && recorded != current) labels[pack] = recorded
+            if (recorded.isNotEmpty() && recorded != current) {
+                labels[pack] = recorded
+            } else if (pack == COPILOT_PACK_NAME && !isCopilotServerCompatible(context.filesDir, entry)) {
+                val serverVer = entry.optString("serverVersion", "").trim()
+                labels[pack] = if (serverVer.isNotEmpty()) "$current ($serverVer)" else recorded.ifEmpty { current }
+            }
         }
         return labels
     }
@@ -868,6 +893,7 @@ class ToolchainManager(internal val context: Context) {
 
         try {
             copyDirectoryTree(usrSrc, File(context.filesDir, "usr"))
+            pruneStaleInstallRootEntries(usrSrc, manifest)
         } catch (e: IOException) {
             Logger.e(tag, "Could not copy $packName into usr/", e)
             if (uninstaller.reclaimPartialCopy(name, manifest)) installMarkerFile(packName).delete()
@@ -986,9 +1012,40 @@ class ToolchainManager(internal val context: Context) {
         uninstaller.removeSupersededTree(replaced, manifest)
 
         installMarkerFile(packName).delete()
+        if (packName == COPILOT_PACK_NAME) markCopilotRestartNeeded()
         Logger.i(tag, "Toolchain $name installed successfully")
         report(packName, AssetPackStatus.COMPLETED, 100, transferId)
         return true
+    }
+
+    /**
+     * Removes files and subdirectories under a pack's [installRoot] that the newly installed
+     * archive no longer ships, for packs that own their install root exclusively (such as
+     * `toolchain_copilot` at `usr/libexec/copilot`).
+     */
+    private fun pruneStaleInstallRootEntries(usrSrc: File, manifest: JSONObject) {
+        val name = manifest.optString("name", "")
+        if (name != "copilot" && !manifest.optBoolean("cleanInstallRoot", false)) return
+        val installRoot = manifest.optString("installRoot", "")
+        if (installRoot.isEmpty() || !isToolchainPath(ManifestPath.ROOT, installRoot)) return
+        val destRoot = confinedUsrPath(context.filesDir, installRoot) ?: return
+        if (!destRoot.isDirectory || Files.isSymbolicLink(destRoot.toPath())) return
+        val srcRoot = File(usrSrc, installRoot.removePrefix("usr/"))
+        if (!srcRoot.isDirectory) return
+        val boundary = context.filesDir.parentFile
+        fun pruneDir(srcDir: File, destDir: File) {
+            val shipped = srcDir.list()?.toSet() ?: return
+            for (entry in destDir.listFiles().orEmpty()) {
+                val entryName = entry.name
+                if (entryName !in shipped) {
+                    com.vscodroid.util.StorageManager.deleteRecursive(entry, boundary)
+                } else if (!Files.isSymbolicLink(entry.toPath()) && entry.isDirectory) {
+                    val srcChild = File(srcDir, entryName)
+                    if (srcChild.isDirectory) pruneDir(srcChild, entry)
+                }
+            }
+        }
+        pruneDir(srcRoot, destRoot)
     }
 
     /**
@@ -1255,6 +1312,26 @@ class ToolchainManager(internal val context: Context) {
 
 /** Free space asked for beyond what the install itself needs. */
 internal const val SPACE_BUFFER = 50_000_000L
+
+/** Reads the Code - OSS server version currently unpacked under `server/vscode-reh/package.json`. */
+internal fun installedServerVersion(filesDir: File): String? {
+    val pkg = File(filesDir, "server/vscode-reh/package.json")
+    if (!pkg.isFile || Files.isSymbolicLink(pkg.toPath())) return null
+    return runCatching {
+        JSONObject(pkg.readText()).optString("version", "").trim().takeIf { it.isNotEmpty() }
+    }.getOrNull()
+}
+
+/**
+ * Whether an installed `toolchain_copilot` manifest entry matches the currently unpacked
+ * Code - OSS server version. Returns true when no server `package.json` is present yet.
+ */
+internal fun isCopilotServerCompatible(filesDir: File, entry: JSONObject): Boolean {
+    val serverVersion = installedServerVersion(filesDir) ?: return true
+    val recordedServerVersion = entry.optString("serverVersion", "").trim()
+    if (recordedServerVersion.isEmpty()) return false
+    return recordedServerVersion == serverVersion
+}
 
 /**
  * Toolchains no longer offered, against the space each still occupies on a

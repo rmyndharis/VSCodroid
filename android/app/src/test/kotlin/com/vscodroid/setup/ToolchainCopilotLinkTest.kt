@@ -192,4 +192,41 @@ class ToolchainCopilotLinkTest {
 
         assertTrue(Files.isSymbolicLink(copilotLink.toPath()), "a foreign symlink was removed")
     }
+
+    @Test
+    fun `a copilot pack built for an older server version is unlinked and flagged in installedLabels`() {
+        File(filesDir, "server/vscode-reh/package.json").writeText("""{"name":"code-oss-dev","version":"1.150.0"}""")
+        stageInstalledPack()
+        val matchingRecord =
+            """[{"name":"copilot","displayName":"GitHub Copilot Chat 0.78","version":"0.78.0","serverVersion":"1.150.0",""" +
+                """"installRoot":"usr/libexec/copilot","binaries":[],"env":{},"ownedPaths":[]}]"""
+        stateFile.writeText(matchingRecord)
+        regenerate()
+        assertTrue(Files.isSymbolicLink(copilotLink.toPath()), "matching serverVersion must link copilot")
+        assertTrue("toolchain_copilot" !in ToolchainManager(context).installedLabels())
+
+        // Simulate upgrading Code - OSS to 1.155.0 while the 1.150.0 copilot pack remains installed.
+        File(filesDir, "server/vscode-reh/package.json").writeText("""{"name":"code-oss-dev","version":"1.155.0"}""")
+        regenerate()
+        assertFalse(
+            Files.exists(copilotLink.toPath(), LinkOption.NOFOLLOW_LINKS),
+            "incompatible copilot pack from an older Code - OSS version must be unlinked",
+        )
+        assertTrue(
+            "toolchain_copilot" in ToolchainManager(context).installedLabels(),
+            "incompatible copilot pack must surface toolchain_older_build via installedLabels",
+        )
+
+        // Legacy record without serverVersion must also be unlinked against a known server version.
+        stateFile.writeText(copilotRecord)
+        regenerate()
+        assertFalse(
+            Files.exists(copilotLink.toPath(), LinkOption.NOFOLLOW_LINKS),
+            "legacy unversioned copilot pack must not be linked into a newer server",
+        )
+        assertEquals(
+            "GitHub Copilot Chat",
+            ToolchainManager(context).installedLabels()["toolchain_copilot"],
+        )
+    }
 }

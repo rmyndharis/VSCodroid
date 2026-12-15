@@ -719,7 +719,22 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
         val linkPath = link.toPath()
         val readable = manager.readableStateFile()
         val recorded = if (readable != null) {
-            (0 until readable.length()).any { readable.optJSONObject(it)?.optString("name") == "copilot" }
+            val copilotEntry = (0 until readable.length())
+                .mapNotNull { readable.optJSONObject(it) }
+                .firstOrNull { it.optString("name") == "copilot" }
+            if (copilotEntry == null) {
+                false
+            } else if (isCopilotServerCompatible(manager.context.filesDir, copilotEntry)) {
+                true
+            } else {
+                Logger.w(
+                    manager.tag,
+                    "Unlinking GitHub Copilot Chat pack built for server " +
+                        "${copilotEntry.optString("serverVersion", "unknown")} against current server " +
+                        "${installedServerVersion(manager.context.filesDir) ?: "unknown"}",
+                )
+                false
+            }
         } else {
             Files.isSymbolicLink(linkPath)
         }

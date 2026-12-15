@@ -315,6 +315,27 @@ class NodeServiceStopTest {
         assertEquals(1, events.count { it == "stopSelf" })
     }
 
+    @Test
+    fun `restart stops the running server and launches a fresh one without closing the editor`() {
+        val result = service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
+        assertEquals(android.app.Service.START_STICKY, result)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS), "restart never stopped the previous server")
+        assertEquals(listOf("stopServer on server-stop"), events.toList())
+
+        release.countDown()
+        runEnd()
+
+        assertEquals(
+            listOf(
+                "stopServer on server-stop",
+                "releaseAwayOrigin on server-stop",
+                "launchServer",
+            ),
+            events.toList(),
+            "restart must stop the old server, release away origin, and launch a fresh server without calling stopSelf or onServerStopped",
+        )
+    }
+
     private companion object {
         const val EPOCH = 3
     }

@@ -490,7 +490,10 @@
     <string name="toolchain_java_description">OpenJDK 25 (javac, jar, jshell)</string>
     <string name="toolchain_cpp_description">C e C++ (clang, lld, clangd). Precisa do interceptador de exec do terminal: não funciona com LD_PRELOAD definido como null.</string>
     <string name="toolchain_codex_description">Mecanismo do agente Codex para a extensão Codex e o comando codex</string>
-    <string name="toolchain_copilot_description">Extensão GitHub Copilot Chat. Reinicie o app após instalar ou remover.</string>
+    <string name="toolchain_copilot_description">Extensão GitHub Copilot Chat. Reinicie o servidor após instalar ou remover.</string>
+    <string name="toolchain_copilot_restart_banner">Reinicie o servidor para aplicar as alterações do GitHub Copilot Chat.</string>
+    <string name="toolchain_restart_server">Reiniciar servidor</string>
+    <string name="toolchain_server_restarting">Reiniciando o servidor…</string>
 
     <!-- The checkmark on a selected toolchain card. It is an ImageView with no
          text, so this is the whole of what a screen reader has to announce it. -->

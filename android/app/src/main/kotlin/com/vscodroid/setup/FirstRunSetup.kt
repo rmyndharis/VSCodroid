@@ -1801,7 +1801,20 @@ class FirstRunSetup(
         if (target != ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET) return false
         val copilotRoot = confinedUsrPath(context.filesDir, ToolchainDerivedFiles.COPILOT_INSTALL_ROOT)
             ?: return false
-        return File(copilotRoot, "package.json").isFile
+        if (!File(copilotRoot, "package.json").isFile) return false
+        val stateFile = File(context.filesDir, "home/.vscodroid/toolchains.json")
+        if (stateFile.isFile && !Files.isSymbolicLink(stateFile.toPath())) {
+            val state = runCatching { org.json.JSONArray(stateFile.readText()) }.getOrNull()
+            if (state != null) {
+                val copilotEntry = (0 until state.length())
+                    .mapNotNull { state.optJSONObject(it) }
+                    .firstOrNull { it.optString("name") == "copilot" }
+                if (copilotEntry != null && !isCopilotServerCompatible(context.filesDir, copilotEntry)) {
+                    return false
+                }
+            }
+        }
+        return true
     }
 
     /**

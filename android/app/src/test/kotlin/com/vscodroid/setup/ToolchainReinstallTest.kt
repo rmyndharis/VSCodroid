@@ -268,4 +268,39 @@ class ToolchainReinstallTest {
         adapter.setInstalled(emptyList(), mapOf("toolchain_java" to "Java 17"))
         assertEquals(offered, adapter.labelFor("toolchain_java", offered), "a removed toolchain kept its old name")
     }
+
+    @Test
+    fun `reinstalling copilot over an existing usr libexec copilot removes stale files from the old pack`() {
+        record(
+            """[{"name":"copilot","displayName":"GitHub Copilot Chat","version":"0.69.0",""" +
+                """"installRoot":"usr/libexec/copilot","binaries":[],"env":{},"ownedPaths":[]}]""",
+        )
+        file("usr/libexec/copilot/package.json", """{"version":"0.69.0"}""")
+        file("usr/libexec/copilot/dist/old-chunk.js", "// old")
+        file("usr/libexec/copilot/node_modules/@github/copilot/runtime.node", "stale-250mb-payload")
+
+        val dir = File(filesDir, "pack-copilot").apply { deleteRecursively(); mkdirs() }
+        File(dir, "toolchain_copilot.json").writeText(
+            """{"name":"copilot","displayName":"GitHub Copilot Chat 0.78","version":"0.78.0",""" +
+                """"serverVersion":"1.150.0","installRoot":"usr/libexec/copilot","cleanInstallRoot":true,""" +
+                """"binaries":[],"env":{},"ownedPaths":[]}""",
+        )
+        File(dir, "usr/libexec/copilot/dist").mkdirs()
+        File(dir, "usr/libexec/copilot/package.json").writeText("""{"version":"0.78.0"}""")
+        File(dir, "usr/libexec/copilot/dist/extension.js").writeText("// new")
+
+        ToolchainManager::class.java
+            .getDeclaredMethod(
+                "installFromDirectory", String::class.java, File::class.java, Boolean::class.javaPrimitiveType,
+            )
+            .apply { isAccessible = true }
+            .invoke(manager(), "toolchain_copilot", dir, false)
+
+        assertEquals(listOf(AssetPackStatus.COMPLETED), statuses)
+        assertTrue(exists("usr/libexec/copilot/dist/extension.js"))
+        assertFalse(exists("usr/libexec/copilot/dist/old-chunk.js"), "stale dist file survived reinstall")
+        assertFalse(exists("usr/libexec/copilot/node_modules"), "stale @github/copilot directory survived reinstall")
+        assertTrue(ToolchainManager.isCopilotRestartNeeded(), "copilot install must mark server restart needed")
+        ToolchainManager.clearCopilotRestartNeeded()
+    }
 }

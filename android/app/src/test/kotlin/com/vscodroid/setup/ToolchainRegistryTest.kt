@@ -256,10 +256,11 @@ class ToolchainRegistryTest {
 
         @Test
         fun `contains the Copilot toolchain`() {
-            val copilot = ToolchainRegistry.available.find { it.shortLabel == "Copilot" }
+            val copilot = ToolchainRegistry.find("toolchain_copilot")
             assertNotNull(copilot)
             assertEquals("toolchain_copilot", copilot!!.packName)
-            assertEquals("GitHub Copilot Chat", copilot.displayName)
+            assertEquals("GitHub Copilot Chat 0.78", copilot.displayName)
+            assertEquals("Copilot 0.78", copilot.shortLabel)
             assertEquals(
                 "https://github.com/rmyndharis/VSCodroid/releases/latest/download/toolchain_copilot.zip",
                 copilot.downloadUrl,
