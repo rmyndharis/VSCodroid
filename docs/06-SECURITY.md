@@ -176,7 +176,7 @@ as a comment and make no comparison, so they remain open to the replay.
 
 | Control             | Implementation                                                                 |
 | ------------------- | ------------------------------------------------------------------------------ |
-| Play delivery       | Toolchains delivered as on-demand asset packs: Ruby, Java 25, C/C++ and Codex, those four |
+| Play delivery       | Toolchains delivered as on-demand asset packs: Ruby, Java 25, C/C++, Codex, and GitHub Copilot Chat, those five |
 | Code signing        | Asset packs signed with same key as base APK (Play Store enforced)             |
 | HTTPS delivery      | For non-Play installs, each ZIP is checked against the sha256 the release publishes in `toolchains.sha256` beside it, before anything is extracted. Redirects stay on HTTPS and allowed GitHub release hosts, and a ZIP the manifest does not name is refused rather than installed unverified |
 | Manifest signing    | `ToolchainManifestVerifier` verifies a detached ECDSA P-256 (`SHA256withECDSA`) signature in `toolchains.sha256.sig` over the exact raw bytes of `toolchains.sha256`, failing closed with `ToolchainFailure.DIGEST` on missing, truncated, oversized, or invalid signatures once `TOOLCHAIN_MANIFEST_PUBLIC_KEY_SPKI_BASE64` is provisioned. `release.yml` runs `scripts/sign-toolchain-manifest.sh`, which writes the manifest, signs it with `TOOLCHAIN_SIGNING_KEY_PEM`, holds the signature to the embedded key, and fails when the secret and the embedded key are not both set or both unset; the same script checks, with the tag being published, what the release job downloaded; unprovisioned builds without an embedded key fall back to HTTPS-pinned SHA-256 verification |

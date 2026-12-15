@@ -1572,6 +1572,56 @@ class MaintenanceScriptsTest(unittest.TestCase):
         (tree / "fixture.so.txt").write_text("not a shared object")
         self.assertEqual(0, builder.check_elves(wheel, tree))
 
+    def test_wheelhouse_rejects_mismatched_openssl_soname(self):
+        verifier = types.ModuleType("fixture_elf_verifier_ssl")
+        verifier.__file__ = str(SOURCE / "scripts/verify-android-elf.py")
+        exec(compile(Path(verifier.__file__).read_text(), verifier.__file__, "exec"), verifier.__dict__)
+        builder = types.ModuleType("fixture_wheelhouse_ssl")
+        builder.__file__ = str(SOURCE / "scripts/build-wheelhouse.py")
+        exec(compile(Path(builder.__file__).read_text(), builder.__file__, "exec"), builder.__dict__)
+
+        def make_so(needed_name):
+            ehsize, phentsize, phnum = 64, 56, 2
+            names = b"\0" + needed_name.encode("ascii") + b"\0"
+            str_off = ehsize + phentsize * phnum
+            dyn_off = str_off + len(names) + (-(str_off + len(names)) % 8)
+            entries = [(verifier.DT_NEEDED, 1), (verifier.DT_STRTAB, str_off),
+                       (verifier.DT_STRSZ, len(names)), (verifier.DT_NULL, 0)]
+            dynamic = b"".join(struct.pack("<qQ", tag, val) for tag, val in entries)
+            size = dyn_off + len(dynamic)
+            phdrs = struct.pack("<IIQQQQQQ", verifier.PT_LOAD, 6, 0, 0, 0, size, size, verifier.MIN_ALIGN)
+            phdrs += struct.pack("<IIQQQQQQ", verifier.PT_DYNAMIC, 6, dyn_off, dyn_off, dyn_off,
+                                 len(dynamic), len(dynamic), 8)
+            ehdr = verifier.ELF_MAGIC + bytes([2, 1, 1, 0]) + b"\0" * 8 + struct.pack(
+                "<HHIQQQIHHHHHH", 3, verifier.EM_AARCH64, 1, 0, ehsize, 0, 0,
+                ehsize, phentsize, phnum, 0, 0, 0)
+            body = ehdr + phdrs + names
+            return body + b"\0" * (dyn_off - len(body)) + dynamic
+
+        wheel = self.root / "crypto-fixture.whl"
+        tree = self.root / "unpacked-ssl"
+        vendor = tree / "fixture.libs"
+        vendor.mkdir(parents=True)
+        good_stub = bytearray(verifier.synthetic_elf(None))
+        struct.pack_into("<H", good_stub, 16, 3)
+        (vendor / "libcrypto.so.3").write_bytes(good_stub)
+        (vendor / "libcrypto.so.4").write_bytes(good_stub)
+        mod = tree / "_binding.so"
+        mod.write_bytes(make_so("libcrypto.so.3"))
+
+        self.assertEqual(3, builder.check_elves(wheel, tree, expected_openssl="3"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            builder.check_elves(wheel, tree, expected_openssl="4")
+        self.assertIn("libcrypto.so.3", err.getvalue())
+        self.assertIn("OpenSSL 4", err.getvalue())
+
+        mod.write_bytes(make_so("libcrypto.so.4"))
+        self.assertEqual(3, builder.check_elves(wheel, tree, expected_openssl="4"))
+
+        mod.write_bytes(good_stub)
+        self.assertEqual(3, builder.check_elves(wheel, tree, expected_openssl="4"))
+
     def test_verify_rejects_a_tree_containing_only_unsupported_addons(self):
         self.assert_contract(forwarders(SOURCE / "scripts/gen-glibc-forwarders.py", self.root / "addons"))
 

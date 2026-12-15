@@ -25,7 +25,7 @@ set -euo pipefail
 #   toolchain-zips/toolchain_java.zip  (~69 MB)
 #   toolchain-zips/toolchain_cpp.zip   (~79 MB)
 #   toolchain-zips/toolchain_codex.zip (~146 MB)
-#   toolchain-zips/toolchain_copilot.zip (~82 MB)
+#   toolchain-zips/toolchain_copilot.zip (~9 MB)
 #
 # The ZIPs are intended to be attached to GitHub Releases so that sideloaded
 # APK users (not from Play Store) can download toolchains manually. The app's

@@ -1259,7 +1259,7 @@ Beyond the bundled tools (Node.js, Python, Git, Bash), VSCodroid offers addition
 | Java 25 (OpenJDK) | 70 MB | 192 MB | java, javac, jar, jshell |
 | C/C++ (clang) | 81 MB | 280 MB | cc, c++, gcc, g++, clang, clang++, ld, ar, ranlib, nm, strip, objdump, objcopy, readelf, size, clangd (the language server), and the C and C++ headers |
 | Codex | 153 MB | 395 MB | codex, OpenAI's coding agent (see [Codex](#codex)); not a language, so the first-run picker does not offer it |
-| GitHub Copilot Chat | 9 MB | 44 MB | GitHub Copilot Chat extension; not a language, so the first-run picker does not offer it (restart VSCodroid after installing or removing it) |
+| GitHub Copilot Chat | 9 MB | 44 MB | GitHub Copilot Chat extension; not a language, so the first-run picker does not offer it (restart the server from the Toolchains banner after installing or removing it) |
 
 Codex is the largest. Installing a toolchain holds the unpacked copy and the
 installed copy at once, so the install asks for roughly twice the installed size free while
@@ -1830,7 +1830,7 @@ How much memory VSCodroid uses depends mostly on what you open: each terminal an
 
 ### Microsoft-only Extensions
 
-Extensions exclusive to the Microsoft Marketplace (such as Microsoft C/C++ and some other Microsoft-published extensions) are not available on Open VSX. Check Open VSX for community-maintained alternatives. GitHub Copilot Chat is not affected: it is available on demand from the Toolchains screen and works on device after a restart.
+Extensions exclusive to the Microsoft Marketplace (such as Microsoft C/C++ and some other Microsoft-published extensions) are not available on Open VSX. Check Open VSX for community-maintained alternatives. GitHub Copilot Chat is not affected: it is available on demand from the Toolchains screen and works on device after restarting the server.
 
 ### Claude Code Reports "terminated by signal SIGSYS"
 

@@ -12,7 +12,7 @@
 > Building from source is not a preference: the pre-built server on Microsoft's update CDN carries
 > licence terms that do not permit modifying and redistributing it, so
 > `scripts/verify-server-tree.py` fails any tree whose `LICENSE.txt` is not the MIT one. And the
-> on-demand toolchains are **Ruby, Java 25, C/C++ and Codex, those four**
+> on-demand toolchains are **Ruby, Java 25, C/C++, Codex, and GitHub Copilot Chat, those five**
 > (`android/app/src/main/kotlin/com/vscodroid/setup/ToolchainRegistry.kt`,
 > `android/settings.gradle.kts`): Rust has no Gradle module, no asset pack and no registry
 > entry. Where this document and the code disagree, the code wins. `CONTRIBUTING.md` is

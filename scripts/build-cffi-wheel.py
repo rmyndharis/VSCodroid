@@ -241,7 +241,8 @@ def main():
         unpacked = work / "unpacked"
         with zipfile.ZipFile(wheel) as archive:
             archive.extractall(unpacked)
-        checked = wh.check_elves(wheel, unpacked)
+        expected_openssl = str(manifest["openssl-major"]) if manifest.get("openssl-major") is not None else "3"
+        checked = wh.check_elves(wheel, unpacked, expected_openssl=expected_openssl)
 
     print(f"\n{wheel}\n  {wheel.stat().st_size} bytes, {checked} shared object through the ELF gate")
     print(f"  sha256 {wh.digest_of(wheel)}")

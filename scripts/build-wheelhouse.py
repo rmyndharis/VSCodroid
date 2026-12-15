@@ -67,6 +67,7 @@ digest, and published beside the wheel as one text file the page links to.
 import argparse
 import base64
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -358,7 +359,22 @@ def vendor_dirs(unpacked):
             if p.is_dir() and p.name.endswith(VENDOR_DIR_SUFFIXES)]
 
 
-def check_elves(wheel_path, unpacked):
+OPENSSL_SONAME = re.compile(r"^lib(?:ssl|crypto)\.so\.([0-9]+)$")
+_elf_reader = None
+
+
+def read_elf_needed(path):
+    global _elf_reader
+    if _elf_reader is None:
+        spec = importlib.util.spec_from_file_location("_verify_android_elf", VERIFY_ELF)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _elf_reader = module.read_elf
+    _machine, _e_type, needed, _aligns, _interp = _elf_reader(path)
+    return needed
+
+
+def check_elves(wheel_path, unpacked, expected_openssl=None):
     """Every shared object in the wheel, through this repo's own ELF gate.
 
     Returns the number of objects checked, or exits on the first failure.
@@ -384,6 +400,22 @@ def check_elves(wheel_path, unpacked):
                 "FAIL that object would be loaded on a user's device and refused there.\n"
                 "     Pin a different version, or drop the package until upstream rebuilds it."
             )
+        if expected_openssl is not None:
+            mismatched = [
+                dep for dep in read_elf_needed(obj)
+                if (m := OPENSSL_SONAME.match(dep)) and m.group(1) != str(expected_openssl)
+            ]
+            if mismatched:
+                print(f"  REFUSED {wheel_path.name}", file=sys.stderr)
+                print(f"    {obj.relative_to(unpacked)}", file=sys.stderr)
+                print(
+                    f"      links {', '.join(mismatched)}, expected OpenSSL {expected_openssl}",
+                    file=sys.stderr,
+                )
+                sys.exit(
+                    f"FAIL that object links {', '.join(mismatched)}, but wheelhouse.json targets OpenSSL {expected_openssl}.\n"
+                    "     Pin a wheel built for the declared OpenSSL ABI."
+                )
     return len(objects)
 
 
@@ -504,10 +536,10 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="wheelhouse-") as tmp:
         work = pathlib.Path(tmp)
-        return build(args, manifest, declared, tag, out, work)
+        return build(args, manifest, declared, tag, out, work, expected_openssl=expected_openssl)
 
 
-def build(args, manifest, declared, tag, out, work):
+def build(args, manifest, declared, tag, out, work, expected_openssl=None):
     entries = []
     # Built aside and moved into --dist only once every entry has verified, so a
     # failed run leaves the previous wheels where they were.
@@ -569,7 +601,7 @@ def build(args, manifest, declared, tag, out, work):
             names = archive.namelist()
             archive.extractall(unpacked)
         check_licence(local, names)
-        checked = check_elves(local, unpacked)
+        checked = check_elves(local, unpacked, expected_openssl=expected_openssl)
         yank = "not yanked" if check_not_yanked(name, version) else "yank status unknown"
         print(f"  ok     {checked} shared objects, licence present, {yank}")
 
