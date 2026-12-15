@@ -255,11 +255,15 @@ function parseLocalhostUrlChecks() {
     );
     assert.deepStrictEqual(
         ext.parseLocalhostUrl('http://127.0.0.1:3000'),
-        { url: 'http://127.0.0.1:3000', port: 3000, isRoot: true },
+        { url: 'http://127.0.0.1:3000', port: 3000, isRoot: false },
     );
     assert.deepStrictEqual(
         ext.parseLocalhostUrl('http://[::1]:5173'),
-        { url: 'http://[::1]:5173', port: 5173, isRoot: true },
+        { url: 'http://[::1]:5173', port: 5173, isRoot: false },
+    );
+    assert.deepStrictEqual(
+        ext.parseLocalhostUrl('http://user:pass@localhost:5173'),
+        { url: 'http://user:pass@localhost:5173', port: 5173, isRoot: false },
     );
     assert.deepStrictEqual(
         ext.parseLocalhostUrl('http://localhost:5500/app/index.html?x=1'),
@@ -271,7 +275,7 @@ function parseLocalhostUrlChecks() {
     );
     assert.deepStrictEqual(
         ext.parseLocalhostUrl('http://localhost'),
-        { url: 'http://localhost', port: 80, isRoot: true },
+        { url: 'http://localhost', port: 80, isRoot: false },
     );
     for (const rejected of [
         null,
@@ -337,6 +341,26 @@ function buildLocalServerItemsChecks() {
         ['http://localhost:5500', 'https://example.com/docs', null],
     );
 
+    // Distinct loopback origins (127.0.0.1, [::1]), credentials, and implicit port 80
+    // are kept verbatim at the top rather than silently rewritten to http://localhost:<port>.
+    for (const [label, lastUrl, activePort] of [
+        ['127.0.0.1 origin', 'http://127.0.0.1:5500', 5500],
+        ['IPv6 loopback', 'http://[::1]:5173', 5173],
+        ['credentials', 'http://user:pass@localhost:5500', 5500],
+        ['implicit port 80', 'http://localhost', 80],
+    ]) {
+        const preserved = ext.buildLocalServerItems({
+            activePorts: [activePort],
+            lastUrl,
+            probedCount: 18,
+        });
+        assert.strictEqual(
+            preserved[0].url,
+            lastUrl,
+            `${label} was rewritten instead of preserved verbatim`,
+        );
+    }
+
     // No active ports and no lastUrl shows only the manual entry naming probedCount.
     const empty = ext.buildLocalServerItems({
         activePorts: [],
@@ -399,27 +423,60 @@ async function openLocalServerEndToEndChecks() {
             'openLocalServer did not persist the opened URL',
         );
 
-        // 2. If openInBrowser returns false (declined), globalState is not overwritten.
-        uiEvents.executed.length = 0;
-        executeResult = false;
-        nextPick = (items) => items.find((i) => i.url === 'https://declined.example');
-        await openLocal('https://declined.example');
-        assert.strictEqual(
-            globalStore.get('openLocalServer.lastUrl'),
-            `http://localhost:${dev.port}`,
-            'declined URL overwrote stored openLocalServer.lastUrl',
-        );
+        // 2. If openInBrowser returns false or undefined, globalState is not overwritten.
+        for (const failedReturn of [false, undefined]) {
+            uiEvents.executed.length = 0;
+            executeResult = failedReturn;
+            nextPick = (items) => items.find((i) => i.url === 'https://declined.example');
+            await openLocal('https://declined.example');
+            assert.strictEqual(
+                globalStore.get('openLocalServer.lastUrl'),
+                `http://localhost:${dev.port}`,
+                `non-true return (${String(failedReturn)}) overwrote stored openLocalServer.lastUrl`,
+            );
+        }
 
-        // 3. Picking manual entry invokes vscodroid.openInBrowser with no URL argument.
+        // 3. Command Palette invocation (no hintUrl) queries saf-bridge for the latest URL
+        // and picking manual entry records the returned URL and custom port.
         uiEvents.executed.length = 0;
-        executeResult = true;
-        nextPick = (items) => items.find((i) => i.manual);
-        await openLocal();
-        assert.deepStrictEqual(
-            uiEvents.executed,
-            [['vscodroid.openInBrowser']],
-            'picking Enter a URL did not invoke vscodroid.openInBrowser without arguments',
-        );
+        const customDev = await startServer();
+        try {
+            executeResult = (id, arg) => {
+                if (id === 'vscodroid.openInBrowser' && arg && arg.queryLastUrl) {
+                    return `http://127.0.0.1:${customDev.port}`;
+                }
+                if (id === 'vscodroid.openInBrowser' && arg && arg.returnUrl) {
+                    return `http://localhost:${customDev.port}/manual`;
+                }
+                return true;
+            };
+            nextPick = (items) => items.find((i) => i.manual);
+            await openLocal();
+            assert.deepStrictEqual(
+                uiEvents.executed,
+                [
+                    ['vscodroid.openInBrowser', { queryLastUrl: true }],
+                    ['vscodroid.openInBrowser', { returnUrl: true }],
+                ],
+                'openLocalServer without hintUrl should query saf-bridge and pass returnUrl on manual entry',
+            );
+            assert.strictEqual(
+                globalStore.get('openLocalServer.lastUrl'),
+                `http://localhost:${customDev.port}/manual`,
+                'manual entry did not sync openLocalServer.lastUrl with the opened URL',
+            );
+            // The custom port entered manually is now remembered and scanned on subsequent opens.
+            uiEvents.picks.length = 0;
+            executeResult = (id, arg) => (arg && arg.queryLastUrl ? '' : false);
+            nextPick = () => undefined;
+            await openLocal();
+            assert.ok(
+                uiEvents.picks[0].items.some((i) => i.url === `http://localhost:${customDev.port}`),
+                'custom port entered via manual prompt was not added to remembered ports',
+            );
+        } finally {
+            await new Promise((r) => customDev.server.close(r));
+        }
     } finally {
         executeResult = undefined;
         nextPick = () => undefined;
