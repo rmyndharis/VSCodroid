@@ -1156,7 +1156,7 @@ flowchart TD
   O --> O1["vscodroid.vscodroid-saf-bridge (the 17 VSCodroid: commands)"]
   O --> O2["vscodroid.vscodroid-welcome (Get Started walkthrough)"]
   O --> O3["vscodroid.vscodroid-process-monitor"]
-  O --> O4["vscodroid.vscodroid-serve-network (LAN address of a dev server on this device)"]
+  O --> O4["vscodroid.vscodroid-serve-network (local server browser picker and LAN address of a dev server on this device)"]
   O --> O5["vscodroid.vscodroid-editor-menus (Select All in the editor context menu, no code)"]
 ```
 
