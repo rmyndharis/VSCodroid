@@ -78,6 +78,36 @@ class ToolchainCardStateTest {
         }
 
         @Test
+        fun `removing and reinstalling a pack clears its recorded older build label`() {
+            val state = manager()
+            val copilot = "toolchain_copilot"
+            val offered = ToolchainRegistry.find(copilot)!!.shortLabel
+            val staleLabel = "GitHub Copilot Chat 0.78 (1.141.2)"
+
+            state.setInstalled(listOf("copilot"), olderBuilds = mapOf(copilot to staleLabel))
+            assertEquals(staleLabel, state.labelFor(copilot, offered))
+
+            state.updateState(copilot, AssetPackStatus.NOT_INSTALLED, 0)
+            assertEquals(offered, state.labelFor(copilot, offered))
+
+            state.updateState(copilot, AssetPackStatus.COMPLETED, 100)
+            assertEquals(
+                offered,
+                state.labelFor(copilot, offered),
+                "reinstalling after removal kept the previous build's stale olderBuilds label",
+            )
+
+            // Direct reinstall without a separate NOT_INSTALLED transition must also clear it.
+            state.setInstalled(listOf("copilot"), olderBuilds = mapOf(copilot to staleLabel))
+            state.updateState(copilot, AssetPackStatus.COMPLETED, 100)
+            assertEquals(
+                offered,
+                state.labelFor(copilot, offered),
+                "in-place reinstall kept the previous build's stale olderBuilds label",
+            )
+        }
+
+        @Test
         fun `the short names the install record holds are recognised as installed`() {
             // ToolchainManager.getInstalledToolchains() reads the "name" field of
             // each pack manifest, which the download scripts write as "go",

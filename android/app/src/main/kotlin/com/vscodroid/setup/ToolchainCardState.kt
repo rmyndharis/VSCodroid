@@ -150,7 +150,8 @@ class ToolchainCardState(private val mode: ToolchainCardMode) {
         installed.addAll(packNames.map { name ->
             if (name.startsWith("toolchain_")) name else "toolchain_$name"
         })
-        this.olderBuilds = olderBuilds
+        this.olderBuilds.clear()
+        this.olderBuilds.putAll(olderBuilds)
         incomplete.clear()
         incomplete.addAll(incompletePacks)
     }
@@ -159,7 +160,7 @@ class ToolchainCardState(private val mode: ToolchainCardMode) {
      * Installed toolchains whose recorded build is not the one the registry offers, by
      * pack name (see [ToolchainManager.installedLabels]).
      */
-    private var olderBuilds: Map<String, String> = emptyMap()
+    private val olderBuilds = mutableMapOf<String, String>()
 
     /** What the card and the removal question call [packName]: the recorded build if it is an older one. */
     fun labelFor(packName: String, fallback: String): String =
@@ -231,10 +232,12 @@ class ToolchainCardState(private val mode: ToolchainCardMode) {
         if (status == AssetPackStatus.COMPLETED) {
             installed.add(packName)
             incomplete.remove(packName)
+            olderBuilds.remove(packName)
         }
         if (status == AssetPackStatus.NOT_INSTALLED) {
             installed.remove(packName)
             incomplete.remove(packName)
+            olderBuilds.remove(packName)
         }
         return positionOf(packName)
     }

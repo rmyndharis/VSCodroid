@@ -188,7 +188,6 @@ class ToolchainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.copilotRestartButton).setOnClickListener {
             restartServerForCopilot()
         }
-        updateCopilotRestartBanner()
 
         // Set up grid with MANAGER mode adapter
         adapter = ToolchainPickerAdapter(ToolchainCardMode.MANAGER)
@@ -612,16 +611,22 @@ class ToolchainActivity : AppCompatActivity() {
     }
 
     private fun updateCopilotRestartBanner() {
-        copilotRestartBanner.visibility =
-            if (ToolchainManager.isCopilotRestartNeeded()) View.VISIBLE else View.GONE
+        val restartNeeded = ToolchainManager.isCopilotRestartNeeded()
+        val serverServing = NodeService.isServing && !NodeService.isStopInFlight
+        val show = shouldShowCopilotRestartBanner(
+            restartNeeded = restartNeeded,
+            serverServing = serverServing,
+            setupPending = restartNeeded && serverServing && FirstRunSetup(this).isFirstRun(),
+        )
+        copilotRestartBanner.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     private fun restartServerForCopilot() {
-        ToolchainManager.clearCopilotRestartNeeded()
-        updateCopilotRestartBanner()
+        if (handOffToSetup()) return
         val restartIntent = Intent(this, NodeService::class.java).setAction(NodeService.ACTION_RESTART)
+        val servingNow = NodeService.isServing
         try {
-            if (NodeService.isServing) {
+            if (servingNow) {
                 startService(restartIntent)
             } else {
                 startForegroundService(restartIntent)
@@ -629,14 +634,22 @@ class ToolchainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             Logger.w(tag, "Could not start NodeService for restart: ${e.message}")
             try {
-                startService(restartIntent)
+                if (servingNow) {
+                    startForegroundService(restartIntent)
+                } else {
+                    startService(restartIntent)
+                }
             } catch (e2: Exception) {
                 Logger.e(tag, "Failed to restart NodeService", e2)
                 AppNotices.showNotice(this, getString(R.string.error_server_start), Toast.LENGTH_LONG)
                 return
             }
         }
-        AppNotices.showNotice(this, getString(R.string.toolchain_server_restarting), Toast.LENGTH_SHORT)
+        // Leave clearing ToolchainManager's process-wide restart flag to NodeService once a fresh
+        // server process actually spawns (ServerStartOutcome.SPAWNED), so a refused/failed restart,
+        // an adopted survivor, or a concurrent Copilot change never loses the restart prompt.
+        copilotRestartBanner.visibility = View.GONE
+        AppNotices.showNotice(applicationContext, getString(R.string.toolchain_server_restarting), Toast.LENGTH_SHORT)
         if (isTaskRoot) {
             startActivity(
                 Intent(this, MainActivity::class.java).apply {
@@ -647,6 +660,21 @@ class ToolchainActivity : AppCompatActivity() {
         finish()
     }
 }
+
+/**
+ * Whether the Copilot server-restart banner should be shown on [ToolchainActivity].
+ *
+ * Shown only when Copilot was changed in this process, a server is actively serving
+ * that still reflects the old state, and first-run or upgrade setup is not pending.
+ * While setup is pending (for example after a low-storage refusal), restarting the
+ * server would launch against an incomplete tree, and when no server is running,
+ * the next editor launch already starts fresh.
+ */
+internal fun shouldShowCopilotRestartBanner(
+    restartNeeded: Boolean,
+    serverServing: Boolean,
+    setupPending: Boolean,
+): Boolean = restartNeeded && serverServing && !setupPending
 
 /**
  * How often the Toolchains screen re-asks the process what is downloading.
