@@ -2,19 +2,23 @@
 """Require device runs on both the minimum and target Android API levels.
 
     check-device-run-record.py              fail unless DEVICE_RUN_RECORD certifies this commit
+    check-device-run-record.py --packages   fail unless resolved package TSVs match DEVICE_RUN_PACKAGES
     check-device-run-record.py --self-test  hand the checker and the writer what they must refuse
     check-device-run-record.py --write ...  record a run (scripts/device-test.sh --instrumented, nobody else)
 
 CI compiles the instrumented suite. The hosted runners tested cannot start an arm64 Android
 guest (see android/app/src/androidTest/README.md), so maintainers run it locally before release.
 
-DEVICE_RUN_RECORD sits at the root. Each [run] section identifies one API level and holds:
+DEVICE_RUN_RECORD sits at the root alongside DEVICE_RUN_PACKAGES. Each [run] section identifies
+one API level and holds:
 
-  * the git TREE ids of android/app/src/main and android/app/src/androidTest. A tree id, unlike
-    a commit id, survives a squash merge, so a record made on a branch holds on main when the
-    two trees did not change;
+  * the git TREE/BLOB ids of android/app/src/main, android/app/src/androidTest,
+    android/app/build.gradle.kts, and android/gradle/libs.versions.toml. Git object ids, unlike
+    a commit id, survive a squash merge, so a record made on a branch holds on main when those
+    inputs did not change;
   * the server the run was made against: the name and sha256 of the tarball in server/, which
     has to be the one SERVER_SHA256 pins, the one the release will ship;
+  * the sha256 of DEVICE_RUN_PACKAGES, which records the resolved Termux and musl packages;
   * the counts the run produced, the API level, the ABI, the device and the date.
 
 One digest covers every section. A fresh run replaces the same level and keeps only a matching
@@ -45,19 +49,26 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = Path(__file__).resolve().parent
 RECORD = "DEVICE_RUN_RECORD"
+PACKAGES = "DEVICE_RUN_PACKAGES"
 GRADLE = "android/app/build.gradle.kts"
 HEADER = "# VSCodroid device run record. Written by scripts/device-test.sh --instrumented. Do not edit."
-# The trees the record certifies: what the debug APK is built from, and what is run against it.
-TREES = (("main-tree", "android/app/src/main"), ("androidtest-tree", "android/app/src/androidTest"))
+# The git objects the record certifies: what the debug APK is built from, and what is run against it.
+TREES = (
+    ("main-tree", "android/app/src/main"),
+    ("androidtest-tree", "android/app/src/androidTest"),
+    ("app-build", "android/app/build.gradle.kts"),
+    ("versions", "android/gradle/libs.versions.toml"),
+)
 NUMBERS = ("tests", "failures", "errors", "skipped", "api")
-FIELDS = ("main-tree", "androidtest-tree", "server-name", "server-sha256", "tests", "failures", "errors",
-          "skipped", "api", "abi", "device", "date", "commit")
+FIELDS = ("main-tree", "androidtest-tree", "app-build", "versions", "server-name", "server-sha256",
+          "packages-sha256", "tests", "failures", "errors", "skipped", "api", "abi", "device", "date", "commit")
 # The tests that skip by design on every device: both read an assumption that the script never
 # satisfies (a visual checkpoint token, an isolated filesystem). Nothing else in androidTest
 # assumes anything. A third skip is a test that did not run, and is refused until it is named here.
@@ -67,7 +78,7 @@ EXPECTED_SKIPS = (
 )
 RERUN = ("Run scripts/device-test.sh --instrumented --device <serial> on a throwaway arm64 AVD for each "
          "missing level (minSdk and targetSdk) with the pinned server fetched and packaged. "
-         f"Check the complete {RECORD} before committing it alone.")
+         f"Check the complete {RECORD} before committing {RECORD} and {PACKAGES} together and alone.")
 
 
 def load(name):
@@ -220,7 +231,55 @@ def check(root=ROOT):
         if run["server-name"] != published.tarball_name(version) or run["server-sha256"] != pinned:
             problems.append(f"API {run['api']} used {run['server-name']} {run['server-sha256'][:12]}; "
                             f"{published.PIN} pins {pinned[:12]}, the server this release ships")
+    pkg_path = root / PACKAGES
+    if not pkg_path.is_file():
+        problems.append(f"{PACKAGES} does not exist, so the resolved packages the run saw are not recorded")
+    else:
+        pkg_digest = sha256_of(pkg_path)
+        for run in runs:
+            if run["packages-sha256"] != pkg_digest:
+                problems.append(
+                    f"API {run['api']}: {PACKAGES} is not the package list the run saw: the record holds "
+                    f"{run['packages-sha256'][:12]}, {PACKAGES} has {pkg_digest[:12]}"
+                )
     return problems, notes
+
+
+def resolved_packages(root: Path = ROOT) -> list[str]:
+    """Sorted tab-separated rows of every resolved Termux and musl TSV under toolchains/."""
+    tsv_paths = sorted((root / "toolchains/termux-packages").glob("resolved-*.tsv"))
+    musl_tsv = root / "toolchains/musl/resolved-musl.tsv"
+    if musl_tsv.is_file():
+        tsv_paths.append(musl_tsv)
+    rows = []
+    for tsv_path in tsv_paths:
+        for line in tsv_path.read_text(encoding="utf-8").splitlines():
+            fields = line.split()
+            if fields:
+                rows.append("\t".join([tsv_path.name, *fields]))
+    return sorted(rows)
+
+
+def check_packages(root: Path = ROOT):
+    """Compare resolved package TSVs on disk against DEVICE_RUN_PACKAGES."""
+    resolved = resolved_packages(root)
+    if not resolved:
+        return ["no resolved package TSVs found; run scripts/build-all.sh first"], []
+    pkg_path = root / PACKAGES
+    if not pkg_path.is_file():
+        return [f"{PACKAGES} does not exist"], []
+    try:
+        recorded = [line for line in pkg_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    except (OSError, UnicodeError) as error:
+        return [f"cannot read {PACKAGES}: {error}"], []
+    recorded_sorted = sorted(recorded)
+    if resolved == recorded_sorted:
+        return [], [f"{PACKAGES} matches {len(resolved)} resolved package(s)"]
+    res_counts = Counter(resolved)
+    rec_counts = Counter(recorded_sorted)
+    diffs = [f"recorded only: {line}" for line in sorted((rec_counts - res_counts).elements())]
+    diffs.extend(f"resolved only: {line}" for line in sorted((res_counts - rec_counts).elements()))
+    return [f"{PACKAGES} does not match resolved package TSVs"] + diffs, []
 
 
 def results_of(directory):
@@ -323,9 +382,13 @@ def write(root, results, api, abi, device, now=None):
         problems.append("git cannot read the status or the trees here, so what the run saw cannot be named")
     elif status:
         shown = status.splitlines()
-        problems.append(f"{len(shown)} uncommitted change(s) under {' and '.join(paths)}, which the APK that ran was "
+        problems.append(f"{len(shown)} uncommitted change(s) under {', '.join(paths)}, which the APK that ran was "
                         f"built from, so the record could not say which commit it certifies: "
                         f"{'; '.join(shown[:5])}{' ...' if len(shown) > 5 else ''}. Commit them and run again")
+
+    packages = resolved_packages(root)
+    if not packages:
+        problems.append("no resolved package TSVs found; run scripts/build-all.sh first")
 
     published = load("check-server-published")
     version, problem = version_of(root)
@@ -357,26 +420,34 @@ def write(root, results, api, abi, device, now=None):
 
     when = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
     one_line = " ".join(str(device).split())[:200] or "unknown"
-    fields = {"main-tree": trees["main-tree"], "androidtest-tree": trees["androidtest-tree"],
-              "server-name": name, "server-sha256": digest, "tests": counts["tests"],
-              "failures": counts["failures"], "errors": counts["errors"], "skipped": counts["skipped"],
-              "api": int(api), "abi": abi, "device": one_line, "date": when,
-              "commit": git(root, "rev-parse", "--short=12", "HEAD") or "unknown"}
     target = root / RECORD
-    runs = {fields["api"]: fields}
+    packages_target = root / PACKAGES
     previous, _ = read_record(target)
-    for run in previous:
-        level = run["api"]
-        if (level in levels and level not in runs and not run_problems(run, fields["tests"])
-                and all(run[key] == value for key, value in trees.items())
-                and run["server-name"] == name and run["server-sha256"] == digest):
-            runs[level] = run
     with tempfile.TemporaryDirectory(dir=root) as directory:
-        scratch = Path(directory) / RECORD
-        scratch.write_text(render([runs[level] for level in sorted(runs)]), encoding="utf-8")
-        os.replace(scratch, target)
+        scratch_pkg = Path(directory) / PACKAGES
+        scratch_pkg.write_text("\n".join(packages) + "\n", encoding="utf-8")
+        packages_sha256 = sha256_of(scratch_pkg)
+        fields = {"main-tree": trees["main-tree"], "androidtest-tree": trees["androidtest-tree"],
+                  "app-build": trees["app-build"], "versions": trees["versions"],
+                  "server-name": name, "server-sha256": digest, "packages-sha256": packages_sha256,
+                  "tests": counts["tests"], "failures": counts["failures"], "errors": counts["errors"],
+                  "skipped": counts["skipped"], "api": int(api), "abi": abi, "device": one_line,
+                  "date": when, "commit": git(root, "rev-parse", "--short=12", "HEAD") or "unknown"}
+        runs = {fields["api"]: fields}
+        for run in previous:
+            level = run["api"]
+            if (level in levels and level not in runs and not run_problems(run, fields["tests"])
+                    and all(run[key] == value for key, value in trees.items())
+                    and run["server-name"] == name and run["server-sha256"] == digest
+                    and run["packages-sha256"] == packages_sha256):
+                runs[level] = run
+        scratch_rec = Path(directory) / RECORD
+        scratch_rec.write_text(render([runs[level] for level in sorted(runs)]), encoding="utf-8")
+        os.replace(scratch_pkg, packages_target)
+        os.replace(scratch_rec, target)
     missing = sorted(levels - runs.keys())
-    next_step = f"Still needed: API {missing[0]}" if missing else "All levels recorded. Commit this file alone"
+    next_step = (f"Still needed: API {missing[0]}" if missing
+                 else f"All levels recorded. Commit {RECORD} and {PACKAGES} together and alone")
     return 0, (f"{RECORD} written: {fields['tests']} tests, {fields['skipped']} skipped, API {api}, {abi}, "
                f"trees {trees['main-tree'][:12]} and {trees['androidtest-tree'][:12]}, server "
                f"{digest[:12]}. {next_step}")
@@ -416,22 +487,27 @@ def self_test() -> int:
             f'<?xml version="1.0"?><testsuites {stated}><testsuite name="x" {stated}>{body}</testsuite></testsuites>')
 
     def fixture():
-        """A repository with the two trees, a pin, a fetched and packaged server and the XML of a clean run."""
+        """A repository with the tracked build inputs, a pin, a fetched and packaged server, resolved TSVs and clean XML."""
         counter[0] += 1
         root = Path(scratch.name) / f"repo{counter[0]}"
         root.mkdir()
         sh(root, "init", "-q")
-        put(root, ".gitignore", "/server/\nandroid/app/src/main/assets/vscode-reh/\n")
+        put(root, ".gitignore", "/server/\n/toolchains/\nandroid/app/src/main/assets/vscode-reh/\n")
         put(root, "VSCODE_VERSION", version + "\n")
         put(root, "android/app/build.gradle.kts", "minSdk = 29\ntargetSdk = 36\n")
+        put(root, "android/gradle/libs.versions.toml", '[versions]\nagp = "9.3.1"\n')
         put(root, "SERVER_SHA256", f"{hashlib.sha256(tarball_bytes).hexdigest()}  {tarball}\n")
         put(root, "android/app/src/main/Main.kt", "class Main\n")
         put(root, "android/app/src/androidTest/kotlin/ATest.kt", ATEST)
-        commit(root, "fixture", ".gitignore", "VSCODE_VERSION", "SERVER_SHA256", "android/app")
+        commit(root, "fixture", ".gitignore", "VSCODE_VERSION", "SERVER_SHA256", "android/app", "android/gradle")
         put(root, f"server/{tarball}", tarball_bytes)
         for member, text in (("product.json", '{"version": "1.2.3"}\n'), ("vscodroid-patches.json", "{}\n")):
             put(root, f"server/vscode-reh/{member}", text)
             put(root, f"android/app/src/main/assets/vscode-reh/{member}", text)
+        put(root, "toolchains/termux-packages/resolved-base.tsv",
+            f"bash pool/main/b/bash/bash_5.3.20_aarch64.deb {'1' * 64}\n")
+        put(root, "toolchains/musl/resolved-musl.tsv",
+            f"musl\t1.2.5-r24\t{'2' * 64}\n")
         results(root)
         return root
 
@@ -512,6 +588,9 @@ def self_test() -> int:
     def not_a_number(r):
         signed(r, lines_of(r).replace("tests 3\n", "tests many\n"))
 
+    def no_packages_sha256(r):
+        signed(r, re.sub(r"^packages-sha256 [^\n]*\n", "", lines_of(r), flags=re.M))
+
     cases = (
         ("no record", "does not exist", lambda r: (r / RECORD).unlink()),
         ("legacy record", "old single-run",
@@ -545,6 +624,11 @@ def self_test() -> int:
          lambda r: alter(r, **{"server-name": "vscode-reh-web-linux-arm64-1.0.0.tar.gz"})),
         ("a tree that is not the app's", "android/app/src/main is not the tree",
          lambda r: alter(r, **{"main-tree": "c" * 40})),
+        ("a build file other than the app's", "android/app/build.gradle.kts is not the tree",
+         lambda r: alter(r, **{"app-build": "c" * 40})),
+        ("a version catalog other than the app's", "android/gradle/libs.versions.toml is not the tree",
+         lambda r: alter(r, **{"versions": "c" * 40})),
+        ("a record with no packages-sha256", "'packages-sha256' is missing", no_packages_sha256),
         ("no VSCODE_VERSION to name the server by", "VSCODE_VERSION cannot be read",
          lambda r: (r / "VSCODE_VERSION").unlink()),
     )
@@ -666,12 +750,48 @@ def self_test() -> int:
         print(f"  FAIL   self-test: a file stating two skips without naming them was not recorded: {message}")
         return 1
     print("  ok     self-test: two skips stated without names are recorded as two")
+
+    def run_packages(repo):
+        put(repo, "scripts/check-device-run-record.py", Path(__file__).read_text(encoding="utf-8"))
+        done = subprocess.run(
+            [sys.executable, str(repo / "scripts/check-device-run-record.py"), "--packages"],
+            capture_output=True, text=True,
+        )
+        return done.returncode, done.stdout + done.stderr
+
+    pkg_repo = fixture()
+    pair(pkg_repo)
+    rc, output = run_packages(pkg_repo)
+    if rc != 0:
+        print(f"  FAIL   self-test: matching resolved packages were refused by --packages: rc={rc} {output!r}")
+        return 1
+
+    mismatched = fixture()
+    pair(mismatched)
+    put(mismatched, "toolchains/termux-packages/resolved-base.tsv",
+        f"bash pool/main/b/bash/bash_5.3.21_aarch64.deb {'3' * 64}\n")
+    rc, output = run_packages(mismatched)
+    if rc == 0 or "bash" not in output or "5.3.20" not in output or "5.3.21" not in output:
+        print(f"  FAIL   self-test: --packages did not refuse version drift naming both versions: rc={rc} {output!r}")
+        return 1
+
+    no_tsvs = fixture()
+    pair(no_tsvs)
+    (no_tsvs / "toolchains/termux-packages/resolved-base.tsv").unlink()
+    (no_tsvs / "toolchains/musl/resolved-musl.tsv").unlink()
+    rc, output = run_packages(no_tsvs)
+    if rc == 0 or "no resolved package TSVs found" not in output:
+        print(f"  FAIL   self-test: --packages did not refuse missing resolved TSVs: rc={rc} {output!r}")
+        return 1
+    print("  ok     self-test: --packages accepts matching resolved TSVs and refuses drift or missing TSVs")
     return 0
 
 
 def main(argv) -> int:
     parser = argparse.ArgumentParser(description="Check, or write, the record of a device run.")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--packages", action="store_true",
+                        help="compare resolved package TSVs against DEVICE_RUN_PACKAGES")
     parser.add_argument("--write", action="store_true", help="record a run (device-test.sh --instrumented only)")
     parser.add_argument("--results", help="directory of the XML the run wrote")
     # An API level or an ABI the device did not answer arrives empty and is refused by write() as an
@@ -682,6 +802,15 @@ def main(argv) -> int:
     args = parser.parse_args(argv)
     if args.self_test:
         return self_test()
+    if args.packages:
+        problems, notes = check_packages(ROOT)
+        for note in notes:
+            print(f"  ok     {note}")
+        if problems:
+            for problem in problems:
+                print(f"::error::{problem}")
+            return 1
+        return 0
     if args.write:
         if not args.results:
             parser.error("--write needs --results")

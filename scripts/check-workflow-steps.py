@@ -286,6 +286,7 @@ REQUIRED_STEPS = {
         "Check the gates still refuse what they exist to refuse",
         "Check the build helpers offline",
         "Fetch Code - OSS server",
+        "Check the device runs used the packages this build resolved",
         "Check every shipped library is attributed",
         "Check the wheelhouse matches the bundled Python",
         "Verify assets",

@@ -3124,11 +3124,12 @@ esac
                      "check-server-published.py"):
             write(root / "scripts" / name, (SOURCE / "scripts" / name).read_text(), executable=name.endswith(".sh"))
         tarball, name = b"server bytes\n", "vscode-reh-web-linux-arm64-1.2.3.tar.gz"
-        write(root / ".gitignore", "/server/\nandroid/app/src/main/assets/\nandroid/app/src/main/jniLibs/\n"
-                                   "android/app/build/\n")
+        write(root / ".gitignore", "/server/\n/toolchains/\nandroid/app/src/main/assets/\n"
+                                   "android/app/src/main/jniLibs/\nandroid/app/build/\n")
         write(root / "VSCODE_VERSION", "1.2.3\n")
         write(root / "SERVER_SHA256", f"{hashlib.sha256(tarball).hexdigest()}  {name}\n")
         write(root / "android/app/build.gradle.kts", "minSdk = 29\ntargetSdk = 36\n")
+        write(root / "android/gradle/libs.versions.toml", '[versions]\nagp = "9.3.1"\n')
         write(root / "android/app/src/main/Main.kt", "class Main\n")
         write(root / "android/app/src/androidTest/kotlin/ATest.kt",
               "class ATest {\n    @Test fun one() {}\n    @Test fun two() {}\n}\n")
@@ -3150,6 +3151,8 @@ esac
             if "/" not in member:
                 write(root / "server/vscode-reh" / member, text)
         (root / "server" / name).write_bytes(tarball)
+        write(root / "toolchains/termux-packages/resolved-base.tsv",
+              f"bash pool/main/b/bash/bash_5.3.20_aarch64.deb {'1' * 64}\n")
         bin_dir = root / "bin"
         bin_dir.mkdir()
         (bin_dir / "python3").symlink_to(sys.executable)

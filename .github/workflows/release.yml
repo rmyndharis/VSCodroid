@@ -701,6 +701,10 @@ jobs:
       # so the pairing it exists to enforce is skipped rather than checked.
       - name: Fetch Node runtime
         run: bash scripts/download-node.sh
+
+      - name: Check the device runs used the packages this build resolved
+        run: python3 scripts/check-device-run-record.py --packages
+
       - name: Build native addons
         run: bash scripts/build-native-addons.sh
 
