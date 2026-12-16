@@ -13,6 +13,7 @@ import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
+import com.vscodroid.util.Logger
 
 /**
  * Android's "All files access" for this app: whether the person has given it,
@@ -93,25 +94,43 @@ internal object AllFilesAccess {
                 rationale = ActivityCompat.shouldShowRequestPermissionRationale(activity, permission),
             )
             if (questionGone) {
-                activity.startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null))
+                val details = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", activity.packageName, null),
                 )
+                if (!startFirstAvailable(activity::startActivity, details)) {
+                    Logger.w("AllFilesAccess", "App details settings screen unavailable on this device")
+                }
             } else {
                 asked.edit { putBoolean(KEY_ASKED, true) }
                 ActivityCompat.requestPermissions(activity, arrayOf(permission), REQUEST_STORAGE_PERMISSION)
             }
             return
         }
-        try {
-            activity.startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.fromParts("package", activity.packageName, null),
-                )
-            )
-        } catch (_: ActivityNotFoundException) {
-            // A device without the per-app screen still has the list of all apps.
-            activity.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        val perApp = Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.fromParts("package", activity.packageName, null),
+        )
+        // A device without the per-app screen may still offer the list of all apps or app details.
+        val allApps = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+        val details = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", activity.packageName, null),
+        )
+        if (!startFirstAvailable(activity::startActivity, perApp, allApps, details)) {
+            Logger.w("AllFilesAccess", "All-files access settings screen unavailable on this device")
         }
+    }
+
+    internal fun startFirstAvailable(start: (Intent) -> Unit, vararg intents: Intent): Boolean {
+        for (intent in intents) {
+            try {
+                start(intent)
+                return true
+            } catch (_: ActivityNotFoundException) {
+                // Try the next fallback screen.
+            }
+        }
+        return false
     }
 }

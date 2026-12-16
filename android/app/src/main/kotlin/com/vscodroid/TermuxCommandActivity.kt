@@ -1,5 +1,6 @@
 package com.vscodroid
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -26,6 +27,7 @@ import com.vscodroid.termux.TermuxRunBoard.SendFailure
 import com.vscodroid.termux.TermuxRunBoard.State
 import com.vscodroid.termux.TermuxRuns
 import com.vscodroid.termux.TermuxSender
+import com.vscodroid.util.Logger
 import com.vscodroid.util.drawBehindSystemBars
 
 /**
@@ -140,7 +142,16 @@ class TermuxCommandActivity : AppCompatActivity() {
 
     private fun onReadinessAction() {
         if (TermuxRuns.permissionOnlyInSettings) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", packageName, null),
+                    ),
+                )
+            } catch (e: ActivityNotFoundException) {
+                Logger.w("TermuxCommandActivity", "App details settings screen unavailable: ${e.message}")
+            }
         } else {
             ActivityCompat.requestPermissions(this, arrayOf(TermuxCommand.PERMISSION_RUN_COMMAND), REQUEST_PERMISSION)
         }

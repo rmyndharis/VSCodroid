@@ -14,10 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Upgraded Code - OSS from 1.141.2 to 1.150.0, refreshing translations across all 13 bundled locales and updating `node-pty` to 1.2.0-beta.19.
+- GitHub Copilot Chat now installs on demand from the Toolchains screen instead of shipping in the base APK, reducing the core download by about 80 MB and core extracted storage by about 260 MB; upgrading removes the previous bundled copy before setup checks free space.
 - Updated the on-demand GitHub Copilot Chat pack to 0.78.0 (MIT-only bundle, ~9 MB download and ~44 MB installed after upstream removed the bundled Copilot CLI).
 - App upgrades now remove dropped server `node_modules` scopes and packages ahead of the storage check.
 - App updates and reinstalls now verify existing extracted files against a build-generated SHA-256 manifest and skip unchanged files instead of rewriting the full tree.
-- GitHub Copilot Chat now installs on demand from the Toolchains screen instead of shipping in the base APK, reducing the core download by about 80 MB and core extracted storage by about 260 MB; upgrading removes the previous bundled copy before setup checks free space.
 - Python's mirrored wheelhouse now uses an OpenSSL 4 page (`3.14-openssl4`) carrying `cryptography` 51.0.1 while keeping the legacy `3.14` page intact for older installs.
 
 ### Fixed

@@ -99,4 +99,13 @@ class TermuxCommandWiringTest {
         val activity = Regex("""<activity[^>]*TermuxCommandActivity[^>]*>""", RegexOption.DOT_MATCHES_ALL).find(manifest)?.value
         assertTrue(activity != null && "android:exported=\"false\"" in activity) { "the screen is exported: $activity" }
     }
+
+    @Test
+    fun `opening app settings catches ActivityNotFoundException when settings screen is absent`() {
+        val body = SourceScan.body(screen, "private fun onReadinessAction(")
+        assertTrue(
+            "ActivityNotFoundException" in body,
+            "onReadinessAction does not catch ActivityNotFoundException around ACTION_APPLICATION_DETAILS_SETTINGS",
+        )
+    }
 }
