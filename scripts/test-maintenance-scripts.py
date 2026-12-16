@@ -2601,6 +2601,23 @@ termux_download_packages fixture
                     if (case / sub).exists():
                         self.assertEqual([], list((case / sub).glob(".case-check-*")), result)
 
+    def test_licence_comparison_requires_an_answer_when_asked(self):
+        spec = importlib.util.spec_from_file_location(
+            "fixture_termux_licenses", SOURCE / "scripts/check-termux-licenses.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.CACHE = self.root / "licenses.tsv"
+
+        def fail_fetch(_pkg):
+            raise mod.Unreachable("network down")
+
+        mod.fetch = fail_fetch
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(1, mod.main(["--require-answer"]), out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(0, mod.main([]), out.getvalue())
+
 
 
 class BuildAndDeviceScriptsTest(unittest.TestCase):

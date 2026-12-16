@@ -1016,7 +1016,7 @@ jobs:
       # tag's, and the key this job restores under is written on the default
       # branch, where nothing runs this. Every release reads upstream cold.
       - name: Compare recorded licences against Termux
-        run: python3 scripts/check-termux-licenses.py
+        run: python3 scripts/check-termux-licenses.py ${{ github.event_name == 'push' && '--require-answer' || '' }}
 
       # The one place both trees exist at once. The base runtime and the packs
       # are filled by different download scripts and nothing compares them
