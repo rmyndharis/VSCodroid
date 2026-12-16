@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 
 // Shell, TLS/CA, git, tool symlink, SSH, npm, pip, bashrc, tmux, and truncated-file repair configuration for [FirstRunSetup].
 
@@ -504,16 +505,26 @@ internal fun FirstRunSetup.setupCopilotAndroidAliasesImpl() {
  * (either directly or via the `toolchain_copilot` symlink into `usr/libexec/copilot`).
  */
 internal fun setupCopilotExtensionAlias(filesDir: File, tag: String) {
-    val extCopilot = File(filesDir, "server/vscode-reh/extensions/copilot/node_modules/@github/copilot")
-    if (!File(extCopilot, "sdk/index.js").exists()) return
+    val copilotRoot = resolveCopilotExtensionRoot(filesDir) ?: return
+    val nodeModules = File(copilotRoot, "node_modules")
+    val ghDir = File(nodeModules, "@github")
+    val extCopilot = File(ghDir, "copilot")
+    if (!isRealDirectory(nodeModules) || !isRealDirectory(ghDir) || !isRealDirectory(extCopilot)) return
+    val sdkDir = File(extCopilot, "sdk")
+    val sdkIndex = File(sdkDir, "index.js")
+    val copilotManifest = File(extCopilot, "package.json")
+    if (!isRealDirectory(sdkDir) || !isRealRegularFile(sdkIndex) || !isRealRegularFile(copilotManifest)) return
     try {
-        val version = org.json.JSONObject(File(extCopilot, "package.json").readText())
-            .getString("version")
-        val alias = File(extCopilot.parentFile, "copilot-android-arm64")
+        val version = JSONObject(copilotManifest.readText()).getString("version")
+        val alias = File(ghDir, "copilot-android-arm64")
+        if (Files.isSymbolicLink(alias.toPath())) return
         alias.mkdirs()
+        if (!isRealDirectory(alias)) return
         relinkCopilotAlias(File(alias, "sdk"), "../copilot/sdk", tag)
-        val manifest = """{"name":"@github/copilot-android-arm64","version":"$version","type":"module","exports":{"./sdk":{"import":"./sdk/index.js"}}}"""
+        val manifest = """{"name":"@github/copilot-android-arm64","version":${JSONObject.quote(version)},"type":"module","exports":{"./sdk":{"import":"./sdk/index.js"}}}"""
         val aliasManifest = File(alias, "package.json")
+        if (Files.isSymbolicLink(aliasManifest.toPath())) return
+        if (aliasManifest.exists() && !isRealRegularFile(aliasManifest)) return
         if (!aliasManifest.exists() || aliasManifest.readText() != manifest) {
             aliasManifest.writeText(manifest)
             Logger.i(tag, "copilot alias: extension copilot-android-arm64 pinned to $version")
@@ -522,6 +533,28 @@ internal fun setupCopilotExtensionAlias(filesDir: File, tag: String) {
         Logger.d(tag, "copilot extension alias failed: ${e.message}")
     }
 }
+
+private fun resolveCopilotExtensionRoot(filesDir: File): File? {
+    val server = File(filesDir, "server")
+    val reh = File(server, "vscode-reh")
+    val extensions = File(reh, "extensions")
+    if (!isRealDirectory(server) || !isRealDirectory(reh) || !isRealDirectory(extensions)) return null
+    val entry = File(extensions, "copilot")
+    val entryPath = entry.toPath()
+    if (!Files.isSymbolicLink(entryPath)) {
+        return entry.takeIf(::isRealDirectory)
+    }
+    val target = runCatching { Files.readSymbolicLink(entryPath).toString() }.getOrNull() ?: return null
+    if (target != ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET) return null
+    val packRoot = confinedUsrPath(filesDir, ToolchainDerivedFiles.COPILOT_INSTALL_ROOT) ?: return null
+    return packRoot.takeIf(::isRealDirectory)
+}
+
+private fun isRealDirectory(file: File): Boolean =
+    Files.isDirectory(file.toPath(), LinkOption.NOFOLLOW_LINKS)
+
+private fun isRealRegularFile(file: File): Boolean =
+    Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)
 
 /**
  * Creates [link] pointing to [target], or repoints it if it is already a symlink

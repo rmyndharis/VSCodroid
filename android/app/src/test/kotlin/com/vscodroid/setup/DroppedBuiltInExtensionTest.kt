@@ -134,4 +134,67 @@ class DroppedBuiltInExtensionTest {
         )
         assertTrue(File(outside, "sentinel.txt").isFile, "pruning followed the foreign symlink")
     }
+
+    @Test
+    fun `an unrecorded or server-incompatible copilot symlink is unlinked when toolchains json is readable`() {
+        File(builtIns, "copilot").deleteRecursively()
+        val packDir = File(filesDir, "usr/libexec/copilot").apply { mkdirs() }
+        File(packDir, "package.json").writeText("""{"name":"copilot-chat","version":"0.78.0"}""")
+        File(filesDir, "server/vscode-reh/package.json").writeText("""{"name":"code-oss-dev","version":"1.150.0"}""")
+        val stateDir = File(filesDir, "home/.vscodroid").apply { mkdirs() }
+        val stateFile = File(stateDir, "toolchains.json")
+        val link = File(builtIns, "copilot").toPath()
+        every { assets.list("vscode-reh/extensions") } returns arrayOf("git", "media-preview")
+
+        // Readable toolchains.json without a copilot entry must unlink the orphaned symlink.
+        stateFile.writeText("[]")
+        Files.createSymbolicLink(link, Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET))
+        prune()
+        assertFalse(
+            Files.exists(link, LinkOption.NOFOLLOW_LINKS),
+            "an orphaned copilot symlink not recorded in toolchains.json survived pruning",
+        )
+        assertTrue(File(packDir, "package.json").isFile, "pruning must not delete usr/libexec/copilot files")
+
+        // Recorded copilot for an older serverVersion must also be unlinked.
+        stateFile.writeText("""[{"name":"copilot","serverVersion":"1.141.2"}]""")
+        Files.createSymbolicLink(link, Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET))
+        prune()
+        assertFalse(
+            Files.exists(link, LinkOption.NOFOLLOW_LINKS),
+            "a copilot symlink built for an older serverVersion survived pruning",
+        )
+
+        // Recorded copilot matching the current serverVersion must be preserved.
+        stateFile.writeText("""[{"name":"copilot","serverVersion":"1.150.0"}]""")
+        Files.createSymbolicLink(link, Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET))
+        prune()
+        assertTrue(
+            Files.isSymbolicLink(link),
+            "a compatible recorded copilot symlink was removed by pruning",
+        )
+
+        // A symlinked usr/libexec/copilot root must be unlinked without touching its target.
+        val outside = File(filesDir, "home/fake-copilot").apply { mkdirs() }
+        File(outside, "package.json").writeText("""{"name":"copilot-chat","version":"0.78.0"}""")
+        packDir.deleteRecursively()
+        Files.createSymbolicLink(packDir.toPath(), outside.toPath())
+        prune()
+        assertFalse(
+            Files.exists(link, LinkOption.NOFOLLOW_LINKS),
+            "a copilot symlink whose usr/libexec/copilot root is a symlink survived pruning",
+        )
+        assertTrue(File(outside, "package.json").isFile, "pruning followed the symlinked copilot root")
+
+        // A real usr/libexec/copilot whose package.json is a symlink must also be unlinked.
+        Files.delete(packDir.toPath())
+        packDir.mkdirs()
+        Files.createSymbolicLink(File(packDir, "package.json").toPath(), File(outside, "package.json").toPath())
+        Files.createSymbolicLink(link, Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET))
+        prune()
+        assertFalse(
+            Files.exists(link, LinkOption.NOFOLLOW_LINKS),
+            "a copilot symlink whose package.json is a symlink survived pruning",
+        )
+    }
 }

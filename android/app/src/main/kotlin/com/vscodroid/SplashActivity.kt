@@ -275,12 +275,18 @@ class SplashActivity : AppCompatActivity() {
                 // it runs off the main thread and holds this activity open while it
                 // does: lifecycleScope is cancelled the moment we finish for
                 // MainActivity.
-                if (setup.pythonRuntimeNeedsWork()) {
-                    Logger.i(tag, "Bundled Python changed since the last extraction; reconciling")
-                    showSplashLayout()
-                    findViewById<TextView>(R.id.statusText).text = getString(R.string.status_updating_python)
+                val needsPython = setup.pythonRuntimeNeedsWork()
+                if (needsPython || ToolchainManager.isDerivedFilesRefreshNeeded()) {
+                    if (needsPython) {
+                        Logger.i(tag, "Bundled Python changed since the last extraction; reconciling")
+                        showSplashLayout()
+                        findViewById<TextView>(R.id.statusText).text = getString(R.string.status_updating_python)
+                    }
                     lifecycleScope.launch {
-                        withContext(Dispatchers.IO) { setup.reconcilePythonRuntime() }
+                        withContext(Dispatchers.IO) {
+                            if (needsPython) setup.reconcilePythonRuntime()
+                            ToolchainManager(applicationContext).flushDerivedFilesIfNeeded()
+                        }
                         continueAfterSetup()
                     }
                     return
@@ -564,6 +570,9 @@ class SplashActivity : AppCompatActivity() {
             }
             when (result) {
                 FirstRunSetup.SetupResult.SUCCESS -> {
+                    withContext(Dispatchers.IO) {
+                        ToolchainManager(applicationContext).flushDerivedFilesIfNeeded()
+                    }
                     continueAfterSetup()
                 }
                 FirstRunSetup.SetupResult.LOW_STORAGE -> {

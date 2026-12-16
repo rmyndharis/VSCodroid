@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 
 /**
  * Generates derived files from `toolchains.json`:
@@ -699,8 +700,11 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
 
     /** Links the server tree's `node` to the app's own Node, for the remote CLI. */
     private fun linkServerNode() {
-        val tree = File(manager.context.filesDir, SERVER_TREE)
-        if (!tree.isDirectory) return
+        val serverDir = File(manager.context.filesDir, "server")
+        val tree = File(serverDir, "vscode-reh")
+        if (!Files.isDirectory(serverDir.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            !Files.isDirectory(tree.toPath(), LinkOption.NOFOLLOW_LINKS)
+        ) return
         val node = File(tree, "node")
         val target = Environment.getNodePath(manager.context)
         val current = try { Os.readlink(node.absolutePath) } catch (e: Exception) { null }
@@ -713,8 +717,13 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
      * `@github/copilot-android-arm64` SDK alias right away when present.
      */
     private fun syncCopilotExtensionLinkLocked() {
-        val extensionsDir = File(manager.context.filesDir, "$SERVER_TREE/extensions")
-        if (!extensionsDir.isDirectory || Files.isSymbolicLink(extensionsDir.toPath())) return
+        val serverDir = File(manager.context.filesDir, "server")
+        val rehDir = File(serverDir, "vscode-reh")
+        val extensionsDir = File(rehDir, "extensions")
+        if (!Files.isDirectory(serverDir.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            !Files.isDirectory(rehDir.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            !Files.isDirectory(extensionsDir.toPath(), LinkOption.NOFOLLOW_LINKS)
+        ) return
         val link = File(extensionsDir, "copilot")
         val linkPath = link.toPath()
         val readable = manager.readableStateFile()
@@ -739,7 +748,13 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
             Files.isSymbolicLink(linkPath)
         }
         val copilotRoot = confinedUsrPath(manager.context.filesDir, COPILOT_INSTALL_ROOT)
-        val present = copilotRoot != null && File(copilotRoot, "package.json").isFile
+        val manifest = copilotRoot?.let { File(it, "package.json") }
+        val present = copilotRoot != null &&
+            copilotRoot.isDirectory &&
+            !Files.isSymbolicLink(copilotRoot.toPath()) &&
+            manifest != null &&
+            manifest.isFile &&
+            !Files.isSymbolicLink(manifest.toPath())
         if (recorded && present) {
             val current = try { Os.readlink(link.absolutePath) } catch (_: Exception) { null }
             if (current != COPILOT_EXTENSION_LINK_TARGET) {
