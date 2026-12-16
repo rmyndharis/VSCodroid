@@ -31,6 +31,8 @@ import com.vscodroid.loadingPageHtml
 import com.vscodroid.service.EDITOR_PID_FILE
 import com.vscodroid.service.EditorGateway
 import com.vscodroid.service.RESTART_DELAY_MS
+import com.vscodroid.setup.ToolchainDerivedFiles
+import com.vscodroid.setup.confinedUsrPath
 import com.vscodroid.util.CrashReporter
 import com.vscodroid.util.EditorLocale
 import com.vscodroid.util.Environment
@@ -48,6 +50,7 @@ import java.net.URISyntaxException
 import java.net.URL
 import java.net.URLDecoder
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Paths
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -106,18 +109,42 @@ internal fun filterPublishedRoots(
 internal fun staticResourceRoots(
     context: Context,
     sensitive: List<String> = sensitiveLocations(context),
-): List<String> = filterPublishedRoots(
-    context,
-    listOf(
+): List<String> {
+    val candidates = mutableListOf(
         // Built-in extensions ship inside the server tree, so this is what
         // markdown preview, the notebook renderers and Simple Browser load their
         // own assets from.
         Environment.getServerDir(context),
         // Installed and bundled extensions.
         Environment.getExtensionsDir(context),
-    ),
-    sensitive,
-)
+    )
+    // On-demand toolchain_copilot installs into usr/libexec/copilot and is linked
+    // into server/vscode-reh/extensions/copilot. Because resolveWebviewResource
+    // canonicalises symlinks before comparing roots, publish that payload root
+    // whenever the link and unredirected pack directory are both in place.
+    installedCopilotResourceRoot(context)?.let { candidates.add(it) }
+    return filterPublishedRoots(context, candidates, sensitive)
+}
+
+private fun installedCopilotResourceRoot(context: Context): String? {
+    val serverDir = File(Environment.getServerDir(context))
+    val rehDir = File(serverDir, "vscode-reh")
+    val extensionsDir = File(rehDir, "extensions")
+    if (!Files.isDirectory(serverDir.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+        !Files.isDirectory(rehDir.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+        !Files.isDirectory(extensionsDir.toPath(), LinkOption.NOFOLLOW_LINKS)
+    ) return null
+    val linkPath = File(extensionsDir, "copilot").toPath()
+    if (!Files.isSymbolicLink(linkPath)) return null
+    val target = runCatching { Files.readSymbolicLink(linkPath).toString() }.getOrNull() ?: return null
+    if (target != ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET) return null
+    val copilotRoot = confinedUsrPath(context.filesDir, ToolchainDerivedFiles.COPILOT_INSTALL_ROOT)
+        ?: return null
+    if (!Files.isDirectory(copilotRoot.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
+    val manifest = File(copilotRoot, "package.json")
+    if (!Files.isRegularFile(manifest.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
+    return copilotRoot.absolutePath
+}
 
 /**
  * What [staticResourceRoots] publishes and what [sensitiveLocations] refuses,

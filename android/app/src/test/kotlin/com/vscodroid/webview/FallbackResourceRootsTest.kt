@@ -1,15 +1,19 @@
 package com.vscodroid.webview
 
 import android.content.Context
+import com.vscodroid.setup.ToolchainDerivedFiles
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.unmockkAll
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
 
 /**
  * What a webview may read before the page has published its workspace.
@@ -129,5 +133,88 @@ class FallbackResourceRootsTest {
         val roots = inForce(app, members = listOf(other))
 
         assertEquals(listOf(false, true), listOf(served(mine, roots), served(neighbour, roots)))
+    }
+
+    @Test
+    fun `an installed toolchain_copilot symlink serves its webview assets under usr libexec copilot`() {
+        file("usr/libexec/copilot/package.json")
+        val asset = file("usr/libexec/copilot/assets/copilot.png")
+        val sshKey = file("home/.ssh/id_ed25519")
+        val extensions = File(filesDir, "server/vscode-reh/extensions").apply { mkdirs() }
+        Files.createSymbolicLink(
+            File(extensions, "copilot").toPath(),
+            Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET),
+        )
+        val escapedLink = File(filesDir, "usr/libexec/copilot/assets/escape.key").toPath()
+        Files.createSymbolicLink(escapedLink, sshKey.toPath())
+
+        val roots = inForce(app, members = listOf(app))
+        val viaExtensionLink = File(extensions, "copilot/assets/copilot.png").path
+        assertEquals(
+            ResourceOutcome.Serve(asset.canonicalFile),
+            resourceOutcome(viaExtensionLink, roots),
+            "Copilot webview asset resolved through extensions/copilot symlink was refused: $roots",
+        )
+        assertEquals(
+            ResourceOutcome.Refused,
+            resourceOutcome(escapedLink.toString(), roots),
+            "a symlink inside usr/libexec/copilot escaping to ~/.ssh was served",
+        )
+    }
+
+    @Test
+    fun `usr libexec copilot is not published when unlinked or redirected by a symlink`() {
+        val asset = file("usr/libexec/copilot/assets/copilot.png")
+        file("usr/libexec/copilot/package.json")
+
+        val unlinkedRoots = ResourceRules.of(context()).roots
+        assertEquals(
+            ResourceOutcome.Refused,
+            resourceOutcome(asset.path, unlinkedRoots),
+            "unlinked usr/libexec/copilot was published to webviews",
+        )
+
+        // Replace usr/libexec/copilot with a symlink pointing into home/secret and link extensions/copilot.
+        File(filesDir, "usr/libexec/copilot").deleteRecursively()
+        val outside = File(filesDir, "home/secret").apply { mkdirs() }
+        File(outside, "package.json").writeText("{}")
+        val secretFile = File(outside, "token.txt").apply { writeText("secret") }
+        Files.createSymbolicLink(File(filesDir, "usr/libexec/copilot").toPath(), outside.toPath())
+        val extensions = File(filesDir, "server/vscode-reh/extensions").apply { mkdirs() }
+        Files.createSymbolicLink(
+            File(extensions, "copilot").toPath(),
+            Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET),
+        )
+
+        val redirectedRoots = ResourceRules.of(context()).roots
+        assertFalse(
+            outside.canonicalPath in redirectedRoots,
+            "a symlinked usr/libexec/copilot target was published as a resource root",
+        )
+        assertEquals(
+            ResourceOutcome.Refused,
+            resourceOutcome(secretFile.path, redirectedRoots),
+            "a file reached via a symlinked usr/libexec/copilot directory was served",
+        )
+    }
+
+    @Test
+    fun `usr libexec copilot is not published when server or extensions ancestor is a symlink`() {
+        val asset = file("usr/libexec/copilot/assets/copilot.png")
+        file("usr/libexec/copilot/package.json")
+        val outside = File(filesDir, "home/redirected-extensions").apply { mkdirs() }
+        Files.createSymbolicLink(
+            File(outside, "copilot").toPath(),
+            Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET),
+        )
+        val rehDir = File(filesDir, "server/vscode-reh").apply { mkdirs() }
+        Files.createSymbolicLink(File(rehDir, "extensions").toPath(), outside.toPath())
+
+        val roots = ResourceRules.of(context()).roots
+        assertEquals(
+            ResourceOutcome.Refused,
+            resourceOutcome(asset.path, roots),
+            "usr/libexec/copilot was published through a symlinked server/vscode-reh/extensions ancestor",
+        )
     }
 }
