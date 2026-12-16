@@ -188,22 +188,33 @@ class ToolchainManager(internal val context: Context) {
         internal const val COPILOT_PACK_NAME = "toolchain_copilot"
 
         /**
-         * Set when `toolchain_copilot` finishes installing or uninstalling, and cleared once
-         * [com.vscodroid.service.NodeService] starts a fresh server (or stops cleanly).
-         * Lets [com.vscodroid.ToolchainActivity] keep its restart banner visible across rotations
-         * and re-entries until the server actually restarts.
+         * Monotonically incremented when `toolchain_copilot` finishes installing or uninstalling,
+         * and acknowledged only up to a snapshot taken before [com.vscodroid.service.NodeService]
+         * spawns a fresh server process (`ServerStartOutcome.SPAWNED`). A generation pair rather
+         * than a bare boolean keeps a Copilot change that lands while or after a fresh server
+         * spawns from being cleared when that start completes, and keeps the flag armed across
+         * failed restarts, server adoptions, or stops that could not reap an adopted survivor.
          */
-        private val copilotRestartNeeded = AtomicBoolean(false)
+        private val copilotStateGeneration = AtomicLong(0L)
+        private val copilotAcknowledgedGeneration = AtomicLong(0L)
+
+        internal fun copilotRestartGeneration(): Long = copilotStateGeneration.get()
 
         internal fun markCopilotRestartNeeded() {
-            copilotRestartNeeded.set(true)
+            copilotStateGeneration.incrementAndGet()
         }
 
-        internal fun clearCopilotRestartNeeded() {
-            copilotRestartNeeded.set(false)
+        internal fun clearCopilotRestartNeeded(upToGeneration: Long = copilotStateGeneration.get()) {
+            while (true) {
+                val current = copilotAcknowledgedGeneration.get()
+                val target = minOf(upToGeneration, copilotStateGeneration.get())
+                if (target <= current) return
+                if (copilotAcknowledgedGeneration.compareAndSet(current, target)) return
+            }
         }
 
-        internal fun isCopilotRestartNeeded(): Boolean = copilotRestartNeeded.get()
+        internal fun isCopilotRestartNeeded(): Boolean =
+            copilotStateGeneration.get() > copilotAcknowledgedGeneration.get()
 
         /** Serialises every read-modify-write cycle on `toolchains.json` and derived files. */
         internal val stateLock = Any()
@@ -211,8 +222,10 @@ class ToolchainManager(internal val context: Context) {
         /**
          * Set when [repairInstalledToolchains] defers derived-file regeneration because
          * [FirstRunSetup.runSetup] is actively unpacking `server/` and `usr/`, or when
-         * [FirstRunSetup.runSetup] finishes unpacking new files whose trampoline links and
-         * extension symlinks need regenerating. Flushed by [reconcileDeliveredPacks].
+         * [FirstRunSetup.runSetup] finishes unpacking new files whose trampoline links,
+         * git wrappers, and extension symlinks need regenerating. Flushed synchronously
+         * before editor launch via [flushDerivedFilesIfNeeded], with [reconcileDeliveredPacks]
+         * as fallback.
          */
         private val derivedFilesRefreshNeeded = AtomicBoolean(false)
 
@@ -223,6 +236,9 @@ class ToolchainManager(internal val context: Context) {
         internal fun markDerivedFilesRefreshNeeded() {
             derivedFilesRefreshNeeded.set(true)
         }
+
+        /** Whether a deferred post-setup derived-file refresh is still pending. */
+        internal fun isDerivedFilesRefreshNeeded(): Boolean = derivedFilesRefreshNeeded.get()
 
         /** Process-wide coordination across multiple [ToolchainManager] instances. */
         internal val installsInFlight = ConcurrentHashMap.newKeySet<String>()
@@ -564,18 +580,29 @@ class ToolchainManager(internal val context: Context) {
     }
 
     /**
+     * Synchronously regenerates derived toolchain files when [derivedFilesRefreshNeeded] is set
+     * and setup is no longer actively unpacking. Keeps the flag armed until regeneration completes
+     * so concurrent callers serialize on [stateLock] and failures retry on the next pass.
+     */
+    internal fun flushDerivedFilesIfNeeded() {
+        synchronized(stateLock) {
+            if (FirstRunSetup.isSetupActive() || !derivedFilesRefreshNeeded.get()) return
+            try {
+                derivedFiles.regenerateDerivedFilesLocked()
+                derivedFilesRefreshNeeded.set(false)
+            } catch (e: Exception) {
+                Logger.w(tag, "Could not refresh the toolchain environment after setup: ${e.message}")
+            }
+        }
+    }
+
+    /**
      * Finishes any Play delivery that completed while nothing was listening for it,
      * and reclaims delivered packs for already-installed, uninstalled, or retired toolchains.
      */
     fun reconcileDeliveredPacks() {
         ioExecutor.execute {
-            if (derivedFilesRefreshNeeded.getAndSet(false)) {
-                try {
-                    regenerateDerivedFiles()
-                } catch (e: Exception) {
-                    Logger.w(tag, "Could not refresh the toolchain environment after setup: ${e.message}")
-                }
-            }
+            flushDerivedFilesIfNeeded()
             if (shouldUseHttpFallback()) return@execute
             try {
                 val installed = getInstalledToolchains()

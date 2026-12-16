@@ -1,6 +1,11 @@
 package com.vscodroid.storage
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import io.mockk.mockk
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 
@@ -32,5 +37,32 @@ class AllFilesAccessTest {
                 assertEquals(manager, AllFilesAccess.granted(sdk, manager = { manager }, legacy = { fail("not asked from Android 11") }))
             }
         }
+    }
+
+    @Test
+    fun `settings fallback tries each candidate and returns false instead of throwing when none exist`() {
+        val first = mockk<Intent>()
+        val second = mockk<Intent>()
+        val third = mockk<Intent>()
+        val tried = mutableListOf<Intent>()
+
+        val opened = AllFilesAccess.startFirstAvailable(
+            start = { intent ->
+                tried.add(intent)
+                if (intent !== third) throw ActivityNotFoundException("missing")
+            },
+            first,
+            second,
+            third,
+        )
+        assertTrue(opened)
+        assertEquals(listOf(first, second, third), tried)
+
+        val noneOpened = AllFilesAccess.startFirstAvailable(
+            start = { throw ActivityNotFoundException("missing") },
+            first,
+            second,
+        )
+        assertFalse(noneOpened, "missing settings activities must not throw an uncaught ActivityNotFoundException")
     }
 }

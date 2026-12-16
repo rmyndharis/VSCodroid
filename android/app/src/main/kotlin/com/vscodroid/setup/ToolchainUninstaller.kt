@@ -190,6 +190,9 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                 return
             }
             manager.regenerateDerivedFilesInternal()
+            if (packName == ToolchainManager.COPILOT_PACK_NAME) {
+                ToolchainManager.markCopilotRestartNeeded()
+            }
             if (priorMarkerExisted) {
                 manager.cancel(packName)
             }

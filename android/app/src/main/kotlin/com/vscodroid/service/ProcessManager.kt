@@ -31,6 +31,18 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import androidx.core.content.edit
 
+/** How one [ProcessManager.startServerOutcome] attempt resolved. */
+internal enum class ServerStartOutcome {
+    /** No server was spawned or adopted. */
+    NOT_STARTED,
+
+    /** A surviving editor server was adopted without spawning a fresh process. */
+    ADOPTED,
+
+    /** A fresh server process was spawned and accepted. */
+    SPAWNED,
+}
+
 /**
  * Manages the Node.js server process lifecycle.
  *
@@ -639,10 +651,20 @@ class ProcessManager internal constructor(
      */
     fun startServer(canStart: () -> Boolean = { true }): Boolean {
         val generation = synchronized(readinessLock) { stopGeneration }
+        return synchronized(startLock) { startServer(generation, canStart) } != ServerStartOutcome.NOT_STARTED
+    }
+
+    /**
+     * Starts or adopts the Node.js server process and distinguishes a newly spawned process
+     * from an adopted surviving editor server so callers know whether server-side state
+     * (such as newly installed extensions) was reloaded.
+     */
+    internal fun startServerOutcome(canStart: () -> Boolean = { true }): ServerStartOutcome {
+        val generation = synchronized(readinessLock) { stopGeneration }
         return synchronized(startLock) { startServer(generation, canStart) }
     }
 
-    private fun startServer(generation: Long, canStart: () -> Boolean): Boolean {
+    private fun startServer(generation: Long, canStart: () -> Boolean): ServerStartOutcome {
         // Liveness, not nullity: the crash path leaves the dead Process referenced,
         // so a null check here refused every automatic restart attempt (issue #3).
         //
@@ -651,10 +673,10 @@ class ProcessManager internal constructor(
         // serving perfectly well, and without this a restart would spawn a second
         // server onto a port the first still holds.
         synchronized(readinessLock) {
-            if (generation != stopGeneration || !canStart()) return false
+            if (generation != stopGeneration || !canStart()) return ServerStartOutcome.NOT_STARTED
             if (isRunning() || adopted) {
                 Logger.w(tag, "Server already running")
-                return false
+                return ServerStartOutcome.NOT_STARTED
             }
             isShuttingDown = false
             clearReadiness()
@@ -667,7 +689,7 @@ class ProcessManager internal constructor(
         val runId = UUID.randomUUID().toString()
         val backendSocket = editorBackendSocket(context, runId) ?: run {
             Logger.e(tag, "The private editor socket is unavailable")
-            return false
+            return ServerStartOutcome.NOT_STARTED
         }
         val gateway = editorGateway
         val editorNote = recordedEditorNote()
@@ -712,7 +734,7 @@ class ProcessManager internal constructor(
                 if (inheritedPort != null || it == 4) {
                     Logger.e(tag, "Could not reserve the editor origin", e)
                     serverLog.append("Could not reserve the editor origin: ${e.javaClass.simpleName}: ${e.message}")
-                    return false
+                    return ServerStartOutcome.NOT_STARTED
                 }
                 if (recordedSocket != null) {
                     reapRecordedEditorServer("the public editor origin could not be retained", editorNote, candidatePort)
@@ -720,7 +742,7 @@ class ProcessManager internal constructor(
                 candidatePort = PortFinder.getOrAllocatePort(context)
             }
         }
-        if (origin == 0) return false
+        if (origin == 0) return ServerStartOutcome.NOT_STARTED
         if (inheritedPort == null) {
             // The first port an install binds is its home. A start that bound
             // another because home was busy keeps it for this process only, and
@@ -749,7 +771,7 @@ class ProcessManager internal constructor(
             if (stoppedBeforeAdoption) {
                 reapRecordedEditorServer("a stop landed before adoption", editorNote, origin)
                 releaseOriginOfRefusedStart(gateway, listenersAtStart)
-                return false
+                return ServerStartOutcome.NOT_STARTED
             }
             val stopped = {
                 synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }
@@ -771,12 +793,12 @@ class ProcessManager internal constructor(
                         heapOverrideActive = false
                         heapOverrideSuspendedNow = false
                         startAdoptionWatch(editorNote)
-                        return true
+                        return ServerStartOutcome.ADOPTED
                     }
                 }
                 reapRecordedEditorServer("a stop landed while it was being adopted", editorNote, origin)
                 releaseOriginOfRefusedStart(gateway, listenersAtStart)
-                return false
+                return ServerStartOutcome.NOT_STARTED
             }
             gateway.withdrawBackend(owner)
             synchronized(readinessLock) {
@@ -786,7 +808,7 @@ class ProcessManager internal constructor(
             // A stop inside the adoption round trips also fails them; nothing is bound or spawned after it.
             if (synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }) {
                 releaseOriginOfRefusedStart(gateway, listenersAtStart)
-                return false
+                return ServerStartOutcome.NOT_STARTED
             }
         } else if (recorded != null && recordedSocket != null && recorded.optInt("pid", 0) > 0 &&
             Files.notExists(File(procDir, recorded.optInt("pid").toString()).toPath(), LinkOption.NOFOLLOW_LINKS)) {
@@ -796,7 +818,7 @@ class ProcessManager internal constructor(
         // Not adopted: the adoption branch returned above when it adopted.
         if (followedSurvivor) {
             origin = rebindAfterUnadoptedSurvivor(gateway, home, origin)
-            if (origin == 0) return false
+            if (origin == 0) return ServerStartOutcome.NOT_STARTED
         }
         // A failed pid-note write leaves this owner only in memory. Retire it
         // before the next spawn replaces the identity Stop would need.
@@ -869,7 +891,7 @@ class ProcessManager internal constructor(
             }
             if (synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }) {
                 releaseOriginOfRefusedStart(gateway, listenersAtStart)
-                return false
+                return ServerStartOutcome.NOT_STARTED
             }
             val spawned = processBuilder.start()
             try {
@@ -910,7 +932,7 @@ class ProcessManager internal constructor(
                 Logger.i(tag, "A stop landed while the server was spawning; ending it again")
                 stopOwnedProcess(spawned, runId, origin)
                 releaseOriginOfRefusedStart(gateway, listenersAtStart)
-                return false
+                return ServerStartOutcome.NOT_STARTED
             }
             // The source is named, not only the number. A ceiling in a bug report
             // that could be either a derived value or a user's is a number nobody
@@ -939,7 +961,7 @@ class ProcessManager internal constructor(
             // each append is a separate open in append mode, so the line lands
             // whole either side of whatever the server has printed.
             serverLog.append(summary)
-            true
+            ServerStartOutcome.SPAWNED
         } catch (e: Exception) {
             Logger.e(tag, "Failed to start server", e)
             // Mirrored into `server.log`, because this is the one failure that
@@ -957,7 +979,7 @@ class ProcessManager internal constructor(
             // line rather than a report about the one above it.
             serverLog.append("Failed to start server: ${e.javaClass.simpleName}: ${e.message}")
             releaseOriginOfRefusedStart(gateway, listenersAtStart, "Failed to start server")
-            false
+            ServerStartOutcome.NOT_STARTED
         }
     }
 

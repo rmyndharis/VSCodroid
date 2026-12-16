@@ -232,4 +232,41 @@ class CopilotAliasRepairTest {
         assertEquals("../copilot/sdk", aliasTarget())
         verify(exactly = 0) { Os.symlink(any(), any()) }
     }
+
+    @Test
+    fun `foreign or nested symlinks are never followed when creating the copilot alias`() {
+        val outside = File(filesDir, "home/outside-copilot").apply { mkdirs() }
+        val outsideGh = File(outside, "node_modules/@github").apply { mkdirs() }
+        File(outsideGh, "copilot/sdk").mkdirs()
+        File(outsideGh, "copilot/sdk/index.js").writeText("// outside sdk")
+        File(outsideGh, "copilot/package.json").writeText("""{"name":"@github/copilot","version":"9.9.9"}""")
+
+        // Foreign extensions/copilot symlink must not be traversed or written into.
+        File(reh, "extensions/copilot").deleteRecursively()
+        Files.createSymbolicLink(File(reh, "extensions/copilot").toPath(), outside.toPath())
+
+        FirstRunSetup(context).setupCopilotAndroidAliases()
+
+        assertFalse(
+            File(outsideGh, "copilot-android-arm64").exists(),
+            "setupCopilotExtensionAlias followed a foreign extensions/copilot symlink",
+        )
+
+        // Symlinked alias package.json inside a legitimate directory must not be overwritten.
+        Files.delete(File(reh, "extensions/copilot").toPath())
+        val copilot = File(extensionGh, "copilot")
+        File(copilot, "sdk").mkdirs()
+        File(copilot, "sdk/index.js").writeText("// real sdk")
+        File(copilot, "package.json").writeText("""{"name":"@github/copilot","version":"1.0.73"}""")
+        val victim = File(filesDir, "home/victim.json").apply {
+            parentFile?.mkdirs()
+            writeText("untouched")
+        }
+        alias.mkdirs()
+        Files.createSymbolicLink(File(alias, "package.json").toPath(), victim.toPath())
+
+        FirstRunSetup(context).setupCopilotAndroidAliases()
+
+        assertEquals("untouched", victim.readText(), "setupCopilotExtensionAlias overwrote a symlinked package.json target")
+    }
 }

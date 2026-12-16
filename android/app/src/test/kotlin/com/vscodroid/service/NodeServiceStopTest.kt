@@ -4,8 +4,10 @@ import android.app.Notification
 import android.content.Intent
 import android.os.SystemClock
 import androidx.core.app.ServiceCompat
+import com.vscodroid.setup.ToolchainManager
 import com.vscodroid.util.Logger
 import io.mockk.Runs
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -14,11 +16,17 @@ import io.mockk.mockkStatic
 import io.mockk.spyk
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -334,6 +342,198 @@ class NodeServiceStopTest {
             events.toList(),
             "restart must stop the old server, release away origin, and launch a fresh server without calling stopSelf or onServerStopped",
         )
+    }
+
+    @Test
+    fun `while a restart or stop is in flight the retiring server is neither ready nor tokenized`() {
+        every { processes.isReady() } returns true
+        every { processes.connectionToken } returns "old-token"
+        every { service.isServerReady() } answers { callOriginal() }
+        every { service.getConnectionToken() } answers { callOriginal() }
+
+        assertTrue(service.isServerReady())
+        assertEquals("old-token", service.getConnectionToken())
+
+        service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS), "restart never started stopping the old server")
+
+        assertTrue(
+            NodeService.isStopInFlight,
+            "process-wide stopInFlight indicator was false during ACTION_RESTART",
+        )
+        assertFalse(
+            service.isServerReady(),
+            "a binding or resuming activity saw the retiring server as ready during ACTION_RESTART",
+        )
+        assertNull(
+            service.getConnectionToken(),
+            "a caller read the retiring server's token during ACTION_RESTART",
+        )
+
+        release.countDown()
+        runEnd()
+
+        assertFalse(NodeService.isStopInFlight, "process-wide stopInFlight indicator stayed true after stopEnded")
+        assertTrue(service.isServerReady(), "readiness stayed masked after stopEnded completed")
+        assertEquals("old-token", service.getConnectionToken())
+    }
+
+    @Test
+    fun `stopping the server clears isStopInFlight without disarming copilotRestartNeeded before a fresh spawn`() {
+        try {
+            ToolchainManager.clearCopilotRestartNeeded()
+            ToolchainManager.markCopilotRestartNeeded()
+
+            stop()
+            assertTrue(stopping.await(5, TimeUnit.SECONDS), "ACTION_STOP never started stopping the server")
+            assertTrue(NodeService.isStopInFlight, "isStopInFlight must be true while ACTION_STOP is stopping")
+
+            release.countDown()
+            runEnd()
+
+            assertFalse(NodeService.isStopInFlight, "isStopInFlight must be false once ACTION_STOP completes")
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "ACTION_STOP must leave copilotRestartNeeded armed until a fresh server spawns, in case an adopted survivor is re-adopted",
+            )
+        } finally {
+            ToolchainManager.clearCopilotRestartNeeded()
+        }
+    }
+
+    @Test
+    fun `startServerAndUpdateCopilotRestart clears flag only on fresh spawn and preserves newer changes`() {
+        try {
+            ToolchainManager.clearCopilotRestartNeeded()
+            ToolchainManager.markCopilotRestartNeeded()
+
+            assertFalse(
+                startServerAndUpdateCopilotRestart { ServerStartOutcome.NOT_STARTED },
+                "NOT_STARTED must report failure to launchOutcome",
+            )
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "failed start must keep the Copilot restart flag armed",
+            )
+
+            assertTrue(
+                startServerAndUpdateCopilotRestart { ServerStartOutcome.ADOPTED },
+                "ADOPTED must report a live server to launchOutcome",
+            )
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "adopting a surviving server must keep the Copilot restart flag armed",
+            )
+
+            assertTrue(
+                startServerAndUpdateCopilotRestart {
+                    // Copilot changes after the spawn snapshot is captured.
+                    ToolchainManager.markCopilotRestartNeeded()
+                    ServerStartOutcome.SPAWNED
+                },
+            )
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "a Copilot change landing during or after fresh server spawn must not be cleared",
+            )
+
+            assertTrue(startServerAndUpdateCopilotRestart { ServerStartOutcome.SPAWNED })
+            assertFalse(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "a fresh server spawn with no intervening Copilot change must clear the restart flag",
+            )
+
+            // Guard against clamping regressions or out-of-range generation clears.
+            ToolchainManager.clearCopilotRestartNeeded(Long.MAX_VALUE)
+            ToolchainManager.markCopilotRestartNeeded()
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "clearing with a future generation must not suppress a later Copilot change",
+            )
+            ToolchainManager.clearCopilotRestartNeeded(-1L)
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "clearing with a stale generation must leave a newer Copilot change armed",
+            )
+        } finally {
+            ToolchainManager.clearCopilotRestartNeeded()
+        }
+    }
+
+    @Test
+    fun `launchServer clears copilot restart flag only when spawning a fresh server`() {
+        mockkStatic(SystemClock::class)
+        every { SystemClock.elapsedRealtime() } returns 5_000L
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val launched = spyk(mockk<NodeService>(relaxed = true), recordPrivateCalls = true)
+        for ((name, value) in listOf(
+            "tag" to "NodeService",
+            "processManager" to processes,
+            "serviceScope" to scope,
+            "isServiceRunning" to true,
+        )) {
+            NodeService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(launched, value)
+        }
+        every { launched.getString(any()) } returns "server error"
+        every { launched.refreshNotification() } just Runs
+        coEvery { launched["retryOrGiveUp"]() } returns Unit
+        every { processes.port } returns 18080
+        every { processes.hasLiveServer() } returns true
+        every { processes.continuesAnnouncedServer() } returns true
+        coEvery { processes.waitForReady() } returns true
+
+        fun runLaunchAndJoin() {
+            NodeService::class.java.getDeclaredMethod("launchServer").apply {
+                isAccessible = true
+                invoke(launched)
+            }
+            val job = NodeService::class.java.getDeclaredField("launchJob").apply {
+                isAccessible = true
+            }.get(launched) as? Job
+            runBlocking { job?.join() }
+        }
+
+        try {
+            // 1. Adopted surviving server: flag stays armed even after announceReady().
+            ToolchainManager.clearCopilotRestartNeeded()
+            ToolchainManager.markCopilotRestartNeeded()
+            every { processes.startServerOutcome(any()) } returns ServerStartOutcome.ADOPTED
+            runLaunchAndJoin()
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "launchServer must keep copilotRestartNeeded armed when adopting a surviving server",
+            )
+
+            // 2. Failed start (NOT_STARTED): flag stays armed.
+            every { processes.startServerOutcome(any()) } returns ServerStartOutcome.NOT_STARTED
+            runLaunchAndJoin()
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "launchServer must keep copilotRestartNeeded armed when startServer fails",
+            )
+
+            // 3. Fresh spawn with concurrent Copilot change during spawn: newer change stays armed.
+            every { processes.startServerOutcome(any()) } answers {
+                ToolchainManager.markCopilotRestartNeeded()
+                ServerStartOutcome.SPAWNED
+            }
+            runLaunchAndJoin()
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "launchServer must not clear a Copilot change that occurred while or after the server spawned",
+            )
+
+            // 4. Clean fresh spawn with no concurrent Copilot change: flag is cleared.
+            every { processes.startServerOutcome(any()) } returns ServerStartOutcome.SPAWNED
+            runLaunchAndJoin()
+            assertFalse(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "launchServer must clear copilotRestartNeeded once a fresh server process spawns",
+            )
+        } finally {
+            scope.cancel()
+            ToolchainManager.clearCopilotRestartNeeded()
+        }
     }
 
     private companion object {

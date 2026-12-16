@@ -488,6 +488,42 @@ class ToolchainLifecycleHardeningTest {
         )
     }
 
+    @Test
+    fun `partial uninstall of copilot still marks a server restart needed after unlinking the extension`() {
+        installedBy("com.example.sideloader")
+        ToolchainManager.clearCopilotRestartNeeded()
+        File(filesDir, "server/vscode-reh/extensions").mkdirs()
+        val copilotLink = File(filesDir, "server/vscode-reh/extensions/copilot")
+        Files.createSymbolicLink(
+            copilotLink.toPath(),
+            Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET),
+        )
+        file("usr/libexec/copilot/package.json", """{"name":"copilot-chat","version":"0.78.0"}""")
+        // A non-empty directory at a symlink name forces partial removal after usr/libexec/copilot is removed.
+        val stuck = file("usr/bin/copilot-stuck/cannot-unlink.txt", "keep")
+        stateFile.writeText(
+            """[{"name":"copilot","displayName":"GitHub Copilot Chat 0.78","installRoot":"usr/libexec/copilot",""" +
+                """"symlinks":{"copilot-stuck":"usr/libexec/copilot/package.json"}}]""",
+        )
+
+        try {
+            uninstallSync("copilot")
+
+            assertTrue(stuck.exists(), "fixture premise: stuck entry remains on disk")
+            assertFalse(
+                Files.exists(copilotLink.toPath(), LinkOption.NOFOLLOW_LINKS),
+                "partial uninstall should unlink extensions/copilot via regenerateDerivedFilesInternal",
+            )
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "partial copilot uninstall unlinked the extension without flagging a server restart",
+            )
+            assertEquals(listOf(AssetPackStatus.FAILED to ToolchainFailure.REMOVAL), reports)
+        } finally {
+            ToolchainManager.clearCopilotRestartNeeded()
+        }
+    }
+
     // Cross-root toolchain upgrade failure recovery
 
     @Test

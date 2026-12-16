@@ -4,6 +4,7 @@ import android.app.Notification
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import androidx.core.app.ServiceCompat
+import com.vscodroid.setup.ToolchainManager
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.util.PortFinder
@@ -338,8 +339,15 @@ class NodeServiceTerminalStateTest {
             assertFalse(racedManager.hasLiveServer())
 
             // Retry wins the race to startLock and adopts the same surviving run before delayedReap executes.
-            assertTrue(racedManager.startServer(), "Retry must adopt the live surviving server")
+            ToolchainManager.clearCopilotRestartNeeded()
+            ToolchainManager.markCopilotRestartNeeded()
+            val outcome = racedManager.startServerOutcome()
+            assertEquals(ServerStartOutcome.ADOPTED, outcome, "Retry must adopt the live surviving server")
             assertTrue(racedManager.isAdopted())
+            assertTrue(
+                ToolchainManager.isCopilotRestartNeeded(),
+                "adopting a live surviving server must not clear copilotRestartNeeded",
+            )
 
             // Delayed terminal reap now acquires startLock and must leave the Retry-adopted run untouched.
             delayedReap!!.invoke()
@@ -348,9 +356,24 @@ class NodeServiceTerminalStateTest {
             assertTrue(note.exists(), "delayed terminal reap deleted the Retry-adopted server's note")
             assertTrue(racedManager.isAdopted(), "Retry-adopted server must remain adopted")
         } finally {
+            ToolchainManager.clearCopilotRestartNeeded()
             racedManager.stopServer()
             stub.close()
             stubThread.join(3_000)
         }
+    }
+
+    @Test
+    fun `startServerOutcome distinguishes SPAWNED from NOT_STARTED`() {
+        assertEquals(
+            ServerStartOutcome.SPAWNED,
+            manager.startServerOutcome(),
+            "first fresh spawn must report SPAWNED",
+        )
+        assertEquals(
+            ServerStartOutcome.NOT_STARTED,
+            manager.startServerOutcome { false },
+            "refused start must report NOT_STARTED",
+        )
     }
 }

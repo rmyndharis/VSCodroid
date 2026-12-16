@@ -150,9 +150,12 @@ class NodeService : Service() {
     private var startupNotice: StartupNotice? = null
 
     /**
-     * Whether the stop the notification asked for is still ending the server off the main thread. See [shutdown].
-     * While it is, a crash report or a retry spends nothing and schedules nothing ([handleServerCrash]).
+     * Whether a stop or restart is currently ending the server off the main thread. See [shutdown].
+     * While it is, crash reports and retries do nothing ([handleServerCrash]), and [isServerReady]
+     * and [getConnectionToken] withhold the retiring server so binding or resuming clients wait for
+     * the fresh start instead of loading a dying backend.
      */
+    @Volatile
     private var stopInFlight = false
 
     /**
@@ -224,6 +227,7 @@ class NodeService : Service() {
             promoteToForeground(forSetup = action == ACTION_HOLD)
         }) {
             StartCommand.STOP_REQUESTED -> {
+                Logger.i(tag, "Stop requested from the notification")
                 shutdown()
                 START_NOT_STICKY
             }
@@ -326,6 +330,8 @@ class NodeService : Service() {
         Logger.i(tag, "Service destroying")
         isServiceRunning = false
         servingProcessWide = false
+        stopInFlight = false
+        stopInFlightProcessWide = false
         // Scope first, then the process (the same order [shutdown] uses), for the
         // reason it writes down: a coroutine still inside the readiness poll
         // would otherwise get a window in which it can observe a server being
@@ -351,9 +357,10 @@ class NodeService : Service() {
     fun getPort(): Int = processManager.port
 
     /**
-     * The token for authenticated editor routes, or null while the server is not ready.
+     * The token for authenticated editor routes, or null while the server is not ready
+     * or a stop/restart is already tearing it down.
      */
-    fun getConnectionToken(): String? = processManager.connectionToken
+    fun getConnectionToken(): String? = if (stopInFlight) null else processManager.connectionToken
 
     /**
      * Whether the server has answered a health check and has not stopped since.
@@ -369,7 +376,7 @@ class NodeService : Service() {
      * removed pair could not offer, and the reason a caller should not have to
      * choose between three names to find it.
      */
-    fun isServerReady(): Boolean = processManager.isReady()
+    fun isServerReady(): Boolean = !stopInFlight && processManager.isReady()
 
     /**
      * The most recent thing worth saying about the start, or null if there is
@@ -556,7 +563,6 @@ class NodeService : Service() {
      * activity does can re-enter.
      */
     private fun shutdown() {
-        Logger.i(tag, "Stop requested from the notification")
         isServiceRunning = false
         servingProcessWide = false
         cancelLaunch()
@@ -576,6 +582,7 @@ class NodeService : Service() {
         // A second Stop while the first is still ending the server: that one finishes the job.
         if (stopInFlight) return
         stopInFlight = true
+        stopInFlightProcessWide = true
         val processes = processManager
         stopOffMainThread(
             stop = {
@@ -605,11 +612,11 @@ class NodeService : Service() {
      */
     private fun stopEnded() {
         stopInFlight = false
+        stopInFlightProcessWide = false
         if (isServiceRunning) {
             launchServer()
             return
         }
-        ToolchainManager.clearCopilotRestartNeeded()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         removeNotification()
         stopSelf()
@@ -712,7 +719,6 @@ class NodeService : Service() {
      * than relying on the caller having read this paragraph.
      */
     private fun launchServer() {
-        ToolchainManager.clearCopilotRestartNeeded()
         // A crash during startup restarts the server while the previous attempt is
         // still inside waitForReady()'s 30s poll. Without this the two overlap and
         // both report readiness for the same server.
@@ -723,7 +729,13 @@ class NodeService : Service() {
         startupNotice = null
         launchJob = serviceScope.launch {
             val outcome = launchOutcome(
-                start = { withContext(Dispatchers.IO) { processManager.startServer { isActive } } },
+                start = {
+                    withContext(Dispatchers.IO) {
+                        startServerAndUpdateCopilotRestart {
+                            processManager.startServerOutcome { isActive }
+                        }
+                    }
+                },
                 awaitReady = { withContext(Dispatchers.IO) { processManager.waitForReady() } },
                 // [ProcessManager.hasLiveServer] and not `isRunning()`, which is
                 // `serverProcess?.isAlive` and is structurally false for an adopted
@@ -1454,9 +1466,16 @@ class NodeService : Service() {
         @Volatile
         private var servingProcessWide = false
 
+        @Volatile
+        private var stopInFlightProcessWide = false
+
         /** Whether this process's [NodeService] is currently serving. */
         internal val isServing: Boolean
             get() = servingProcessWide
+
+        /** Whether this process's [NodeService] is currently stopping or restarting a server. */
+        internal val isStopInFlight: Boolean
+            get() = stopInFlightProcessWide
 
         /**
          * Hold the process while first-run setup writes, without starting a server.
@@ -1648,6 +1667,26 @@ internal suspend fun launchOutcome(
     awaitReady() -> LaunchOutcome.READY
     !isAlive() -> LaunchOutcome.DIED_BEFORE_ANSWERING
     else -> LaunchOutcome.STILL_COMING_UP
+}
+
+/**
+ * Runs [startServer] and clears any Copilot restart flag that existed before a fresh
+ * server process was spawned.
+ *
+ * Adopting a surviving editor server ([ServerStartOutcome.ADOPTED]) or failing to start
+ * ([ServerStartOutcome.NOT_STARTED]) does not reload the editor server, so the restart
+ * flag stays armed. Capturing the generation before [startServer] runs ensures a Copilot
+ * install or uninstall finishing while or after the new process spawns is never cleared.
+ */
+internal fun startServerAndUpdateCopilotRestart(
+    startServer: () -> ServerStartOutcome,
+): Boolean {
+    val copilotGeneration = ToolchainManager.copilotRestartGeneration()
+    val outcome = startServer()
+    if (outcome == ServerStartOutcome.SPAWNED) {
+        ToolchainManager.clearCopilotRestartNeeded(copilotGeneration)
+    }
+    return outcome != ServerStartOutcome.NOT_STARTED
 }
 
 /**

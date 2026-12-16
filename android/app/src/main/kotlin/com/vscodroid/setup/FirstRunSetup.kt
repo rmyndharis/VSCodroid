@@ -518,8 +518,16 @@ class FirstRunSetup(
             // there is nothing here for them to remove that was just written,
             // which is the ordering hazard runPreExtractionMigrations exists to
             // avoid, in the other direction.
+            val hadExistingServerTree = File(context.filesDir, "server/vscode-reh").exists()
             if (isUpgrade) {
                 runPreExtractionMigrations(previousVersionCode)
+            } else if (hadExistingServerTree) {
+                // An interrupted fresh install from an older release never wrote
+                // KEY_VERSION_CODE, so it enters with previousVersionCode == 0 after
+                // an app update. Still prune entries this APK does not ship ahead of
+                // the storage pre-flight so dropped payloads are reclaimed instead of
+                // surviving permanently.
+                pruneUnshippedServerTrees()
             }
             // The ICU libraries an update replaced, ahead of the pre-flight for the same
             // reason, and kept out of the migrations above because they are not tied to
@@ -763,7 +771,7 @@ class FirstRunSetup(
             // place, so this is the cleanup half.
             reconcilePythonRuntimeLocked()
             pruneSupersededBundledPipDistInfoLocked()
-            if (isUpgrade) pruneDroppedBuiltInExtensions()
+            if (isUpgrade || hadExistingServerTree) pruneDroppedBuiltInExtensions()
 
             reportProgress(context.getString(R.string.setup_step_git), 82)
             setupGitCore()
@@ -806,10 +814,10 @@ class FirstRunSetup(
             //
             // The user sees this as a pause on "Done!", on Dispatchers.IO,
             // behind a progress bar already at 100%.
+            ToolchainManager.markDerivedFilesRefreshNeeded()
             flushWritesToMedia()
 
             markSetupComplete()
-            ToolchainManager.markDerivedFilesRefreshNeeded()
 
             val elapsed = System.currentTimeMillis() - startTime
             if (assetDigests != null) {
@@ -1724,12 +1732,24 @@ class FirstRunSetup(
 
         // On every upgrade, with no record of its own: it removes only names this
         // APK does not ship, so a retry cannot take anything an earlier attempt of
-        // this build wrote. Top-level node_modules and @microsoft cover whole
-        // scopes/packages dropped by newer Code - OSS releases (such as @github
-        // and @microsoft/mxc-sdk from 1.150.0 onward, whose own asset dirs no
-        // longer exist); the narrower paths still clean older trees that keep
-        // shipping a subset of those directories. Ahead of the pre-flight they are
-        // measured as free space rather than credited as tree already unpacked.
+        // this build wrote. Ahead of the pre-flight they are measured as free space
+        // rather than credited as tree already unpacked.
+        pruneUnshippedServerTrees()
+    }
+
+    /**
+     * Reclaims top-level server packages, reorganized webview assets, and dropped
+     * built-in extensions that this APK does not ship.
+     *
+     * Safe for both upgrades and interrupted installs updated across releases:
+     * every call checks the current APK's asset listing and removes only names
+     * absent from it.
+     */
+    private fun pruneUnshippedServerTrees() {
+        // Top-level node_modules and @microsoft cover whole scopes/packages dropped
+        // by newer Code - OSS releases (such as @github and @microsoft/mxc-sdk from
+        // 1.150.0 onward, whose own asset dirs no longer exist); the narrower paths
+        // still clean older trees that keep shipping a subset of those directories.
         pruneUnshippedServerEntries("vscode-reh/node_modules")
         pruneUnshippedServerEntries("vscode-reh/node_modules/@github")
         pruneUnshippedServerEntries("vscode-reh/node_modules/@microsoft")
@@ -1801,7 +1821,9 @@ class FirstRunSetup(
         if (target != ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET) return false
         val copilotRoot = confinedUsrPath(context.filesDir, ToolchainDerivedFiles.COPILOT_INSTALL_ROOT)
             ?: return false
-        if (!File(copilotRoot, "package.json").isFile) return false
+        if (!copilotRoot.isDirectory || Files.isSymbolicLink(copilotRoot.toPath())) return false
+        val manifest = File(copilotRoot, "package.json")
+        if (!manifest.isFile || Files.isSymbolicLink(manifest.toPath())) return false
         val stateFile = File(context.filesDir, "home/.vscodroid/toolchains.json")
         if (stateFile.isFile && !Files.isSymbolicLink(stateFile.toPath())) {
             val state = runCatching { org.json.JSONArray(stateFile.readText()) }.getOrNull()
@@ -1809,7 +1831,7 @@ class FirstRunSetup(
                 val copilotEntry = (0 until state.length())
                     .mapNotNull { state.optJSONObject(it) }
                     .firstOrNull { it.optString("name") == "copilot" }
-                if (copilotEntry != null && !isCopilotServerCompatible(context.filesDir, copilotEntry)) {
+                if (copilotEntry == null || !isCopilotServerCompatible(context.filesDir, copilotEntry)) {
                     return false
                 }
             }
@@ -1835,7 +1857,7 @@ class FirstRunSetup(
         keep: (File) -> Boolean,
     ) {
         val directory = File(context.filesDir, "server/$assetDir")
-        if (!hasUnredirectedParent(directory) || Files.isSymbolicLink(directory.toPath())) return
+        if (!directory.isDirectory || !hasUnredirectedParent(directory) || Files.isSymbolicLink(directory.toPath())) return
         val shipped = try {
             context.assets.list(assetDir)?.toSet()
         } catch (e: IOException) {

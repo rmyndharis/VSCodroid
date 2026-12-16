@@ -4,6 +4,7 @@ import android.content.Context
 import android.system.Os
 import android.system.StructStat
 import com.google.android.play.core.assetpacks.AssetPackManagerFactory
+import com.vscodroid.SourceScan
 import com.vscodroid.util.Logger
 import io.mockk.Runs
 import io.mockk.every
@@ -227,6 +228,131 @@ class ToolchainCopilotLinkTest {
         assertEquals(
             "GitHub Copilot Chat",
             ToolchainManager(context).installedLabels()["toolchain_copilot"],
+        )
+    }
+
+    @Test
+    fun `a symlinked copilot pack root or manifest is refused and unlinked without writing outside usr`() {
+        val outside = File(filesDir, "home/redirected-copilot").apply { mkdirs() }
+        File(outside, "node_modules/@github/copilot/sdk").mkdirs()
+        File(outside, "package.json").writeText("""{"name":"copilot-chat","version":"0.78.0"}""")
+        File(outside, "node_modules/@github/copilot/package.json")
+            .writeText("""{"name":"@github/copilot","version":"1.0.73"}""")
+        File(outside, "node_modules/@github/copilot/sdk/index.js").writeText("// sdk")
+
+        copilotPackRoot.parentFile?.mkdirs()
+        Files.createSymbolicLink(copilotPackRoot.toPath(), outside.toPath())
+        Files.createSymbolicLink(copilotLink.toPath(), Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET))
+        stateFile.writeText(copilotRecord)
+
+        regenerate()
+
+        assertFalse(
+            Files.exists(copilotLink.toPath(), LinkOption.NOFOLLOW_LINKS),
+            "symlinked usr/libexec/copilot must not remain linked into extensions/copilot",
+        )
+        assertFalse(
+            File(outside, "node_modules/@github/copilot-android-arm64").exists(),
+            "syncCopilotExtensionLinkLocked followed a symlinked copilot root and wrote an alias outside usr/",
+        )
+
+        // Also refuse a real directory whose package.json is a symlink.
+        Files.delete(copilotPackRoot.toPath())
+        copilotPackRoot.mkdirs()
+        Files.createSymbolicLink(File(copilotPackRoot, "package.json").toPath(), File(outside, "package.json").toPath())
+        Files.createSymbolicLink(copilotLink.toPath(), Path.of(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET))
+
+        regenerate()
+
+        assertFalse(
+            Files.exists(copilotLink.toPath(), LinkOption.NOFOLLOW_LINKS),
+            "copilot root with symlinked package.json must not remain linked",
+        )
+    }
+
+    @Test
+    fun `symlinked server or vscode-reh ancestors refuse copilot link mutations outside filesDir`() {
+        stageInstalledPack()
+        stateFile.writeText(copilotRecord)
+        val outside = File(filesDir, "home/outside-server").apply { mkdirs() }
+        val outsideCopilotDir = File(outside, "extensions/copilot").apply { mkdirs() }
+        File(outsideCopilotDir, "sentinel.txt").writeText("keep")
+
+        // Replace server/vscode-reh with a symlink to outside-server.
+        val rehDir = File(filesDir, "server/vscode-reh")
+        rehDir.deleteRecursively()
+        Files.createSymbolicLink(rehDir.toPath(), outside.toPath())
+
+        regenerate()
+
+        assertTrue(
+            File(outsideCopilotDir, "sentinel.txt").isFile,
+            "syncCopilotExtensionLinkLocked followed a symlinked server/vscode-reh ancestor and deleted files outside the server tree",
+        )
+        assertFalse(
+            Files.isSymbolicLink(outsideCopilotDir.toPath()),
+            "syncCopilotExtensionLinkLocked replaced a directory inside a symlinked server/vscode-reh ancestor",
+        )
+        assertFalse(
+            Files.exists(File(outside, "node").toPath(), LinkOption.NOFOLLOW_LINKS),
+            "linkServerNode followed a symlinked server/vscode-reh ancestor and wrote a symlink outside the server tree",
+        )
+    }
+
+    @Test
+    fun `flushDerivedFilesIfNeeded defers while setup is active and regenerates synchronously once idle`() {
+        stageInstalledPack()
+        stateFile.writeText(copilotRecord)
+        val setupActiveField = FirstRunSetup::class.java.getDeclaredField("setupActive").apply { isAccessible = true }
+        val setupActive = setupActiveField.get(null) as java.util.concurrent.atomic.AtomicBoolean
+        try {
+            ToolchainManager.markDerivedFilesRefreshNeeded()
+            setupActive.set(true)
+
+            ToolchainManager(context).flushDerivedFilesIfNeeded()
+
+            assertTrue(
+                ToolchainManager.isDerivedFilesRefreshNeeded(),
+                "flushDerivedFilesIfNeeded cleared the pending flag while setup was still active",
+            )
+            assertFalse(
+                Files.exists(copilotLink.toPath(), LinkOption.NOFOLLOW_LINKS),
+                "flushDerivedFilesIfNeeded regenerated derived files while setup was still active",
+            )
+
+            setupActive.set(false)
+            ToolchainManager(context).flushDerivedFilesIfNeeded()
+
+            assertFalse(
+                ToolchainManager.isDerivedFilesRefreshNeeded(),
+                "flushDerivedFilesIfNeeded left the pending flag set after regenerating",
+            )
+            assertTrue(
+                Files.isSymbolicLink(copilotLink.toPath()),
+                "flushDerivedFilesIfNeeded did not link extensions/copilot once setup ended",
+            )
+        } finally {
+            setupActive.set(false)
+            ToolchainManager(context).flushDerivedFilesIfNeeded()
+        }
+    }
+
+    @Test
+    fun `SplashActivity flushes deferred derived files synchronously before continuing to the editor`() {
+        val splash = SourceScan.withoutComments(SourceScan.read("src/main/kotlin/com/vscodroid/SplashActivity.kt"))
+        val runSetup = SourceScan.body(splash, "private fun runSetupWithRetry(")
+        val flushInSetup = runSetup.indexOf("flushDerivedFilesIfNeeded()")
+        val continueInSetup = runSetup.indexOf("continueAfterSetup()")
+        assertTrue(
+            flushInSetup in 0 until continueInSetup,
+            "runSetupWithRetry must flush derived files before continueAfterSetup launches the editor",
+        )
+
+        val onCreate = SourceScan.body(splash, "override fun onCreate(")
+        assertTrue(
+            onCreate.contains("ToolchainManager.isDerivedFilesRefreshNeeded()") &&
+                onCreate.contains("flushDerivedFilesIfNeeded()"),
+            "SplashActivity.onCreate must flush any pending post-setup derived files before continuing",
         )
     }
 }

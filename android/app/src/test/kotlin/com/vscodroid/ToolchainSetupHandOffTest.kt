@@ -135,4 +135,56 @@ class ToolchainSetupHandOffTest {
             "the splash screen reads an extra of an intent any app can send",
         )
     }
+
+    @Test
+    fun `the copilot restart banner shows only when needed, a server is serving, and setup is complete`() {
+        for (restartNeeded in listOf(false, true)) {
+            for (serverServing in listOf(false, true)) {
+                for (setupPending in listOf(false, true)) {
+                    val expected = restartNeeded && serverServing && !setupPending
+                    assertEquals(
+                        expected,
+                        shouldShowCopilotRestartBanner(restartNeeded, serverServing, setupPending),
+                        "restartNeeded=$restartNeeded serverServing=$serverServing setupPending=$setupPending",
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `restarting for copilot hands off while setup is pending and leaves flag clearing to NodeService`() {
+        val restart = SourceScan.body(source, "private fun restartServerForCopilot(")
+        val handOff = restart.indexOf("if (handOffToSetup()) return")
+        val startCall = restart.indexOf("startService(restartIntent)")
+        val hideBanner = restart.indexOf("copilotRestartBanner.visibility = View.GONE")
+        val failureReturn = restart.indexOf("return", startIndex = restart.indexOf("Failed to restart NodeService"))
+
+        assertTrue(handOff in 0 until startCall, "restartServerForCopilot must hand off before starting NodeService")
+        assertFalse(
+            restart.contains("clearCopilotRestartNeeded"),
+            "restartServerForCopilot must not clear ToolchainManager's process-wide restart flag before NodeService actually spawns a fresh server",
+        )
+        assertTrue(
+            hideBanner > failureReturn && failureReturn > 0,
+            "restartServerForCopilot must hide the local banner only after NodeService dispatch succeeds",
+        )
+        assertTrue(
+            restart.contains("AppNotices.showNotice(applicationContext, getString(R.string.toolchain_server_restarting)"),
+            "restartServerForCopilot must pass applicationContext for the restarting toast so finish() cannot discard a dialog",
+        )
+        val bannerUpdate = SourceScan.body(source, "private fun updateCopilotRestartBanner(")
+        assertTrue(
+            bannerUpdate.contains("NodeService.isServing && !NodeService.isStopInFlight"),
+            "updateCopilotRestartBanner must hide the banner while NodeService is stopping or restarting",
+        )
+        assertTrue(
+            bannerUpdate.contains("shouldShowCopilotRestartBanner("),
+            "updateCopilotRestartBanner must gate banner visibility through shouldShowCopilotRestartBanner",
+        )
+        assertTrue(
+            bannerUpdate.contains("restartNeeded && serverServing && FirstRunSetup(this).isFirstRun()"),
+            "updateCopilotRestartBanner must skip FirstRunSetup.isFirstRun() unless a restart banner could actually show",
+        )
+    }
 }

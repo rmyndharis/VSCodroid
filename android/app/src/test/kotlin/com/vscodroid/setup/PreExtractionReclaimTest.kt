@@ -329,4 +329,32 @@ class PreExtractionReclaimTest {
         assertTrue(server.exists(), "a fresh install deleted a tree no migration was asked for")
         assertTrue(web.exists(), "a fresh install deleted a tree no migration was asked for")
     }
+
+    @Test
+    fun `an interrupted fresh install updated across releases still reclaims dropped copilot and packages before preflight`() {
+        val extensions = File(tmp, "server/vscode-reh/extensions")
+        assertTrue(File(extensions, "copilot/node_modules").mkdirs())
+        File(extensions, "copilot/package.json").writeText("{}")
+        assertTrue(File(extensions, "git").mkdirs())
+        val nodeModules = File(tmp, "server/vscode-reh/node_modules")
+        assertTrue(File(nodeModules, "@github/copilot-sdk").mkdirs())
+        assertTrue(File(nodeModules, "@microsoft/copilot-sdk").mkdirs())
+
+        every { assets.list("vscode-reh/extensions") } returns arrayOf("git")
+        every { assets.list("vscode-reh/node_modules") } returns arrayOf("@microsoft")
+
+        val result = runBlocking { FirstRunSetup(context(previousVersionCode = 0)).runSetup() }
+
+        assertEquals(FirstRunSetup.SetupResult.LOW_STORAGE, result)
+        assertFalse(
+            File(extensions, "copilot").exists(),
+            "old bundled copilot from an interrupted prior install survived pre-flight",
+        )
+        assertFalse(
+            File(nodeModules, "@github").exists(),
+            "dropped @github scope from an interrupted prior install survived pre-flight",
+        )
+        assertTrue(File(extensions, "git").isDirectory, "a shipped built-in extension was removed")
+        assertTrue(File(nodeModules, "@microsoft/copilot-sdk").isDirectory, "a shipped package was removed")
+    }
 }
