@@ -124,7 +124,7 @@ jobs:
       # Each required API level must have a clean run on these trees with the
       # pinned server. Pull requests exercise the checker with fixtures instead.
       - name: Check device runs at minSdk and targetSdk certify this tree
-        run: python3 scripts/check-device-run-record.py
+        run: python3 scripts/check-device-run-record.py ${{ github.event_name == 'push' && '--tag' || '' }}
 
       # A tag that does not name the version it builds makes every later question
       # about what a device is running unanswerable: the tag is the only durable

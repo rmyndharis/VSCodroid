@@ -2,9 +2,11 @@
 """Require device runs on both the minimum and target Android API levels.
 
     check-device-run-record.py              fail unless DEVICE_RUN_RECORD certifies this commit
+    check-device-run-record.py --tag        also require a [minified] run certifying this tree
     check-device-run-record.py --packages   fail unless resolved package TSVs match DEVICE_RUN_PACKAGES
     check-device-run-record.py --self-test  hand the checker and the writer what they must refuse
     check-device-run-record.py --write ...  record a run (scripts/device-test.sh --instrumented, nobody else)
+    check-device-run-record.py --write-minified ...  record a minified APK run (device-test.sh --minified)
 
 CI compiles the instrumented suite. The hosted runners tested cannot start an arm64 Android
 guest (see android/app/src/androidTest/README.md), so maintainers run it locally before release.
@@ -58,6 +60,7 @@ SCRIPTS = Path(__file__).resolve().parent
 RECORD = "DEVICE_RUN_RECORD"
 PACKAGES = "DEVICE_RUN_PACKAGES"
 GRADLE = "android/app/build.gradle.kts"
+KEEP_RULES = "android/app/proguard-rules.pro"
 HEADER = "# VSCodroid device run record. Written by scripts/device-test.sh --instrumented. Do not edit."
 # The git objects the record certifies: what the debug APK is built from, and what is run against it.
 TREES = (
@@ -66,9 +69,17 @@ TREES = (
     ("app-build", "android/app/build.gradle.kts"),
     ("versions", "android/gradle/libs.versions.toml"),
 )
+MINIFIED_TREES = (
+    ("main-tree", "android/app/src/main"),
+    ("app-build", "android/app/build.gradle.kts"),
+    ("versions", "android/gradle/libs.versions.toml"),
+    ("keep-rules", KEEP_RULES),
+)
 NUMBERS = ("tests", "failures", "errors", "skipped", "api")
 FIELDS = ("main-tree", "androidtest-tree", "app-build", "versions", "server-name", "server-sha256",
           "packages-sha256", "tests", "failures", "errors", "skipped", "api", "abi", "device", "date", "commit")
+MINIFIED_FIELDS = ("main-tree", "app-build", "versions", "keep-rules", "apk-sha256", "api", "device", "date")
+MINIFIED_NUMBERS = ("api",)
 # The tests that skip by design on every device: both read an assumption that the script never
 # satisfies (a visual checkpoint token, an isolated filesystem). Nothing else in androidTest
 # assumes anything. A third skip is a test that did not run, and is refused until it is named here.
@@ -120,60 +131,90 @@ def required_levels(root):
     return set(levels), []
 
 
-def render(runs):
-    """One digest covers the ordered sections, including a partial first run."""
+def render(runs, minified=None):
+    """One digest covers the ordered sections, including a partial first run and optional [minified]."""
     body = HEADER + "\n"
     for fields in runs:
         body += "[run]\n" + "".join(f"{name} {fields[name]}\n" for name in FIELDS)
+    if minified is not None:
+        body += "[minified]\n" + "".join(f"{name} {minified[name]}\n" for name in MINIFIED_FIELDS)
     return body + f"digest {hashlib.sha256(body.encode()).hexdigest()}\n"
 
 
-def parse(text):
-    """Return all sections or none. Never carry a run over from a damaged record."""
+def parse_record(text):
+    """Return `(runs, minified, problems)`. Never carry a run over from a damaged record."""
     lines = text.splitlines(keepends=True)
     if not lines or not lines[-1].startswith("digest ") or not lines[-1].endswith("\n"):
-        return [], ["the last line is not a `digest` line"]
+        return [], None, ["the last line is not a `digest` line"]
     body = "".join(lines[:-1])
     if lines[-1] != f"digest {hashlib.sha256(body.encode()).hexdigest()}\n":
-        return [], ["the digest line does not match the lines above it"]
+        return [], None, ["the digest line does not match the lines above it"]
     if lines[0] != HEADER + "\n":
-        return [], ["the first line is not the header the script writes"]
-    if lines[1] != "[run]\n":
-        return [], ["the old single-run record must be regenerated at minSdk and targetSdk"]
+        return [], None, ["the first line is not the header the script writes"]
+    if len(lines) < 3 or lines[1] not in ("[run]\n", "[minified]\n"):
+        return [], None, ["the old single-run record must be regenerated at minSdk and targetSdk"]
     runs = []
+    minified = None
+    current = None
+    current_fields = ()
+    current_numbers = ()
     for line in lines[1:-1]:
         if line == "[run]\n":
-            runs.append({})
+            current = {}
+            runs.append(current)
+            current_fields = FIELDS
+            current_numbers = NUMBERS
             continue
-        fields = runs[-1]
+        if line == "[minified]\n":
+            if minified is not None:
+                return [], None, ["[minified] section appears twice"]
+            minified = {}
+            current = minified
+            current_fields = MINIFIED_FIELDS
+            current_numbers = MINIFIED_NUMBERS
+            continue
         name, _, value = line.rstrip("\n").partition(" ")
-        if name not in FIELDS:
-            return [], [f"unknown field {name!r}"]
-        if name in fields:
-            return [], [f"field {name!r} appears twice"]
+        if name not in current_fields:
+            return [], None, [f"unknown field {name!r}"]
+        if name in current:
+            return [], None, [f"field {name!r} appears twice"]
         if not value.strip():
-            return [], [f"field {name!r} is empty"]
-        if name in NUMBERS:
+            return [], None, [f"field {name!r} is empty"]
+        if name in current_numbers:
             if not re.fullmatch(r"[0-9]{1,9}", value):
-                return [], [f"{name} is {value!r}, not a number"]
+                return [], None, [f"{name} is {value!r}, not a number"]
             value = int(value)
-        fields[name] = value
+        current[name] = value
     seen = set()
     for fields in runs:
         for name in FIELDS:
             if name not in fields:
-                return [], [f"field {name!r} is missing"]
+                return [], None, [f"field {name!r} is missing"]
         if fields["api"] in seen:
-            return [], [f"API {fields['api']} appears twice"]
+            return [], None, [f"API {fields['api']} appears twice"]
         seen.add(fields["api"])
-    return runs, []
+    if minified is not None:
+        for name in MINIFIED_FIELDS:
+            if name not in minified:
+                return [], None, [f"field {name!r} is missing"]
+    return runs, minified, []
+
+
+def parse(text):
+    runs, _, problems = parse_record(text)
+    return runs, problems
+
+
+def read_record_full(path):
+    try:
+        return parse_record(path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeError) as error:
+        return [], None, [f"cannot read {RECORD}: {error}"]
 
 
 def read_record(path):
-    try:
-        return parse(path.read_bytes().decode("utf-8"))
-    except (OSError, UnicodeError) as error:
-        return [], [f"cannot read {RECORD}: {error}"]
+    runs, _, problems = read_record_full(path)
+    return runs, problems
 
 
 def run_problems(fields, expected):
@@ -189,12 +230,12 @@ def run_problems(fields, expected):
     return problems
 
 
-def check(root=ROOT):
+def check(root=ROOT, tag=False):
     """Check each run independently against HEAD and the pinned server."""
     path = root / RECORD
     if not path.is_file():
         return [f"{RECORD} does not exist, so no run of the on-device suite is recorded for this commit"], []
-    runs, problems = read_record(path)
+    runs, minified, problems = read_record_full(path)
     if problems:
         return problems, []
     levels, problems = required_levels(root)
@@ -220,6 +261,22 @@ def check(root=ROOT):
         problems.extend(f"API {run['api']}: {message}" for message in run_problems(run, expected))
         notes.append(f"API {run['api']}, {run['abi']}, {run['date']}: {run['tests']} tests, "
                      f"{run['failures']} failures, {run['errors']} errors, {run['skipped']} skipped")
+    if minified is not None:
+        notes.append(f"minified API {minified['api']}, {minified['date']}: apk {minified['apk-sha256'][:12]}")
+    if tag:
+        if minified is None:
+            problems.append(
+                f"missing [minified] section; run scripts/device-test.sh --minified --apk <file> --device <serial> "
+                f"and commit {RECORD} before tagging"
+            )
+        else:
+            for name, tree in MINIFIED_TREES:
+                head = git(root, "rev-parse", f"HEAD:{tree}")
+                if head is None:
+                    problems.append(f"git cannot name HEAD:{tree}")
+                elif head != minified[name]:
+                    problems.append(f"minified: {tree} is not what the minified run saw: the record holds "
+                                    f"{minified[name][:12]}, HEAD has {head[:12]}")
     published = load("check-server-published")
     version, problem = version_of(root)
     if problem:
@@ -422,7 +479,14 @@ def write(root, results, api, abi, device, now=None):
     one_line = " ".join(str(device).split())[:200] or "unknown"
     target = root / RECORD
     packages_target = root / PACKAGES
-    previous, _ = read_record(target)
+    previous, prev_minified, _ = read_record_full(target)
+    preserved_minified = None
+    if prev_minified is not None:
+        minified_heads = {key: git(root, "rev-parse", f"HEAD:{tree}") for key, tree in MINIFIED_TREES}
+        if None not in minified_heads.values() and all(
+            prev_minified[key] == head for key, head in minified_heads.items()
+        ):
+            preserved_minified = prev_minified
     with tempfile.TemporaryDirectory(dir=root) as directory:
         scratch_pkg = Path(directory) / PACKAGES
         scratch_pkg.write_text("\n".join(packages) + "\n", encoding="utf-8")
@@ -442,7 +506,7 @@ def write(root, results, api, abi, device, now=None):
                     and run["packages-sha256"] == packages_sha256):
                 runs[level] = run
         scratch_rec = Path(directory) / RECORD
-        scratch_rec.write_text(render([runs[level] for level in sorted(runs)]), encoding="utf-8")
+        scratch_rec.write_text(render([runs[level] for level in sorted(runs)], preserved_minified), encoding="utf-8")
         os.replace(scratch_pkg, packages_target)
         os.replace(scratch_rec, target)
     missing = sorted(levels - runs.keys())
@@ -451,6 +515,56 @@ def write(root, results, api, abi, device, now=None):
     return 0, (f"{RECORD} written: {fields['tests']} tests, {fields['skipped']} skipped, API {api}, {abi}, "
                f"trees {trees['main-tree'][:12]} and {trees['androidtest-tree'][:12]}, server "
                f"{digest[:12]}. {next_step}")
+
+
+def write_minified(root, apk, api, abi, device, now=None):
+    """Write or update the [minified] section of DEVICE_RUN_RECORD: `(status, message)`."""
+    problems = []
+    apk_path = Path(apk) if apk else None
+    apk_sha256 = ""
+    if not apk_path or not apk_path.is_file():
+        problems.append(f"release APK {apk!r} is missing or not a regular file")
+    else:
+        apk_sha256 = sha256_of(apk_path)
+    if not str(abi).startswith("arm64"):
+        problems.append(f"the device's ABI is {abi!r}; the app ships arm64 only")
+    if not re.fullmatch(r"[1-9][0-9]{0,2}", str(api)):
+        problems.append(f"the API level {api!r} is not a number")
+
+    paths = [tree for _, tree in MINIFIED_TREES]
+    status = git(root, "status", "--porcelain", "--untracked-files=all", "--", *paths)
+    trees = {name: git(root, "rev-parse", f"HEAD:{tree}") for name, tree in MINIFIED_TREES}
+    if status is None or None in trees.values():
+        problems.append("git cannot read the status or the trees here, so what the minified run saw cannot be named")
+    elif status:
+        shown = status.splitlines()
+        problems.append(f"{len(shown)} uncommitted change(s) under {', '.join(paths)}, which the release APK was "
+                        f"built from, so the record could not say which commit it certifies: "
+                        f"{'; '.join(shown[:5])}{' ...' if len(shown) > 5 else ''}. Commit them and run again")
+    if problems:
+        return 1, "; ".join(problems)
+
+    when = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    one_line = " ".join(str(device).split())[:200] or "unknown"
+    target = root / RECORD
+    previous, _, prev_problems = read_record_full(target)
+    runs = previous if not prev_problems else []
+    minified = {
+        "main-tree": trees["main-tree"],
+        "app-build": trees["app-build"],
+        "versions": trees["versions"],
+        "keep-rules": trees["keep-rules"],
+        "apk-sha256": apk_sha256,
+        "api": int(api),
+        "device": one_line,
+        "date": when,
+    }
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        scratch_rec = Path(directory) / RECORD
+        scratch_rec.write_text(render(runs, minified), encoding="utf-8")
+        os.replace(scratch_rec, target)
+    return 0, (f"{RECORD} updated with [minified]: API {api}, {abi}, apk {apk_sha256[:12]}, "
+               f"keep-rules {trees['keep-rules'][:12]}. Commit {RECORD} alone")
 
 
 def self_test() -> int:
@@ -496,6 +610,7 @@ def self_test() -> int:
         put(root, "VSCODE_VERSION", version + "\n")
         put(root, "android/app/build.gradle.kts", "minSdk = 29\ntargetSdk = 36\n")
         put(root, "android/gradle/libs.versions.toml", '[versions]\nagp = "9.3.1"\n')
+        put(root, "android/app/proguard-rules.pro", "-keep class com.vscodroid.** { *; }\n")
         put(root, "SERVER_SHA256", f"{hashlib.sha256(tarball_bytes).hexdigest()}  {tarball}\n")
         put(root, "android/app/src/main/Main.kt", "class Main\n")
         put(root, "android/app/src/androidTest/kotlin/ATest.kt", ATEST)
@@ -784,16 +899,115 @@ def self_test() -> int:
         print(f"  FAIL   self-test: --packages did not refuse missing resolved TSVs: rc={rc} {output!r}")
         return 1
     print("  ok     self-test: --packages accepts matching resolved TSVs and refuses drift or missing TSVs")
+
+    # Minified run record and --tag enforcement.
+    def run_cli(repo, *cli_args):
+        for script_name in ("check-device-run-record.py", "check-instrumented-inventory.py",
+                            "check-server-published.py"):
+            put(repo, f"scripts/{script_name}", (SCRIPTS / script_name).read_text(encoding="utf-8"))
+        done = subprocess.run(
+            [sys.executable, str(repo / "scripts/check-device-run-record.py"), *cli_args],
+            capture_output=True, text=True,
+        )
+        return done.returncode, done.stdout + done.stderr
+
+    min_repo = fixture()
+    pair(min_repo)
+    if check(min_repo, tag=False)[0]:
+        print(f"  FAIL   self-test: record without [minified] was refused without --tag: {check(min_repo, tag=False)[0]}")
+        return 1
+    if not any("missing [minified]" in p for p in check(min_repo, tag=True)[0]):
+        print(f"  FAIL   self-test: record without [minified] was not refused by --tag: {check(min_repo, tag=True)[0]}")
+        return 1
+    rc, output = run_cli(min_repo, "--tag")
+    if rc == 0 or "missing [minified]" not in output:
+        print(f"  FAIL   self-test: CLI --tag did not refuse record without [minified]: rc={rc} {output!r}")
+        return 1
+
+    apk_file = Path(scratch.name) / "app-release.apk"
+    apk_file.write_bytes(b"signed release apk bytes\n")
+    status, message = write_minified(min_repo, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    if status or check(min_repo, tag=False)[0] or check(min_repo, tag=True)[0]:
+        print(f"  FAIL   self-test: --write-minified record was not accepted: status={status} {message} "
+              f"check={check(min_repo, tag=True)[0]}")
+        return 1
+    rc, output = run_cli(min_repo, "--tag")
+    if rc != 0:
+        print(f"  FAIL   self-test: CLI --tag refused valid [minified] record: rc={rc} {output!r}")
+        return 1
+
+    # Duplicate [minified] section is refused.
+    dup_min = fixture()
+    pair(dup_min)
+    write_minified(dup_min, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    min_body = "[minified]\n" + lines_of(dup_min).split("[minified]\n", 1)[1]
+    signed(dup_min, lines_of(dup_min) + min_body)
+    if not refused("duplicate [minified]", dup_min, "[minified] section appears twice"):
+        return 1
+
+    # Stale keep-rules or main-tree in [minified] is accepted without --tag, refused with --tag.
+    stale_keep = fixture()
+    pair(stale_keep)
+    write_minified(stale_keep, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    commit(stale_keep, "the record", RECORD, PACKAGES)
+    put(stale_keep, KEEP_RULES, "-keep class com.vscodroid.** { *; }\n-keep class extra.** { *; }\n")
+    commit(stale_keep, "edit keep rules", KEEP_RULES)
+    if check(stale_keep, tag=False)[0]:
+        print(f"  FAIL   self-test: changed keep-rules was refused without --tag: {check(stale_keep, tag=False)[0]}")
+        return 1
+    if not any(KEEP_RULES in p for p in check(stale_keep, tag=True)[0]):
+        print(f"  FAIL   self-test: changed keep-rules was not refused by --tag: {check(stale_keep, tag=True)[0]}")
+        return 1
+    # A fresh --write drops the stale [minified] section rather than carrying it over.
+    if record(stale_keep, "29")[0] or read_record_full(stale_keep / RECORD)[1] is not None:
+        print("  FAIL   self-test: --write preserved a stale [minified] section")
+        return 1
+
+    stale_main = fixture()
+    pair(stale_main)
+    write_minified(stale_main, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    runs_m, min_m, _ = read_record_full(stale_main / RECORD)
+    min_m["main-tree"] = "e" * 40
+    put(stale_main, RECORD, render(runs_m, min_m))
+    if check(stale_main, tag=False)[0]:
+        print(f"  FAIL   self-test: stale [minified] main-tree was refused without --tag: {check(stale_main, tag=False)[0]}")
+        return 1
+    if not any("android/app/src/main is not what the minified run saw" in p for p in check(stale_main, tag=True)[0]):
+        print(f"  FAIL   self-test: stale [minified] main-tree was not refused by --tag: {check(stale_main, tag=True)[0]}")
+        return 1
+
+    # --write-minified preserves existing [run] sections and refuses dirty keep-rules or missing APK.
+    rc, output = run_cli(min_repo, "--write-minified", "--apk", str(apk_file), "--api", "29", "--abi", "arm64-v8a",
+                         "--device", "fixture/device:10")
+    if rc != 0 or check(min_repo, tag=True)[0]:
+        print(f"  FAIL   self-test: CLI --write-minified failed: rc={rc} {output!r} {check(min_repo, tag=True)[0]}")
+        return 1
+    put(min_repo, KEEP_RULES, "-keep class dirty.** { *; }\n")
+    rc, output = run_cli(min_repo, "--write-minified", "--apk", str(apk_file), "--api", "29", "--abi", "arm64-v8a")
+    if rc == 0 or "uncommitted change" not in output:
+        print(f"  FAIL   self-test: --write-minified accepted dirty proguard-rules.pro: rc={rc} {output!r}")
+        return 1
+    rc, output = run_cli(min_repo, "--write-minified", "--apk", str(apk_file.with_name("missing.apk")),
+                         "--api", "29", "--abi", "arm64-v8a")
+    if rc == 0 or "missing or not a regular file" not in output:
+        print(f"  FAIL   self-test: --write-minified accepted missing APK: rc={rc} {output!r}")
+        return 1
+    print("  ok     self-test: [minified] and --tag enforce release APK certification on tags without blocking non-tag checks")
     return 0
 
 
 def main(argv) -> int:
     parser = argparse.ArgumentParser(description="Check, or write, the record of a device run.")
     parser.add_argument("--self-test", action="store_true")
+    parser.add_argument("--tag", action="store_true",
+                        help="require a [minified] run certifying this tree (for release tags)")
     parser.add_argument("--packages", action="store_true",
                         help="compare resolved package TSVs against DEVICE_RUN_PACKAGES")
     parser.add_argument("--write", action="store_true", help="record a run (device-test.sh --instrumented only)")
+    parser.add_argument("--write-minified", action="store_true",
+                        help="record a minified APK run (device-test.sh --minified only)")
     parser.add_argument("--results", help="directory of the XML the run wrote")
+    parser.add_argument("--apk", help="path to the signed release APK (with --write-minified)")
     # An API level or an ABI the device did not answer arrives empty and is refused by write() as an
     # unclean run (status 1); argparse's own failure is status 2, which means something else here.
     parser.add_argument("--api", default="")
@@ -817,7 +1031,13 @@ def main(argv) -> int:
         status, message = write(ROOT, args.results, args.api, args.abi, args.device)
         print(f"  {'ok    ' if status == 0 else 'FAIL  '} {message if status == 0 else 'no record written: ' + message}")
         return status
-    problems, notes = check()
+    if args.write_minified:
+        if not args.apk:
+            parser.error("--write-minified needs --apk")
+        status, message = write_minified(ROOT, args.apk, args.api, args.abi, args.device)
+        print(f"  {'ok    ' if status == 0 else 'FAIL  '} {message if status == 0 else 'no minified record written: ' + message}")
+        return status
+    problems, notes = check(ROOT, tag=args.tag)
     for note in notes:
         print(f"  run    {note}")
     if problems:

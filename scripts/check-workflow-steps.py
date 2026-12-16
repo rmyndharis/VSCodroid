@@ -450,11 +450,12 @@ FIRST_GATE = "Check device runs at minSdk and targetSdk certify this tree"
 def first_gate_problems(doc):
     """Complaints when FIRST_GATE is not the step after checkout in release.yml's build-release job."""
     steps = ((doc.get("jobs") or {}).get("build-release") or {}).get("steps") or []
+    expected = "python3 scripts/check-device-run-record.py ${{ github.event_name == 'push' && '--tag' || '' }}"
     if len(steps) > 1 and str(steps[0].get("uses", "")).startswith("actions/checkout@") \
             and steps[1].get("name") == FIRST_GATE:
-        if steps[1] == {"name": FIRST_GATE, "run": "python3 scripts/check-device-run-record.py"}:
+        if steps[1] == {"name": FIRST_GATE, "run": expected}:
             return []
-        return ["release.yml must run python3 scripts/check-device-run-record.py unconditionally after checkout"]
+        return [f"release.yml must run {expected} unconditionally after checkout"]
     return [f"release.yml: {FIRST_GATE!r} is not the step right after checkout in job build-release, so something "
             f"that takes time or touches a secret can run before a tag with no device run behind it is refused"]
 
@@ -983,6 +984,7 @@ def self_test() -> int:
         print("  FAIL   self-test: a device run check that is not the step after checkout was admitted")
         return 1
     for changes in ({"run": "true"}, {"run": "python3 scripts/check-device-run-record.py --self-test"},
+                    {"run": "python3 scripts/check-device-run-record.py"},
                     {"if": "false"}, {"continue-on-error": True}):
         edited = copy.deepcopy(docs["release.yml"])
         edited["jobs"]["build-release"]["steps"][1].update(changes)

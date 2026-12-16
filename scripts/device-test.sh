@@ -23,6 +23,13 @@
 #                    on a tree with nothing uncommitted, against the pinned server,
 #                    it updates DEVICE_RUN_RECORD. Commit the file alone after
 #                    running at both minSdk and targetSdk.
+#   --minified       Install and launch a signed release APK on a booted arm64
+#                    device or emulator (`--minified --apk <file> [--device <serial>]`),
+#                    verify MainActivity and a screenshot after `node --version`
+#                    runs in the terminal, and record [minified] in
+#                    DEVICE_RUN_RECORD. Cannot be combined with --instrumented
+#                    or --self-check.
+#   --apk FILE       Path to the release APK for --minified.
 #
 # WHEN TO RUN THIS
 #
@@ -335,6 +342,8 @@ VERBOSE=false
 TIMEOUT=300
 SELF_CHECK=false
 INSTRUMENTED=false
+MINIFIED=false
+MINIFIED_APK=""
 
 # Parse args
 while [ $# -gt 0 ]; do
@@ -346,6 +355,10 @@ while [ $# -gt 0 ]; do
         --timeout)     TIMEOUT="$2"; shift ;;
         --self-check)  SELF_CHECK=true ;;
         --instrumented) INSTRUMENTED=true ;;
+        --minified)    MINIFIED=true ;;
+        --apk)
+            [ $# -ge 2 ] || { echo "--apk requires a file path"; exit 1; }
+            MINIFIED_APK="$2"; shift ;;
         -h|--help)
             sed -n '2,/^$/s/^# //p' "$0"
             exit 0 ;;
@@ -353,6 +366,20 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+if $MINIFIED; then
+    if $INSTRUMENTED || $SELF_CHECK; then
+        echo "Cannot combine --minified with --instrumented or --self-check"
+        exit 1
+    fi
+    if [ -z "$MINIFIED_APK" ]; then
+        echo "--minified requires --apk <file>"
+        exit 1
+    fi
+elif [ -n "$MINIFIED_APK" ]; then
+    echo "--apk requires --minified"
+    exit 1
+fi
 
 # adb wrapper: respects --device flag
 ADB="adb"
@@ -795,6 +822,139 @@ PY
     cat "$RECORD"
     printf '\n  recorded in %s\n\n' "${RECORD#"$ROOT_DIR"/}"
     exit "$SUITE_STATUS"
+fi
+
+# ── Minified release APK run ────────────────────────────────────────
+if $MINIFIED; then
+    printf "\n${BOLD}Preconditions for the minified build run${RESET}\n"
+
+    if [ -f "$MINIFIED_APK" ]; then
+        pass "release APK exists ($MINIFIED_APK)"
+    else
+        fail "release APK exists" "file not found or not a regular file: $MINIFIED_APK"
+    fi
+
+    ATTACHED=$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}')
+    if [ -z "$ATTACHED" ]; then
+        fail "a device is attached" "no device in 'adb devices'; start an emulator first"
+    elif [ -n "$DEVICE" ] && ! printf '%s\n' "$ATTACHED" | grep -qx "$DEVICE"; then
+        fail "a device is attached" "--device $DEVICE is not among: $(printf '%s' "$ATTACHED" | tr '\n' ' ')"
+    elif [ -z "$DEVICE" ] && [ "$(printf '%s\n' "$ATTACHED" | wc -l | tr -d ' ')" -gt 1 ]; then
+        fail "one target, or one named" \
+            "attached: $(printf '%s' "$ATTACHED" | tr '\n' ' ') -- name one with --device SERIAL"
+    else
+        pass "a device is attached${DEVICE:+ ($DEVICE)}"
+
+        if [ "$($ADB shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+            pass "it has finished booting"
+        else
+            fail "it has finished booting" "sys.boot_completed is not 1; an emulator mid-boot answers adb and nothing else"
+        fi
+
+        ABI=$($ADB shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r')
+        case "$ABI" in
+            arm64*) pass "its ABI is $ABI" ;;
+            "")     fail "its ABI is arm64-v8a" "could not read ro.product.cpu.abi" ;;
+            *)      fail "its ABI is arm64-v8a" "this device reports $ABI; the app ships arm64-v8a only" ;;
+        esac
+        API_LEVEL=$($ADB shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r')
+        FINGERPRINT=$($ADB shell getprop ro.build.fingerprint 2>/dev/null | tr -d '\r')
+    fi
+
+    if $HAVE_PYTHON3; then
+        pass "python3 is available"
+    else
+        fail "python3 is available" "python3 is required to write DEVICE_RUN_RECORD"
+    fi
+
+    if [ "$FAIL" -ne 0 ]; then
+        printf "\n  ${RED}%d precondition(s) failed${RESET}, not installing the APK%b\n\n" \
+            "$FAIL" "$FAILURES"
+        exit 1
+    fi
+
+    SHOT_DIR=""
+    cleanup_minified() {
+        $ADB uninstall com.vscodroid >/dev/null 2>&1 || true
+        if [ -n "${SHOT_DIR:-}" ]; then
+            rm -rf "$SHOT_DIR"
+        fi
+    }
+    trap cleanup_minified EXIT
+
+    printf "\n  Uninstalling any prior com.vscodroid...\n"
+    $ADB uninstall com.vscodroid >/dev/null 2>&1 || true
+
+    printf "  Installing %s...\n" "$MINIFIED_APK"
+    if INSTALL_OUT=$($ADB install "$MINIFIED_APK" 2>&1) && printf '%s\n' "$INSTALL_OUT" | grep -q "Success"; then
+        pass "install release APK"
+    else
+        fail "install release APK" "adb install failed"
+        vlog "$INSTALL_OUT"
+        printf "\n  ${RED}Install failed, not launching or recording.${RESET}%b\n\n" "$FAILURES"
+        exit 1
+    fi
+
+    printf "  Launching com.vscodroid/com.vscodroid.SplashActivity...\n"
+    if LAUNCH_OUT=$($ADB shell am start -n "com.vscodroid/com.vscodroid.SplashActivity" 2>&1) &&
+       ! printf '%s\n' "$LAUNCH_OUT" | grep -qE "Error|Exception"; then
+        pass "launch release APK"
+    else
+        fail "launch release APK" "am start failed"
+        vlog "$LAUNCH_OUT"
+        printf "\n  ${RED}Launch failed, not recording.${RESET}%b\n\n" "$FAILURES"
+        exit 1
+    fi
+
+    printf "\nBring the app to the editor, open a terminal and run \`node --version\`, then press Enter.\n"
+    if ! IFS= read -r _; then
+        printf "  Input closed before confirmation; no record written.\n" >&2
+        exit 1
+    fi
+
+    ACTIVITIES_OUT=$($ADB shell dumpsys activity activities 2>/dev/null | tr -d '\r')
+    if ! printf '%s\n' "$ACTIVITIES_OUT" | grep -Eq '(mResumedActivity|topResumedActivity|ResumedActivity).*com\.vscodroid/(\.MainActivity|com\.vscodroid\.MainActivity)'; then
+        printf "  FAIL  MainActivity is not the resumed activity for com.vscodroid; no record written.\n" >&2
+        exit 1
+    fi
+    pass "MainActivity is resumed"
+
+    SHOT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/vscodroid-minified-XXXXXX") || {
+        printf "  FAIL  Could not create temporary screenshot directory.\n" >&2
+        exit 1
+    }
+    SHOT="$SHOT_DIR/screen.png"
+    if ! $ADB exec-out screencap -p > "$SHOT" 2>/dev/null || [ ! -s "$SHOT" ]; then
+        rm -f "$SHOT"
+        if $ADB shell screencap -p /sdcard/vscodroid-minified-screen.png >/dev/null 2>&1; then
+            $ADB pull /sdcard/vscodroid-minified-screen.png "$SHOT" >/dev/null 2>&1 || true
+            $ADB shell rm -f /sdcard/vscodroid-minified-screen.png >/dev/null 2>&1 || true
+        fi
+    fi
+    if [ ! -s "$SHOT" ]; then
+        printf "  FAIL  Screenshot capture failed or produced an empty file; no record written.\n" >&2
+        exit 1
+    fi
+
+    printf "\nScreenshot saved to:\n%s\n" "$SHOT"
+    printf "Open the picture and type yes if you see the editor with the terminal's answer: "
+    CONFIRM=""
+    if ! IFS= read -r CONFIRM; then
+        printf "\n  Input closed before confirmation; no record written.\n" >&2
+        exit 1
+    fi
+    if [ "$CONFIRM" != "yes" ]; then
+        printf "  Expected exact 'yes', got %s; no record written.\n" "${CONFIRM:-<empty>}" >&2
+        exit 1
+    fi
+
+    python3 "$SCRIPT_DIR/check-device-run-record.py" \
+        --write-minified \
+        --apk "$MINIFIED_APK" \
+        --api "${API_LEVEL:-}" \
+        --abi "${ABI:-}" \
+        --device "${FINGERPRINT:-unknown}"
+    exit $?
 fi
 
 # ═══════════════════════════════════════════════════════════════════
