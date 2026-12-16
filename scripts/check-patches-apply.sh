@@ -21,20 +21,26 @@
 # Keeps going after a failure, because stopping there left every later patch
 # unjudged: against 1.148.0 it reported "4 of 50 applied" and said nothing about
 # the other 45, in a job that had been red nine Mondays running. `git apply` is all
-# or nothing for one patch, so a patch that fails changes nothing, and the next one
-# is tried against a tree that lacks it. What each outcome then means:
+# or nothing for one patch, so a patch that fails changes nothing, and any later
+# patch is tried against a tree that lacks it. Each unapplied patch's touched files
+# are recorded so later patches on disjoint files are still judged on their own,
+# while patches overlapping an earlier unapplied file are flagged as consequential.
+# What each outcome then means:
 #
 #   applied      the patch applied. Counted as applied also after a failure; it
 #                went onto a tree without the failed patch, which the summary says.
-#   failed       the FIRST patch that did not apply. It met the tree every earlier
-#                patch had left, so it is the one failure this run can vouch for.
-#   not judged   a patch that did not apply after an earlier one had failed. It may
-#                fail because that patch's changes are missing, so it is reported
-#                as such and never counted as a failure of its own. Rebase the
-#                first failure and run again to learn whether it was one.
+#   failed       a patch that did not apply and touches no file from an earlier
+#                unapplied patch. Every earlier patch touching its files ran on
+#                the tree, so this is an independent failure the run can vouch for.
+#   not judged   a patch that did not apply and shares at least one file with an
+#                earlier unapplied patch. It may fail because that patch's changes
+#                are missing, so it is reported as such and not counted as an
+#                independent failure. Rebase the earlier failure and run again to
+#                learn whether it was one.
 #
-# Keep both the first failure and later unapplied patches in patch-drift-expected.txt.
-# Clear the file when updating the pin. An empty file means every patch must apply.
+# Keep both independent failures and later unapplied patches in
+# patch-drift-expected.txt. Clear the file when updating the pin. An empty file
+# means every patch must apply.
 #
 # Usage:
 #   scripts/check-patches-apply.sh              # newest stable upstream tag
@@ -145,8 +151,10 @@ echo "Applying"
 applied=0
 applied_after=0
 first_failure=""
+failed_first=0
 not_judged=0
 new_drift=()
+: > "$SRC/.failed-files"
 for patch in "$PATCHES"/*.patch; do
     name=${patch##*/}
     if git -C "$SRC" apply --verbose "$patch" >"$SRC/.apply.log" 2>&1; then
@@ -164,23 +172,36 @@ for patch in "$PATCHES"/*.patch; do
     if [[ $known != *" $name "* ]]; then
         new_drift+=("$name")
     fi
-    if [ -z "$first_failure" ]; then
-        first_failure="$name"
+    touched_files=$(git -C "$SRC" apply --numstat "$patch" | cut -f3-) || fail "could not inspect files touched by $name"
+    depends_on_failure=false
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        if grep -Fqx -- "$path" "$SRC/.failed-files"; then
+            depends_on_failure=true
+            break
+        fi
+    done <<< "$touched_files"
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        if ! grep -Fqx -- "$path" "$SRC/.failed-files"; then
+            printf '%s\n' "$path" >> "$SRC/.failed-files"
+        fi
+    done <<< "$touched_files"
+    if [ "$depends_on_failure" = true ]; then
+        not_judged=$((not_judged + 1))
+        echo "  NOT APPLIED  $name (not applied after an earlier failure, may be a consequence)"
+        # One line of git's reason is enough here (the last error names the file); an
+        # independent failure carries the whole of it.
+        awk '/^error:/ { last = $0 } END { if (last != "") print "    " last }' "$SRC/.apply.log"
+    else
+        [ -n "$first_failure" ] || first_failure="$name"
+        failed_first=$((failed_first + 1))
         echo "  FAILED  $name"
         echo
         sed 's/^/    /' "$SRC/.apply.log"
         echo
-    else
-        not_judged=$((not_judged + 1))
-        echo "  NOT APPLIED  $name (not applied after an earlier failure, may be a consequence)"
-        # One line of git's reason is enough here (the last error names the file); the first
-        # failure carries the whole of it.
-        awk '/^error:/ { last = $0 } END { if (last != "") print "    " last }' "$SRC/.apply.log"
     fi
 done
-
-failed_first=0
-[ -z "$first_failure" ] || failed_first=1
 
 # The marker line below is what patch-drift.yml cuts the job summary at, so that the
 # verdict comes first and the log after it. Keep the two in step.
@@ -202,9 +223,12 @@ fi
 echo
 if [ "$failed_first" -ne 0 ]; then
     echo "The pin is still $PINNED. Before bumping to $TAG, rebase $first_failure first."
+    if [ "$failed_first" -gt 1 ]; then
+        echo "The other $((failed_first - 1)) patch(es) marked FAILED also failed on their own files."
+    fi
     if [ "$not_judged" -ne 0 ]; then
-        echo "The $not_judged patch(es) marked NOT APPLIED may only be a consequence of it:"
-        echo "rebase it and run this again to learn which of them fail for their own sake."
+        echo "The $not_judged patch(es) marked NOT APPLIED share a file with an earlier failure and may only be a consequence:"
+        echo "rebase the earlier failure(s) and run this again to learn which of them fail for their own sake."
     fi
 else
     echo "All $applied patches apply cleanly to $TAG."

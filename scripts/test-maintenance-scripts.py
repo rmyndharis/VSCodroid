@@ -2336,7 +2336,8 @@ termux_download_packages fixture
         known = "0001-a.patch\n0002-b.patch\n"
         same = self.drift_run("same", patches, expected=known)
         self.assertEqual(0, same["status"], same)
-        self.assertIn("  not judged            1 (", same["stdout"])
+        self.assertIn("  failed, first order   2\n", same["stdout"])
+        self.assertIn("  not judged            0 (", same["stdout"])
         self.assertIn("  new drift             0\n", same["stdout"])
         for i, (expected, unexpected) in enumerate((("0001-a.patch\n", "0002-b.patch"),
                                                    ("0002-b.patch\n", "0001-a.patch"))):
@@ -2379,8 +2380,8 @@ termux_download_packages fixture
         self.assertEqual(2, option["status"], option)
 
     def test_patch_drift_judges_every_patch_after_the_first_failure(self):
-        """A patch that fails stops nothing: the rest are tried against the tree without it, the first failure is
-        the one failure counted, and a later one that fails is not judged, because it may be a consequence."""
+        """A patch that fails stops nothing: the rest are tried against the tree without it, disjoint failures are
+        judged on their own, and a later one sharing a file with an earlier unapplied patch is not judged."""
         new_file = "diff --git a/d.txt b/d.txt\nnew file mode 100644\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1 @@\n+delta\n"
         patches = {
             "0001-a.patch": self.drift_patch("a.txt", "alpha", "alpha, patched"),
@@ -2425,6 +2426,37 @@ termux_download_packages fixture
                      "  applied               2 of 3 (2 after the first failure, onto a tree without it)\n",
                      "  failed, first order   1\n", "  not judged            0 ("):
             self.assertIn(line, first["stdout"], first)
+
+        # Disjoint failures are each judged independently; a multi-file failure cascades all of its paths.
+        disjoint = self.drift_run("drift-disjoint", {
+            "0001-a.patch": self.drift_patch("a.txt", "alpha, as it once was", "alpha, patched"),
+            "0002-b.patch": patches["0002-b.patch"],
+            "0003-c.patch": patches["0003-c.patch"],
+        })
+        self.assertEqual(1, disjoint["status"], disjoint)
+        for line in ("  FAILED  0001-a.patch\n", "  FAILED  0002-b.patch\n", "  ok      0003-c.patch\n",
+                     "  first failure         0001-a.patch\n",
+                     "  applied               1 of 3 (1 after the first failure, onto a tree without it)\n",
+                     "  failed, first order   2\n", "  not judged            0 (",
+                     "The other 1 patch(es) marked FAILED also failed on their own files."):
+            self.assertIn(line, disjoint["stdout"], disjoint)
+
+        cascade = self.drift_run("drift-cascade", {
+            "0001-a.patch": self.drift_patch("a.txt", "alpha, as it once was", "alpha, patched"),
+            "0002-ab.patch": (self.drift_patch("a.txt", "alpha, patched", "alpha, twice")
+                              + patches["0002-b.patch"]),
+            "0003-b.patch": self.drift_patch("b.txt", "bravo, patched", "bravo, twice"),
+            "0004-c.patch": self.drift_patch("c.txt", "charlie, as it once was", "charlie, patched"),
+        })
+        self.assertEqual(1, cascade["status"], cascade)
+        for line in ("  FAILED  0001-a.patch\n",
+                     "  NOT APPLIED  0002-ab.patch (not applied after an earlier failure, may be a consequence)\n",
+                     "  NOT APPLIED  0003-b.patch (not applied after an earlier failure, may be a consequence)\n",
+                     "  FAILED  0004-c.patch\n",
+                     "  first failure         0001-a.patch\n",
+                     "  failed, first order   2\n",
+                     "  not judged            2 (not applied after an earlier failure, may be a consequence)\n"):
+            self.assertIn(line, cascade["stdout"], cascade)
 
         # An applied series still fails when 0022's premise is gone, and says so in the summary.
         premise = self.drift_run("drift-premise", {"0001-a.patch": patches["0001-a.patch"]}, premise_status=1)
