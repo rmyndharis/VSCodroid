@@ -51,8 +51,8 @@
 # fixtures in test-maintenance-scripts.py run it without a network. PATCHES is the
 # name build-vscode-oss.sh reads for the same directory.
 #
-# Exit codes: 0 no new drift, 1 an unlisted patch did not apply or 0022's
-# premise is gone (check-editcontext-sync.py), 2 the check could not run.
+# Exit codes: 0 no new drift, 1 an unlisted patch did not apply or a patch premise
+# is gone (check-editcontext-sync.py, check-patch-premises.py), 2 the check could not run.
 
 set -euo pipefail
 
@@ -145,6 +145,9 @@ echo
 premise=0
 python3 "$SCRIPT_DIR/check-editcontext-sync.py" "$SRC" || premise=$?
 [ "$premise" -le 1 ] || fail "check-editcontext-sync.py could not run (exit $premise)"
+premises_status=0
+python3 "$SCRIPT_DIR/check-patch-premises.py" "$SRC" "$PATCHES/premises.tsv" || premises_status=$?
+[ "$premises_status" -le 1 ] || fail "check-patch-premises.py could not run (exit $premises_status)"
 
 echo
 echo "Applying"
@@ -219,6 +222,9 @@ fi
 if [ "$premise" -ne 0 ]; then
     echo "  0022 premise          does not hold on $TAG; see the start of this output"
 fi
+if [ "$premises_status" -ne 0 ]; then
+    echo "  patch premises        one or more rows in premises.tsv failed on $TAG; see the start of this output"
+fi
 
 echo
 if [ "$failed_first" -ne 0 ]; then
@@ -234,4 +240,5 @@ else
     echo "All $applied patches apply cleanly to $TAG."
 fi
 [ "${#new_drift[@]}" -eq 0 ] || exit 1
-exit "$premise"
+[ "$premise" -eq 0 ] || exit "$premise"
+exit "$premises_status"

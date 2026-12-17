@@ -270,6 +270,7 @@ if [ -d "$PATCHES" ] && [ -n "$(ls -A "$PATCHES"/*.patch 2>/dev/null)" ]; then
     git -C "$SRC" reset -q 2>/dev/null || true
     git -C "$SRC" checkout -- src/ build/ 2>/dev/null || true
     git -C "$SRC" clean -fdq src/ build/ 2>/dev/null || true
+    python3 "$SCRIPT_DIR/check-patch-premises.py" "$SRC" "$PATCHES/premises.tsv"
     for patch in "$PATCHES"/*.patch; do
         git -C "$SRC" apply --verbose "$patch" 2>&1 | sed 's/^/  /'
         echo "  applied $(basename "$patch")"
