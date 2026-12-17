@@ -18,6 +18,7 @@ from html.parser import HTMLParser
 import json
 import os
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -309,6 +310,23 @@ def check_webview_pre_csp(tree):
     check(ok_hashes,
           "webview pre/index.html CSP script-src SHA-256 matches inline script",
           f"expected {expected_hashes or ['<no inline script>']}, found {declared_hashes or ['<none>']}")
+
+
+def mobile_css_problems(css: str, workbench_js: str = "") -> list[str]:
+    """Return one message per class token in appended mobile CSS absent from upstream styles."""
+    marker = "VSCodroid: Mobile-friendly"
+    if marker not in css:
+        return []
+    upstream, appended = css.split(marker, 1)
+    appended = re.sub(r"^.*?\*/", "", appended, count=1, flags=re.S)
+    appended = re.sub(r"/\*.*?\*/", "", appended, flags=re.S)
+    selectors = re.sub(r"\{[^}]*\}", " ", appended)
+    tokens = list(dict.fromkeys(re.findall(r"\.[A-Za-z][\w-]*", selectors)))
+    return [
+        f"mobile CSS targets {token}, absent from upstream workbench styles"
+        for token in tokens
+        if token not in upstream and token not in workbench_js
+    ]
 
 
 def check_copilot_package(copilot_root, label_prefix="extensions/copilot"):
@@ -764,6 +782,20 @@ def main(tree, without_copilot=False):
         check('aria-label="Manage"' not in css,
               "workbench.css does not hide Accounts/Manage",
               "built from a ref that predates the 2026-08-15 un-hide")
+        if "VSCodroid: Mobile-friendly" in css:
+            wb_js = tree / "out/vs/code/browser/workbench/workbench.js"
+            js_text = ""
+            try:
+                if wb_js.exists():
+                    js_text = wb_js.read_text(errors="replace")
+            except OSError as e:
+                check(False, "workbench.js is readable for mobile CSS check", str(e))
+            css_problems = mobile_css_problems(css, js_text)
+            if css_problems:
+                for problem in css_problems:
+                    check(False, problem)
+            else:
+                check(True, "workbench.css mobile overrides target upstream classes")
 
     # js-debug spawns its watchdog and its wait-for-debugger probe with an
     # environment that replaces the parent's, and on this platform the two
@@ -1218,6 +1250,16 @@ def self_test() -> int:
             return 1
     failed = False
     print("  ok     self-test: --copilot-only verifies standalone Copilot package tree")
+
+    upstream_css = ".monaco-menu { color: inherit; }\n"
+    mobile_rule = "\n/* VSCodroid: Mobile-friendly */\n.monaco-menu .missing-class { min-height: 44px; }\n"
+    if not mobile_css_problems(upstream_css + mobile_rule):
+        print("  FAIL   self-test: mobile_css_problems accepted an unknown selector class")
+        return 1
+    if mobile_css_problems(".monaco-menu .missing-class { color: inherit; }\n" + mobile_rule):
+        print("  FAIL   self-test: mobile_css_problems rejected a class present upstream")
+        return 1
+    print("  ok     self-test: mobile_css_problems verifies mobile CSS selector classes exist upstream")
     return 0
 
 

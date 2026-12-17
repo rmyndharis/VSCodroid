@@ -3397,6 +3397,53 @@ esac
         self.assertEqual(1, len(id_hits))
         self.assertIn("toolchain_copilot", id_hits[0][2])
 
+    # -- verify-server-tree.py -------------------------------------------
+
+    def test_mobile_css_targets_exist_upstream(self):
+        spec = importlib.util.spec_from_file_location(
+            "verify_server_tree",
+            SOURCE / "scripts/verify-server-tree.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        upstream_with_all = ".monaco-menu { color: inherit; } .action-item { display: flex; }\n"
+        upstream_without_menu = ".action-item { display: flex; }\n"
+        appended = (
+            "\n/* VSCodroid: Mobile-friendly hamburger menu overrides */\n"
+            "/* comment mentioning .comment-only-class */\n"
+            ".monaco-menu .action-item { min-height: 44px !important; }\n"
+        )
+
+        self.assertEqual([], mod.mobile_css_problems(upstream_with_all + appended))
+
+        missing = mod.mobile_css_problems(upstream_without_menu + appended)
+        self.assertEqual(1, len(missing), missing)
+        self.assertIn(".monaco-menu", missing[0])
+
+        with_runtime = appended + ".monaco-menu .submenu-indicator { font-size: 16px; }\n"
+        self.assertEqual([], mod.mobile_css_problems(upstream_with_all + with_runtime, ".submenu-indicator"))
+        missing_runtime = mod.mobile_css_problems(upstream_with_all + with_runtime, "")
+        self.assertEqual(1, len(missing_runtime), missing_runtime)
+        self.assertIn(".submenu-indicator", missing_runtime[0])
+
+        tree = self.root / "mobile-css-tree"
+        wb_css = tree / "out/vs/code/browser/workbench/workbench.css"
+        write(wb_css, upstream_with_all)
+        out = io.StringIO()
+        mod.failed = False
+        with contextlib.redirect_stdout(out):
+            mod.main(tree)
+        self.assertIn("the Mobile CSS append did not run", out.getvalue())
+
+        write(wb_css, upstream_without_menu + appended)
+        out = io.StringIO()
+        mod.failed = False
+        with contextlib.redirect_stdout(out):
+            status = mod.main(tree)
+        self.assertEqual(1, status)
+        self.assertIn(".monaco-menu", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
