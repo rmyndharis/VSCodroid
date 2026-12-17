@@ -581,3 +581,36 @@ internal fun installedExtractionBytes(root: File): Long =
         .onEnter { !Files.isSymbolicLink(it.toPath()) }
         .filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }
         .sumOf { it.length() }
+
+
+/**
+ * Removes any symbolic link at or above [dir] inside [root] so a shipped
+ * directory can be recreated as a real directory without touching the link's
+ * target. Returns false when [dir] is not strictly under [root] or when any
+ * link along that path cannot be unlinked.
+ */
+internal fun unlinkRedirectedPath(root: File, dir: File): Boolean {
+    return try {
+        val rootNorm = root.toPath().toAbsolutePath().normalize()
+        val rootCanonical = root.canonicalFile.toPath()
+        val dirNorm = dir.toPath().toAbsolutePath().normalize()
+        val relative = when {
+            dirNorm != rootNorm && dirNorm.startsWith(rootNorm) -> rootNorm.relativize(dirNorm)
+            dirNorm != rootCanonical && dirNorm.startsWith(rootCanonical) -> rootCanonical.relativize(dirNorm)
+            else -> null
+        } ?: return false
+        if (relative.nameCount == 0 || relative.any { it.toString() == ".." || it.toString() == "." }) {
+            return false
+        }
+        var current = rootCanonical
+        for (part in relative) {
+            current = current.resolve(part)
+            if (Files.isSymbolicLink(current)) {
+                Files.delete(current)
+            }
+        }
+        true
+    } catch (_: Exception) {
+        false
+    }
+}

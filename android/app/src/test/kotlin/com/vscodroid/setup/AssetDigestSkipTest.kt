@@ -588,7 +588,7 @@ class AssetDigestSkipTest {
     }
 
     @Test
-    fun `upgrade replaces final destination symlink without modifying target and refuses redirected parent`() {
+    fun `upgrade replaces final destination and shipped directory symlinks without modifying target`() {
         val payload = "asset-bytes-identical".toByteArray()
         val outsideTarget = File(tempDir, "outside-file.txt").apply { writeBytes(payload) }
 
@@ -608,21 +608,24 @@ class AssetDigestSkipTest {
         assertArrayEquals(payload, outsideTarget.readBytes())
         assertTrue("vscode-reh/app.js" in fixture1.openCalls, "symlink destination must never be skipped")
 
-        // Case 2: redirected parent directory pointing outside filesDir with IDENTICAL bytes.
+        // Case 2: shipped directory replaced by a symlink pointing outside filesDir with IDENTICAL bytes.
         val outsideDir = File(tempDir, "outside-sub").apply {
             mkdirs()
             File(this, "app.js").writeBytes(payload)
         }
+        val outsideKey = fileKeyOf(File(outsideDir, "app.js"))
         val redirectedSub = File(filesDir, "server/vscode-reh/sub")
         Files.createSymbolicLink(redirectedSub.toPath(), outsideDir.toPath())
         val fixture2 = Fixture(linkedMapOf("vscode-reh/sub/app.js" to payload))
         fixture2.markPriorInstall()
         val setup2 = fixture2.createSetup()
-        assertEquals(FirstRunSetup.SetupResult.ERROR, runBlocking { setup2.runSetup() })
-        assertNotNull(setup2.firstWriteFailure)
-        assertTrue(setup2.firstWriteFailure!!.contains("symbolic link"))
-        assertTrue(Files.isSymbolicLink(redirectedSub.toPath()), "redirected parent link must stay untouched")
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, runBlocking { setup2.runSetup() })
+        assertFalse(Files.isSymbolicLink(redirectedSub.toPath()), "shipped directory symlink must be replaced")
+        assertTrue(redirectedSub.isDirectory)
+        assertArrayEquals(payload, File(redirectedSub, "app.js").readBytes())
         assertArrayEquals(payload, File(outsideDir, "app.js").readBytes())
+        assertEquals(outsideKey, fileKeyOf(File(outsideDir, "app.js")))
+        assertTrue("vscode-reh/sub/app.js" in fixture2.openCalls, "directory behind replaced link must be extracted")
     }
 
     @Test

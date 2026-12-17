@@ -1008,11 +1008,21 @@ class FirstRunSetup(
     ): Boolean {
         val destDir = File(context.filesDir, destPath)
         if (!hasUnredirectedParent(destDir) || Files.isSymbolicLink(destDir.toPath())) {
-            Logger.w(tag, "Not extracting assets through a redirected directory")
-            // Named, because a link the user made is not cleared by Retry and
-            // the abort would otherwise print only which tree was incomplete.
-            if (firstWriteFailure == null) firstWriteFailure = "$destPath is, or sits behind, a symbolic link"
-            return false
+            if (unlinkRedirectedPath(context.filesDir, destDir) &&
+                hasUnredirectedParent(destDir) &&
+                !Files.isSymbolicLink(destDir.toPath())
+            ) {
+                val relativePath = runCatching { destDir.relativeTo(context.filesDir).path }
+                    .getOrDefault(destPath)
+                Logger.w(tag, "Replaced a link at $relativePath with a directory")
+            } else {
+                Logger.w(tag, "Not extracting assets through a redirected directory")
+                // Named, because a destination outside filesDir or an unlinkable
+                // path is not cleared by Retry and the abort would otherwise print
+                // only which tree was incomplete.
+                if (firstWriteFailure == null) firstWriteFailure = "$destPath is, or sits behind, a symbolic link"
+                return false
+            }
         }
         val canonicalDir = try {
             destDir.canonicalPath

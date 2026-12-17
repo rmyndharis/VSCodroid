@@ -120,11 +120,14 @@ class ExtractionDestinationPreservationTest {
         FirstRunSetup::class.java.getDeclaredField("firstWriteFailure")
             .apply { isAccessible = true }.get(setup) as String?
 
-    private fun extractTree(at: File = files): Boolean {
+    private fun extractTree(
+        at: File = files,
+        destination: String = "server/vscode-reh",
+    ): Boolean {
         val setup = FirstRunSetup(context(at), 0, 0, 0, 0)
         return (FirstRunSetup::class.java.declaredMethods.single {
             it.name == "extractAssetDir" && it.parameterCount == 4
-        }.apply { isAccessible = true }.invoke(setup, "vscode-reh", "server/vscode-reh", null, false) as Boolean)
+        }.apply { isAccessible = true }.invoke(setup, "vscode-reh", destination, null, false) as Boolean)
             .also { cause = causeOf(setup) }
     }
 
@@ -159,7 +162,24 @@ class ExtractionDestinationPreservationTest {
     }
 
     @Test
-    fun `asset tree extraction refuses a redirected server parent before overwriting project bytes`() {
+    fun `a shipped directory replaced by a link is made a directory again and the link's target keeps its files`() {
+        val project = File(root, "project")
+        val original = file(project, "index.js", "unique project server")
+        val redirected = link("server/vscode-reh", project)
+
+        val result = extractTree()
+
+        assertAll(
+            { assertTrue(result) },
+            { assertFalse(Files.isSymbolicLink(redirected.toPath())) },
+            { assertTrue(redirected.isDirectory) },
+            { assertEquals(assetBytes, File(redirected, "index.js").readText()) },
+            { assertEquals("unique project server", original.readText()) },
+        )
+    }
+
+    @Test
+    fun `a link above the destination is removed the same way`() {
         val project = File(root, "project")
         val original = file(project, "vscode-reh/index.js", "unique project server")
         val redirected = link("server", project)
@@ -167,10 +187,25 @@ class ExtractionDestinationPreservationTest {
         val result = extractTree()
 
         assertAll(
-            { assertFalse(result) },
+            { assertTrue(result) },
+            { assertFalse(Files.isSymbolicLink(redirected.toPath())) },
+            { assertTrue(redirected.isDirectory) },
+            { assertEquals(assetBytes, File(files, "server/vscode-reh/index.js").readText()) },
             { assertEquals("unique project server", original.readText()) },
-            { assertTrue(Files.isSymbolicLink(redirected.toPath())) },
-            { assertEquals("server/vscode-reh is, or sits behind, a symbolic link", cause) },
+        )
+    }
+
+    @Test
+    fun `a destination outside the app's files is still refused`() {
+        val outside = File(root, "outside").apply { mkdirs() }
+        val original = file(outside, "index.js", "outside file")
+
+        val result = extractTree(destination = "../outside")
+
+        assertAll(
+            { assertFalse(result) },
+            { assertEquals("outside file", original.readText()) },
+            { assertEquals("../outside is, or sits behind, a symbolic link", cause) },
         )
     }
 

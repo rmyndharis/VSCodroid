@@ -622,7 +622,7 @@ class FirstRunAssetWalkTest {
     }
 
     @Test
-    fun `redirected symlink destination directory refuses and protects symlink target`() {
+    fun `redirected symlink destination directory is unlinked and target stays untouched`() {
         val outsideDir = File(cacheDir, "outside-dir").apply { mkdirs() }
         val sentinel = File(outsideDir, "keep.txt").apply { writeText("do-not-overwrite") }
         val targetOut = File(filesDir, "server/vscode-reh/out").apply { parentFile?.mkdirs() }
@@ -631,9 +631,12 @@ class FirstRunAssetWalkTest {
         val setup = FirstRunSetup(context, 0, 0, 0, 0)
         val result = runBlocking { setup.runSetup() }
 
-        assertEquals(FirstRunSetup.SetupResult.ERROR, result)
-        assertTrue(readFirstWriteFailure(setup)?.contains("symbolic link") == true)
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, result)
+        assertFalse(Files.isSymbolicLink(targetOut.toPath()))
+        assertTrue(targetOut.isDirectory)
+        assertTrue(File(targetOut, "server.js").isFile)
         assertEquals("do-not-overwrite", sentinel.readText())
+        assertFalse(File(outsideDir, "server.js").exists())
         assertAllOpenedStreamsClosed()
     }
 
@@ -645,6 +648,7 @@ class FirstRunAssetWalkTest {
         Files.createSymbolicLink(serverDir.toPath(), outsideDir.toPath())
 
         every { assets.list("") } returns arrayOf("server.js")
+        every { assets.list("vscode-reh") } returns emptyArray()
         val setup = FirstRunSetup(context, 0, 0, 0, 0)
         val result = runBlocking { setup.runSetup() }
 
