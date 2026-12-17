@@ -24,6 +24,9 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
 
 /**
  * What a retry re-copies, and what it is allowed to leave alone.
@@ -74,6 +77,7 @@ class ExtractionResumeTest {
     private val secondAsset = "// bravo"
 
     private val stored = mutableMapOf<String, String>()
+    private val openCalls = mutableListOf<String>()
 
     private val first by lazy { File(filesDir, "server/vscode-reh/a.js") }
     private val second by lazy { File(filesDir, "server/vscode-reh/b.js") }
@@ -94,8 +98,14 @@ class ExtractionResumeTest {
         every { assets.list("vscode-reh/a.js") } returns emptyArray()
         every { assets.list("vscode-reh/b.js") } returns emptyArray()
         // answers, not returns: a stream is consumed, and each run opens it again.
-        every { assets.open("vscode-reh/a.js") } answers { ByteArrayInputStream(firstAsset.toByteArray()) }
-        every { assets.open("vscode-reh/b.js") } answers { ByteArrayInputStream(secondAsset.toByteArray()) }
+        every { assets.open("vscode-reh/a.js") } answers {
+            openCalls += "vscode-reh/a.js"
+            ByteArrayInputStream(firstAsset.toByteArray())
+        }
+        every { assets.open("vscode-reh/b.js") } answers {
+            openCalls += "vscode-reh/b.js"
+            ByteArrayInputStream(secondAsset.toByteArray())
+        }
 
         // Preferences that remember, because the whole decision under test is a
         // record one run leaves for the next. A relaxed mock drops every write
@@ -144,13 +154,40 @@ class ExtractionResumeTest {
      * a real directory on a real disk here, so free space cannot be mocked down;
      * a demand larger than any disk is what makes the pre-flight refuse.
      */
-    private fun setup(assetBytes: Long = 0) = FirstRunSetup(
+    private fun setup(
+        assetBytes: Long = 0,
+        bundledUsrBytes: Long = 0,
+    ) = FirstRunSetup(
         context,
         assetBytes = assetBytes,
         largestAssetBytes = 0,
-        bundledUsrBytes = 0,
+        bundledUsrBytes = bundledUsrBytes,
         bundledExtensionBytes = 0,
     )
+
+    private fun stubDigestManifest(entries: Map<String, ByteArray>) {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val sb = StringBuilder()
+        sb.append(AssetDigestManifest.HEADER).append('\n')
+        val sorted = entries.entries.sortedBy { it.key }
+        for ((path, data) in sorted) {
+            val hex = digest.digest(data).joinToString("") { "%02x".format(it) }
+            sb.append(hex).append('\t').append(data.size).append('\t').append(path).append('\n')
+        }
+        sb.append(AssetDigestManifest.TRAILER_PREFIX).append(sorted.size).append('\n')
+        val manifestBytes = sb.toString().toByteArray(Charsets.UTF_8)
+        val roots = entries.keys.mapTo(linkedSetOf()) { it.substringBefore('/') }.apply {
+            add(AssetDigestManifest.ASSET_NAME)
+        }.toTypedArray()
+        every { assets.list("") } returns roots
+        every { assets.open(AssetDigestManifest.ASSET_NAME) } answers {
+            openCalls += AssetDigestManifest.ASSET_NAME
+            ByteArrayInputStream(manifestBytes)
+        }
+    }
+
+    private fun fileKeyOf(file: File): Any? =
+        Files.readAttributes(file.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
 
     private fun blockSecondWrite(): AtomicWriteFailure = blockAtomicWritesTo(second)
 
@@ -449,5 +486,100 @@ class ExtractionResumeTest {
             "an upgrade from a completed install must record the plain attempt marker rather than !mixed",
         )
         blocker.close()
+    }
+
+    @Test
+    fun `a retry rewrites a full-length file whose bytes are not the asset's`() {
+        stubDigestManifest(
+            mapOf(
+                "vscode-reh/a.js" to firstAsset.toByteArray(),
+                "vscode-reh/b.js" to secondAsset.toByteArray(),
+            ),
+        )
+        val blocker = interruptedFirstRun()
+
+        // Same length, zero bytes: what an interrupted write or power loss can leave.
+        first.writeBytes(ByteArray(firstAsset.toByteArray().size))
+        blocker.close()
+
+        val result = runBlocking { setup().runSetup() }
+
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, result)
+        assertEquals(secondAsset, second.readText(), "the retry did not finish the tree")
+        assertEquals(
+            firstAsset,
+            first.readText(),
+            "a retry with a digest manifest kept a full-length file whose bytes did not match the asset",
+        )
+    }
+
+    @Test
+    fun `a retry keeps a file whose digest matches and still counts its bytes`() {
+        val toolAsset = "#!/bin/sh\necho ok\n"
+        val toolFile = File(filesDir, "usr/bin/tool")
+        every { assets.list("usr") } returns arrayOf("bin")
+        every { assets.list("usr/bin") } returns arrayOf("tool")
+        every { assets.list("usr/bin/tool") } returns emptyArray()
+        every { assets.open("usr/bin/tool") } answers {
+            openCalls += "usr/bin/tool"
+            ByteArrayInputStream(toolAsset.toByteArray())
+        }
+        stubDigestManifest(
+            mapOf(
+                "vscode-reh/a.js" to firstAsset.toByteArray(),
+                "vscode-reh/b.js" to secondAsset.toByteArray(),
+                "usr/bin/tool" to toolAsset.toByteArray(),
+            ),
+        )
+        SetupStepStrings.stub(context)
+
+        val blocker = interruptedFirstRun()
+        val firstKey = fileKeyOf(first)
+        val toolKey = fileKeyOf(toolFile)
+        blocker.close()
+        openCalls.clear()
+
+        val retry = setup(bundledUsrBytes = toolAsset.toByteArray().size.toLong())
+        val progress = mutableListOf<Pair<String, Int>>()
+        retry.onProgress = { message, percent -> progress += message to percent }
+        val result = try {
+            runBlocking { retry.runSetup() }
+        } finally {
+            retry.onProgress = null
+        }
+
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, result)
+        assertEquals(firstAsset, first.readText())
+        assertEquals(secondAsset, second.readText())
+        assertEquals(toolAsset, toolFile.readText())
+        assertEquals(firstKey, fileKeyOf(first), "matched file must keep its inode on a same-build retry")
+        assertEquals(toolKey, fileKeyOf(toolFile), "matched usr file must keep its inode on a same-build retry")
+        assertFalse("vscode-reh/a.js" in openCalls, "matched asset must not be opened from the APK on retry")
+        assertFalse("usr/bin/tool" in openCalls, "matched usr asset must not be opened from the APK on retry")
+        val toolsMessage = SetupStepStrings.text("setup_step_tools")
+        assertTrue(
+            (toolsMessage to 82) in progress,
+            "skipping a matched file by digest during resumeSameBuild must still count its bytes toward progress (progress=$progress)",
+        )
+    }
+
+    @Test
+    fun `a retry without a digest manifest keeps a file of the asset's length`() {
+        val blocker = interruptedFirstRun()
+        val firstKey = fileKeyOf(first)
+
+        first.writeText(tampered)
+        blocker.close()
+
+        val result = runBlocking { setup().runSetup() }
+
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, result)
+        assertEquals(secondAsset, second.readText())
+        assertEquals(
+            tampered,
+            first.readText(),
+            "a retry without a digest manifest should keep a file already at the asset's length",
+        )
+        assertEquals(firstKey, fileKeyOf(first), "manifest-free length skip must keep the existing inode")
     }
 }

@@ -132,8 +132,10 @@ class FirstRunSetup(
 
     /**
      * Whether what is already on disk was written by an interrupted run of THIS
-     * exact build, which is what makes [extractAssetFile] free to skip a file it
-     * finds at the asset's own length.
+     * exact build. When no [AssetDigestManifest] is loaded, that lets
+     * [extractAssetStream] skip a file it finds at the asset's own length; when
+     * a digest manifest is present, resumed runs still verify every kept file by
+     * SHA-256 through [trySkipByDigest] rather than trusting length alone.
      *
      * Two conditions, not one. The attempt marker names the build, and an install
      * that no earlier build ever completed under is what makes the tree beneath
@@ -432,10 +434,14 @@ class FirstRunSetup(
 
         // Who wrote what is already on disk. An attempt that never reached
         // markSetupComplete() leaves this key naming its own build, so the next
-        // attempt at the SAME build knows the files under it are its own and
-        // [extractAssetFile] may skip the ones already at the right length. An
-        // upgrade sees a different key and rewrites everything, which is the
-        // point: equal length is not equal content.
+        // attempt at the SAME build knows the files under it belong to it. When
+        // [AssetDigestManifest] is present, the retry still checks each kept
+        // file against its SHA-256 manifest entry and rewrites anything whose
+        // bytes do not match (such as NUL pages after power loss); length
+        // matching under [resumeSameBuild] is only the fallback when no digest
+        // manifest exists. An upgrade sees a different key and rewrites any
+        // file without a matching digest, because equal length is not equal
+        // content.
         //
         // The key alone does not say that, which is what the first half of the
         // condition is for. The marker is written before the first byte, and the
@@ -695,10 +701,12 @@ class FirstRunSetup(
             // was written here as a guarantee and was not one:
             //
             //  - the retry is cheap in space, and skips unchanged files across both
-            //    fresh retries and upgrades: [resumeSameBuild] uses length matching
-            //    within an uncompleted fresh install, while upgrades, reinstalls,
-            //    and mixed trees verify existing files against [AssetDigestManifest]
-            //    by SHA-256 and rewrite any file whose digest or length differs.
+            //    fresh retries and upgrades: when [AssetDigestManifest] is loaded,
+            //    both [resumeSameBuild] retries and upgrades, reinstalls, and mixed
+            //    trees verify existing files against their SHA-256 manifest entry
+            //    and rewrite any file whose digest or length differs. Only when no
+            //    digest manifest exists does [resumeSameBuild] fall back to length
+            //    matching within an uncompleted fresh install.
             //  - a failure that is not about disk repeats exactly. A
             //    destination the write cannot use fails the same way every
             //    time, and the user gets "Setup failed" on each attempt with
@@ -1013,7 +1021,7 @@ class FirstRunSetup(
         }
         val dirExisted = destDir.isDirectory
         destDir.mkdirs()
-        val verifiedParent = if (dirExisted && assetDigests != null && !resumeSameBuild && canonicalDir != null) {
+        val verifiedParent = if (dirExisted && assetDigests != null && canonicalDir != null) {
             verifyParentDirSnapshot(destDir, canonicalDir)
         } else {
             null
@@ -1045,7 +1053,7 @@ class FirstRunSetup(
     ): Boolean {
         val digests = assetDigests
         if (digests != null) {
-            if (parentExisted && !resumeSameBuild && trySkipByDigest(assetPath, destPath, onBytes, verifiedParent)) {
+            if (parentExisted && trySkipByDigest(assetPath, destPath, onBytes, verifiedParent)) {
                 return true
             }
             if (assetPath in digests.directories && assetPath !in digests.entries) {
@@ -1150,7 +1158,7 @@ class FirstRunSetup(
         sameLengthIsCurrent: Boolean = false,
         required: Boolean = false,
     ): Boolean {
-        if (!resumeSameBuild && !sameLengthIsCurrent && trySkipByDigest(assetPath, destPath, onBytes)) {
+        if (!sameLengthIsCurrent && trySkipByDigest(assetPath, destPath, onBytes)) {
             return true
         }
         // Opening the asset is separated from writing it so the two failures can
@@ -1188,29 +1196,29 @@ class FirstRunSetup(
                 return false
             }
             destFile.parentFile?.mkdirs()
-            // A retry of an interrupted run of the same build leaves the file
-            // where it is when it already has the asset's own length.
+            // A retry of an interrupted run of the same build only falls back to
+            // length matching when no digest manifest is loaded.
             //
             // Nothing skipped anything before, so a Retry after a LOW_STORAGE
             // refusal or a failure at the 800th MiB re-copied all 23,000 files
             // from zero: minutes behind a bar the user has already watched once,
-            // repeated for someone who frees space in two goes. `available()` on
-            // an asset stream is the uncompressed length before any read, so this
-            // costs one stat per file and no reading at all.
+            // repeated for someone who frees space in two goes. When
+            // [assetDigests] is loaded, [trySkipByDigest] has already checked
+            // each kept file against its SHA-256 manifest entry and counted its
+            // bytes, so any file reaching this point without [sameLengthIsCurrent]
+            // failed digest verification (or was unlisted) and must be rewritten.
+            // When no manifest exists, [resumeSameBuild] still checks `available()`
+            // on the asset stream against the file on disk.
             //
-            // Guarded on [resumeSameBuild] rather than done unconditionally, and
-            // that guard is the whole of what makes it safe: equal length is not
-            // equal content, and an upgrade whose new asset happens to weigh what
-            // the old one did HAS to be written. The fast path is taken only by a
-            // run whose predecessor was interrupted under the same package
-            // identity AND on an install no earlier build ever completed under,
-            // which is what makes the file under it this build's own rather than
-            // the previous release's.
+            // Guarded on [resumeSameBuild] (alongside `assetDigests == null`)
+            // rather than done unconditionally, because equal length is not equal
+            // content: an upgrade whose new asset happens to weigh what the old
+            // one did must be written, and even on a same-build retry a power
+            // loss can leave a full-length file filled with NUL bytes.
             //
-            // It repairs rather than preserving damage. A file left truncated by
-            // a kill or a full disk has a length that does not match, so the skip
-            // passes it over and the copy runs.
-            if (resumeSameBuild || sameLengthIsCurrent) {
+            // A file left truncated by a kill or a full disk has a length that
+            // does not match either check, so the copy runs.
+            if ((resumeSameBuild && assetDigests == null) || sameLengthIsCurrent) {
                 val assetLength = stream.available().toLong()
                 if (assetLength > 0 && destFile.isFile && !Files.isSymbolicLink(destFile.toPath()) &&
                     destFile.length() == assetLength
@@ -2258,10 +2266,10 @@ class FirstRunSetup(
          * attempt that began writing and did not finish. A run refused for
          * storage leaves it exactly as it found it, having written nothing to
          * claim. Together with an install no earlier build ever completed under,
-         * it licenses [extractAssetFile] to skip a destination already at the
-         * asset's own length: the files under it were then written by this same
-         * build, so equal length is equal content in the only case it is trusted
-         * for.
+         * it licenses [extractAssetStream] to skip a destination already at the
+         * asset's own length only when no digest manifest exists; when
+         * [AssetDigestManifest] is loaded, a resumed retry still checks each
+         * kept file against its SHA-256 entry rather than trusting length.
          *
          * On its own it does NOT say that, and this said it did. On an upgrade
          * the previous release's whole tree is already on disk when this is

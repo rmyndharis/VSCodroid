@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A first-time setup resumed after an interruption now checks each file it kept against its checksum.
+
 ## [1.14.0] - 2026-12-16
 
 ### Added

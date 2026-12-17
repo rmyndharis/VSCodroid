@@ -295,8 +295,10 @@ internal fun forceDirectoryToMedia(dir: File?) {
  *   call leaves exactly the old ordering, over a window the length of the sync
  *   rather than the length of the run. It narrows; it does not close.
  * - It does nothing for a crash in the middle of extraction. The attempt marker
- *   is committed before the first byte, so a retry still resumes over files this
- *   never saw.
+ *   is committed before the first byte; when a digest manifest is present, a
+ *   resumed retry checks each kept file against its SHA-256 manifest entry and
+ *   rewrites any file whose bytes do not match, falling back to length matching
+ *   only when no manifest exists.
  *
  * `android.system.Os` has no `sync(2)`. Its only three entry points of that
  * family are `fsync`, `fdatasync` and `msync`, checked against `android.jar` at
