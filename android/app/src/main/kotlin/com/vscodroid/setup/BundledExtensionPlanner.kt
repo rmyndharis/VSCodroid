@@ -270,6 +270,7 @@ internal fun bundledDirsToExtract(
     abandoned: Set<String> = emptySet(),
     uninstalled: Set<String> = emptySet(),
     listed: Set<String>? = null,
+    userInstalled: Set<String> = emptySet(),
 ): List<String> {
     // An abandoned directory is wreckage, not an install: it must not count as
     // a copy of its own version that makes unpacking it redundant. Nor does one
@@ -283,10 +284,16 @@ internal fun bundledDirsToExtract(
     // sweeps a gallery name ([supersededExtensionDirs]), and
     // [orphanedBundledCopies] removes an unpacked bundled copy that sits beside
     // a listed one. Unpacking next to an OLDER gallery install therefore wrote
-    // 29 MiB for Python and deleted it again on every update.
+    // 29 MiB for Python and deleted it again on every update. The same holds for
+    // a VSIX or resource install the user placed via [userInstalled].
     val uninstalledIds = uninstalled.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
     val galleryIds = counted
         .filter { TARGET_PLATFORM_SUFFIX.containsMatchIn(it) }
+        .mapNotNull(::splitExtensionDir)
+        .map { it.first.lowercase(Locale.ROOT) }
+        .toSet()
+    val userInstalledIds = counted
+        .filter { it in userInstalled }
         .mapNotNull(::splitExtensionDir)
         .map { it.first.lowercase(Locale.ROOT) }
         .toSet()
@@ -299,6 +306,7 @@ internal fun bundledDirsToExtract(
         val normalizedId = id.lowercase(Locale.ROOT)
         if (normalizedId in uninstalledIds) return@filter false
         if (normalizedId in galleryIds) return@filter false
+        if (normalizedId in userInstalledIds) return@filter false
         installed.none { (otherId, otherVersion) ->
             otherId.lowercase(Locale.ROOT) == normalizedId &&
                 (otherVersion == version || isOlderVersion(version, otherVersion))
@@ -622,19 +630,27 @@ internal fun removeExtensionDir(dir: File, appRoot: File?): Boolean {
  * installed. (An earlier version of this comment claimed the scanner discovers
  * extensions by listing directories; the manifest is what it reads.)
  *
- * Only strictly older copies are named. A user who installed a newer build of the
- * same extension from the marketplace keeps it: that is their copy, and the
- * scanner already prefers it. A version that is not purely numeric is left alone
- * rather than guessed at.
+ * Only strictly older copies that were not installed by the user from a VSIX or
+ * resource ([userInstalled]) are named. A user who installed a newer build (or
+ * pinned an older VSIX) of the same extension keeps it: that is their copy,
+ * and the scanner already prefers it. A version that is not purely numeric is
+ * left alone rather than guessed at.
  */
-internal fun supersededExtensionDirs(present: List<String>, bundled: List<String>): List<String> {
-    val current = bundled.mapNotNull(::splitExtensionDir).toMap()
+internal fun supersededExtensionDirs(
+    present: List<String>,
+    bundled: List<String>,
+    userInstalled: Set<String> = emptySet(),
+): List<String> {
+    val current = bundled.mapNotNull { dir ->
+        splitExtensionDir(dir)?.let { (id, version) -> id.lowercase(Locale.ROOT) to version }
+    }.toMap()
     return present.filter { name ->
         if (name in bundled) return@filter false
+        if (name in userInstalled) return@filter false
         // Named by the gallery, so the user's, never a leftover of ours.
         if (TARGET_PLATFORM_SUFFIX.containsMatchIn(name)) return@filter false
         val (id, version) = splitExtensionDir(name) ?: return@filter false
-        val bundledVersion = current[id] ?: return@filter false
+        val bundledVersion = current[id.lowercase(Locale.ROOT)] ?: return@filter false
         isOlderVersion(version, bundledVersion)
     }
 }

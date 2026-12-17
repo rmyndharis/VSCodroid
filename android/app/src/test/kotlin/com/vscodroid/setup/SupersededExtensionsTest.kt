@@ -148,4 +148,30 @@ class SupersededExtensionsTest {
         )
         assertTrue(retiredOwnExtensionDirs(present, bundled).isEmpty())
     }
+
+    @Test
+    fun `keeps an older copy the user installed from a VSIX`() {
+        val olderVsix = "ms-python.python-2025.1.0"
+        val currentBundled = "ms-python.python-2026.5.0"
+        val present = listOf(olderVsix, currentBundled)
+        val result = supersededExtensionDirs(
+            present = present,
+            bundled = listOf(currentBundled),
+            userInstalled = setOf(olderVsix),
+        )
+        assertTrue(result.isEmpty(), "an older copy installed from a VSIX must not be swept")
+    }
+
+    @Test
+    fun `still names an older bundled copy`() {
+        val olderBundled = "ms-python.python-2025.1.0"
+        val currentBundled = "ms-python.python-2026.5.0"
+        val present = listOf(olderBundled, currentBundled)
+        val result = supersededExtensionDirs(
+            present = present,
+            bundled = listOf(currentBundled),
+            userInstalled = emptySet(),
+        )
+        assertEquals(listOf(olderBundled), result)
+    }
 }

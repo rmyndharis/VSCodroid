@@ -573,4 +573,59 @@ class BundledExtractionSplitTest {
             "a later update must not take the user's reinstall away",
         )
     }
+
+    @Test
+    fun `does not unpack the bundled copy beside a VSIX install of the same id`() {
+        val olderVsix = "ms-python.python-2026.1.0"
+        assertTrue(
+            bundledDirsToExtract(
+                present = listOf(olderVsix),
+                bundled = listOf(fetchedPython),
+                userInstalled = setOf(olderVsix),
+            ).isEmpty(),
+            "bundled copy must not be unpacked beside an older VSIX install of the same id",
+        )
+
+        val mixedCaseVsix = "pkief.material-icon-theme-5.1.0"
+        assertTrue(
+            bundledDirsToExtract(
+                present = listOf(mixedCaseVsix),
+                bundled = listOf(fetchedIcons),
+                userInstalled = setOf(mixedCaseVsix),
+            ).isEmpty(),
+            "VSIX id comparison must ignore case",
+        )
+    }
+
+    @Test
+    fun `a VSIX install at the bundled version changes nothing`() {
+        assertTrue(
+            bundledDirsToExtract(
+                present = listOf(fetchedPython),
+                bundled = listOf(fetchedPython),
+                userInstalled = setOf(fetchedPython),
+            ).isEmpty(),
+        )
+        val newerVsix = "ms-python.python-2026.9.0"
+        assertTrue(
+            bundledDirsToExtract(
+                present = listOf(newerVsix),
+                bundled = listOf(fetchedPython),
+                userInstalled = setOf(newerVsix),
+            ).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `a VSIX install of another id changes nothing`() {
+        val otherVsix = "PKief.material-icon-theme-5.1.0"
+        assertEquals(
+            listOf(fetchedPython),
+            bundledDirsToExtract(
+                present = listOf(otherVsix),
+                bundled = listOf(fetchedPython),
+                userInstalled = setOf(otherVsix),
+            ),
+        )
+    }
 }

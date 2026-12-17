@@ -62,7 +62,15 @@ internal fun FirstRunSetup.bundledExtensionsToExtract(extensionsDir: File, bundl
     val listedByDefault = manifestEntryDirs(manifestFile)
         ?.takeIf { entries -> entries.none { it.second.isEmpty() } }
         ?.mapTo(HashSet()) { it.second }
-    return bundledDirsToExtract(installed, bundled, abandoned, uninstalled, listedByDefault)
+    val userInstalled = vsixInstalledDirs(manifestFile) ?: emptySet()
+    return bundledDirsToExtract(
+        installed,
+        bundled,
+        abandoned,
+        uninstalled,
+        listedByDefault,
+        userInstalled = userInstalled,
+    )
 }
 
 
@@ -235,7 +243,13 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
     }
 
     val present = extensionsDir.list()?.toList() ?: emptyList()
-    val superseded = supersededExtensionDirs(present, bundled.toList())
+    val userInstalled = vsixInstalledDirs(manifestFile)
+    val superseded = if (userInstalled == null) {
+        Logger.w(tag, "Could not read ${manifestFile.path}; skipping superseded extension sweep")
+        emptyList()
+    } else {
+        supersededExtensionDirs(present, bundled.toList(), userInstalled = userInstalled)
+    }
     // Before the profiles are read for the sweep below: it is what lets the old copies
     // of OUR extensions go, by taking them off the lists that were keeping them.
     repointOwnExtensionsInProfiles(extensionsDir, bundled.toList(), superseded, present)
@@ -357,6 +371,38 @@ internal fun FirstRunSetup.manifestEntryDirs(manifestFile: File): List<Pair<Stri
         }
     } catch (e: Exception) {
         Logger.d(tag, "Could not read ${manifestFile.path}: ${e.message}")
+        null
+    }
+}
+
+
+/**
+ * Directory names from `extensions.json` whose `metadata.source` is `"vsix"` or
+ * `"resource"`. Returns `emptySet()` only when no manifest file or symlink
+ * exists yet, and `null` when the path is not a regular file or cannot be parsed
+ * so callers can skip destructive sweeps rather than delete a VSIX install.
+ */
+internal fun FirstRunSetup.vsixInstalledDirs(manifestFile: File): Set<String>? {
+    if (!manifestFile.exists() && !Files.isSymbolicLink(manifestFile.toPath())) return emptySet()
+    if (!manifestFile.isFile) return null
+    return try {
+        val entries = JSONArray(manifestFile.readText())
+        val dirs = HashSet<String>()
+        for (i in 0 until entries.length()) {
+            val entry = entries.getJSONObject(i)
+            val source = entry.optJSONObject("metadata")
+                ?.optString("source")
+                .orEmpty()
+                .lowercase(Locale.ROOT)
+            if (source != "vsix" && source != "resource") continue
+            val path = entry.optJSONObject("location")?.optString("path").orEmpty()
+            val dir = entry.optString("relativeLocation")
+                .ifEmpty { if (path.isEmpty()) "" else File(path).name }
+            if (dir.isNotEmpty()) dirs.add(dir)
+        }
+        dirs
+    } catch (e: Exception) {
+        Logger.w(tag, "Could not read ${manifestFile.path}: ${e.message}")
         null
     }
 }

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A first-time setup resumed after an interruption now checks each file it kept against its checksum.
+- An older version of a bundled extension installed from a VSIX file is kept across app updates.
+- Setup no longer stops on a linked folder among the app's own files; the link is replaced by a folder and what it pointed at is left alone.
+- An app update that rewrites few files needs far less free space to start.
+- A custom npm or npx function in .bashrc is no longer overridden by the app's own.
+
 ## [1.14.0] - 2026-12-16
 
 ### Added
