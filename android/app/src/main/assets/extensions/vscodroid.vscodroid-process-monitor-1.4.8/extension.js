@@ -17,12 +17,11 @@ const POLL_INTERVAL_MS = 10_000;
 // is the one in this file, and pinned against the writer's in
 // scripts/test-process-monitor.js at two of its beats of slack. Three missed
 // writes is a writer that has stopped rather than one that is a beat behind. It
-// does stop:
-// process-monitor.js lives inside the bootstrap, and a bootstrap that is
-// SIGKILLed while the editor server it forked keeps running leaves this
-// extension polling a file nobody writes for the rest of the session. Nothing
-// here could tell that from a count that was simply steady, because poll()
-// swallows every read and parse failure and keeps the last snapshot.
+// does stop if the editor server itself goes down while this extension runs, or if
+// the writer fails before writing; process-monitor.js is preloaded into the
+// editor server (server.js:1102-1125), so a killed bootstrap leaves the writer
+// running. Nothing here could tell a stopped writer from a steady count, because
+// poll() swallows every read and parse failure and keeps the last snapshot.
 const STALE_AFTER_MS = 3 * POLL_INTERVAL_MS;
 
 /**

@@ -3299,6 +3299,60 @@ esac
                 result = run([sys.executable, "-I", str(root / "scripts/check-instrumented-inventory.py")], root)
                 self.assertEqual(status, result["status"], result)
 
+    # -- check-toolchain-claims.py --------------------------------------
+
+    def test_toolchain_claims_flags_incomplete_pack_lists(self):
+        spec = importlib.util.spec_from_file_location(
+            "check_toolchain_claims",
+            SOURCE / "scripts/check-toolchain-claims.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        root = self.root / "toolchain-claims"
+        settings = root / "android/settings.gradle.kts"
+        write(settings, "\n".join([
+            'include(":app")',
+            'include(":toolchain_ruby")',
+            'include(":toolchain_java")',
+            'include(":toolchain_cpp")',
+            'include(":toolchain_codex")',
+            'include(":toolchain_copilot")',
+        ]) + "\n")
+        packs = mod.active_packs(settings)
+        self.assertEqual(
+            ["toolchain_ruby", "toolchain_java", "toolchain_cpp", "toolchain_codex", "toolchain_copilot"],
+            packs,
+        )
+
+        complete = root / "docs/complete.md"
+        write(complete, "\n".join([
+            "Language Picker offers Ruby, Java 25 and C/C++.",
+            "",
+            "All packs: Ruby, Java 25, C/C++, Codex and GitHub Copilot Chat.",
+            "",
+            "```kotlin",
+            'include(":toolchain_ruby")',
+            'include(":toolchain_java")',
+            'include(":toolchain_cpp")',
+            'include(":toolchain_codex")',
+            'include(":toolchain_copilot")',
+            "```",
+        ]) + "\n")
+        self.assertEqual([], mod.pack_list_findings(packs, docs=[complete], root=root))
+
+        missing_prose = root / "docs/missing-prose.md"
+        write(missing_prose, "All packs: Ruby, Java 25, C/C++ and Codex.\n")
+        prose_hits = mod.pack_list_findings(packs, docs=[missing_prose], root=root)
+        self.assertEqual(1, len(prose_hits))
+        self.assertIn("toolchain_copilot", prose_hits[0][2])
+
+        missing_ids = root / "docs/missing-ids.md"
+        write(missing_ids, 'assetPacks += listOf(":toolchain_ruby", ":toolchain_java", ":toolchain_cpp", ":toolchain_codex")\n')
+        id_hits = mod.pack_list_findings(packs, docs=[missing_ids], root=root)
+        self.assertEqual(1, len(id_hits))
+        self.assertIn("toolchain_copilot", id_hits[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()

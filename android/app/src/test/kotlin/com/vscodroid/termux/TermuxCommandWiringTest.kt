@@ -47,7 +47,10 @@ class TermuxCommandWiringTest {
 
     @Test
     fun `the screen reads nothing from the intent that started it`() {
-        listOf("intent.", "getIntent()", "savedInstanceState?.get", "onNewIntent").forEach {
+        assertFalse(Regex("""\bintent\s*(\?\.|!!\.|\.)""").containsMatchIn(screen)) {
+            "the Run in Termux screen reads intent, so a caller could fill it"
+        }
+        listOf("getIntent()", "savedInstanceState?.get", "onNewIntent").forEach {
             assertFalse(it in screen) { "the Run in Termux screen reads $it, so a caller could fill it" }
         }
     }

@@ -73,6 +73,17 @@ class SafManagerNoticeForwardingTest {
         assertEquals(listOf(Triple("Docs", 2, "notes.md"), Triple("Docs", 1, "other.md")), told)
     }
 
+    @Test
+    fun `every open that leaves differing files on a clockless provider is told`() {
+        val told = mutableListOf<Triple<String, Int, String>>()
+        manager.onFilesLeftDiffering { folder, count, first -> told += Triple(folder.name, count, first) }
+
+        engine.onFilesLeftDiffering(File("Docs"), 2, "notes.md")
+        engine.onFilesLeftDiffering(File("Docs"), 1, "other.md")
+
+        assertEquals(listOf(Triple("Docs", 2, "notes.md"), Triple("Docs", 1, "other.md")), told)
+    }
+
     /** At most once per folder open, so nothing throttles it either. */
     @Test
     fun `every open whose changes were not all sent is told`() {

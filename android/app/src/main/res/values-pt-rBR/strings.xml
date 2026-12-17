@@ -446,6 +446,16 @@
         <item quantity="many">%2$s: %1$d arquivos, entre eles %3$s, ficam só no VSCodroid, porque podem ter sido excluídos na pasta do dispositivo. Salve um arquivo novamente para enviá-lo para lá.</item>
         <item quantity="other">%2$s: %1$d arquivos, entre eles %3$s, ficam só no VSCodroid, porque podem ter sido excluídos na pasta do dispositivo. Salve um arquivo novamente para enviá-lo para lá.</item>
     </plurals>
+    <!-- Files left differing between the app and a device folder whose provider reports no
+         modification times, so neither copy was changed. Saving again sends the app's copy.
+         The string is for one file (%1$s the folder, %2$s the file); the plural is used for
+         two or more and names the first of them (%3$s). -->
+    <string name="saf_file_left_differing">%1$s: o arquivo %2$s difere da cópia na pasta do dispositivo, e essa pasta não informa horários de modificação, então nenhuma cópia foi alterada. Salve-o novamente para enviar a sua para lá.</string>
+    <plurals name="saf_files_left_differing">
+        <item quantity="one">%2$s: %1$d arquivo, %3$s, difere da cópia na pasta do dispositivo, e essa pasta não informa horários de modificação, então nenhuma cópia foi alterada. Salve-o novamente para enviar a sua para lá.</item>
+        <item quantity="many">%2$s: %1$d arquivos, entre eles %3$s, diferem das cópias na pasta do dispositivo, e essa pasta não informa horários de modificação, então nenhuma cópia foi alterada. Salve um arquivo novamente para enviar o seu para lá.</item>
+        <item quantity="other">%2$s: %1$d arquivos, entre eles %3$s, diferem das cópias na pasta do dispositivo, e essa pasta não informa horários de modificação, então nenhuma cópia foi alterada. Salve um arquivo novamente para enviar o seu para lá.</item>
+    </plurals>
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it

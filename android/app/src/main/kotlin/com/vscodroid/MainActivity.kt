@@ -40,6 +40,7 @@ import com.vscodroid.util.drawBehindSystemBars
 import com.vscodroid.util.paintWindow
 import com.vscodroid.util.CrashReporter
 import com.vscodroid.util.StorageManager
+import com.vscodroid.util.measureDocument
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -653,20 +654,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
          * measured after that open would always look empty.
          */
         override fun measureDestination(destination: Uri): DocumentMeasure? {
-            val pfd = contentResolver.openFileDescriptor(destination, "r") ?: return null
-            pfd.use {
-                val fd = it.fileDescriptor
-                val stat = Os.fstat(fd)
-                if (!OsConstants.S_ISREG(stat.st_mode)) return DocumentMeasure(length = null)
-                // A file system with no blocks at all is a pseudo one that says nothing about
-                // room, and taking its zero at face value would refuse every save.
-                val free = try {
-                    Os.fstatvfs(fd).takeIf { vfs -> vfs.f_blocks > 0 }?.let { vfs -> vfs.f_bavail * vfs.f_frsize }
-                } catch (e: ErrnoException) {
-                    null
-                }
-                return DocumentMeasure(stat.st_size, occupied = stat.st_blocks * 512, free = free)
-            }
+            return measureDocument(contentResolver, destination)
         }
 
         override fun destinationName(destination: Uri): String? {
@@ -987,6 +975,16 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         safManager.onFilesKeptInApp { dir, count, first ->
             val folder = mirrorDisplayName(storage.getPersistedFolders(), dir)
             val message = filesKeptInAppNotice(appContext.resources, folder, count, first)
+            toMainThread.post {
+                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
+            }
+        }
+
+        // Files left differing between the app and a device folder whose provider reports no
+        // modification times, so neither copy was overwritten. Saving again sends the app's copy.
+        safManager.onFilesLeftDiffering { dir, count, first ->
+            val folder = mirrorDisplayName(storage.getPersistedFolders(), dir)
+            val message = filesLeftDifferingNotice(appContext.resources, folder, count, first)
             toMainThread.post {
                 AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
             }

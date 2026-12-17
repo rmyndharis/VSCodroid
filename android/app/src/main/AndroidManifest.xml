@@ -85,6 +85,10 @@
         android:theme="@style/Theme.VSCodroid"
         tools:targetApi="34">
 
+        <meta-data
+            android:name="android.webkit.WebView.MetricsOptOut"
+            android:value="true" />
+
         <!-- Splash screen: shown during setup (first-run extraction, the
              toolchain picker and its downloads). MainActivity, not this,
              starts the server. -->

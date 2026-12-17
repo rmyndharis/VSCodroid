@@ -90,7 +90,7 @@ class ProcessManagerTest {
         every { Environment.getServerScript(any()) } returns "server.js"
         every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
         every { Environment.getExtensionsDir(any()) } returns "extensions"
-        every { Environment.getUserDataDir(any()) } returns "data"
+        every { Environment.getUserDataDir(any()) } returns File(tempDir, "data").path
         every { Environment.getLogsDir(any()) } returns File(tempDir, "logs").path
 
         contextMock = mockk<Context>(relaxed = true)
@@ -1728,6 +1728,66 @@ class ProcessManagerTest {
         )
     }
 
+    @Test
+    fun `a missing token file is written before the spawn`() {
+        val tokenFile = File(Environment.getConnectionTokenPath(contextMock))
+        assertFalse(tokenFile.exists(), "the fixture must start without a token file")
+        var atSpawn: String? = null
+        every { Environment.buildProcessEnvironment(any(), any()) } answers {
+            atSpawn = tokenFile.takeIf { it.isFile }?.readText()
+            emptyMap()
+        }
+
+        val exited = CountDownLatch(1)
+        manager.onServerCrashed = { exited.countDown() }
+        val outcome = manager.startServerOutcome()
+        assertEquals(ServerStartOutcome.SPAWNED, outcome)
+        assertTrue(exited.await(5, TimeUnit.SECONDS), "watchdog never reported the exit")
+
+        assertTrue(tokenFile.isFile, "a missing token file must be created before spawning")
+        val written = tokenFile.readText().trim()
+        assertTrue(
+            written.length == 36 && runCatching { UUID.fromString(written) }.isSuccess,
+            "expected a UUID token, got: $written",
+        )
+        assertEquals(written, atSpawn?.trim(), "the token must be written before the server process spawns")
+    }
+
+    @Test
+    fun `a start that cannot write the token is not started`() {
+        ServerSocket(0, 0, InetAddress.getByName("127.0.0.1")).use { holder ->
+            val home = holder.localPort
+            val prefs = mockk<android.content.SharedPreferences>(relaxed = true) {
+                every { getInt("server_port", any()) } returns home
+            }
+            every { contextMock.getSharedPreferences(any(), any()) } returns prefs
+            val gateway = EditorGateway.instance
+            every { gateway.bind(home) } throws java.net.BindException("Home busy")
+
+            val tokenDir = File(Environment.getConnectionTokenPath(contextMock)).apply {
+                mkdirs()
+                File(this, "occupied").writeText("keep")
+            }
+            assertTrue(tokenDir.isDirectory)
+
+            val exited = CountDownLatch(1)
+            manager.onServerCrashed = { exited.countDown() }
+            val outcome = manager.startServerOutcome()
+            if (outcome == ServerStartOutcome.SPAWNED) exited.await(5, TimeUnit.SECONDS)
+
+            assertEquals(ServerStartOutcome.NOT_STARTED, outcome)
+            assertFalse(manager.isRunning(), "a start without a readable token must not spawn a server")
+            assertNull(manager.serverProcessField)
+            assertNull(gateway.boundPort, "a refused start must release the temporary origin it bound")
+            assertEquals(0, manager.port)
+            val lines = File(tempDir, "logs/server.log").takeIf { it.isFile }?.readLines().orEmpty()
+            assertTrue(
+                lines.any { it.contains("token", ignoreCase = true) },
+                "server.log must explain that the token could not be written: $lines",
+            )
+        }
+    }
+
     /**
      * Writes the token where the server actually puts it, through the same
      * derivation production uses.
@@ -1871,7 +1931,7 @@ class ServerReadinessTest {
         every { Environment.getServerScript(any()) } returns "server.js"
         every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
         every { Environment.getExtensionsDir(any()) } returns "extensions"
-        every { Environment.getUserDataDir(any()) } returns "data"
+        every { Environment.getUserDataDir(any()) } returns File(tempDir, "data").path
         every { Environment.getLogsDir(any()) } returns "logs"
 
         contextMock = mockk<Context>(relaxed = true)
@@ -2364,7 +2424,7 @@ class HeldPortReadinessTest {
         every { Environment.getServerScript(any()) } returns "server.js"
         every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
         every { Environment.getExtensionsDir(any()) } returns "extensions"
-        every { Environment.getUserDataDir(any()) } returns "data"
+        every { Environment.getUserDataDir(any()) } returns File(tempDir, "data").path
         every { Environment.getLogsDir(any()) } returns "logs"
 
         contextMock = mockk<Context>(relaxed = true)
@@ -2942,7 +3002,7 @@ class AdoptionTest {
         every { Environment.getServerScript(any()) } returns "server.js"
         every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
         every { Environment.getExtensionsDir(any()) } returns "extensions"
-        every { Environment.getUserDataDir(any()) } returns "data"
+        every { Environment.getUserDataDir(any()) } returns File(tempDir, "data").path
         every { Environment.getLogsDir(any()) } returns "logs"
         every { Environment.getConnectionTokenPath(any()) } returns tokenFile.path
 
@@ -3323,21 +3383,25 @@ class AdoptionTest {
     }
 
     @Test
-    fun `a token file that cannot be rewritten is removed rather than kept`() {
-        // Kills: keeping the file when the rewrite fails. The server reuses any token
-        // it finds there, so a file the app cannot open for writing (its write bit
-        // cleared from a terminal, which runs as the app) would carry the token the
-        // port holder may have been sent across every spawn.
+    fun `a token file that cannot be rewritten is replaced rather than kept`() {
+        // Kills: keeping the old token when an in-place rewrite fails (for example,
+        // its write bit cleared from a terminal, which runs as the app). Replacing
+        // the file gives the fresh spawn a new token without keeping the old one.
         val tokenPath = File(tempDir, "token").toPath()
         Files.setPosixFilePermissions(tokenPath, PosixFilePermissions.fromString("r--------"))
         assumeFalse(Files.isWritable(tokenPath), "root writes through the mode, so the rewrite cannot fail")
 
         spawnOverStranger()
 
-        assertFalse(
-            tokenPath.toFile().exists(),
+        assertTrue(tokenPath.toFile().isFile, "a replacement token file must exist after spawn")
+        val rotated = tokenPath.toFile().readText().trim()
+        assertNotEquals(
+            token, rotated,
             "the old token outlived a spawn because its file could not be rewritten",
         )
+        assertTrue(Regex("[0-9A-Za-z_-]{36}").matches(rotated)) {
+            "expected a UUID token, got: $rotated"
+        }
     }
 
     @Test
@@ -3384,6 +3448,32 @@ class AdoptionTest {
 
         assertTrue(manager.probeReadiness(), "the adopted server answers, so it is ready")
         assertEquals(token, manager.connectionToken, "readiness must load the token the adopted server holds")
+    }
+
+    @Test
+    fun `a survivor whose token file is gone is reaped, not adopted`() {
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        val killed = mutableListOf<Int>()
+        manager.killRecordedProcess = { killed += it }
+        val tokenFile = File(tempDir, "token")
+        assertTrue(tokenFile.delete(), "the fixture must remove the token file beforehand")
+
+        val exited = CountDownLatch(1)
+        manager.onServerCrashed = { exited.countDown() }
+        val outcome = manager.startServerOutcome()
+        assertEquals(ServerStartOutcome.SPAWNED, outcome)
+        assertTrue(exited.await(5, TimeUnit.SECONDS), "watchdog never reported the exit of the fresh spawn")
+
+        assertFalse(manager.isAdopted(), "a survivor without a token file must not be adopted")
+        assertEquals(listOf(4242), killed, "an unadopted survivor must be reaped")
+        assertTrue(tokenFile.isFile, "spawning a fresh server must write a new token file")
+        val fresh = tokenFile.readText().trim()
+        assertNotEquals(token, fresh)
+        assertTrue(
+            fresh.length == 36 && runCatching { UUID.fromString(fresh) }.isSuccess,
+            "expected a UUID token, got: $fresh",
+        )
     }
 
     @Test
@@ -5575,7 +5665,7 @@ class HomePortTest {
         every { Environment.getServerScript(any()) } returns "server.js"
         every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
         every { Environment.getExtensionsDir(any()) } returns "extensions"
-        every { Environment.getUserDataDir(any()) } returns "data"
+        every { Environment.getUserDataDir(any()) } returns File(tempDir, "data").path
         every { Environment.getLogsDir(any()) } returns "logs"
 
         stored = 0
@@ -6146,7 +6236,7 @@ class ServerOutputDrainTest {
         every { Environment.getNodePath(any()) } returns "/bin/echo"
         every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
         every { Environment.getExtensionsDir(any()) } returns "extensions"
-        every { Environment.getUserDataDir(any()) } returns "data"
+        every { Environment.getUserDataDir(any()) } returns File(tempDir, "data").path
         every { Environment.getLogsDir(any()) } returns logs.path
     }
 

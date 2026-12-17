@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.res.Resources
 import com.vscodroid.R
 import com.vscodroid.filesKeptInAppNotice
+import com.vscodroid.filesLeftDifferingNotice
 import com.vscodroid.uploadIncompleteNotice
 import io.mockk.every
 import io.mockk.mockk
@@ -162,6 +163,24 @@ class WriteBackNoticeWiringTest {
         )
     }
 
+    @Test
+    fun `MainActivity names a file a clockless provider left differing on the device`() {
+        val source = activitySource()
+
+        assertTrue(
+            Regex("""(?m)^\s*safManager\.onFilesLeftDiffering\s*\{""").containsMatchIn(source),
+            "nothing wires the notice for files left differing on a clockless provider",
+        )
+        assertTrue(
+            Regex("""(?m)^\s*[^/\n]*saf_file_left_differing\b""").containsMatchIn(source),
+            "a single differing file is not named in its own wording",
+        )
+        assertTrue(
+            Regex("""(?m)^\s*[^/\n]*saf_files_left_differing\b""").containsMatchIn(source),
+            "more than one differing file has no wording of its own",
+        )
+    }
+
     /**
      * The inbound direction, which is the one where the wording matters most and the
      * one a shared seam would have got wrong: these documents are on the device and did
@@ -316,12 +335,14 @@ class WriteBackNoticeWiringTest {
     private fun englishResources(): Resources = mockk {
         for ((id, name) in listOf(
             R.string.saf_file_kept_in_app to "saf_file_kept_in_app",
+            R.string.saf_file_left_differing to "saf_file_left_differing",
             R.string.saf_upload_capped to "saf_upload_capped",
         )) {
             every { getString(id, *anyVararg()) } answers { template(name).format(*(args.last() as Array<*>)) }
         }
         for ((id, name) in listOf(
             R.plurals.saf_files_kept_in_app to "saf_files_kept_in_app",
+            R.plurals.saf_files_left_differing to "saf_files_left_differing",
             R.plurals.saf_upload_incomplete to "saf_upload_incomplete",
         )) {
             every { getQuantityString(id, any(), *anyVararg()) } answers {
@@ -346,6 +367,19 @@ class WriteBackNoticeWiringTest {
         val three = filesKeptInAppNotice(resources, "Docs", 3, "notes.md")
         assertTrue(three.startsWith("Docs: ") && "notes.md" in three && "3" in three, three)
         verify { resources.getQuantityString(R.plurals.saf_files_kept_in_app, 3, 3, "Docs", "notes.md") }
+    }
+
+    @Test
+    fun `a file left differing on a clockless provider is named in the sentence for its folder`() {
+        val resources = englishResources()
+
+        val one = filesLeftDifferingNotice(resources, "Docs", 1, "notes.md")
+        assertTrue(one.startsWith("Docs: ") && "notes.md" in one, one)
+        verify { resources.getString(R.string.saf_file_left_differing, "Docs", "notes.md") }
+
+        val three = filesLeftDifferingNotice(resources, "Docs", 3, "notes.md")
+        assertTrue(three.startsWith("Docs: ") && "notes.md" in three && "3" in three, three)
+        verify { resources.getQuantityString(R.plurals.saf_files_left_differing, 3, 3, "Docs", "notes.md") }
     }
 
     @Test

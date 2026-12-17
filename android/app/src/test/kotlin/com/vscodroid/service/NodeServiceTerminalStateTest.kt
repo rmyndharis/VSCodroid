@@ -74,7 +74,7 @@ class NodeServiceTerminalStateTest {
         every { Environment.getServerScript(any()) } returns "server.js"
         every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
         every { Environment.getExtensionsDir(any()) } returns "extensions"
-        every { Environment.getUserDataDir(any()) } returns "data"
+        every { Environment.getUserDataDir(any()) } returns File(temp, "data").path
         every { Environment.getLogsDir(any()) } returns File(temp, "logs").path
         every { Environment.getServerDir(any()) } returns File(temp, "server").path
 
@@ -316,6 +316,10 @@ class NodeServiceTerminalStateTest {
         val proc = File(temp, "proc/9303").apply { mkdirs() }
         File(proc, "cmdline").writeText("/lib/libnode.so\u0000/data/server/vscode-reh/out/server-main.js\u0000")
         File(proc, "environ").writeText("VSCODROID_SERVER_RUN_ID=$owner\u0000")
+        File(Environment.getConnectionTokenPath(context)).apply {
+            parentFile!!.mkdirs()
+            writeText("retry-raced-token")
+        }
 
         mockedGateway.bind(stubPort)
         fun setRacedField(name: String, value: Any?) {

@@ -135,7 +135,7 @@ Developers increasingly work across multiple devices, yet Android (the world's m
 
 | Feature | Description | Milestone |
 |---------|-------------|-----------|
-| On-demand Toolchains | Ruby, Java 25 and C/C++, chosen in the Language Picker, and Codex, added from the Toolchains screen: Play Asset Delivery on Play installs, ZIPs from GitHub Releases otherwise | M3 |
+| On-demand Toolchains | Ruby, Java 25 and C/C++, chosen in the Language Picker, and Codex and GitHub Copilot Chat, added from the Toolchains screen: Play Asset Delivery on Play installs, ZIPs from GitHub Releases otherwise | M3 |
 | Language Picker | First-run UI for selecting which toolchains to install | M3 |
 | Package Manager | `vscodroid pkg install <package>`, not built; on the post-release roadmap | Post-release |
 | Pre-bundled Extensions | Themes, icon packs, language basics offline | M3 |

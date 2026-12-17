@@ -234,7 +234,7 @@ class NodeService : Service() {
 
             StartCommand.RESTART_REQUESTED -> {
                 Logger.i(tag, "Restart requested; stopping current server before launching a fresh one")
-                shutdown()
+                shutdown(keepOrigin = true)
                 isServiceRunning = true
                 servingProcessWide = true
                 START_STICKY
@@ -562,7 +562,7 @@ class NodeService : Service() {
      * notification is taken down and the service is stopped before anything the
      * activity does can re-enter.
      */
-    private fun shutdown() {
+    private fun shutdown(keepOrigin: Boolean = false) {
         isServiceRunning = false
         servingProcessWide = false
         cancelLaunch()
@@ -589,10 +589,11 @@ class NodeService : Service() {
                 try {
                     processes.stopServer()
                 } finally {
-                    // A temporary origin, taken because home was busy, goes with the stop, also
+                    // A temporary origin, taken because home was busy, goes with a stop, also
                     // one that threw: the process outlives the service, and opening the editor
-                    // again must try home.
-                    processes.releaseAwayOrigin()
+                    // again must try home. A restart keeps the current origin so the open
+                    // editor stays on the same page and keeps its unsaved changes.
+                    if (!keepOrigin) processes.releaseAwayOrigin()
                 }
             },
             onMain = mainExecutor,

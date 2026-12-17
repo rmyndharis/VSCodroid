@@ -745,7 +745,7 @@ fun listSshKeys(authToken: String): String
 #### Toolchain Control
 
 `ToolchainRegistry.available` is the source for what these can name. It lists Ruby,
-Java 25, C/C++ and Codex.
+Java 25, C/C++, Codex and GitHub Copilot Chat.
 
 ```kotlin
 @JavascriptInterface

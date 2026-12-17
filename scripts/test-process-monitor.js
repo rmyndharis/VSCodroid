@@ -467,6 +467,47 @@ function checkPreloadStripsItself(baseTmp) {
     }
 }
 
+function checkRecycledPidStartsFreshBaseline(baseTmp) {
+    const out = fs.mkdtempSync(path.join(baseTmp, 'recycled-ls-'));
+    const proc = path.join(out, 'proc');
+    const RECYCLED_PID = 3099;
+    writeProc(proc, RECYCLED_PID, [NODE, HEAP, '/extensions/tsserver.js']);
+    process.env.TMPDIR = out;
+    const snapshotPath = path.join(out, 'vscodroid-processes.json');
+
+    const baseTime = Date.now();
+    const realNow = Date.now;
+    let fakeNow = baseTime;
+    Date.now = () => fakeNow;
+    try {
+        monitor.start({ procRoot: proc });
+        monitor.stop();
+        const first = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+        assert.strictEqual(first.tree.find((e) => e.pid === RECYCLED_PID).idle, false);
+
+        fs.rmSync(path.join(proc, String(RECYCLED_PID)), { recursive: true, force: true });
+        fakeNow = baseTime + 1000;
+        monitor.start({ procRoot: proc });
+        monitor.stop();
+
+        writeProc(proc, RECYCLED_PID, [NODE, HEAP, '/extensions/tsserver.js']);
+        fakeNow = baseTime + 6 * 60 * 1000;
+        monitor.start({ procRoot: proc });
+        monitor.stop();
+        const third = JSON.parse(fs.readFileSync(snapshotPath, 'utf8'));
+        const restarted = third.tree.find((e) => e.pid === RECYCLED_PID);
+        assert.ok(restarted, `recycled pid ${RECYCLED_PID} missing from snapshot`);
+        assert.strictEqual(
+            restarted.idle, false,
+            'a language server that left /proc and returned as a new process inherited the old ' +
+                'process idle baseline instead of starting fresh',
+        );
+    } finally {
+        Date.now = realNow;
+        fs.rmSync(out, { recursive: true, force: true });
+    }
+}
+
 /**
  * A bootstrap server.js reached through a symlinked directory (such as Android
  * /data/user/0 vs /data/data) still classifies as 'bootstrap', while an
@@ -1007,6 +1048,7 @@ function run(tmp, proc, signals) {
     const moved = checkRehAnchorFollowsTheTree(tmp);
     checkSymlinkedBootstrapPath(tmp);
     checkPreloadStripsItself(tmp);
+    checkRecycledPidStartsFreshBaseline(tmp);
 
     assert.deepStrictEqual(
         signals, [],

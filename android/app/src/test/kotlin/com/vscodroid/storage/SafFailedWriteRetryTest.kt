@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.FileObserver
 import android.os.SystemClock
 import android.provider.DocumentsContract
+import com.vscodroid.webview.DocumentMeasure
 import io.mockk.every
 import io.mockk.mockkStatic
 import kotlinx.coroutines.runBlocking
@@ -291,6 +292,37 @@ class SafFailedWriteRetryTest : SafInitialSyncTestBase() {
         save(engine, "notes.md", "EDIT")
 
         assertEquals("EDIT", sent("doc-uri:doc:notes.md"))
+        assertTrue(engine.heldBack.isEmpty())
+        assertEquals(emptyList<String>(), lost)
+    }
+
+    @Test
+    fun `a save that cannot fit leaves the device document as it was and is held back`() {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+        engine.documentRoom = { DocumentMeasure(10, occupied = 4096, free = 0) }
+        var wtOpened = false
+        every { resolver.openOutputStream(any(), "wt") } answers {
+            wtOpened = true
+            ByteArrayOutputStream().also { written[firstArg<Uri>().toString()] = it }
+        }
+
+        save(engine, "notes.md", "X".repeat(100_000))
+
+        assertFalse(wtOpened, "a save that cannot fit opened the document with wt and truncated it")
+        assertNull(sent("doc-uri:doc:notes.md"), "a save that cannot fit wrote to the device document")
+        assertEquals(listOf("notes.md"), lost, "a save that cannot fit was not announced")
+        assertTrue(held(engine, "notes.md") != null, "a save that cannot fit was not held back")
+        assertTrue(journal.isFile, "the journal no longer says the device never got the edit")
+    }
+
+    @Test
+    fun `a document whose room cannot be measured is written as before`() {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+        engine.documentRoom = { null }
+
+        save(engine, "notes.md", "UPDATED CONTENT")
+
+        assertEquals("UPDATED CONTENT", sent("doc-uri:doc:notes.md"))
         assertTrue(engine.heldBack.isEmpty())
         assertEquals(emptyList<String>(), lost)
     }

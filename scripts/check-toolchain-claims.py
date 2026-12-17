@@ -41,6 +41,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 MANAGER = ROOT / "android/app/src/main/kotlin/com/vscodroid/setup/ToolchainManager.kt"
+SETTINGS = ROOT / "android/settings.gradle.kts"
 EXTENSIONS = ROOT / "android/app/src/main/assets/extensions"
 
 
@@ -141,6 +142,19 @@ RETIRED_SPELLINGS = {
     ],
 }
 
+PACK_SPELLINGS = {
+    "toolchain_ruby": r"\bRuby\b",
+    "toolchain_java": r"\bJava(?:\s+25)?\b",
+    "toolchain_cpp": r"C/C\+\+",
+    "toolchain_codex": r"\bCodex\b",
+    "toolchain_copilot": r"(?:GitHub\s+)?Copilot(?:\s+Chat)?\b",
+}
+
+PACK_LIST_DOCS = list(dict.fromkeys([
+    *[path for path in OFFER_FILES if path.suffix == ".md"],
+    ROOT / "CONTRIBUTING.md",
+]))
+
 # Ordinary English that the capitalised name collides with. These are cut OUT of
 # a line before it is searched, rather than excusing the whole line: the
 # sentences that state how toolchains are delivered are exactly the ones that say
@@ -232,54 +246,141 @@ def retired_ids():
     return ids
 
 
+def active_packs(settings_path=SETTINGS):
+    """Toolchain asset packs included in `android/settings.gradle.kts`."""
+    if not settings_path.is_file():
+        sys.exit(f"FAIL {settings_path.relative_to(ROOT)} is absent")
+    text = settings_path.read_text(encoding="utf-8")
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    packs = re.findall(r'include\(\s*":(toolchain_[a-z0-9_]+)"\s*\)', text)
+    if not packs:
+        sys.exit(
+            f"FAIL no toolchain_* pack found in {settings_path.relative_to(ROOT)}; "
+            "cannot verify pack lists"
+        )
+    return list(dict.fromkeys(packs))
+
+
+def doc_units(text):
+    """Yield `(start_line, block_text, in_code_fence)` for paragraphs and table rows."""
+    lines = text.splitlines()
+    buf = []
+    buf_start = 1
+    in_fence = False
+
+    def flush():
+        if buf:
+            yield (buf_start, "\n".join(buf), in_fence)
+            buf.clear()
+
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            yield from flush()
+            in_fence = not in_fence
+            continue
+        if not in_fence and stripped.startswith("|"):
+            yield from flush()
+            yield (idx, line, False)
+            continue
+        if not stripped:
+            yield from flush()
+            continue
+        if not buf:
+            buf_start = idx
+        buf.append(line)
+    yield from flush()
+
+
+def pack_list_findings(packs, docs=PACK_LIST_DOCS, root=ROOT):
+    """Find blocks that list the pack set without naming every pack in settings.gradle.kts."""
+    missing_spellings = [p for p in packs if p not in PACK_SPELLINGS]
+    if missing_spellings:
+        sys.exit(
+            f"FAIL {', '.join(missing_spellings)} is in settings.gradle.kts but has no "
+            "entry in PACK_SPELLINGS"
+        )
+    pack_patterns = {p: re.compile(PACK_SPELLINGS[p]) for p in packs}
+    picker_and_extra = ("toolchain_ruby", "toolchain_java", "toolchain_cpp", "toolchain_codex")
+    findings = []
+    for path in docs:
+        if not path.exists():
+            sys.exit(f"FAIL {path.relative_to(root)} is listed here but absent")
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(root)
+        for line_no, block, in_fence in doc_units(text):
+            if re.search(r"\btoolchain_ruby\b", block) and re.search(r"\btoolchain_codex\b", block):
+                absent = [p for p in packs if not re.search(rf"\b{re.escape(p)}\b", block)]
+                if absent:
+                    findings.append((rel, line_no, ", ".join(absent), block.splitlines()[0].strip()[:96]))
+                continue
+            if not in_fence and all(p in pack_patterns and pack_patterns[p].search(block) for p in picker_and_extra):
+                absent = [p for p in packs if not pack_patterns[p].search(block)]
+                if absent:
+                    findings.append((rel, line_no, ", ".join(absent), block.splitlines()[0].strip()[:96]))
+    return findings
+
+
 def main():
+    packs = active_packs()
     ids = retired_ids()
     if not ids:
         print("ok      nothing is retired, so nothing can be offered in error")
-        return 0
+    else:
+        missing = [i for i in ids if i not in RETIRED_SPELLINGS]
+        if missing:
+            sys.exit(
+                f"FAIL {', '.join(missing)} is retired but has no entry in "
+                "RETIRED_SPELLINGS, so this check would pass without looking"
+            )
 
-    missing = [i for i in ids if i not in RETIRED_SPELLINGS]
-    if missing:
-        sys.exit(
-            f"FAIL {', '.join(missing)} is retired but has no entry in "
-            "RETIRED_SPELLINGS, so this check would pass without looking"
-        )
+        patterns = [
+            (i, re.compile(p)) for i in ids for p in RETIRED_SPELLINGS[i]
+        ]
 
-    patterns = [
-        (i, re.compile(p)) for i in ids for p in RETIRED_SPELLINGS[i]
-    ]
+        findings = []
+        for path in OFFER_FILES:
+            if not path.exists():
+                sys.exit(f"FAIL {path.relative_to(ROOT)} is listed here but absent")
+            for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                # The excused wording is removed and the rest of the line is still
+                # read, so "Go to Settings, then install Go" is caught on its second
+                # half. The whole line is reported, not the scrubbed copy, because
+                # that is what a person has to go and edit.
+                scrubbed = INNOCENT.sub(" ", line)
+                for ident, pattern in patterns:
+                    if pattern.search(scrubbed):
+                        findings.append(
+                            (path.relative_to(ROOT), n, ident, line.strip()[:96])
+                        )
+                        break
 
-    findings = []
-    for path in OFFER_FILES:
-        if not path.exists():
-            sys.exit(f"FAIL {path.relative_to(ROOT)} is listed here but absent")
-        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            # The excused wording is removed and the rest of the line is still
-            # read, so "Go to Settings, then install Go" is caught on its second
-            # half. The whole line is reported, not the scrubbed copy, because
-            # that is what a person has to go and edit.
-            scrubbed = INNOCENT.sub(" ", line)
-            for ident, pattern in patterns:
-                if pattern.search(scrubbed):
-                    findings.append(
-                        (path.relative_to(ROOT), n, ident, line.strip()[:96])
-                    )
-                    break
+        if findings:
+            print(f"FAIL {len(findings)} offer(s) of a withdrawn toolchain:")
+            for path, n, ident, line in findings:
+                print(f"  {path}:{n}  names '{ident}': {line}")
+            print(
+                "  -> the picker is built from ToolchainRegistry.available and no "
+                "longer offers it; a user reading this is promised a language the "
+                "app will not install"
+            )
+            return 1
 
-    if findings:
-        print(f"FAIL {len(findings)} offer(s) of a withdrawn toolchain:")
-        for path, n, ident, line in findings:
-            print(f"  {path}:{n}  names '{ident}': {line}")
+    incomplete = pack_list_findings(packs)
+    if incomplete:
+        print(f"FAIL {len(incomplete)} incomplete toolchain pack list(s):")
+        for path, n, missing_packs, line in incomplete:
+            print(f"  {path}:{n}  omits {missing_packs}: {line}")
         print(
-            "  -> the picker is built from ToolchainRegistry.available and no "
-            "longer offers it; a user reading this is promised a language the "
-            "app will not install"
+            "  -> every document listing the on-demand pack set must name all "
+            f"packs in settings.gradle.kts ({', '.join(packs)})"
         )
         return 1
 
     print(
         f"ok      {len(OFFER_FILES)} user-facing files offer none of "
-        f"{', '.join(ids)}"
+        f"{', '.join(ids)} and {len(PACK_LIST_DOCS)} docs match all {len(packs)} active packs"
     )
     return 0
 

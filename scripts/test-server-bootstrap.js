@@ -465,6 +465,23 @@ if (process.getuid && process.getuid() !== 0) {
         !argv.some((arg) => /^--enable-proposed-api=/.test(arg)),
         `a joined form of the flag appears beside the separate one: ${JSON.stringify(argv)}`,
     );
+    assert.ok(
+        !argv.some((a) => a === '--without-connection-token' || a.startsWith('--connection-token')),
+        `the server was started without its connection token guard: ${JSON.stringify(argv)}`,
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// 5c. A server killed by SIGKILL must cause the bootstrap to exit 137 (128 + 9).
+{
+    const dir = fixture(UPSTREAM, {
+        serverMain: "process.kill(process.pid, 'SIGKILL');\n",
+    });
+    const run = boot(dir);
+    assert.strictEqual(
+        run.status, 137,
+        `a SIGKILLed server must make the bootstrap exit 137, got ${run.status}:\n${run.output}`,
+    );
     fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -2367,6 +2384,69 @@ for (const value of ['', 'files/untitled-workspaces']) {
     assert.strictEqual(odd.status, 0, `a malformed package should not stop the start:\n${odd.output}`);
     assert.ok(!fs.readFileSync(pagePath, 'utf8').includes('alert'), 'a malformed package reached the page');
     assert.match(odd.output, /Could not pin/, `an unpinned intent should be reported:\n${odd.output}`);
+    fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// Rewriting product.json and workbench.html replaces each file via rename (new inode),
+// and leftover .tmp files from killed boots are swept at bootstrap startup.
+{
+    const anchor =
+        '<meta id="vscode-workbench-web-configuration" data-settings="{{WORKBENCH_WEB_CONFIGURATION}}">';
+    const dir = fixture(UPSTREAM);
+    const rehDir = path.join(dir, 'vscode-reh');
+    const workbenchDir = path.join(rehDir, 'out', 'vs', 'code', 'browser', 'workbench');
+    fs.mkdirSync(workbenchDir, { recursive: true });
+    const productPath = path.join(rehDir, 'product.json');
+    const pagePath = path.join(workbenchDir, 'workbench.html');
+    const callbackPath = path.join(workbenchDir, 'callback.html');
+    fs.writeFileSync(pagePath, [
+        '<!DOCTYPE html>', '<html>', '\t<head>',
+        '\t\t<script nonce="{{WORKBENCH_SCRIPT_NONCE}}"></script>',
+        `\t\t${anchor}`, '\t</head>', '</html>', '',
+    ].join('\n'));
+    fs.writeFileSync(callbackPath, [
+        '<script>',
+        "window.location.href = 'intent://callback?data=1#Intent;scheme=vscodroid;end';",
+        '</script>',
+        '',
+    ].join('\n'));
+
+    const productInodeBefore = fs.statSync(productPath).ino;
+    const pageInodeBefore = fs.statSync(pagePath).ino;
+
+    fs.writeFileSync(path.join(rehDir, 'product.json.4242.tmp'), 'stale');
+    fs.writeFileSync(path.join(workbenchDir, 'workbench.html.tmp'), 'stale');
+    fs.writeFileSync(path.join(workbenchDir, 'callback.html.77.tmp'), 'stale');
+
+    const run = boot(dir, { ...UNTITLED_WORKSPACES_ENV, VSCODROID_PACKAGE: 'com.vscodroid' });
+    assert.strictEqual(run.status, 0, `atomic rewrite boot failed:\n${run.output}`);
+
+    const productInodeAfter = fs.statSync(productPath).ino;
+    const pageInodeAfter = fs.statSync(pagePath).ino;
+    assert.notStrictEqual(productInodeAfter, productInodeBefore, 'product.json was modified in place instead of renamed');
+    assert.notStrictEqual(pageInodeAfter, pageInodeBefore, 'workbench.html was modified in place instead of renamed');
+
+    const rehTmps = fs.readdirSync(rehDir).filter((n) => n.endsWith('.tmp'));
+    const wbTmps = fs.readdirSync(workbenchDir).filter((n) => n.endsWith('.tmp'));
+    assert.deepStrictEqual(rehTmps, [], `stale .tmp files remained in vscode-reh: ${rehTmps.join(', ')}`);
+    assert.deepStrictEqual(wbTmps, [], `stale .tmp files remained in workbench dir: ${wbTmps.join(', ')}`);
+
+    // Even when workbench.html and callback.html already match and are not rewritten,
+    // leftover .tmp files from a prior killed boot are still swept at startup.
+    fs.writeFileSync(path.join(rehDir, 'product.json.8888.tmp'), 'stale');
+    fs.writeFileSync(path.join(workbenchDir, 'workbench.html.tmp'), 'stale');
+    fs.writeFileSync(path.join(workbenchDir, 'callback.html.tmp'), 'stale');
+    const secondRun = boot(dir, { ...UNTITLED_WORKSPACES_ENV, VSCODROID_PACKAGE: 'com.vscodroid' });
+    assert.strictEqual(secondRun.status, 0, `second boot failed:\n${secondRun.output}`);
+    assert.deepStrictEqual(
+        fs.readdirSync(rehDir).filter((n) => n.endsWith('.tmp')), [],
+        'stale .tmp files remained in vscode-reh after second boot',
+    );
+    assert.deepStrictEqual(
+        fs.readdirSync(workbenchDir).filter((n) => n.endsWith('.tmp')), [],
+        'stale .tmp files remained in workbench dir when pages were not rewritten',
+    );
+
     fs.rmSync(dir, { recursive: true, force: true });
 }
 

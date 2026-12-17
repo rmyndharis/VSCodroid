@@ -22,6 +22,7 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -582,40 +583,52 @@ class ProcessManager internal constructor(
     }
 
     /**
-     * Gives the server about to be spawned a token no earlier one held.
+     * Ensures a fresh, readable connection token is on disk before the server
+     * spawns, and reports whether that token file can be read back.
      *
      * While our server is down the port can be bound by anything, and the page
      * and its cookie may have sent it the old token by then. A new one per spawn
      * makes what they sent worthless to the server that comes back.
      *
-     * Rewritten in place rather than deleted for the server to create again: a
-     * new file needs a free inode and block, and on a full partition the server
-     * swallows the failed write and runs with a token nobody can read, so every
-     * page load would be refused. A UUID matches the server's own format, so it
-     * reads the file and never writes it. A link is never written through, since
-     * `setLength` would truncate whatever it points at; it is removed instead,
-     * as is a file that could not be rewritten, and the server then mints one.
+     * Rewritten in place when a regular file already exists so no new inode or
+     * block is needed on a tight partition. The app writes the token in every
+     * case and the server never mints one: if the path is missing, a link, or
+     * could not be rewritten or read back, whatever sits there is removed and a
+     * fresh UUID file is created. A link is never written through, since
+     * `setLength` would truncate whatever it points at.
      */
-    private fun rotateConnectionToken() {
+    private fun rotateConnectionToken(): Boolean {
         val file = File(Environment.getConnectionTokenPath(context))
         val path = file.toPath()
+        val fresh = UUID.randomUUID().toString().toByteArray(Charsets.US_ASCII)
+        var rotatedInPlace = false
         if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
             try {
-                val fresh = UUID.randomUUID().toString().toByteArray(Charsets.US_ASCII)
                 RandomAccessFile(file, "rw").use {
                     it.write(fresh)
                     it.setLength(fresh.size.toLong())
                 }
-                return
+                rotatedInPlace = true
             } catch (e: IOException) {
+                Logger.w(tag, "Could not rewrite the connection token: ${e.message}")
+            } catch (e: SecurityException) {
                 Logger.w(tag, "Could not rewrite the connection token: ${e.message}")
             }
         }
-        try {
-            Files.deleteIfExists(path)
-        } catch (e: IOException) {
-            Logger.w(tag, "Could not replace the connection token; the new server will reuse it")
+        if (!rotatedInPlace || readTokenFile() == null) {
+            try {
+                Files.deleteIfExists(path)
+                path.parent?.let { Files.createDirectories(it) }
+                Files.write(path, fresh, StandardOpenOption.CREATE_NEW)
+            } catch (e: IOException) {
+                Logger.w(tag, "Could not write the connection token: ${e.message}")
+                return false
+            } catch (e: SecurityException) {
+                Logger.w(tag, "Could not write the connection token: ${e.message}")
+                return false
+            }
         }
+        return readTokenFile() != null
     }
 
     // -- Callbacks --
@@ -776,7 +789,7 @@ class ProcessManager internal constructor(
             val stopped = {
                 synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }
             }
-            if (recordedServerIsServing(editorNote, origin, stopped)) {
+            if (recordedServerIsServing(editorNote, origin, stopped) && readTokenFile() != null) {
                 synchronized(readinessLock) {
                     if (isShuttingDown || generation != stopGeneration || !canStart()) {
                         gateway.withdrawBackend(owner)
@@ -830,7 +843,12 @@ class ProcessManager internal constructor(
         unboundRefusalLogged = false
         // Below the adoption branch, which returned above: an adopted server holds
         // the token it started with in memory and must keep the file that names it.
-        rotateConnectionToken()
+        if (!rotateConnectionToken()) {
+            Logger.e(tag, "Could not write a readable connection token")
+            serverLog.append("Could not write a readable connection token")
+            releaseOriginOfRefusedStart(gateway, listenersAtStart, "Could not write a readable connection token")
+            return ServerStartOutcome.NOT_STARTED
+        }
         Logger.i(tag, "Starting server on port $origin")
 
         // Ensure TMPDIR is a usable directory: Android may clear cache between

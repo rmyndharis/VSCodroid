@@ -563,7 +563,7 @@ why the two checks step 2 names live there as well.
 
 - **In-app crash reporting**: Capture crash logs locally (not uploaded without consent)
 - **Play Console**: Android Vitals for crash clusters and ANR analysis
-- **User-initiated reports**: "Report a Bug" option in app settings → generates log bundle
+- **User-initiated reports**: **VSCodroid: Copy Bug Report** in the editor command palette (`vscodroid.copyBugReport` in `saf-bridge`, backed by `MainActivity.copyBugReport`) shows a redacted report preview and copies it to the clipboard (`ClipData` marked sensitive on Android 13+)
 
 **A v1.0.0 trace can be read back through Play, and not otherwise.** AGP puts the
 map inside the App Bundle as

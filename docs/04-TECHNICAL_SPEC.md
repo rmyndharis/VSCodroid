@@ -1878,7 +1878,7 @@ is intact, not that it is the right tarball.
 
 Toolchains are declared in Kotlin, in `ToolchainRegistry.available`, and both the first-run picker
 and the manage screen are built from that list, the picker leaving out an entry that sets
-`offeredInPicker = false`. Four are shipped, Ruby, Java 25, C/C++ and Codex:
+`offeredInPicker = false`. Five are shipped, Ruby, Java 25, C/C++, Codex and GitHub Copilot Chat:
 
 ```kotlin
 ToolchainInfo(
@@ -1900,6 +1900,8 @@ its code mode starts. It is a tool and not a language, so it sets `offeredInPick
 manage screen offers it. Its two ELF files sit under `<root>/lib/`, which `ToolchainManager` turns into
 no command; `codex` is a launcher the app writes beside the exec table (`addCodexRows`), because the
 engine has to start through the loader with the exec interceptor and `libselfexe.so` preloaded.
+
+The fifth is `toolchain_copilot`, the GitHub Copilot Chat extension packaged from the built Code - OSS tree. Like `toolchain_codex`, it sets `offeredInPicker = false` and is offered only on the Toolchains screen.
 
 The first two are an interpreter and a JVM, and for a long time that was a constraint rather than a
 preference. A toolchain whose compiler forks its own assembler and linker cannot work from a start
@@ -1938,9 +1940,10 @@ include(":toolchain_ruby")
 include(":toolchain_java")
 include(":toolchain_cpp")
 include(":toolchain_codex")
+include(":toolchain_copilot")
 
 // app/build.gradle.kts
-assetPacks += listOf(":toolchain_ruby", ":toolchain_java", ":toolchain_cpp", ":toolchain_codex")
+assetPacks += listOf(":toolchain_ruby", ":toolchain_java", ":toolchain_cpp", ":toolchain_codex", ":toolchain_copilot")
 ```
 
 Each asset pack module:

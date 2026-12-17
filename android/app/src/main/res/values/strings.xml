@@ -439,6 +439,15 @@
         <item quantity="one">%2$s: %1$d file, %3$s, stays only in VSCodroid, because it may have been deleted in the device folder. Save it again to send it there.</item>
         <item quantity="other">%2$s: %1$d files, %3$s among them, stay only in VSCodroid, because they may have been deleted in the device folder. Save a file again to send it there.</item>
     </plurals>
+    <!-- Files left differing between the app and a device folder whose provider reports no
+         modification times, so neither copy was changed. Saving again sends the app's copy.
+         The string is for one file (%1$s the folder, %2$s the file); the plural is used for
+         two or more and names the first of them (%3$s). -->
+    <string name="saf_file_left_differing">%1$s: %2$s differs from the copy in the device folder, and that folder reports no modification times, so neither copy was changed. Save it again to send yours there.</string>
+    <plurals name="saf_files_left_differing">
+        <item quantity="one">%2$s: %1$d file, %3$s, differs from the copy in the device folder, and that folder reports no modification times, so neither copy was changed. Save it again to send yours there.</item>
+        <item quantity="other">%2$s: %1$d files, %3$s among them, differ from the copies in the device folder, and that folder reports no modification times, so neither copy was changed. Save a file again to send yours there.</item>
+    </plurals>
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it

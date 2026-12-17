@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The app opts out of the system WebView's usage metrics.
+
 ### Fixed
 
 - A first-time setup resumed after an interruption now checks each file it kept against its checksum.
@@ -14,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Setup no longer stops on a linked folder among the app's own files; the link is replaced by a folder and what it pointed at is left alone.
 - An app update that rewrites few files needs far less free space to start.
 - A custom npm or npx function in .bashrc is no longer overridden by the app's own.
+- A device folder whose provider reports no modification times now says when a file differs from the copy on the device.
+- A save to a device folder with no room left is held back instead of emptying the file on the device.
+- Restarting the server from the Toolchains screen keeps the editor's unsaved changes when the usual port was busy at start.
+- The editor no longer opens on a bare "Forbidden" page when its access token could not be written; the start fails and says why.
+- An extension that starts a program by name or by a relative path now reaches programs kept in the app's storage.
 
 ## [1.14.0] - 2026-12-16
 

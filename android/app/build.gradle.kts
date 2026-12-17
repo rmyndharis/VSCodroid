@@ -353,7 +353,7 @@ android {
         // tree to unpack either, so the gate keeps matching what shipped.
         //
         // One walk, five figures. Each of the fields below used to call
-        // `fileTree(...).files` itself: the whole 22,320-file tree twice over
+        // `fileTree(...).files` itself: the whole asset tree twice over
         // (this total and the maximum under it) and each of the three subtrees a
         // third time. All five run during the configuration phase of every
         // invocation, `lint`, `testDebugUnitTest` and `assembleDebugAndroidTest`
@@ -391,8 +391,8 @@ android {
         // The biggest single file in that tree, which is what an install that
         // already holds the tree needs rather than the total. Extraction writes
         // through a uniquely named sibling temporary file and renames, so re-unpacking
-        // over an existing tree needs room for one more copy of one file at a time, at 1.139.1 the
-        // Copilot extension's 91.8 MiB runtime.node, and not for a second copy of
+        // over an existing tree needs room for one more copy of one file at a time, the
+        // largest single asset, and not for a second copy of
         // the tree. FirstRunSetup.requiredExtractionBytes is where the two meet.
         //
         // Measured here for the same reason the total is: it moves with every VS
@@ -466,7 +466,7 @@ android {
             isMinifyEnabled = false
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
-            // Which of the 2000-odd unit tests actually reach a line, answered by
+            // Which of the unit tests actually reach a line, answered by
             // the tooling already in the Android plugin rather than by adding a
             // coverage plugin: this switch makes the debug unit-test task emit
             // JaCoCo execution data and gives it a report task,

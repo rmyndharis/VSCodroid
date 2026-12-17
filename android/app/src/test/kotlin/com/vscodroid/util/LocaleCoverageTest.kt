@@ -363,6 +363,17 @@ class LocaleCoverageTest {
             "saf_files_kept_in_app is not called with (count, folder, first), which its %1\$d, %2\$s " +
                 "and %3\$s name",
         )
+        assertTrue(
+            Regex("""getString\(\s*R\.string\.saf_file_left_differing,\s*folder,\s*first\s*\)""")
+                .containsMatchIn(source),
+            "saf_file_left_differing is not called with (folder, first), which its %1\$s and %2\$s name",
+        )
+        assertTrue(
+            Regex("""getQuantityString\(\s*R\.plurals\.saf_files_left_differing,\s*count,\s*count,\s*folder,\s*first\s*\)""")
+                .containsMatchIn(source),
+            "saf_files_left_differing is not called with (count, folder, first), which its %1\$d, %2\$s " +
+                "and %3\$s name",
+        )
     }
 
     @Test

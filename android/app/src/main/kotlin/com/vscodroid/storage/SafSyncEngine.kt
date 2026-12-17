@@ -8,6 +8,8 @@ import android.os.SystemClock
 import android.provider.DocumentsContract
 import com.vscodroid.util.Logger
 import com.vscodroid.util.StorageManager
+import com.vscodroid.util.measureDocument
+import com.vscodroid.webview.DocumentMeasure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -1212,6 +1214,12 @@ class SafSyncEngine(internal val context: Context) {
     internal var syncDocument: (OutputStream) -> Unit = ::syncWrittenDocument
 
     /**
+     * How [writeLocalToSafHoldingDocument] measures the destination before opening it for truncation;
+     * a `var` so the suite can simulate a full filesystem without Android descriptors.
+     */
+    internal var documentRoom: (Uri) -> DocumentMeasure? = { measureDocument(context.contentResolver, it) }
+
+    /**
      * Told when a write-back has given up on [File]: once per file and failure ([announceLost]),
      * and folded by the manager into one notice for a burst of them. Does nothing until
      * something wires it up, and [MainActivity] is what does.
@@ -1351,6 +1359,13 @@ class SafSyncEngine(internal val context: Context) {
      * editor sends it (live, or at the next open, where it no longer matches its row).
      */
     internal var onFilesKeptInApp: (File, Int, String) -> Unit = { _, _, _ -> }
+
+    /**
+     * Told, with the mirror ROOT, how many files an open left differing between the app and the
+     * device because the provider reports no modification times, and the first of them by
+     * relative path: saving a file again sends the app's copy to the device.
+     */
+    internal var onFilesLeftDiffering: (File, Int, String) -> Unit = { _, _, _ -> }
 
     /**
      * Told when something deleted in the editor was left standing on the device,

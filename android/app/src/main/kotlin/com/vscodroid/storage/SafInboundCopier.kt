@@ -261,6 +261,8 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // copy a kind conflict sets aside where the record names it without a digest, and over an earlier
     // build's record the older files only the mirror holds. Phase 2b leaves them out and phase 3 writes them.
     val unplaced = ArrayList<String>()
+    // Files whose two copies differ under a provider with no modification times, left as they are and told at end.
+    val undecided = ArrayList<String>()
     // The documents the device lists as files that phase 2 found nothing at in the mirror: where a removal took
     // a copy from its name and was cut off, the copy is beside it ([discardCutOffRemovalCopies]).
     val absentAtOpen = HashSet<String>()
@@ -855,6 +857,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                             "mirror, so nothing here can say which is newer. Both " +
                             "sides are left as they are.",
                     )
+                    undecided += doc.relativePath
                 }
                 Logger.d(tag, "Kept local copy: ${doc.relativePath}")
                 filesDone++
@@ -1221,6 +1224,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     }
     if (notReached > 0 || capped) onUploadIncomplete(mirrorDir, notReached, capped)
     keptFiles.distinct().sorted().takeIf { it.isNotEmpty() }?.let { onFilesKeptInApp(mirrorDir, it.size, it.first()) }
+    undecided.distinct().sorted().takeIf { it.isNotEmpty() }?.let { onFilesLeftDiffering(mirrorDir, it.size, it.first()) }
     announceOpenLeftOut(mirrorDir, listingGaps.unreadFolders.size, skippedLarge, listingGaps.unusableNames)
     if ("" !in skippedDirs) unfetched.remove(mirrorDir.absolutePath)
 }

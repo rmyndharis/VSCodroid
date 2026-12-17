@@ -292,6 +292,31 @@ if (process.platform === 'android') {
   }
 
   /**
+   * Resolves a bare or relative program name to a file path on disk (or returns
+   * `file` unchanged if already absolute, unresolvable, or not found on PATH).
+   */
+  function resolveProgram(file, options, cwd) {
+    if (typeof file !== 'string' || !file) return file;
+    if (path.isAbsolute(file)) return file;
+    if (cwd === null) return file;
+    if (file.indexOf('/') >= 0) return path.resolve(cwd, file);
+    var pathEnv = (options && options.env != null) ? options.env.PATH : process.env.PATH;
+    if (typeof pathEnv !== 'string' || !pathEnv) return file;
+    var dirs = pathEnv.split(':');
+    for (var i = 0; i < dirs.length; i++) {
+      if (!dirs[i]) continue;
+      var candidate = path.resolve(cwd, dirs[i], file);
+      try {
+        if (fs.statSync(candidate).isFile()) {
+          fs.accessSync(candidate, fs.constants.X_OK);
+          return candidate;
+        }
+      } catch (e) { /* missing or not executable; keep searching PATH */ }
+    }
+    return file;
+  }
+
+  /**
    * What follows `file` in a child_process call (an argument list, options and a
    * callback, whichever are given) as a call to `linker64 <file> <args>` with the
    * interceptor and the program's own path in its options and no argv0, or null
@@ -303,10 +328,12 @@ if (process.platform === 'android') {
     var listed = Array.isArray(rest[0]) || rest[0] == null;
     var tail = rest.slice(listed ? 1 : 0);
     var options = tail[0];
-    if ((options && options.shell) || !bionicInAppData(file)) return null;
+    if (options && options.shell) return null;
+    var resolved = resolveProgram(file, options, cwd);
+    if (!bionicInAppData(resolved)) return null;
     var args = Array.isArray(rest[0]) ? rest[0] : [];
     // Not to a start that could reach ~/.gemini, the engine's own included (see ENGINE_SETTING).
-    var env = geminiNamed([file].concat(args), options, false, cwd) ? null : interceptorEnv(options && options.env, file);
+    var env = geminiNamed([resolved].concat(args), options, false, cwd) ? null : interceptorEnv(options && options.env, resolved);
     // Node would hand argv0 to the linker as its own argv[0], which the linker does not read: the program it starts
     // is given its path there either way. All argv0 changed was the first word of the process in /proc, where the
     // process monitor and endEarlierHub look for the linker, so a copy of the options goes without it.
@@ -314,7 +341,7 @@ if (process.platform === 'android') {
       tail = withOptions(tail, env ? { env: env } : {});
       delete tail[0].argv0;
     }
-    return [LINKER, [file].concat(change ? change(args) : args)].concat(tail);
+    return [LINKER, [resolved].concat(change ? change(args) : args)].concat(tail);
   }
 
   // The Antigravity engine's page refuses to be framed by anything but a short
@@ -1063,14 +1090,15 @@ if (process.platform === 'android') {
       file = cwd === null ? firstArg : path.resolve(cwd, firstArg);
       rest = [rest[0].slice(1)].concat(rest.slice(1));
     }
-    // A program named from a directory that cannot be read as a path may be in ~/.gemini.
-    var gemini = path.isAbsolute(file) ? fromGemini(file) : linked && geminiRoot() !== null;
-    var on = gemini && engineTurnedOn();
-    var args = Array.isArray(rest[0]) ? rest[0] : [];
     // The options are the first of what follows, or the second after an argument list, as in throughLinker.
     var options = Array.isArray(rest[0]) || rest[0] == null ? rest[1] : rest[0];
-    var hub = on ? antigravityHub(file, args, options && options.env) : null;
-    var versionCheck = path.isAbsolute(file) && ANTIGRAVITY_ENGINE.test(path.resolve(file)) && args.length === 1 && args[0] === '--version';
+    var candidate = linked ? file : ((options && options.shell) ? file : resolveProgram(file, options, cwd));
+    // A program named from a directory that cannot be read as a path may be in ~/.gemini.
+    var gemini = path.isAbsolute(candidate) ? fromGemini(candidate) : linked && geminiRoot() !== null;
+    var on = gemini && engineTurnedOn();
+    var args = Array.isArray(rest[0]) ? rest[0] : [];
+    var hub = on ? antigravityHub(candidate, args, options && options.env) : null;
+    var versionCheck = path.isAbsolute(candidate) && ANTIGRAVITY_ENGINE.test(path.resolve(candidate)) && args.length === 1 && args[0] === '--version';
     var refused = (gemini && !on && !versionCheck) || hub === false;
     // An engine an earlier extension host started is ended as well, so that turning the setting off and
     // reloading the window leaves none running. The version check that is let through ends it too: the host
