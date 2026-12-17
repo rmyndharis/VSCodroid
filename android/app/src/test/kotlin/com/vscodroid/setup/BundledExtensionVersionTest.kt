@@ -1,10 +1,24 @@
 package com.vscodroid.setup
 
+import android.content.Context
+import com.vscodroid.util.Logger
+import io.mockk.Runs
+import io.mockk.every
+import io.mockk.just
+import io.mockk.mockk
+import io.mockk.mockkObject
+import io.mockk.unmockkAll
+import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.nio.file.Files
 
 /**
  * A bundled extension's directory name and its own manifest must agree on
@@ -50,6 +64,27 @@ import java.io.File
 class BundledExtensionVersionTest {
 
     private val extensionsDir = File("src/main/assets/extensions")
+
+    @TempDir
+    lateinit var tempDir: File
+
+    private lateinit var context: Context
+
+    @BeforeEach
+    fun setUp() {
+        mockkObject(Logger)
+        every { Logger.d(any(), any()) } just Runs
+        every { Logger.i(any(), any()) } just Runs
+        every { Logger.w(any(), any()) } just Runs
+        every { Logger.w(any(), any(), any()) } just Runs
+        every { Logger.e(any(), any()) } just Runs
+        every { Logger.e(any(), any(), any()) } just Runs
+
+        context = mockk(relaxed = true)
+    }
+
+    @AfterEach
+    fun tearDown() = unmockkAll()
 
     @Test
     fun `every bundled extension directory is named for the manifest inside it`() {
@@ -134,6 +169,70 @@ class BundledExtensionVersionTest {
             "a bundled extension directory is missing from the MILESTONES.md inventory, which " +
                 "is the only prose list of them. Add it there, and check the count on the line " +
                 "above the list. Found ${named.size} named, ${onDisk.size} on disk.",
+        )
+    }
+
+    @Test
+    fun `vsixInstalledDirs selects only vsix and resource entries and fails closed on unreadable files`() {
+        val setup = FirstRunSetup(context, 0, 0, 0, 0)
+
+        val missing = File(tempDir, "missing-extensions.json")
+        assertEquals(emptySet<String>(), setup.vsixInstalledDirs(missing))
+
+        val dirAtManifest = File(tempDir, "dir-manifest").apply { mkdirs() }
+        assertNull(setup.vsixInstalledDirs(dirAtManifest))
+
+        val dangling = File(tempDir, "dangling-extensions.json")
+        Files.createSymbolicLink(dangling.toPath(), File(tempDir, "does-not-exist").toPath())
+        assertNull(setup.vsixInstalledDirs(dangling))
+
+        val invalidJson = File(tempDir, "corrupt-extensions.json").apply { writeText("{not-json") }
+        assertNull(setup.vsixInstalledDirs(invalidJson))
+
+        val entries = JSONArray().apply {
+            put(
+                JSONObject().apply {
+                    put("relativeLocation", "ms-python.python-2025.1.0")
+                    put("metadata", JSONObject().put("source", "vsix"))
+                },
+            )
+            put(
+                JSONObject().apply {
+                    put(
+                        "location",
+                        JSONObject().put("path", "/data/user/0/com.vscodroid/files/home/.vscodroid/extensions/foo.bar-1.2.3"),
+                    )
+                    put("metadata", JSONObject().put("source", "resource"))
+                },
+            )
+            put(
+                JSONObject().apply {
+                    put("relativeLocation", "gallery.ext-1.0.0-universal")
+                    put("metadata", JSONObject().put("source", "gallery"))
+                },
+            )
+            put(
+                JSONObject().apply {
+                    put("relativeLocation", "bundled.ext-1.0.0")
+                    put("metadata", JSONObject().put("source", "bundled"))
+                },
+            )
+            put(
+                JSONObject().apply {
+                    put("relativeLocation", "no.metadata-1.0.0")
+                },
+            )
+            put(
+                JSONObject().apply {
+                    put("relativeLocation", "")
+                    put("metadata", JSONObject().put("source", "vsix"))
+                },
+            )
+        }
+        val manifestFile = File(tempDir, "extensions.json").apply { writeText(entries.toString(2)) }
+        assertEquals(
+            setOf("ms-python.python-2025.1.0", "foo.bar-1.2.3"),
+            setup.vsixInstalledDirs(manifestFile),
         )
     }
 }

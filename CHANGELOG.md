@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A first-time setup resumed after an interruption now checks each file it kept against its checksum.
+- An older version of a bundled extension installed from a VSIX file is kept across app updates.
 
 ## [1.14.0] - 2026-12-16
 
