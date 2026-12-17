@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import com.vscodroid.util.Logger
 import com.vscodroid.util.StorageManager
+import com.vscodroid.util.roomShortfall
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -632,10 +633,10 @@ class DownloadCoordinator(
      * reading, a file system that will not say) the replace goes ahead as it always did.
      */
     private fun checkRoom(destination: Uri, needed: Long) {
-        val measure = measure(destination) ?: return
-        val free = measure.free ?: return
-        val credit = minOf(measure.occupied ?: 0L, measure.length ?: 0L)
-        if (free + credit < needed) {
+        val measured = measure(destination)
+        if (roomShortfall(measured, needed) != null) {
+            val free = measured!!.free!!
+            val credit = minOf(measured.occupied ?: 0L, measured.length ?: 0L).coerceAtLeast(0L)
             throw IOException("the destination has $free bytes free and $credit to give back where $needed are needed")
         }
     }

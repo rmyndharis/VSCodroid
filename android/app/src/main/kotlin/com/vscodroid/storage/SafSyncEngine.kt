@@ -8,6 +8,8 @@ import android.os.SystemClock
 import android.provider.DocumentsContract
 import com.vscodroid.util.Logger
 import com.vscodroid.util.StorageManager
+import com.vscodroid.util.measureDocument
+import com.vscodroid.webview.DocumentMeasure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -1210,6 +1212,12 @@ class SafSyncEngine(internal val context: Context) {
      * suite, whose provider streams are not files, can make that fail as a full disk does.
      */
     internal var syncDocument: (OutputStream) -> Unit = ::syncWrittenDocument
+
+    /**
+     * How [writeLocalToSafHoldingDocument] measures the destination before opening it for truncation;
+     * a `var` so the suite can simulate a full filesystem without Android descriptors.
+     */
+    internal var documentRoom: (Uri) -> DocumentMeasure? = { measureDocument(context.contentResolver, it) }
 
     /**
      * Told when a write-back has given up on [File]: once per file and failure ([announceLost]),

@@ -8,6 +8,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import com.vscodroid.util.Logger
+import com.vscodroid.util.roomShortfall
 import java.io.File
 import java.io.FileDescriptor
 import java.io.FileOutputStream
@@ -851,6 +852,9 @@ internal fun SafSyncEngine.writeLocalToSafHoldingDocument(
             try {
                 val digest = MessageDigest.getInstance("SHA-256")
                 val (copied, observed) = openOutboundSource(localFile, mirrorRoot).use { source ->
+                    roomShortfall(documentRoom(safDocUri), localFile.length())?.let {
+                        throw IOException("the device folder is $it bytes short of room for ${localFile.name}")
+                    }
                     // A refused or unreadable source must not truncate the document.
                     providerAttempted = true
                     val count = context.contentResolver.openOutputStream(safDocUri, "wt")

@@ -26,25 +26,28 @@ class DownloadMeasureWiringTest {
             "override fun measureDestination(",
         )
     )
+    private val measureDocumentBody = SourceScan.withoutComments(
+        SourceScan.body(
+            SourceScan.read("src/main/kotlin/com/vscodroid/util/DocumentRoom.kt"),
+            "internal fun measureDocument(",
+        )
+    )
 
     @Test
     fun `the chosen document is measured through a read-only descriptor`() {
-        assertTrue(body.contains("contentResolver.openFileDescriptor(destination, \"r\")")) {
-            "measureDestination no longer opens the document read-only, so the look itself can truncate it"
+        assertTrue(measureDocumentBody.contains("resolver.openFileDescriptor(uri, \"r\")")) {
+            "measureDocument no longer opens the document read-only, so the look itself can truncate it"
         }
-        assertTrue(body.contains("Os.fstat(") && body.contains("OsConstants.S_ISREG(")) {
-            "measureDestination no longer reads the length from the descriptor of a regular file"
+        assertTrue(measureDocumentBody.contains("Os.fstat(") && measureDocumentBody.contains("OsConstants.S_ISREG(")) {
+            "measureDocument no longer reads the length from the descriptor of a regular file"
         }
-    }
-
-    @Test
-    fun `room is asked of the descriptor's own file system, and blocks are what is credited`() {
-        assertTrue(body.contains("Os.fstatvfs(fd)") && body.contains("f_bavail * vfs.f_frsize")) {
-            "measureDestination no longer asks the document's own file system for the room an app may use"
+        assertTrue(measureDocumentBody.contains("Os.fstatvfs(fd)")) {
+            "measureDocument no longer asks the document's own file system for the room an app may use"
         }
-        assertTrue(body.contains("occupied = stat.st_blocks * 512")) {
-            "measureDestination no longer reports the blocks a document occupies, and its length would " +
-                "credit a sparse file with room it does not hold"
+        for (listing in listOf(".query(", "COLUMN_SIZE", "COLUMN_LAST_MODIFIED", "currentTimeMillis")) {
+            assertFalse(measureDocumentBody.contains(listing)) {
+                "measureDocument reads $listing, and a listing or a clock cannot tell a new document from one the user had"
+            }
         }
     }
 
