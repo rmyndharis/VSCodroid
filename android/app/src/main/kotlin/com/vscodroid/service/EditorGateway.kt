@@ -56,6 +56,7 @@ private const val EAGAIN = 11
 internal class EditorGateway(
     private val ownClients: (InetSocketAddress) -> Set<InetSocketAddress> = ::ownLoopbackClients,
     private val slots: Int = MAX_CONNECTIONS,
+    internal val idleNanos: Long = IDLE_NANOS,
 ) : Closeable {
     private data class Backend(val path: File, val owner: String, val generation: Long)
     private val lock = Any()
@@ -319,7 +320,7 @@ internal class EditorGateway(
 
         private fun checkIdle() {
             checkOpen()
-            if (System.nanoTime() - lastProgress.get() >= IDLE_NANOS) throw SocketTimeoutException("Editor connection idle")
+            if (System.nanoTime() - lastProgress.get() >= idleNanos) throw SocketTimeoutException("Editor connection idle")
         }
 
         private fun retry(failure: ErrnoException) {
@@ -373,7 +374,7 @@ internal class EditorGateway(
                             offset += written
                             writeProgress = progress()
                         } catch (failure: ErrnoException) { retry(failure) }
-                        if (System.nanoTime() - writeProgress >= IDLE_NANOS) {
+                        if (System.nanoTime() - writeProgress >= idleNanos) {
                             throw SocketTimeoutException("Editor backend write stalled")
                         }
                     }
@@ -399,7 +400,7 @@ internal class EditorGateway(
                         if (written > 0) {
                             writeProgress = progress()
                         } else {
-                            if (System.nanoTime() - writeProgress >= IDLE_NANOS) {
+                            if (System.nanoTime() - writeProgress >= idleNanos) {
                                 throw SocketTimeoutException("Editor client write stalled")
                             }
                             selector.select(IO_POLL_MS.toLong())

@@ -47,7 +47,7 @@ class EditorGatewayTest {
         override fun contains(element: InetSocketAddress) = true
     }
     private var ownClients: () -> Set<InetSocketAddress> = { everyClient }
-    private val gateway = EditorGateway({ ownClients() })
+    private var gateway = EditorGateway({ ownClients() })
     private val resources = ConcurrentLinkedQueue<Closeable>()
     private val workers = mutableListOf<Thread>()
     private val failures = ConcurrentLinkedQueue<Throwable>()
@@ -496,7 +496,19 @@ class EditorGatewayTest {
     }
 
     @Test
+    fun `a gateway built with no argument idles out after two minutes`() {
+        val defaultGateway = EditorGateway()
+        try {
+            assertEquals(TimeUnit.MINUTES.toNanos(2), defaultGateway.idleNanos)
+        } finally {
+            defaultGateway.close()
+        }
+    }
+
+    @Test
     fun aOneWayDownloadCanContinuePastTheInactivityLimit() {
+        gateway.close()
+        gateway = EditorGateway({ ownClients() }, idleNanos = TimeUnit.SECONDS.toNanos(3))
         val (path, server) = backend("download")
         gateway.bind(0)
         gateway.selectBackend(path, "download-run")
@@ -504,7 +516,7 @@ class EditorGatewayTest {
             server.accept().use { connection ->
                 assertEquals('G'.code, connection.socketInput().read())
                 val output = connection.socketOutput()
-                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(123)
+                val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
                 while (System.nanoTime() < end) {
                     output.write(42)
                     Thread.sleep(500)
@@ -514,15 +526,17 @@ class EditorGatewayTest {
         }
         client().use {
             it.getOutputStream().write('G'.code)
-            it.soTimeout = 130000
+            it.soTimeout = 12000
             val bytes = it.getInputStream().readBytes()
-            assertTrue(bytes.size > 240)
+            assertTrue(bytes.size > 8)
             assertEquals(7, bytes.last().toInt())
         }
     }
 
     @Test
     fun inactivityEventuallyClosesBothDirections() {
+        gateway.close()
+        gateway = EditorGateway({ ownClients() }, idleNanos = TimeUnit.SECONDS.toNanos(3))
         val (path, server) = backend("idle")
         val backendClosed = CountDownLatch(1)
         gateway.bind(0)
@@ -538,17 +552,19 @@ class EditorGatewayTest {
         client().use {
             it.getOutputStream().write('G'.code)
             assertEquals(42, it.getInputStream().read())
-            it.soTimeout = 130000
+            it.soTimeout = 12000
             val started = System.nanoTime()
             assertEquals(-1, it.getInputStream().read())
             val elapsed = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)
-            assertTrue(elapsed in 118..125, "inactivity timeout took " + elapsed + " seconds")
+            assertTrue(elapsed in 2..9, "inactivity timeout took " + elapsed + " seconds")
             assertTrue(backendClosed.await(3, TimeUnit.SECONDS), "the idle backend remained connected")
         }
     }
 
     @Test
     fun aNonreadingClientCannotKeepAStalledWriteAliveWithUploadTraffic() {
+        gateway.close()
+        gateway = EditorGateway({ ownClients() }, idleNanos = TimeUnit.SECONDS.toNanos(3))
         val (path, server) = backend("stalled-write")
         val accepted = CompletableFuture<SocketChannel>()
         val disconnected = CountDownLatch(1)
@@ -588,15 +604,15 @@ class EditorGatewayTest {
             client.receiveBufferSize = 1024
             client.connect(java.net.InetSocketAddress("127.0.0.1", port))
             val started = System.nanoTime()
-            while (!disconnected.await(500, TimeUnit.MILLISECONDS) &&
-                System.nanoTime() - started < TimeUnit.SECONDS.toNanos(130)) {
+            while (!disconnected.await(100, TimeUnit.MILLISECONDS) &&
+                System.nanoTime() - started < TimeUnit.SECONDS.toNanos(12)) {
                 try { client.getOutputStream().write(42) }
                 catch (_: IOException) { break }
             }
             assertTrue(disconnected.await(3, TimeUnit.SECONDS), "the blocked write retained a relay slot")
             val elapsed = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - started)
-            assertTrue(elapsed in 118..130, "the blocked write ended after " + elapsed + " seconds")
-            assertTrue(received.get() > 200, "the reverse direction did not remain active")
+            assertTrue(elapsed in 2..9, "the blocked write ended after " + elapsed + " seconds")
+            assertTrue(received.get() > 10, "the reverse direction did not remain active: ${received.get()}")
         }
     }
 
