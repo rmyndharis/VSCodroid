@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Setup no longer stops on a linked folder among the app's own files; the link is replaced by a folder and what it pointed at is left alone.
 - An app update that rewrites few files needs far less free space to start.
 - A custom npm or npx function in .bashrc is no longer overridden by the app's own.
+- A device folder whose provider reports no modification times now says when a file differs from the copy on the device.
 
 ## [1.14.0] - 2026-12-16
 

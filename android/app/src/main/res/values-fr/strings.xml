@@ -446,6 +446,16 @@
         <item quantity="many">%2$s : %1$d fichiers, dont %3$s, restent uniquement dans VSCodroid, car ils ont peut-être été supprimés dans le dossier de l\'appareil. Enregistrez un fichier de nouveau pour l\'y envoyer.</item>
         <item quantity="other">%2$s : %1$d fichiers, dont %3$s, restent uniquement dans VSCodroid, car ils ont peut-être été supprimés dans le dossier de l\'appareil. Enregistrez un fichier de nouveau pour l\'y envoyer.</item>
     </plurals>
+    <!-- Files left differing between the app and a device folder whose provider reports no
+         modification times, so neither copy was changed. Saving again sends the app's copy.
+         The string is for one file (%1$s the folder, %2$s the file); the plural is used for
+         two or more and names the first of them (%3$s). -->
+    <string name="saf_file_left_differing">%1$s : le fichier %2$s diffère de la copie dans le dossier de l\'appareil, et ce dossier ne signale pas les heures de modification ; aucune copie n\'a donc été modifiée. Enregistrez-le de nouveau pour y envoyer la vôtre.</string>
+    <plurals name="saf_files_left_differing">
+        <item quantity="one">%2$s : %1$d fichier, %3$s, diffère de la copie dans le dossier de l\'appareil, et ce dossier ne signale pas les heures de modification ; aucune copie n\'a donc été modifiée. Enregistrez-le de nouveau pour y envoyer la vôtre.</item>
+        <item quantity="many">%2$s : %1$d fichiers, dont %3$s, diffèrent des copies dans le dossier de l\'appareil, et ce dossier ne signale pas les heures de modification ; aucune copie n\'a donc été modifiée. Enregistrez un fichier de nouveau pour y envoyer le vôtre.</item>
+        <item quantity="other">%2$s : %1$d fichiers, dont %3$s, diffèrent des copies dans le dossier de l\'appareil, et ce dossier ne signale pas les heures de modification ; aucune copie n\'a donc été modifiée. Enregistrez un fichier de nouveau pour y envoyer le vôtre.</item>
+    </plurals>
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it

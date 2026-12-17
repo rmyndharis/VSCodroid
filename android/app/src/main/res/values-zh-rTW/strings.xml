@@ -432,6 +432,14 @@
     <plurals name="saf_files_kept_in_app">
         <item quantity="other">%2$s：包括 %3$s 在內的 %1$d 個檔案可能已在裝置資料夾中刪除，因此只保留在 VSCodroid 內。再次儲存其中某個檔案即可將其傳送到裝置資料夾。</item>
     </plurals>
+    <!-- Files left differing between the app and a device folder whose provider reports no
+         modification times, so neither copy was changed. Saving again sends the app's copy.
+         The string is for one file (%1$s the folder, %2$s the file); the plural is used for
+         two or more and names the first of them (%3$s). -->
+    <string name="saf_file_left_differing">%1$s：%2$s 與裝置資料夾中的複本不同，且該資料夾未回報修改時間，因此雙方複本皆未變更。再次儲存即可將您的複本傳送到裝置資料夾。</string>
+    <plurals name="saf_files_left_differing">
+        <item quantity="other">%2$s：包括 %3$s 在內的 %1$d 個檔案與裝置資料夾中的複本不同，且該資料夾未回報修改時間，因此雙方複本皆未變更。再次儲存其中某個檔案即可將您的複本傳送到裝置資料夾。</item>
+    </plurals>
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it

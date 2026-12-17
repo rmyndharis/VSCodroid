@@ -439,6 +439,15 @@
         <item quantity="one">%2$s: %1$d Datei, %3$s, bleibt nur in VSCodroid, da sie im Geräteordner gelöscht worden sein kann. Speichern Sie sie erneut, um sie dorthin zu senden.</item>
         <item quantity="other">%2$s: %1$d Dateien, darunter %3$s, bleiben nur in VSCodroid, da sie im Geräteordner gelöscht worden sein können. Speichern Sie eine Datei erneut, um sie dorthin zu senden.</item>
     </plurals>
+    <!-- Files left differing between the app and a device folder whose provider reports no
+         modification times, so neither copy was changed. Saving again sends the app's copy.
+         The string is for one file (%1$s the folder, %2$s the file); the plural is used for
+         two or more and names the first of them (%3$s). -->
+    <string name="saf_file_left_differing">%1$s: Die Datei %2$s unterscheidet sich von der Kopie im Geräteordner, und dieser Ordner meldet keine Änderungszeiten, sodass keine Kopie geändert wurde. Speichern Sie sie erneut, um Ihre Version dorthin zu senden.</string>
+    <plurals name="saf_files_left_differing">
+        <item quantity="one">%2$s: %1$d Datei, %3$s, unterscheidet sich von der Kopie im Geräteordner, und dieser Ordner meldet keine Änderungszeiten, sodass keine Kopie geändert wurde. Speichern Sie sie erneut, um Ihre Version dorthin zu senden.</item>
+        <item quantity="other">%2$s: %1$d Dateien, darunter %3$s, unterscheiden sich von den Kopien im Geräteordner, und dieser Ordner meldet keine Änderungszeiten, sodass keine Kopie geändert wurde. Speichern Sie eine Datei erneut, um Ihre Version dorthin zu senden.</item>
+    </plurals>
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it

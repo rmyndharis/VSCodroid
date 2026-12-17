@@ -992,6 +992,16 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             }
         }
 
+        // Files left differing between the app and a device folder whose provider reports no
+        // modification times, so neither copy was overwritten. Saving again sends the app's copy.
+        safManager.onFilesLeftDiffering { dir, count, first ->
+            val folder = mirrorDisplayName(storage.getPersistedFolders(), dir)
+            val message = filesLeftDifferingNotice(appContext.resources, folder, count, first)
+            toMainThread.post {
+                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
+            }
+        }
+
         // Sending what a program changed while the folder opened failed partway. What was not sent then is a save
         // inside the app, a deletion or a rename the device did not get; one sentence says all three. After a switch
         // that failed, the folder named is the one already open, which did not open then: its sentence says so.

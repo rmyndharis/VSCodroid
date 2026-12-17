@@ -453,6 +453,17 @@
         <item quantity="many">%2$s: %1$d файлов, среди них %3$s, остаются только в VSCodroid, потому что их могли удалить в папке на устройстве. Чтобы отправить файл туда, сохраните его снова.</item>
         <item quantity="other">%2$s: %1$d файла, среди них %3$s, остаются только в VSCodroid, потому что их могли удалить в папке на устройстве. Чтобы отправить файл туда, сохраните его снова.</item>
     </plurals>
+    <!-- Files left differing between the app and a device folder whose provider reports no
+         modification times, so neither copy was changed. Saving again sends the app's copy.
+         The string is for one file (%1$s the folder, %2$s the file); the plural is used for
+         two or more and names the first of them (%3$s). -->
+    <string name="saf_file_left_differing">%1$s: файл %2$s отличается от копии в папке на устройстве, а эта папка не сообщает время изменения, поэтому ни одна копия не изменена. Сохраните его снова, чтобы отправить вашу копию туда.</string>
+    <plurals name="saf_files_left_differing">
+        <item quantity="one">%2$s: %1$d файл, среди них %3$s, отличается от копии в папке на устройстве, а эта папка не сообщает время изменения, поэтому ни одна копия не изменена. Сохраните файл снова, чтобы отправить вашу копию туда.</item>
+        <item quantity="few">%2$s: %1$d файла, среди них %3$s, отличаются от копий в папке на устройстве, а эта папка не сообщает время изменения, поэтому ни одна копия не изменена. Сохраните файл снова, чтобы отправить вашу копию туда.</item>
+        <item quantity="many">%2$s: %1$d файлов, среди них %3$s, отличаются от копий в папке на устройстве, а эта папка не сообщает время изменения, поэтому ни одна копия не изменена. Сохраните файл снова, чтобы отправить вашу копию туда.</item>
+        <item quantity="other">%2$s: %1$d файла, среди них %3$s, отличаются от копий в папке на устройстве, а эта папка не сообщает время изменения, поэтому ни одна копия не изменена. Сохраните файл снова, чтобы отправить вашу копию туда.</item>
+    </plurals>
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it

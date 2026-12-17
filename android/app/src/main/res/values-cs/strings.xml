@@ -453,6 +453,17 @@
         <item quantity="many">%2$s: %1$d souboru, mezi nimi %3$s, zůstává jen v aplikaci VSCodroid, protože mohly být smazány ve složce v zařízení. Uložte soubor znovu a odešle se tam.</item>
         <item quantity="other">%2$s: %1$d souborů, mezi nimi %3$s, zůstává jen v aplikaci VSCodroid, protože mohly být smazány ve složce v zařízení. Uložte soubor znovu a odešle se tam.</item>
     </plurals>
+    <!-- Files left differing between the app and a device folder whose provider reports no
+         modification times, so neither copy was changed. Saving again sends the app's copy.
+         The string is for one file (%1$s the folder, %2$s the file); the plural is used for
+         two or more and names the first of them (%3$s). -->
+    <string name="saf_file_left_differing">%1$s: soubor %2$s se liší od kopie ve složce v zařízení a tato složka nehlásí časy úprav, takže žádná kopie nebyla změněna. Uložte ho znovu a odešle se tam.</string>
+    <plurals name="saf_files_left_differing">
+        <item quantity="one">%2$s: %1$d soubor, %3$s, se liší od kopie ve složce v zařízení a tato složka nehlásí časy úprav, takže žádná kopie nebyla změněna. Uložte ho znovu a odešle se tam.</item>
+        <item quantity="few">%2$s: %1$d soubory, mezi nimi %3$s, se liší od kopií ve složce v zařízení a tato složka nehlásí časy úprav, takže žádná kopie nebyla změněna. Uložte soubor znovu a odešle se tam.</item>
+        <item quantity="many">%2$s: %1$d souboru, mezi nimi %3$s, se liší od kopií ve složce v zařízení a tato složka nehlásí časy úprav, takže žádná kopie nebyla změněna. Uložte soubor znovu a odešle se tam.</item>
+        <item quantity="other">%2$s: %1$d souborů, mezi nimi %3$s, se liší od kopií ve složce v zařízení a tato složka nehlásí časy úprav, takže žádná kopie nebyla změněna. Uložte soubor znovu a odešle se tam.</item>
+    </plurals>
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it

@@ -65,6 +65,7 @@ class SafLiveDeviceEditTest {
     lateinit var root: File
 
     private lateinit var mirror: File
+    private lateinit var context: Context
     private lateinit var resolver: ContentResolver
     private lateinit var engine: SafSyncEngine
     private lateinit var treeUri: Uri
@@ -271,7 +272,7 @@ class SafLiveDeviceEditTest {
             }
         }
 
-        val context = mockk<Context>(relaxed = true)
+        context = mockk<Context>(relaxed = true)
         every { context.contentResolver } returns resolver
         every { context.filesDir } returns File(root, "files").apply { mkdirs() }
         engine = SafSyncEngine(context)
@@ -1556,6 +1557,41 @@ class SafLiveDeviceEditTest {
 
         assertEquals("second save", deviceText, "the save held back before the reopen was not sent")
         assertEquals(listOf("changed by another app"), deviceCopies().values.toList())
+    }
+
+    @Test
+    fun `a new process over a clockless provider announces a save the device never got`() {
+        deviceHasClock = false
+        open()
+        deviceReadable = false
+        save("unsent save")
+        assertEquals(0, writes, "precondition: the save was held back")
+        deviceReadable = true
+
+        val differing = mutableListOf<Triple<File, Int, String>>()
+        val fresh = SafSyncEngine(context)
+        fresh.onFilesLeftDiffering = { dir, count, first -> differing += Triple(dir, count, first) }
+        runBlocking { fresh.initialSync(treeUri, mirror) { _, _ -> } }
+
+        assertEquals(listOf(Triple(mirror, 1, "notes.txt")), differing)
+        assertEquals("v1", deviceText)
+        assertEquals("unsent save", File(mirror, "notes.txt").readText())
+    }
+
+    @Test
+    fun `a clockless provider whose copy agrees announces nothing`() {
+        deviceHasClock = false
+        open()
+        val file = File(mirror, "notes.txt")
+        file.writeText("v1")
+        file.setLastModified(file.lastModified() + 5_000)
+
+        val differing = mutableListOf<Triple<File, Int, String>>()
+        val fresh = SafSyncEngine(context)
+        fresh.onFilesLeftDiffering = { dir, count, first -> differing += Triple(dir, count, first) }
+        runBlocking { fresh.initialSync(treeUri, mirror) { _, _ -> } }
+
+        assertTrue(differing.isEmpty(), "an agreeing clockless copy was announced as differing: $differing")
     }
 
     /**

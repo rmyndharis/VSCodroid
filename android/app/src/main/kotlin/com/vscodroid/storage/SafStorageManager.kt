@@ -324,6 +324,15 @@ class SafStorageManager(context: Context) {
     }
 
     /**
+     * Told when an open leaves files differing between the app and a device folder whose provider
+     * reports no modification times, with how many and the first of them
+     * ([SafSyncEngine.onFilesLeftDiffering]). Forwarded and unthrottled, like [onFilesKeptInApp].
+     */
+    fun onFilesLeftDiffering(announce: (File, Int, String) -> Unit) {
+        syncEngine.onFilesLeftDiffering = announce
+    }
+
+    /**
      * Told when what a program changed while a folder opened could not all be sent, or, with the
      * second argument true, what it changed in the folder already open while a switch to another
      * folder ran and failed; see [SafSyncEngine.onOpenChangesUnsent]. Unthrottled, like

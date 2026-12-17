@@ -1353,6 +1353,13 @@ class SafSyncEngine(internal val context: Context) {
     internal var onFilesKeptInApp: (File, Int, String) -> Unit = { _, _, _ -> }
 
     /**
+     * Told, with the mirror ROOT, how many files an open left differing between the app and the
+     * device because the provider reports no modification times, and the first of them by
+     * relative path: saving a file again sends the app's copy to the device.
+     */
+    internal var onFilesLeftDiffering: (File, Int, String) -> Unit = { _, _, _ -> }
+
+    /**
      * Told when something deleted in the editor was left standing on the device,
      * because it holds content this sync never copied in: a directory holding such a
      * document, or the document itself. With [changed], because what the device holds

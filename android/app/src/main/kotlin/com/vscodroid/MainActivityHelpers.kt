@@ -393,6 +393,18 @@ internal fun filesKeptInAppNotice(resources: Resources, folder: String, count: I
     }
 
 /**
+ * The notice for files an open of [folder] leaves differing from the device because the provider
+ * reports no modification times, naming the [first] of them: one file has a sentence of its own,
+ * and [count] of them take the plural.
+ */
+internal fun filesLeftDifferingNotice(resources: Resources, folder: String, count: Int, first: String): String =
+    if (count == 1) {
+        resources.getString(R.string.saf_file_left_differing, folder, first)
+    } else {
+        resources.getQuantityString(R.plurals.saf_files_left_differing, count, count, folder, first)
+    }
+
+/**
  * The notice for what an open of [folder] left out of the editor that the device folder holds, one line for each
  * thing that applies: [unreadFolders] folders that could not be read, [tooLarge] files over the size limit and
  * [unusableNames] items whose names cannot be used here.

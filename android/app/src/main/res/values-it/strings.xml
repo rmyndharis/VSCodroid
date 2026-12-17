@@ -446,6 +446,16 @@
         <item quantity="many">%2$s: %1$d file, tra cui %3$s, restano solo in VSCodroid, perché potrebbero essere stati eliminati nella cartella del dispositivo. Salva di nuovo un file per inviarlo lì.</item>
         <item quantity="other">%2$s: %1$d file, tra cui %3$s, restano solo in VSCodroid, perché potrebbero essere stati eliminati nella cartella del dispositivo. Salva di nuovo un file per inviarlo lì.</item>
     </plurals>
+    <!-- Files left differing between the app and a device folder whose provider reports no
+         modification times, so neither copy was changed. Saving again sends the app's copy.
+         The string is for one file (%1$s the folder, %2$s the file); the plural is used for
+         two or more and names the first of them (%3$s). -->
+    <string name="saf_file_left_differing">%1$s: il file %2$s è diverso dalla copia nella cartella del dispositivo e quella cartella non segnala gli orari di modifica, quindi nessuna copia è stata modificata. Salvalo di nuovo per inviare la tua lì.</string>
+    <plurals name="saf_files_left_differing">
+        <item quantity="one">%2$s: %1$d file, %3$s, è diverso dalla copia nella cartella del dispositivo e quella cartella non segnala gli orari di modifica, quindi nessuna copia è stata modificata. Salvalo di nuovo per inviare la tua lì.</item>
+        <item quantity="many">%2$s: %1$d file, tra cui %3$s, sono diversi dalle copie nella cartella del dispositivo e quella cartella non segnala gli orari di modifica, quindi nessuna copia è stata modificata. Salva di nuovo un file per inviare il tuo lì.</item>
+        <item quantity="other">%2$s: %1$d file, tra cui %3$s, sono diversi dalle copie nella cartella del dispositivo e quella cartella non segnala gli orari di modifica, quindi nessuna copia è stata modificata. Salva di nuovo un file per inviare il tuo lì.</item>
+    </plurals>
     <!-- Shown once when sending what a program changed while a device folder opened stopped
          partway. What was not sent is one of three things, and the sentence covers each: a
          save that stays inside VSCodroid, a deletion the device did not make, and a rename it
