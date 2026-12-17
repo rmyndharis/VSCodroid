@@ -74,7 +74,7 @@ class NodeServiceStopTest {
         every { processes.releaseAwayOrigin() } answers { events += "releaseAwayOrigin on ${Thread.currentThread().name}" }
         NodeService::class.java.getDeclaredField("processManager").apply { isAccessible = true }.set(service, processes)
         every { service.mainExecutor } returns Executor { posted += it }
-        every { service["shutdown"]() } answers { callOriginal() }
+        every { service["shutdown"](any<Boolean>()) } answers { callOriginal() }
         every { service["stopEnded"]() } answers { callOriginal() }
         every { service.onStartCommand(any(), any(), any()) } answers { callOriginal() }
         every { service["promoteToForeground"](any<Boolean>()) } returns true
@@ -324,6 +324,21 @@ class NodeServiceStopTest {
     }
 
     @Test
+    fun `a stop from the notification still gives up a temporary port`() {
+        stop()
+        assertTrue(stopping.await(5, TimeUnit.SECONDS), "ACTION_STOP never started stopping the server")
+
+        release.countDown()
+        runEnd()
+
+        assertTrue(
+            "releaseAwayOrigin on server-stop" in events,
+            "a stop from the notification must still release a temporary port: ${events.toList()}",
+        )
+        verify(exactly = 1) { processes.releaseAwayOrigin() }
+    }
+
+    @Test
     fun `restart stops the running server and launches a fresh one without closing the editor`() {
         val result = service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
         assertEquals(android.app.Service.START_STICKY, result)
@@ -336,12 +351,32 @@ class NodeServiceStopTest {
         assertEquals(
             listOf(
                 "stopServer on server-stop",
-                "releaseAwayOrigin on server-stop",
                 "launchServer",
             ),
             events.toList(),
-            "restart must stop the old server, release away origin, and launch a fresh server without calling stopSelf or onServerStopped",
+            "restart must stop the old server and launch a fresh server without releasing the origin or calling stopSelf or onServerStopped",
         )
+    }
+
+    @Test
+    fun `a restart on the home port changes nothing`() {
+        every { processes.port } returns 13337
+        val result = service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
+        assertEquals(android.app.Service.START_STICKY, result)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS), "restart never stopped the previous server")
+
+        release.countDown()
+        runEnd()
+
+        assertEquals(
+            listOf(
+                "stopServer on server-stop",
+                "launchServer",
+            ),
+            events.toList(),
+            "restart on the home port must stop the old server and launch a fresh one: ${events.toList()}",
+        )
+        verify(exactly = 0) { processes.releaseAwayOrigin() }
     }
 
     @Test
