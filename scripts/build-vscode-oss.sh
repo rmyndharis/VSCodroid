@@ -919,6 +919,10 @@ step "Build (core-ci-pr + server-web bundle)"
 t0=$SECONDS
 # Clear stale compiled extensions when reusing a local build volume across versions.
 rm -rf "$SRC/.build/extensions"
+if ! grep -qF "runEsbuildBundle('out-vscode-reh-web-min', true, true, 'server-web', \`\${sourceMappingURLBase}/core\`)" "$SRC/build/gulpfile.vscode.ts"; then
+    echo "  ERROR: upstream changed how it bundles server-web: compare build/gulpfile.vscode.ts with the call below" >&2
+    exit 1
+fi
 pnpm run gulp core-ci-pr
 node --input-type=module - "$VSCODE_COMMIT" <<'JS'
 import { runEsbuildBundle } from './build/lib/esbuild.ts';
@@ -1263,10 +1267,8 @@ try:
     with open(expected_path) as f:
         want = [line.strip() for line in f if line.strip()]
 except FileNotFoundError:
-    print(f"  note    no {expected_path}; writing it from this build")
-    with open(expected_path, "w") as f:
-        f.write("\n".join(keys) + "\n")
-    want = keys
+    print("  FAIL   branding/product-keys.expected is missing; restore it from git", file=sys.stderr)
+    sys.exit(1)
 
 added = [k for k in keys if k not in want]
 dropped = [k for k in want if k not in keys]
