@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.security.KeyStore
@@ -2422,9 +2423,13 @@ class FirstRunSetup(
          *    need atomic replacement when the server tree is missing. A small
          *    launch-time repair is charged only its own length, never the full
          *    size of the largest asset.
-         *  - the larger of [EXTRACTION_SLACK_BYTES] and the missing allocation
+         *  - the larger of the scaled extraction floor and the missing allocation
          *    plus [EXTRACTION_WORKING_MARGIN_BYTES], so new entries fit encrypted
-         *    f2fs without charging existing nodes again.
+         *    f2fs without charging existing nodes again. [EXTRACTION_SLACK_BYTES]
+         *    was measured for writing the whole tree, so the floor scales with
+         *    the share still to write (`missing / assetBytes`) and drops to
+         *    zero when nothing is missing, never falling below
+         *    `missingAllocationOverhead + EXTRACTION_WORKING_MARGIN_BYTES`.
          *
          * Takes its figures rather than reading `BuildConfig`, so the decision can
          * be tested with a tree of known size; see the class doc for why that
@@ -2439,8 +2444,16 @@ class FirstRunSetup(
         ): Long {
             val missing = (assetBytes - installedBytes).coerceAtLeast(0)
             val rewriteHeadroom = minOf(largestAssetBytes, extractedTreeBytes)
+            val floor = if (assetBytes > 0) {
+                BigInteger.valueOf(EXTRACTION_SLACK_BYTES)
+                    .multiply(BigInteger.valueOf(missing))
+                    .divide(BigInteger.valueOf(assetBytes))
+                    .toLong()
+            } else {
+                EXTRACTION_SLACK_BYTES
+            }
             return missing + rewriteHeadroom + maxOf(
-                EXTRACTION_SLACK_BYTES,
+                floor,
                 missingAllocationOverhead + EXTRACTION_WORKING_MARGIN_BYTES,
             )
         }

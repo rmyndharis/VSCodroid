@@ -3,6 +3,7 @@ package com.vscodroid.setup
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.math.BigInteger
 
 /**
  * What the storage gate may credit for a directory it does not own alone.
@@ -161,10 +162,19 @@ class SharedTreeCreditTest {
         val after = FirstRunSetup.requiredExtractionBytes(assetBytes, largest, server + credit, server)
 
         assertTrue(after < before, "crediting the shared trees must lower the demand")
+        assertTrue(
+            before - after >= credit,
+            "the demand should fall by at least what was credited as the scaled floor drops too",
+        )
+        val slack = FirstRunSetup.requiredExtractionBytes(0, 0, 0, 0)
+        val beforeFloor = BigInteger.valueOf(slack)
+            .multiply(BigInteger.valueOf(usr + extensions))
+            .divide(BigInteger.valueOf(assetBytes))
+            .toLong()
         assertEquals(
-            credit,
+            credit + beforeFloor - 16 * mb,
             before - after,
-            "the demand should fall by exactly what was credited, no more",
+            "the demand should fall by the credited bytes plus the drop from the scaled floor to the working margin",
         )
     }
 }

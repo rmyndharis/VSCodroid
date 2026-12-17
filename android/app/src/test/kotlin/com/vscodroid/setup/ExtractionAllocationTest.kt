@@ -210,7 +210,7 @@ class ExtractionAllocationTest {
     fun `large missing allocation is covered without raising a complete upgrade's reserve`() {
         val mib = 1_048_576L
         assertEquals(224 * mib, FirstRunSetup.requiredExtractionBytes(8 * mib, 2 * mib, 0, 0, 200 * mib))
-        assertEquals(130 * mib, FirstRunSetup.requiredExtractionBytes(8 * mib, 2 * mib, 8 * mib, 8 * mib, 0))
-        assertEquals(134 * mib, FirstRunSetup.requiredExtractionBytes(8 * mib, 2 * mib, 4 * mib, 4 * mib, 100 * mib))
+        assertEquals(18 * mib, FirstRunSetup.requiredExtractionBytes(8 * mib, 2 * mib, 8 * mib, 8 * mib, 0))
+        assertEquals(122 * mib, FirstRunSetup.requiredExtractionBytes(8 * mib, 2 * mib, 4 * mib, 4 * mib, 100 * mib))
     }
 }

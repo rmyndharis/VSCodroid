@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.io.ByteArrayInputStream
+import java.math.BigInteger
 import java.nio.file.Files
 
 /**
@@ -360,9 +361,14 @@ class StoragePreflightTest {
     @Test
     fun `a small repair file does not require a copy of the largest asset`() {
         val repairBytes = 320L * 1024
+        val missing = assetBytes - repairBytes
+        val expectedFloor = BigInteger.valueOf(slack)
+            .multiply(BigInteger.valueOf(missing))
+            .divide(BigInteger.valueOf(assetBytes))
+            .toLong()
 
         assertEquals(
-            assetBytes + slack,
+            assetBytes + expectedFloor,
             FirstRunSetup.requiredExtractionBytes(
                 assetBytes,
                 largestAssetBytes,
@@ -383,13 +389,48 @@ class StoragePreflightTest {
                 extractedTreeBytes = assetBytes,
             )
 
-        assertEquals(130 * mb, required)
-        assertEquals(largestAssetBytes + slack, required)
+        assertEquals(18 * mb, required)
+        assertEquals(largestAssetBytes + 16 * mb, required)
         assertTrue(
             required < assetBytes + slack,
             "an upgrade is asked for as much as a fresh install, which is what bricks the " +
                 "upgrade after next on the splash screen",
         )
+    }
+
+    @Test
+    fun `a fresh install keeps the whole floor`() {
+        assertEquals(
+            assetBytes + slack,
+            FirstRunSetup.requiredExtractionBytes(
+                assetBytes,
+                largestAssetBytes,
+                installedBytes = 0,
+                extractedTreeBytes = 0,
+            ),
+        )
+        assertEquals(
+            assetBytes + largestAssetBytes + slack,
+            FirstRunSetup.requiredExtractionBytes(
+                assetBytes,
+                largestAssetBytes,
+                installedBytes = 0,
+                extractedTreeBytes = assetBytes,
+            ),
+        )
+    }
+
+    @Test
+    fun `half a tree still to write asks for half the floor`() {
+        val required = FirstRunSetup.requiredExtractionBytes(
+            assetBytes,
+            largestAssetBytes,
+            installedBytes = assetBytes / 2,
+            extractedTreeBytes = assetBytes / 2,
+            missingAllocationOverhead = 0,
+        )
+        assertEquals(70 * mb, required)
+        assertEquals(assetBytes / 2 + largestAssetBytes + slack / 2, required)
     }
 
     /**
@@ -406,9 +447,14 @@ class StoragePreflightTest {
     @Test
     fun `a tree too small to hold the biggest file is not charged for a copy of it`() {
         val leftovers = 34L * 1024
+        val missing = assetBytes - leftovers
+        val expectedFloor = BigInteger.valueOf(slack)
+            .multiply(BigInteger.valueOf(missing))
+            .divide(BigInteger.valueOf(assetBytes))
+            .toLong()
 
         assertEquals(
-            (assetBytes - leftovers) + leftovers + slack,
+            missing + leftovers + expectedFloor,
             FirstRunSetup.requiredExtractionBytes(
                 assetBytes,
                 largestAssetBytes,
@@ -430,8 +476,8 @@ class StoragePreflightTest {
             extractedTreeBytes = assetBytes / 2,
         )
 
-        assertEquals(134 * mb, required)
-        assertEquals(assetBytes / 2 + largestAssetBytes + slack, required)
+        assertEquals(70 * mb, required)
+        assertEquals(assetBytes / 2 + largestAssetBytes + slack / 2, required)
         assertTrue(
             required > FirstRunSetup.requiredExtractionBytes(
                 assetBytes, largestAssetBytes, assetBytes, assetBytes,
@@ -444,7 +490,7 @@ class StoragePreflightTest {
     @Test
     fun `more on disk than the APK carries does not turn into credit`() {
         assertEquals(
-            largestAssetBytes + slack,
+            largestAssetBytes + 16 * mb,
             FirstRunSetup.requiredExtractionBytes(
                 assetBytes,
                 largestAssetBytes,
@@ -604,8 +650,11 @@ class StoragePreflightTest {
     @Test
     fun `a half-written tree is refused when only a complete one would fit`() {
         stageServerTree(assetBytes / 2)
+        val completeRequirement = FirstRunSetup.requiredExtractionBytes(
+            assetBytes, largestAssetBytes, assetBytes, assetBytes,
+        )
 
-        val result = runBlocking { setup(free = largestAssetBytes + slack).runSetup() }
+        val result = runBlocking { setup(free = completeRequirement).runSetup() }
 
         assertEquals(
             FirstRunSetup.SetupResult.LOW_STORAGE,
@@ -635,7 +684,7 @@ class StoragePreflightTest {
         stageServerTree(assetBytes / 2)
         stageExtension("someone.else-1.0.0", (2 * mb).toInt())
 
-        val result = runBlocking { setup(free = 5 * mb + slack).runSetup() }
+        val result = runBlocking { setup(free = 5 * mb + slack / 2).runSetup() }
 
         assertEquals(
             FirstRunSetup.SetupResult.LOW_STORAGE,
@@ -657,7 +706,7 @@ class StoragePreflightTest {
         stageServerTree(assetBytes / 2)
         stageExtension(bundledExtension, (2 * mb).toInt())
 
-        val result = runBlocking { setup(free = 5 * mb + slack).runSetup() }
+        val result = runBlocking { setup(free = 5 * mb + slack / 2).runSetup() }
 
         assertNotEquals(
             FirstRunSetup.SetupResult.LOW_STORAGE,
@@ -691,7 +740,7 @@ class StoragePreflightTest {
         stageServerTree(assetBytes / 2)
         stageUsrFile("lib/jvm/java-21-openjdk/runtime", (2 * mb).toInt())
 
-        val result = runBlocking { setup(free = 5 * mb + slack).runSetup() }
+        val result = runBlocking { setup(free = 5 * mb + slack / 2).runSetup() }
 
         assertEquals(
             FirstRunSetup.SetupResult.LOW_STORAGE,
@@ -714,7 +763,7 @@ class StoragePreflightTest {
         stageServerTree(assetBytes / 2)
         stageUsrFile("lib/libcrypto.so.3", (2 * mb).toInt())
 
-        val result = runBlocking { setup(free = 5 * mb + slack).runSetup() }
+        val result = runBlocking { setup(free = 5 * mb + slack / 2).runSetup() }
 
         assertNotEquals(
             FirstRunSetup.SetupResult.LOW_STORAGE,
@@ -886,12 +935,14 @@ class StoragePreflightTest {
     @Test
     fun `the storage message names what the user has to free`() {
         stageServerTree(assetBytes / 2)
-        val free = largestAssetBytes + slack
+        val required = FirstRunSetup.requiredExtractionBytes(
+            assetBytes, largestAssetBytes, assetBytes / 2, assetBytes / 2,
+        )
+        val free = required - 4 * mb
 
         val result = runBlocking { setup(free = free).runSetup() }
 
         assertEquals(FirstRunSetup.SetupResult.LOW_STORAGE, result)
-        val required = assetBytes / 2 + largestAssetBytes + slack
         assertEquals(
             (required - free + 999_999L) / 1_000_000L,
             FirstRunSetup.storageToFreeMb(),
@@ -920,7 +971,9 @@ class StoragePreflightTest {
     @Test
     fun `the figure is in the decimal MB the string names`() {
         stageServerTree(assetBytes / 2)
-        val required = assetBytes / 2 + largestAssetBytes + slack
+        val required = FirstRunSetup.requiredExtractionBytes(
+            assetBytes, largestAssetBytes, assetBytes / 2, assetBytes / 2,
+        )
         val free = required - mb
 
         assertEquals(
@@ -958,7 +1011,9 @@ class StoragePreflightTest {
     @Test
     fun `the figure is rounded up so freeing it is enough`() {
         stageServerTree(assetBytes / 2)
-        val required = assetBytes / 2 + largestAssetBytes + slack
+        val required = FirstRunSetup.requiredExtractionBytes(
+            assetBytes, largestAssetBytes, assetBytes / 2, assetBytes / 2,
+        )
         // One byte more than two whole MB short.
         val free = required - (2 * mb + 1)
 
