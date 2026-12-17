@@ -464,10 +464,14 @@ with no section naming the version a user installed.
      `python3 scripts/check-device-run-record.py` passes. Commit the complete
      `DEVICE_RUN_RECORD` alone. Repeat both runs if `android/app/src/main`,
      `android/app/src/androidTest` or the pinned server changes.
-   - Build: `gh workflow run release.yml --ref main`. Once that run is green,
+   - Build: `gh workflow run release.yml --ref main` (the dry run). Once that
+     dry run is green, download its signed `release-artifacts` upload:
      `gh run download <run-id> -n release-artifacts -D /tmp/vscodroid-rc`
    - APK: /tmp/vscodroid-rc/android/app/build/outputs/apk/release/app-release.apk,
-     signed with the key every GitHub release carries
+     the signed APK from `release-artifacts` uploaded by that green dry run
+   - Order: dry run green, then download its APK, then run
+     `bash scripts/device-test.sh --minified --apk <file> --device <serial>`,
+     then commit `DEVICE_RUN_RECORD` alone, then tag that commit
    - Device: a fresh arm64 AVD, never a phone holding work. The uninstall below
      erases the app's files, and a Play-installed copy carries Play's key and
      refuses the update
@@ -504,13 +508,25 @@ with no section naming the version a user installed.
       system apps every hour. FeatureFlagsImplExport appears in the app's own
       process too, from platform code whose boot class loader lookup fails on
       an older image; R8 cannot cause it
+   d. Record the minified run:
+      `bash scripts/device-test.sh --minified --apk /tmp/vscodroid-rc/android/app/build/outputs/apk/release/app-release.apk --device <serial>`
+      This installs the signed APK from `release-artifacts`, launches
+      SplashActivity, waits for you to bring the app to the editor and run
+      `node --version` in a terminal, verifies MainActivity is resumed, saves a
+      screenshot for you to inspect, and writes `[minified]` to
+      `DEVICE_RUN_RECORD` only after you type `yes`. Commit `DEVICE_RUN_RECORD`
+      alone before tagging (committing it leaves the app sources, Gradle files,
+      and proguard-rules.pro unchanged from the commit the dry run built)
    A failure the debug build does not show is a keep rule missing from
    android/app/proguard-rules.pro; read its trace against the artifact's
    mapping.txt. Record the device, API level, run id, headSha and pass or fail
    per item in a comment on the pull request step 3 landed
-5. Tag vX.Y.Z at the commit step 4 built (`gh run view <run-id> --json headSha`),
-   and push it. release.yml signs the AAB and the APK, attaches the toolchain
-   ZIPs and the build manifest, and publishes the release
+5. Tag vX.Y.Z at the commit carrying the committed `DEVICE_RUN_RECORD` from
+   step 4 (whose app sources, Gradle files, and proguard-rules.pro match the
+   commit the dry run built, `gh run view <run-id> --json headSha`), and push
+   it. release.yml requires the `[minified]` entry in `DEVICE_RUN_RECORD` on
+   the tag, signs the AAB and the APK, attaches the toolchain ZIPs and the
+   build manifest, and publishes the release
 6. Upload the AAB to Play and start the staged rollout in 6.2. Google Play
    approved the All files access (`MANAGE_EXTERNAL_STORAGE`) declaration for
    v1.13.0 (recorded 2026-12-14); if a future release changes how All files

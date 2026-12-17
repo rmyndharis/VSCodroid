@@ -2336,7 +2336,8 @@ termux_download_packages fixture
         known = "0001-a.patch\n0002-b.patch\n"
         same = self.drift_run("same", patches, expected=known)
         self.assertEqual(0, same["status"], same)
-        self.assertIn("  not judged            1 (", same["stdout"])
+        self.assertIn("  failed, first order   2\n", same["stdout"])
+        self.assertIn("  not judged            0 (", same["stdout"])
         self.assertIn("  new drift             0\n", same["stdout"])
         for i, (expected, unexpected) in enumerate((("0001-a.patch\n", "0002-b.patch"),
                                                    ("0002-b.patch\n", "0001-a.patch"))):
@@ -2379,8 +2380,8 @@ termux_download_packages fixture
         self.assertEqual(2, option["status"], option)
 
     def test_patch_drift_judges_every_patch_after_the_first_failure(self):
-        """A patch that fails stops nothing: the rest are tried against the tree without it, the first failure is
-        the one failure counted, and a later one that fails is not judged, because it may be a consequence."""
+        """A patch that fails stops nothing: the rest are tried against the tree without it, disjoint failures are
+        judged on their own, and a later one sharing a file with an earlier unapplied patch is not judged."""
         new_file = "diff --git a/d.txt b/d.txt\nnew file mode 100644\n--- /dev/null\n+++ b/d.txt\n@@ -0,0 +1 @@\n+delta\n"
         patches = {
             "0001-a.patch": self.drift_patch("a.txt", "alpha", "alpha, patched"),
@@ -2425,6 +2426,37 @@ termux_download_packages fixture
                      "  applied               2 of 3 (2 after the first failure, onto a tree without it)\n",
                      "  failed, first order   1\n", "  not judged            0 ("):
             self.assertIn(line, first["stdout"], first)
+
+        # Disjoint failures are each judged independently; a multi-file failure cascades all of its paths.
+        disjoint = self.drift_run("drift-disjoint", {
+            "0001-a.patch": self.drift_patch("a.txt", "alpha, as it once was", "alpha, patched"),
+            "0002-b.patch": patches["0002-b.patch"],
+            "0003-c.patch": patches["0003-c.patch"],
+        })
+        self.assertEqual(1, disjoint["status"], disjoint)
+        for line in ("  FAILED  0001-a.patch\n", "  FAILED  0002-b.patch\n", "  ok      0003-c.patch\n",
+                     "  first failure         0001-a.patch\n",
+                     "  applied               1 of 3 (1 after the first failure, onto a tree without it)\n",
+                     "  failed, first order   2\n", "  not judged            0 (",
+                     "The other 1 patch(es) marked FAILED also failed on their own files."):
+            self.assertIn(line, disjoint["stdout"], disjoint)
+
+        cascade = self.drift_run("drift-cascade", {
+            "0001-a.patch": self.drift_patch("a.txt", "alpha, as it once was", "alpha, patched"),
+            "0002-ab.patch": (self.drift_patch("a.txt", "alpha, patched", "alpha, twice")
+                              + patches["0002-b.patch"]),
+            "0003-b.patch": self.drift_patch("b.txt", "bravo, patched", "bravo, twice"),
+            "0004-c.patch": self.drift_patch("c.txt", "charlie, as it once was", "charlie, patched"),
+        })
+        self.assertEqual(1, cascade["status"], cascade)
+        for line in ("  FAILED  0001-a.patch\n",
+                     "  NOT APPLIED  0002-ab.patch (not applied after an earlier failure, may be a consequence)\n",
+                     "  NOT APPLIED  0003-b.patch (not applied after an earlier failure, may be a consequence)\n",
+                     "  FAILED  0004-c.patch\n",
+                     "  first failure         0001-a.patch\n",
+                     "  failed, first order   2\n",
+                     "  not judged            2 (not applied after an earlier failure, may be a consequence)\n"):
+            self.assertIn(line, cascade["stdout"], cascade)
 
         # An applied series still fails when 0022's premise is gone, and says so in the summary.
         premise = self.drift_run("drift-premise", {"0001-a.patch": patches["0001-a.patch"]}, premise_status=1)
@@ -2600,6 +2632,23 @@ termux_download_packages fixture
                 for sub in ("work", "pack"):
                     if (case / sub).exists():
                         self.assertEqual([], list((case / sub).glob(".case-check-*")), result)
+
+    def test_licence_comparison_requires_an_answer_when_asked(self):
+        spec = importlib.util.spec_from_file_location(
+            "fixture_termux_licenses", SOURCE / "scripts/check-termux-licenses.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.CACHE = self.root / "licenses.tsv"
+
+        def fail_fetch(_pkg):
+            raise mod.Unreachable("network down")
+
+        mod.fetch = fail_fetch
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(1, mod.main(["--require-answer"]), out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(0, mod.main([]), out.getvalue())
 
 
 
@@ -3107,11 +3156,12 @@ esac
                      "check-server-published.py"):
             write(root / "scripts" / name, (SOURCE / "scripts" / name).read_text(), executable=name.endswith(".sh"))
         tarball, name = b"server bytes\n", "vscode-reh-web-linux-arm64-1.2.3.tar.gz"
-        write(root / ".gitignore", "/server/\nandroid/app/src/main/assets/\nandroid/app/src/main/jniLibs/\n"
-                                   "android/app/build/\n")
+        write(root / ".gitignore", "/server/\n/toolchains/\nandroid/app/src/main/assets/\n"
+                                   "android/app/src/main/jniLibs/\nandroid/app/build/\n")
         write(root / "VSCODE_VERSION", "1.2.3\n")
         write(root / "SERVER_SHA256", f"{hashlib.sha256(tarball).hexdigest()}  {name}\n")
         write(root / "android/app/build.gradle.kts", "minSdk = 29\ntargetSdk = 36\n")
+        write(root / "android/gradle/libs.versions.toml", '[versions]\nagp = "9.3.1"\n')
         write(root / "android/app/src/main/Main.kt", "class Main\n")
         write(root / "android/app/src/androidTest/kotlin/ATest.kt",
               "class ATest {\n    @Test fun one() {}\n    @Test fun two() {}\n}\n")
@@ -3133,6 +3183,8 @@ esac
             if "/" not in member:
                 write(root / "server/vscode-reh" / member, text)
         (root / "server" / name).write_bytes(tarball)
+        write(root / "toolchains/termux-packages/resolved-base.tsv",
+              f"bash pool/main/b/bash/bash_5.3.20_aarch64.deb {'1' * 64}\n")
         bin_dir = root / "bin"
         bin_dir.mkdir()
         (bin_dir / "python3").symlink_to(sys.executable)

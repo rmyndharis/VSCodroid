@@ -86,6 +86,7 @@ that are renamed rather than copied. So this answers for the repository, and
 runs on a fresh checkout that has downloaded nothing.
 """
 
+import argparse
 import fnmatch
 import importlib.util
 import os
@@ -325,7 +326,16 @@ def fetch(pkg):
     return licence, ""
 
 
-def main():
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--require-answer",
+        action="store_true",
+        help="fail instead of skipping when upstream cannot be reached",
+    )
+    argv = [] if argv is None else argv
+    args = parser.parse_args(argv)
+
     gate = attribution()
     records = list(gate.LIBRARIES.items()) + list(gate.TOOLCHAIN_LIBRARIES.items())
     rows, unparsed = subjects()
@@ -363,6 +373,13 @@ def main():
                 cache[pkg] = fetch(pkg)
                 fetched = True
     except Unreachable as exc:
+        if args.require_answer:
+            print(
+                f"FAIL -- could not read TERMUX_PKG_LICENSE from "
+                f"raw.githubusercontent.com ({exc}); a tag is not released on "
+                "licences nobody compared. Re-run the job."
+            )
+            return 1
         print("skip -- could not read TERMUX_PKG_LICENSE from "
               f"raw.githubusercontent.com ({exc}); no licence was compared")
         return 0
@@ -447,4 +464,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))
