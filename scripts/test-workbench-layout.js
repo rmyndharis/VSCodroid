@@ -55,8 +55,33 @@ function fixture() {
   };
 }
 
+function patchedFixture(fixtureFile, patchFile, anchor) {
+  const fixtureText = fs.readFileSync(path.join(__dirname, 'fixtures', fixtureFile), 'utf8');
+  const firstLine = Number(fixtureText.match(/First source line: (\d+)/)[1]);
+  const anchorIndex = fixtureText.indexOf(anchor);
+  assert.ok(anchorIndex >= 0, `Missing anchor ${anchor} in ${fixtureFile}`);
+  const original = fixtureText.slice(anchorIndex).trimEnd().split('\n');
+  const added = new Map(), removed = new Set();
+  let line;
+  for (const entry of fs.readFileSync(path.join(root, 'patches', patchFile), 'utf8').split('\n')) {
+    const hunk = entry.match(/^@@ -(\d+)/);
+    if (hunk) { line = Number(hunk[1]); continue; }
+    if (line === undefined || ![' ', '+', '-'].includes(entry[0])) continue;
+    const index = line - firstLine;
+    if (index >= 0 && index < original.length) {
+      if (entry[0] === '+') added.set(index, [...(added.get(index) ?? []), entry.slice(1)]);
+      else {
+        assert.equal(original[index], entry.slice(1), `${fixtureFile} context at source line ${line}`);
+        if (entry[0] === '-') removed.add(index);
+      }
+    }
+    if (entry[0] !== '+') line++;
+  }
+  return original.flatMap((entry, index) => [...(added.get(index) ?? []), ...(removed.has(index) ? [] : [entry])]).join('\n');
+}
+
 function activity() {
-  const text = source('0030');
+  const text = patchedFixture('activitybar-part-touch.ts', '0030-activitybar-touch-item-size.patch', 'export class ActivitybarPart extends Part {');
   const code = body(text, 'private get drawnActionHeight()');
   const height = Number(text.match(/TOUCH_ACTION_HEIGHT = (\d+)/)[1]);
   for (const coarse of [false, true]) {
@@ -71,7 +96,7 @@ function activity() {
 }
 
 function activityLifecycle() {
-  const text = source('0030');
+  const text = patchedFixture('activitybar-part-touch.ts', '0030-activitybar-touch-item-size.patch', 'export class ActivitybarPart extends Part {');
   const constants = Object.fromEntries([...text.matchAll(/static readonly (\w+) = (\d+);/g)].map(match => [match[1], Number(match[2])]));
   let coarse = false;
   const listeners = new Set(), disposables = [], created = [];
@@ -138,7 +163,7 @@ function activityLifecycle() {
 }
 
 function activityOverflow() {
-  const text = source('0008');
+  const text = patchedFixture('composite-bar-overflow.ts', '0008-activitybar-live-height.patch', '\tprivate updateCompositeSwitcher(');
   const code = body(text, 'private updateCompositeSwitcher(')
     .replace(/ as HTMLElement/g, '').replace(/: number\[\]/g, '').replace(/: number \| undefined/g, '')
     .replace(/([)\]])!(?=[;,.\]])/g, '$1').replace(/\b(\w+)!(?=[),;.\]])/g, '$1');
@@ -349,26 +374,7 @@ function panelSave() {
 }
 
 function patchedPanelPosition() {
-  const fixture = fs.readFileSync(path.join(__dirname, 'fixtures/workbench-panel-position.ts'), 'utf8');
-  const firstLine = Number(fixture.match(/First source line: (\d+)/)[1]);
-  const original = fixture.slice(fixture.indexOf('\tsetPanelPosition(')).trimEnd().split('\n');
-  const added = new Map(), removed = new Set();
-  let line;
-  for (const entry of fs.readFileSync(path.join(root, 'patches/0034-short-window-yields-the-panel.patch'), 'utf8').split('\n')) {
-    const hunk = entry.match(/^@@ -(\d+)/);
-    if (hunk) { line = Number(hunk[1]); continue; }
-    if (line === undefined || ![' ', '+', '-'].includes(entry[0])) continue;
-    const index = line - firstLine;
-    if (index >= 0 && index < original.length) {
-      if (entry[0] === '+') added.set(index, [...(added.get(index) ?? []), entry.slice(1)]);
-      else {
-        assert.equal(original[index], entry.slice(1), `Panel position fixture context at source line ${line}`);
-        if (entry[0] === '-') removed.add(index);
-      }
-    }
-    if (entry[0] !== '+') line++;
-  }
-  const patched = original.flatMap((entry, index) => [...(added.get(index) ?? []), ...(removed.has(index) ? [] : [entry])]).join('\n');
+  const patched = patchedFixture('workbench-panel-position.ts', '0034-short-window-yields-the-panel.patch', '\tsetPanelPosition(');
   return vm.runInNewContext(`(function(position) ${body(patched, 'setPanelPosition(')})`, {
     ...context, Position: { TOP: 'top', BOTTOM: 'bottom', LEFT: 'left', RIGHT: 'right' },
     Direction: { Up: 'up', Down: 'down', Left: 'left', Right: 'right' },
