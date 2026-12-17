@@ -21,6 +21,17 @@ const os = require('os');
 const path = require('path');
 const { URL } = require('url');
 
+const listenHosts = [];
+const realListen = net.Server.prototype.listen;
+let recordingListen = false;
+net.Server.prototype.listen = function (...args) {
+    if (recordingListen) {
+        const host = typeof args[0] === 'object' && args[0] !== null ? args[0].host : args[1];
+        listenHosts.push(host);
+    }
+    return realListen.apply(this, args);
+};
+
 const PROXY = require.resolve('../android/app/src/main/assets/dns-proxy.js');
 const { start } = require(PROXY);
 
@@ -208,7 +219,15 @@ function proxiedGet(proxyPort, targetUrl, credentials, extraHeaders = {}) {
 }
 
 async function main() {
-    const env = await start(log);
+    recordingListen = true;
+    const env = await start(log).finally(() => {
+        recordingListen = false;
+        net.Server.prototype.listen = realListen;
+    });
+    assert.deepStrictEqual(
+        listenHosts, ['127.0.0.1'],
+        `dns-proxy must listen only on 127.0.0.1, got ${JSON.stringify(listenHosts)}`,
+    );
     assert.ok(env.HTTPS_PROXY, 'proxy failed to bind; nothing else here is meaningful');
 
     const proxy = new URL(env.HTTPS_PROXY);

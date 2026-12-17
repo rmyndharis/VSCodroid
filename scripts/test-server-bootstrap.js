@@ -465,6 +465,23 @@ if (process.getuid && process.getuid() !== 0) {
         !argv.some((arg) => /^--enable-proposed-api=/.test(arg)),
         `a joined form of the flag appears beside the separate one: ${JSON.stringify(argv)}`,
     );
+    assert.ok(
+        !argv.some((a) => a === '--without-connection-token' || a.startsWith('--connection-token')),
+        `the server was started without its connection token guard: ${JSON.stringify(argv)}`,
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// 5c. A server killed by SIGKILL must cause the bootstrap to exit 137 (128 + 9).
+{
+    const dir = fixture(UPSTREAM, {
+        serverMain: "process.kill(process.pid, 'SIGKILL');\n",
+    });
+    const run = boot(dir);
+    assert.strictEqual(
+        run.status, 137,
+        `a SIGKILLed server must make the bootstrap exit 137, got ${run.status}:\n${run.output}`,
+    );
     fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -2394,12 +2411,20 @@ for (const value of ['', 'files/untitled-workspaces']) {
         '',
     ].join('\n'));
 
+    const productInodeBefore = fs.statSync(productPath).ino;
+    const pageInodeBefore = fs.statSync(pagePath).ino;
+
     fs.writeFileSync(path.join(rehDir, 'product.json.4242.tmp'), 'stale');
     fs.writeFileSync(path.join(workbenchDir, 'workbench.html.tmp'), 'stale');
     fs.writeFileSync(path.join(workbenchDir, 'callback.html.77.tmp'), 'stale');
 
     const run = boot(dir, { ...UNTITLED_WORKSPACES_ENV, VSCODROID_PACKAGE: 'com.vscodroid' });
     assert.strictEqual(run.status, 0, `atomic rewrite boot failed:\n${run.output}`);
+
+    const productInodeAfter = fs.statSync(productPath).ino;
+    const pageInodeAfter = fs.statSync(pagePath).ino;
+    assert.notStrictEqual(productInodeAfter, productInodeBefore, 'product.json was modified in place instead of renamed');
+    assert.notStrictEqual(pageInodeAfter, pageInodeBefore, 'workbench.html was modified in place instead of renamed');
 
     const rehTmps = fs.readdirSync(rehDir).filter((n) => n.endsWith('.tmp'));
     const wbTmps = fs.readdirSync(workbenchDir).filter((n) => n.endsWith('.tmp'));
