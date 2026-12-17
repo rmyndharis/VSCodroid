@@ -275,7 +275,7 @@ class BashrcAtomicityTest {
     @Test
     fun `an install that already has the old wrappers still gets the current block`() {
         bundleNpm()
-        bashrc.appendText("\nnpm() { node /old/npm-cli.js; }\nnpx() { :; }\nclaude() { :; }\n")
+        bashrc.appendText("\n# npm/npx: shell functions\nnpm() { node /old/npm-cli.js; }\nnpx() { :; }\nclaude() { :; }\n")
 
         FirstRunSetup(context).createNpmWrappers()
 
@@ -450,6 +450,76 @@ __vscodroid_pip_note() {
         val written = bashrc.readText()
         assertFalse(written.contains("function __vscodroid_pip_explain {"), "the user's pip() was overridden")
         assertTrue(written.contains("--user"), "the user's pip() was lost")
+    }
+
+    @Test
+    fun `a bashrc whose only npm function is the person's own gets no npm block`() {
+        listOf(
+            "npm() { command npm --no-fund \"${'$'}@\"; }",
+            "function npm { command npm --no-fund \"${'$'}@\"; }",
+            "npx() { command npx --yes \"${'$'}@\"; }",
+        ).forEach { definition ->
+            bashrc.writeText(legacyBashrc + "\n" + definition + "\n")
+            bundleNpm()
+
+            FirstRunSetup(context).createNpmWrappers()
+
+            val written = bashrc.readText()
+            assertFalse(
+                written.contains("function __vscodroid_symlink_note {"),
+                "the person's `$definition` was overridden by the app's npm block",
+            )
+            assertTrue(written.contains(definition), "the person's `$definition` was lost")
+        }
+    }
+
+    @Test
+    fun `a bashrc with an older stock npm block still gets the current one`() {
+        val olderStockBlock = """
+            |
+            |# npm/npx: shell functions
+            |npm() { VSCODROID_PLATFORM_FIX=1 node /old/npm-cli.js "${'$'}@"; }
+            |npx() { VSCODROID_PLATFORM_FIX=1 node /old/npx-cli.js "${'$'}@"; }
+        """.trimMargin() + "\n"
+        bundleNpm()
+        bashrc.appendText(olderStockBlock)
+
+        FirstRunSetup(context).createNpmWrappers()
+
+        val written = bashrc.readText()
+        assertTrue(
+            written.contains("function __vscodroid_symlink_note {"),
+            "an install carrying an older stock npm block never received the current block",
+        )
+        assertTrue(
+            written.lastIndexOf("function npm {") > written.indexOf("/old/npm-cli.js"),
+            "the current npm definition does not come after the older stock block",
+        )
+    }
+
+    @Test
+    fun `a person's npm beside the stock block is kept and nothing is appended twice`() {
+        val olderStockBlock = """
+            |
+            |# npm/npx: shell functions
+            |npm() { VSCODROID_PLATFORM_FIX=1 node /old/npm-cli.js "${'$'}@"; }
+            |npx() { VSCODROID_PLATFORM_FIX=1 node /old/npx-cli.js "${'$'}@"; }
+            |npm() { command npm --custom "${'$'}@"; }
+        """.trimMargin() + "\n"
+        bundleNpm()
+        bashrc.appendText(olderStockBlock)
+
+        val setup = FirstRunSetup(context)
+        setup.createNpmWrappers()
+        val once = bashrc.readText()
+        assertFalse(
+            once.contains("function __vscodroid_symlink_note {"),
+            "a person's npm definition beside a stock block was overridden",
+        )
+        assertTrue(once.contains("--custom"), "the person's npm definition was lost")
+
+        setup.createNpmWrappers()
+        assertEquals(once, bashrc.readText(), "repeated launches changed the file")
     }
 
     /** Once it is there, a second launch must not append it again. */
