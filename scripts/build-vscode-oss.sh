@@ -637,7 +637,7 @@ const scratch = path.resolve(process.argv[3]);
 // What each file has to show: every title listed ran and passed, so a file that loads and registers nothing is
 // no pass. 0024 adds the five of cursor.test.ts; 0037 adds the suite of configurationStartup.test.ts, where 0056
 // adds two; 0056 adds the suite of androidFolderTrust.test.ts; 0057 adds the suite of androidUntitledWorkspaces.test.ts;
-// 0058 adds one to extensionService.test.ts and the two suites of remoteExtensionHost.test.ts; 0004 adds the suites
+// 0058 adds the suites of androidExtensionServiceShutdown.test.ts and remoteExtensionHost.test.ts; 0004 adds the suites
 // of extensionHostConnection.test.ts and remoteExtensionHostAgentServer.test.ts, where 0060 adds four and three;
 // 0059 adds two to terminalService.test.ts and the suites of lifecycleService.test.ts and taskService.test.ts;
 // 0060 adds the suite of remoteExtensionManagement.test.ts; 0061 adds two to watcher.test.ts; 0062 adds the suite
@@ -703,6 +703,10 @@ const FILES = [
     },
     {
         file: 'src/vs/workbench/services/extensions/test/browser/extensionService.test.ts',
+        titles: [],
+    },
+    {
+        file: 'src/vs/workbench/services/extensions/test/browser/androidExtensionServiceShutdown.test.ts',
         titles: [
             'shutdown sends the remote extension host its Terminate before it awaits the remote connection',
         ],
