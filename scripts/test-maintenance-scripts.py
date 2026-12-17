@@ -2305,12 +2305,14 @@ termux_download_packages fixture
     def drift_patch(path, old, new):
         return (f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-{old}\n+{new}\n")
 
-    def drift_run(self, label, patches, premise_status=0, expected="", args=("2.0.0",)):
+    def drift_run(self, label, patches, premise_status=0, premises_list_status=0, expected="", args=("2.0.0",)):
         """check-patches-apply.sh against a one-commit upstream on disk, tagged 2.0.0, and the given patches."""
         case = self.root / label
         write(case / "scripts/check-patches-apply.sh", (SOURCE / "scripts/check-patches-apply.sh").read_text(),
               executable=True)
         write(case / "scripts/check-editcontext-sync.py", f"import sys\nsys.exit({premise_status})\n")
+        write(case / "scripts/check-patch-premises.py", f"import sys\nsys.exit({premises_list_status})\n")
+        write(case / "patches/premises.tsv", "# stub\n")
         if expected is not None:
             write(case / "scripts/patch-drift-expected.txt", expected)
         write(case / "VSCODE_VERSION", "1.0.0\n")
@@ -2351,6 +2353,11 @@ termux_download_packages fixture
         self.assertIn("0022 premise", premise["stdout"])
         problem = self.drift_run("unreadable", patches, expected=known, premise_status=2)
         self.assertEqual(2, problem["status"], problem)
+        premises_fail = self.drift_run("premises-changed", patches, expected=known, premises_list_status=1)
+        self.assertEqual(1, premises_fail["status"], premises_fail)
+        self.assertIn("patch premises", premises_fail["stdout"])
+        premises_err = self.drift_run("premises-unreadable", patches, expected=known, premises_list_status=2)
+        self.assertEqual(2, premises_err["status"], premises_err)
         patches["0002-b.patch"] = self.drift_patch("b.txt", "bravo", "newer")
         fewer = self.drift_run("fewer", patches, expected=known.rstrip())
         self.assertEqual(0, fewer["status"], fewer)
@@ -2462,6 +2469,43 @@ termux_download_packages fixture
         premise = self.drift_run("drift-premise", {"0001-a.patch": patches["0001-a.patch"]}, premise_status=1)
         self.assertEqual(1, premise["status"], premise)
         self.assertIn("  0022 premise          does not hold on 2.0.0", premise["stdout"], premise)
+
+    # -- check-patch-premises.py -----------------------------------------
+
+    def test_patch_premises_count_literals(self):
+        script = SOURCE / "scripts/check-patch-premises.py"
+        src = self.root / "vscode-src"
+        write(src / "src/a.ts", "alpha();\nbeta();\nalpha();\n")
+        write(src / "src/dir/one.ts", "gamma();\n")
+        write(src / "src/dir/sub/two.ts", "gamma();\n")
+        # Test directories and non-.ts files under a directory row must not count.
+        write(src / "src/dir/test/ignored.ts", "gamma();\n")
+        write(src / "src/dir/ignored.js", "gamma();\n")
+
+        tsv = self.root / "premises.tsv"
+        write(tsv, "\n".join([
+            "# Comment line",
+            "",
+            "src/a.ts\t2\t0001\talpha(",
+            "src/dir\t2\t0002\tgamma(",
+        ]) + "\n")
+
+        ok = run([sys.executable, "-I", str(script), str(src), str(tsv)], self.root)
+        self.assertEqual(0, ok["status"], ok)
+
+        write(src / "src/dir/three.ts", "gamma();\n")
+        mismatch = run([sys.executable, "-I", str(script), str(src), str(tsv)], self.root)
+        self.assertEqual(1, mismatch["status"], mismatch)
+        self.assertIn('0002: src/dir holds 3 of "gamma(", expected 2', mismatch["stdout"] + mismatch["stderr"], mismatch)
+
+        missing_tsv = run([sys.executable, "-I", str(script), str(src), str(self.root / "missing.tsv")], self.root)
+        self.assertEqual(2, missing_tsv["status"], missing_tsv)
+
+        missing_src = run([sys.executable, "-I", str(script), str(self.root / "missing-src"), str(tsv)], self.root)
+        self.assertEqual(2, missing_src["status"], missing_src)
+
+        bad_args = run([sys.executable, "-I", str(script)], self.root)
+        self.assertEqual(2, bad_args["status"], bad_args)
 
     # -- update-gradle-verification.sh -----------------------------------
 
@@ -3352,6 +3396,53 @@ esac
         id_hits = mod.pack_list_findings(packs, docs=[missing_ids], root=root)
         self.assertEqual(1, len(id_hits))
         self.assertIn("toolchain_copilot", id_hits[0][2])
+
+    # -- verify-server-tree.py -------------------------------------------
+
+    def test_mobile_css_targets_exist_upstream(self):
+        spec = importlib.util.spec_from_file_location(
+            "verify_server_tree",
+            SOURCE / "scripts/verify-server-tree.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        upstream_with_all = ".monaco-menu { color: inherit; } .action-item { display: flex; }\n"
+        upstream_without_menu = ".action-item { display: flex; }\n"
+        appended = (
+            "\n/* VSCodroid: Mobile-friendly hamburger menu overrides */\n"
+            "/* comment mentioning .comment-only-class */\n"
+            ".monaco-menu .action-item { min-height: 44px !important; }\n"
+        )
+
+        self.assertEqual([], mod.mobile_css_problems(upstream_with_all + appended))
+
+        missing = mod.mobile_css_problems(upstream_without_menu + appended)
+        self.assertEqual(1, len(missing), missing)
+        self.assertIn(".monaco-menu", missing[0])
+
+        with_runtime = appended + ".monaco-menu .submenu-indicator { font-size: 16px; }\n"
+        self.assertEqual([], mod.mobile_css_problems(upstream_with_all + with_runtime, ".submenu-indicator"))
+        missing_runtime = mod.mobile_css_problems(upstream_with_all + with_runtime, "")
+        self.assertEqual(1, len(missing_runtime), missing_runtime)
+        self.assertIn(".submenu-indicator", missing_runtime[0])
+
+        tree = self.root / "mobile-css-tree"
+        wb_css = tree / "out/vs/code/browser/workbench/workbench.css"
+        write(wb_css, upstream_with_all)
+        out = io.StringIO()
+        mod.failed = False
+        with contextlib.redirect_stdout(out):
+            mod.main(tree)
+        self.assertIn("the Mobile CSS append did not run", out.getvalue())
+
+        write(wb_css, upstream_without_menu + appended)
+        out = io.StringIO()
+        mod.failed = False
+        with contextlib.redirect_stdout(out):
+            status = mod.main(tree)
+        self.assertEqual(1, status)
+        self.assertIn(".monaco-menu", out.getvalue())
 
 
 if __name__ == "__main__":

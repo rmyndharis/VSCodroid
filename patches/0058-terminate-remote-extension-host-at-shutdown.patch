@@ -261,39 +261,196 @@ index cc716aa4..a25f0833 100644
  		if (this._protocol && !this._hasDisconnected) {
  			this._protocol.send(createMessageOfType(MessageType.Terminate));
  			this._protocol.sendDisconnect();
-diff --git a/src/vs/workbench/services/extensions/test/browser/extensionService.test.ts b/src/vs/workbench/services/extensions/test/browser/extensionService.test.ts
-index 86c11e9e..2cf94f4f 100644
---- a/src/vs/workbench/services/extensions/test/browser/extensionService.test.ts
-+++ b/src/vs/workbench/services/extensions/test/browser/extensionService.test.ts
-@@ -43,7 +43,7 @@ import { ExtensionRunningLocationTracker } from '../../common/extensionRunningLo
- import { ActivationKind, IExtensionHost, IExtensionService, IWillActivateEvent } from '../../common/extensions.js';
- import { ExtensionsProposedApi } from '../../common/extensionsProposedApi.js';
- import { ILifecycleService } from '../../../lifecycle/common/lifecycle.js';
--import { IRemoteAgentService } from '../../../remote/common/remoteAgentService.js';
+diff --git a/src/vs/workbench/services/extensions/test/browser/androidExtensionServiceShutdown.test.ts b/src/vs/workbench/services/extensions/test/browser/androidExtensionServiceShutdown.test.ts
+new file mode 100644
+index 00000000..8881caf9
+--- /dev/null
++++ b/src/vs/workbench/services/extensions/test/browser/androidExtensionServiceShutdown.test.ts
+@@ -0,0 +1,198 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { Event } from '../../../../../base/common/event.js';
++import { DisposableStore } from '../../../../../base/common/lifecycle.js';
++import { mock } from '../../../../../base/test/common/mock.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
++import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
++import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
++import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
++import { ExtensionKind, IEnvironmentService } from '../../../../../platform/environment/common/environment.js';
++import { ExtensionIdentifier, IExtension, IExtensionDescription } from '../../../../../platform/extensions/common/extensions.js';
++import { IFileService } from '../../../../../platform/files/common/files.js';
++import { IInstantiationService } from '../../../../../platform/instantiation/common/instantiation.js';
++import { TestInstantiationService, createServices } from '../../../../../platform/instantiation/test/common/instantiationServiceMock.js';
++import { ILogService, NullLogService } from '../../../../../platform/log/common/log.js';
++import { INotificationService } from '../../../../../platform/notification/common/notification.js';
++import { TestNotificationService } from '../../../../../platform/notification/test/common/testNotificationService.js';
++import product from '../../../../../platform/product/common/product.js';
++import { IProductService } from '../../../../../platform/product/common/productService.js';
++import { RemoteAuthorityResolverService } from '../../../../../platform/remote/browser/remoteAuthorityResolverService.js';
++import { IRemoteAuthorityResolverService, ResolverResult } from '../../../../../platform/remote/common/remoteAuthorityResolver.js';
++import { IRemoteExtensionsScannerService } from '../../../../../platform/remote/common/remoteExtensionsScanner.js';
++import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
++import { NullTelemetryService } from '../../../../../platform/telemetry/common/telemetryUtils.js';
++import { IUriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentity.js';
++import { UriIdentityService } from '../../../../../platform/uriIdentity/common/uriIdentityService.js';
++import { IUserDataProfilesService, UserDataProfilesService } from '../../../../../platform/userDataProfile/common/userDataProfile.js';
++import { IWorkspaceContextService } from '../../../../../platform/workspace/common/workspace.js';
++import { IWorkspaceTrustEnablementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
++import { IWorkbenchEnvironmentService } from '../../../environment/common/environmentService.js';
++import { IWebExtensionsScannerService, IWorkbenchExtensionEnablementService, IWorkbenchExtensionManagementService } from '../../../extensionManagement/common/extensionManagement.js';
++import { AbstractExtensionService, IExtensionHostFactory, ResolvedExtensions } from '../../common/abstractExtensionService.js';
++import { ExtensionHostKind, ExtensionRunningPreference } from '../../common/extensionHostKind.js';
++import { IExtensionHostManager } from '../../common/extensionHostManagers.js';
++import { ExtensionManifestPropertiesService, IExtensionManifestPropertiesService } from '../../common/extensionManifestPropertiesService.js';
++import { ExtensionRunningLocation } from '../../common/extensionRunningLocation.js';
++import { ExtensionRunningLocationTracker } from '../../common/extensionRunningLocationTracker.js';
++import { ActivationKind, IExtensionHost, IExtensionService } from '../../common/extensions.js';
++import { ExtensionsProposedApi } from '../../common/extensionsProposedApi.js';
++import { ILifecycleService } from '../../../lifecycle/common/lifecycle.js';
 +import { IRemoteAgentConnection, IRemoteAgentService } from '../../../remote/common/remoteAgentService.js';
- import { IUserDataProfileService } from '../../../userDataProfile/common/userDataProfile.js';
- import { WorkspaceTrustEnablementService } from '../../../workspaces/common/workspaceTrust.js';
- import { TestEnvironmentService, TestLifecycleService, TestRemoteAgentService, TestRemoteExtensionsScannerService, TestWebExtensionsScannerService, TestWorkbenchExtensionEnablementService, TestWorkbenchExtensionManagementService } from '../../../../test/browser/workbenchTestServices.js';
-@@ -192,6 +192,7 @@ suite('ExtensionService', () => {
- 		private _extHostId = 0;
- 		public readonly order: string[] = [];
- 		public readonly activationEvents: { event: string; activationKind: ActivationKind; kind: ExtensionHostKind }[] = [];
++import { IUserDataProfileService } from '../../../userDataProfile/common/userDataProfile.js';
++import { WorkspaceTrustEnablementService } from '../../../workspaces/common/workspaceTrust.js';
++import { TestEnvironmentService, TestLifecycleService, TestRemoteAgentService, TestRemoteExtensionsScannerService, TestWebExtensionsScannerService, TestWorkbenchExtensionEnablementService, TestWorkbenchExtensionManagementService } from '../../../../test/browser/workbenchTestServices.js';
++import { TestContextService, TestFileService, TestUserDataProfileService } from '../../../../test/common/workbenchTestServices.js';
++
++suite('ExtensionService shutdown', () => {
++
++	class TestShutdownExtensionService extends AbstractExtensionService {
++
 +		public readonly disconnects: ExtensionHostKind[] = [];
- 		public remoteExtHostIsReady = true;
- 		public localExtHostIsReady = true;
- 		protected _pickExtensionHostKind(extensionId: ExtensionIdentifier, extensionKinds: ExtensionKind[], isInstalledLocally: boolean, isInstalledRemotely: boolean, preference: ExtensionRunningPreference): ExtensionHostKind | null {
-@@ -210,6 +211,7 @@ suite('ExtensionService', () => {
- 				override kind = extHostKind;
- 				override get isReady() { return extHostKind === ExtensionHostKind.Remote ? extService.remoteExtHostIsReady : extService.localExtHostIsReady; }
- 				override disconnect() {
++
++		constructor(
++			@IInstantiationService instantiationService: IInstantiationService,
++			@INotificationService notificationService: INotificationService,
++			@IWorkbenchEnvironmentService environmentService: IWorkbenchEnvironmentService,
++			@ITelemetryService telemetryService: ITelemetryService,
++			@IWorkbenchExtensionEnablementService extensionEnablementService: IWorkbenchExtensionEnablementService,
++			@IFileService fileService: IFileService,
++			@IProductService productService: IProductService,
++			@IWorkbenchExtensionManagementService extensionManagementService: IWorkbenchExtensionManagementService,
++			@IWorkspaceContextService contextService: IWorkspaceContextService,
++			@IConfigurationService configurationService: IConfigurationService,
++			@IExtensionManifestPropertiesService extensionManifestPropertiesService: IExtensionManifestPropertiesService,
++			@ILogService logService: ILogService,
++			@IRemoteAgentService remoteAgentService: IRemoteAgentService,
++			@IRemoteExtensionsScannerService remoteExtensionsScannerService: IRemoteExtensionsScannerService,
++			@ILifecycleService lifecycleService: ILifecycleService,
++			@IRemoteAuthorityResolverService remoteAuthorityResolverService: IRemoteAuthorityResolverService,
++		) {
++			const extensionsProposedApi = instantiationService.createInstance(ExtensionsProposedApi);
++			const extensionHostFactory = new class implements IExtensionHostFactory {
++				createExtensionHost(runningLocations: ExtensionRunningLocationTracker, runningLocation: ExtensionRunningLocation, isInitialStart: boolean): IExtensionHost | null {
++					return new class extends mock<IExtensionHost>() {
++						override runningLocation = runningLocation;
++					};
++				}
++			};
++			super(
++				{ allowRemoteExtensionsInLocalWebWorker: false, hasLocalProcess: true },
++				extensionsProposedApi,
++				extensionHostFactory,
++				null!,
++				instantiationService,
++				notificationService,
++				environmentService,
++				telemetryService,
++				extensionEnablementService,
++				fileService,
++				productService,
++				extensionManagementService,
++				contextService,
++				configurationService,
++				extensionManifestPropertiesService,
++				logService,
++				remoteAgentService,
++				remoteExtensionsScannerService,
++				lifecycleService,
++				remoteAuthorityResolverService,
++				new TestDialogService()
++			);
++
++			this._initializeIfNeeded();
++		}
++
++		protected _pickExtensionHostKind(extensionId: ExtensionIdentifier, extensionKinds: ExtensionKind[], isInstalledLocally: boolean, isInstalledRemotely: boolean, preference: ExtensionRunningPreference): ExtensionHostKind | null {
++			throw new Error('Method not implemented.');
++		}
++		protected override _doCreateExtensionHostManager(extensionHost: IExtensionHost, initialActivationEvents: string[]): IExtensionHostManager {
++			const extService = this;
++			const extHostKind = extensionHost.runningLocation.kind;
++			return new class extends mock<IExtensionHostManager>() {
++				override onDidExit = Event.None;
++				override onDidChangeResponsiveState = Event.None;
++				override kind = extHostKind;
++				override get isReady() { return true; }
++				override disconnect() {
 +					extService.disconnects.push(extHostKind);
- 					return Promise.resolve();
- 				}
- 				override start(): Promise<void> {
-@@ -295,6 +297,20 @@ suite('ExtensionService', () => {
- 		assert.deepStrictEqual(extService.order, (['create 1', 'create 2', 'create 3', 'dispose 3', 'dispose 2', 'dispose 1']));
- 	});
- 
++					return Promise.resolve();
++				}
++				override start(): Promise<void> { return Promise.resolve(); }
++				override dispose(): void { }
++				override representsRunningLocation(runningLocation: ExtensionRunningLocation): boolean {
++					return extensionHost.runningLocation.equals(runningLocation);
++				}
++				override activateByEvent(event: string, activationKind: ActivationKind): Promise<void> { return Promise.resolve(); }
++				override ready(): Promise<void> { return Promise.resolve(); }
++			};
++		}
++		protected async *_resolveExtensions(): AsyncIterable<ResolvedExtensions> { }
++		protected _scanSingleExtension(extension: IExtension): Promise<IExtensionDescription | null> {
++			throw new Error('Method not implemented.');
++		}
++		protected _onExtensionHostExit(code: number): Promise<void> {
++			throw new Error('Method not implemented.');
++		}
++		protected async _resolveAuthority(remoteAuthority: string): Promise<ResolverResult> {
++			throw new Error('Method not implemented.');
++		}
++	}
++
++	let disposables: DisposableStore;
++	let instantiationService: TestInstantiationService;
++	let extService: TestShutdownExtensionService;
++
++	setup(() => {
++		disposables = new DisposableStore();
++		const testProductService = { _serviceBrand: undefined, ...product };
++		disposables.add(instantiationService = createServices(disposables, [
++			[IExtensionService, TestShutdownExtensionService],
++			[ILifecycleService, TestLifecycleService],
++			[IWorkbenchExtensionManagementService, TestWorkbenchExtensionManagementService],
++			[INotificationService, TestNotificationService],
++			[IRemoteAgentService, TestRemoteAgentService],
++			[ILogService, NullLogService],
++			[IWebExtensionsScannerService, TestWebExtensionsScannerService],
++			[IExtensionManifestPropertiesService, ExtensionManifestPropertiesService],
++			[IConfigurationService, TestConfigurationService],
++			[IWorkspaceContextService, TestContextService],
++			[IProductService, testProductService],
++			[IFileService, TestFileService],
++			[IWorkbenchExtensionEnablementService, TestWorkbenchExtensionEnablementService],
++			[ITelemetryService, NullTelemetryService],
++			[IEnvironmentService, TestEnvironmentService],
++			[IWorkspaceTrustEnablementService, WorkspaceTrustEnablementService],
++			[IUserDataProfilesService, UserDataProfilesService],
++			[IUserDataProfileService, TestUserDataProfileService],
++			[IUriIdentityService, UriIdentityService],
++			[IRemoteExtensionsScannerService, TestRemoteExtensionsScannerService],
++			[IRemoteAuthorityResolverService, new RemoteAuthorityResolverService(false, undefined, undefined, undefined, testProductService, new NullLogService())]
++		]));
++		extService = <TestShutdownExtensionService>instantiationService.get(IExtensionService);
++	});
++
++	teardown(() => {
++		disposables.dispose();
++	});
++
++	ensureNoDisposablesAreLeakedInTestSuite();
++
 +	test('shutdown sends the remote extension host its Terminate before it awaits the remote connection', () => {
 +		const remoteAgentService = instantiationService.get(IRemoteAgentService);
 +		let endings = 0;
@@ -307,10 +464,7 @@ index 86c11e9e..2cf94f4f 100644
 +		assert.strictEqual(endings, 1, 'the join for a remote connection ran');
 +		assert.deepStrictEqual(extService.disconnects, [ExtensionHostKind.Remote]);
 +	});
-+
- 	test('Extension host not disposed when vetoed (sync)', async () => {
- 
- 		disposables.add(extService.onWillStop(e => e.veto(true, 'test 1')));
++});
 diff --git a/src/vs/workbench/services/extensions/test/common/remoteExtensionHost.test.ts b/src/vs/workbench/services/extensions/test/common/remoteExtensionHost.test.ts
 new file mode 100644
 index 00000000..d603e25d

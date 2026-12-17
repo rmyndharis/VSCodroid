@@ -1,0 +1,13 @@
+# Literal upstream entry-point counts checked before patches apply.
+# Columns: path <TAB> count <TAB> patch <TAB> text
+#
+# When a count changes on an upstream bump, a new caller or sibling folder
+# method may have appeared that the listed patch(es) need to guard too.
+src/vs/workbench/services/configuration/browser/configurationService.ts	1	0035,0038,0056	setFolderLocation(
+src/vs/workbench/services/configuration/browser/configurationService.ts	1	0035,0038,0056	addFolders(
+src/vs/workbench/services/configuration/browser/configurationService.ts	1	0035,0038,0056	removeFolders(
+src/vs/workbench/services/configuration/browser/configurationService.ts	3	0035,0038,0056	updateFolders(
+src/vs/workbench/services/configuration/browser/configurationService.ts	1	0035,0038,0056	showWorkspace(
+src/vs/workbench/services/configuration/browser/configurationService.ts	1	0035,0038,0056	async initialize(
+src/vs/workbench	8	0020	startAgentHost(
+src/vs/sessions	0	0020	startAgentHost(
