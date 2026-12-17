@@ -55,7 +55,7 @@ class SpawnFailureLoggedTest {
         every { Environment.getServerScript(any()) } returns "server.js"
         every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
         every { Environment.getExtensionsDir(any()) } returns "extensions"
-        every { Environment.getUserDataDir(any()) } returns "data"
+        every { Environment.getUserDataDir(any()) } returns File(tempDir, "data").path
         every { Environment.getLogsDir(any()) } returns File(tempDir, "logs").path
     }
 

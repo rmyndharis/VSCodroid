@@ -59,7 +59,7 @@ class EditorShutdownTest {
         every { Environment.getServerScript(any()) } returns "server.js"
         every { Environment.buildProcessEnvironment(any(), any()) } returns emptyMap()
         every { Environment.getExtensionsDir(any()) } returns "extensions"
-        every { Environment.getUserDataDir(any()) } returns "data"
+        every { Environment.getUserDataDir(any()) } returns File(temp, "data").path
         every { Environment.getLogsDir(any()) } returns File(temp, "logs").path
         every { Environment.getServerDir(any()) } returns File(temp, "server").path
         context = mockk<Context>(relaxed = true)

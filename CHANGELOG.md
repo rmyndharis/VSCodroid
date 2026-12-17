@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A device folder whose provider reports no modification times now says when a file differs from the copy on the device.
 - A save to a device folder with no room left is held back instead of emptying the file on the device.
 - Restarting the server from the Toolchains screen keeps the editor's unsaved changes when the usual port was busy at start.
+- The editor no longer opens on a bare "Forbidden" page when its access token could not be written; the start fails and says why.
 
 ## [1.14.0] - 2026-12-16
 
