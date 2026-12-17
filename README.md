@@ -206,11 +206,12 @@ flowchart TD
 
 ### Prerequisites
 
-- **Android Studio** with Android API 37 SDK installed.
-- **Android NDK** r27+ (for cross-compiling the native addons).
+- **Android Studio** with Android API 37 SDK installed (JDK 17+ or Android Studio's bundled JBR).
+- **Android NDK** r27+ (`ANDROID_NDK_HOME` or `ANDROID_NDK_ROOT` set, for cross-compiling native addons and shims).
 - **CMake** (on PATH, or the Android SDK's `cmake` package; builds libzmq for the Jupyter extension's addon).
+- **Node.js** 20 or newer.
 - **Python** 3.x (used by the download and verification scripts).
-- **Git**.
+- **Git** and CLI tools: `curl`, `bsdtar`, `gpg`, `openssl`, `unzip`, and `patch`.
 
 You do **not** build VS Code locally: the server tree is built once per VS Code version by a
 separate workflow and fetched as a verified tarball by `scripts/fetch-vscode-oss.sh`.
@@ -222,20 +223,14 @@ separate workflow and fetched as a verified tarball by `scripts/fetch-vscode-oss
 git clone https://github.com/rmyndharis/VSCodroid.git
 cd VSCodroid
 
-# Build the Android app
-(cd android && ./gradlew assembleDebug)
+# Fetch the server and tools, compile native shims/addons, and build the debug APK
+bash scripts/build-all.sh
 
 # Install on connected device
 adb install android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-> [!WARNING]
-> **The steps above build the Android shell only.** A runnable app also needs the server tree,
-> the Node runtime and the bundled tools, which the `scripts/download-*.sh` scripts fetch.
-> Eight scripts cross-compile with the Android NDK: `scripts/build-native-addons.sh` (which also
-> needs CMake), `scripts/build-glibc-shim.sh`, `scripts/build-exec-trampoline.sh`,
-> `scripts/build-claude-shim.sh`, `scripts/build-termux-exec.sh`, `scripts/build-selfexe-shim.sh`,
-> `scripts/build-move-noreplace.sh` and `scripts/download-java.sh` (which builds the Java pack's `libandroid-spawn.so`). See [CONTRIBUTING.md](CONTRIBUTING.md) for the order to run them in.
+For Kotlin-only edits or running the JVM unit suite (`cd android && ./gradlew testDebugUnitTest`) without needing an on-device APK, you can skip `scripts/build-all.sh` and run Gradle directly. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full list of setup, download, and build scripts.
 
 ## 📦 Size Estimates
 
@@ -307,7 +302,7 @@ Quick links:
 | ---------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | [Product Requirements](docs/01-PRD.md)                                       | Vision, goals, and product scope                           |
 | [Software Requirements](docs/02-SRS.md)                                      | Detailed functional & non-functional requirements          |
-| [Architecture (historical)](docs/03-ARCHITECTURE.md)                         | System design and component architecture                   |
+| [Architecture](docs/03-ARCHITECTURE.md)                                    | System design and component architecture                   |
 | [Technical Spec](docs/04-TECHNICAL_SPEC.md)                                  | Implementation details and technical decisions             |
 | [API Spec](docs/05-API_SPEC.md)                                              | Internal API and bridge interfaces                         |
 | [Security](docs/06-SECURITY.md)                                              | Security model and threat analysis                         |

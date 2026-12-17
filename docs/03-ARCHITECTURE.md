@@ -73,7 +73,7 @@ flowchart TD
 **External Systems:**
 - **Open VSX**: Extension search, download, update (HTTPS)
 - **GitHub/GitLab**: Remote git operations (HTTPS/SSH)
-- **Play Asset Delivery**: Ruby, Java 25, C/C++ and Codex packs, for installs whose `installingPackageName` is `com.android.vending` or Play's legacy `com.google.android.feedback` (`ToolchainManager.PLAY_INSTALLERS`)
+- **Play Asset Delivery**: Ruby, Java 25, C/C++, Codex and GitHub Copilot Chat packs, for installs whose `installingPackageName` is `com.android.vending` or Play's legacy `com.google.android.feedback` (`ToolchainManager.PLAY_INSTALLERS`)
 - **GitHub Releases**: the same toolchains as ZIPs under `releases/latest`, for every other install source
 
 Termux's package repository is a build-time source, not a runtime one: `scripts/download-node.sh`,
@@ -315,7 +315,7 @@ owning extension is what frees a slot.
 
 **Status**: Accepted
 
-**Context**: VSCodroid offers toolchains beyond the bundled core: Ruby, Java 25, C/C++ and Codex. Putting them in the base APK would make it very large, and most users want at most one of them. Options: (a) On-demand download from CDN, (b) Play Store install-time asset packs, (c) Play Store on-demand asset packs.
+**Context**: VSCodroid offers toolchains beyond the bundled core: Ruby, Java 25, C/C++, Codex and GitHub Copilot Chat. Putting them in the base APK would make it very large, and most users want at most one of them. Options: (a) On-demand download from CDN, (b) Play Store install-time asset packs, (c) Play Store on-demand asset packs.
 
 **Decision**: Use Play Store on-demand asset packs for toolchain delivery, with a toolchain picker UI during first-run.
 
@@ -326,7 +326,7 @@ owning extension is what frees a slot.
   compressed (659.3 MiB raw), and it moves with every VS Code bump, so re-measure from the
   AAB rather than quoting a figure
 - User selects needed languages during first-run, so only what they ask for is downloaded
-- `android/toolchain_ruby/build.gradle.kts`, `android/toolchain_java/build.gradle.kts`, `android/toolchain_cpp/build.gradle.kts` and `android/toolchain_codex/build.gradle.kts` each declare `dynamicDelivery { deliveryType.set("on-demand") }`, and `ToolchainRegistry.available` is the single list the picker and the manage screen read
+- `android/toolchain_ruby/build.gradle.kts`, `android/toolchain_java/build.gradle.kts`, `android/toolchain_cpp/build.gradle.kts`, `android/toolchain_codex/build.gradle.kts` and `android/toolchain_copilot/build.gradle.kts` each declare `dynamicDelivery { deliveryType.set("on-demand") }`, and `ToolchainRegistry.available` is the single list the picker and the manage screen read
 - Play Store handles download/install automatically (no manual steps for user)
 - Play Store optimizes delivery per device (only arm64 assets delivered)
 - No custom CDN infrastructure needed for toolchain hosting
