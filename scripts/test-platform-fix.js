@@ -2491,5 +2491,89 @@ for (const [label, file, args] of KEEP) {
     checked++;
 }
 
+// Bare and relative program names resolve before deciding whether the target is a
+// Bionic ELF inside the app's data directory.
+{
+    const homeDir = path.join(REAL_DATA, 'files/home');
+    const toolsDir = path.join(homeDir, 'tools');
+    const binDir = path.join(REAL_DATA, 'files/usr/local/bin');
+    const scriptBinDir = path.join(homeDir, 'script-bin');
+    const PROG = put(path.join(binDir, 'prog'), elf64(BIONIC_LINKER));
+    fs.chmodSync(PROG, 0o755);
+    const REL_PROG = put(path.join(toolsDir, 'prog'), elf64(BIONIC_LINKER));
+    fs.chmodSync(REL_PROG, 0o755);
+    const SH_PROG = put(path.join(scriptBinDir, 'shprog'), '#!/bin/sh\nexit 0\n');
+    fs.chmodSync(SH_PROG, 0o755);
+    const SHADOWED_ELF = put(path.join(binDir, 'shprog'), elf64(BIONIC_LINKER));
+    fs.chmodSync(SHADOWED_ELF, 0o755);
+
+    const runWithPath = (call, { record = RECORD_SPAWN, main = SPAWN_MAIN, pathEnv = `${binDir}:${process.env.PATH}`, cwd = undefined, home = NO_SETTINGS_HOME } = {}) => {
+        const env = { ...childEnv({ home }), PATH: pathEnv };
+        const out = execFileSync(
+            process.execPath,
+            ['--require', FAKE_ANDROID, '--require', SET_PRELOAD, '--require', record, '--require', FIX, main, JSON.stringify(call)],
+            { env, encoding: 'utf8', timeout: 10000, cwd },
+        );
+        return JSON.parse(out.trim().split('\n').pop());
+    };
+
+    // 1. spawn('prog') with executable Bionic ELF on PATH
+    const bareSpawn = runWithPath(['prog', ['--flag']]);
+    assert.strictEqual(bareSpawn[0], BIONIC_LINKER, `spawn('prog') did not start through linker: ${JSON.stringify(bareSpawn)}`);
+    assert.deepStrictEqual(bareSpawn[1], [PROG, '--flag'], `spawn('prog') did not resolve argv[0] after linker: ${JSON.stringify(bareSpawn)}`);
+    assert.strictEqual(bareSpawn[2].env.TERMUX_EXEC__PROC_SELF_EXE, PROG);
+
+    // 2. spawn('tools/prog', { cwd })
+    const relSpawn = runWithPath(['tools/prog', ['--flag'], { cwd: homeDir }]);
+    assert.strictEqual(relSpawn[0], BIONIC_LINKER, `spawn('tools/prog', { cwd }) did not start through linker: ${JSON.stringify(relSpawn)}`);
+    assert.deepStrictEqual(relSpawn[1], [REL_PROG, '--flag'], `spawn('tools/prog', { cwd }) did not resolve argv[0] after linker: ${JSON.stringify(relSpawn)}`);
+    assert.strictEqual(relSpawn[2].env.TERMUX_EXEC__PROC_SELF_EXE, REL_PROG);
+
+    // 3. execFile('prog')
+    const bareExec = runWithPath(['plain', ['prog', ['--version']]], { record: RECORD_EXEC, main: EXEC_MAIN });
+    assert.strictEqual(bareExec[1], BIONIC_LINKER, `execFile('prog') did not start through linker: ${JSON.stringify(bareExec)}`);
+    assert.deepStrictEqual(bareExec[2], [PROG, '--version'], `execFile('prog') did not resolve argv[0] after linker: ${JSON.stringify(bareExec)}`);
+
+    // 4. Controls that must remain unchanged:
+    // (a) bare name not on PATH -> call untouched & real spawnSync gets ENOENT
+    const missingCall = ['no-such-vscodroid-prog', ['--flag']];
+    assert.deepStrictEqual(runWithPath(missingCall), missingCall, 'missing bare name was rewritten');
+    const missingReal = spawnSync(
+        process.execPath,
+        ['--require', FAKE_ANDROID, '--require', FIX, '-e', "const r = require('child_process').spawnSync('no-such-vscodroid-prog'); console.log(r.error && r.error.code);"],
+        { env: childEnv(), encoding: 'utf8', timeout: 10000 },
+    );
+    assert.strictEqual(missingReal.stdout.trim(), 'ENOENT', `missing bare name lost ENOENT: ${missingReal.stdout} ${missingReal.stderr}`);
+
+    // (b) bare name whose first PATH match is a #!/bin/sh script -> passed through unmodified
+    const shCall = ['shprog', ['--flag']];
+    assert.deepStrictEqual(
+        runWithPath(shCall, { pathEnv: `${scriptBinDir}:${binDir}:${process.env.PATH}` }),
+        shCall,
+        'bare shell script on PATH was routed through linker',
+    );
+
+    // (c) options.shell set -> passed through without linker resolution
+    const shellCallArgs = ['prog', ['--flag'], { shell: true }];
+    assert.deepStrictEqual(runWithPath(shellCallArgs), shellCallArgs, 'shell: true call was rewritten');
+
+    // (d) explicit options.env with empty or missing PATH never falls back to process.env.PATH
+    for (const emptyEnv of [{ PATH: '' }, { FOO: '1' }]) {
+        const call = ['prog', ['--flag'], { env: emptyEnv }];
+        assert.deepStrictEqual(runWithPath(call), call, `call with env ${JSON.stringify(emptyEnv)} fell back to process.env.PATH`);
+    }
+
+    // (e) bare 'agy' on PATH cannot bypass engine gate when runEngine is off
+    const geminiBin = path.join(OFF_HOME, '.gemini/bin');
+    fs.chmodSync(OFF_ENGINE, 0o755);
+    const bareAgyCall = ['agy', ['--hub', '--hub-port=41000']];
+    assert.deepStrictEqual(
+        runWithPath(bareAgyCall, { pathEnv: `${geminiBin}:${process.env.PATH}`, home: OFF_HOME }),
+        bareAgyCall,
+        'bare agy on PATH bypassed the runEngine gate',
+    );
+    checked += 9;
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`ok -- ${checked} invocations checked, the override engaged for ${cases.filter((c) => c[4] === 'linux').length}`);
