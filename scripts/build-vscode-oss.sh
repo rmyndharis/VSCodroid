@@ -275,6 +275,87 @@ if [ -d "$PATCHES" ] && [ -n "$(ls -A "$PATCHES"/*.patch 2>/dev/null)" ]; then
         git -C "$SRC" apply --verbose "$patch" 2>&1 | sed 's/^/  /'
         echo "  applied $(basename "$patch")"
     done
+    # Recompute the webview preload CSP inline-script hash from the patched script
+    # body so patch 0005 does not hardcode a digest that shifts on upstream edits.
+    python3 - "$SRC/src/vs/workbench/contrib/webview/browser/pre/index.html" <<'PY'
+import base64
+import hashlib
+from html.parser import HTMLParser
+import pathlib
+import sys
+
+
+class _WebviewCspParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.csp_contents = []
+        self.inline_scripts = []
+        self._in_inline_script = False
+        self._buf = []
+
+    def handle_starttag(self, tag, attrs):
+        name = tag.lower()
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if name == "meta" and attr_map.get("http-equiv", "").strip().lower() == "content-security-policy":
+            if "content" in attr_map:
+                self.csp_contents.append(attr_map["content"])
+        elif name == "script" and "src" not in attr_map:
+            self._in_inline_script = True
+            self._buf = []
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "script" and self._in_inline_script:
+            self.inline_scripts.append("".join(self._buf))
+            self._in_inline_script = False
+            self._buf = []
+
+    def handle_data(self, data):
+        if self._in_inline_script:
+            self._buf.append(data)
+
+
+path = pathlib.Path(sys.argv[1])
+html = path.read_text(encoding="utf-8")
+parser = _WebviewCspParser()
+parser.feed(html)
+parser.close()
+
+if len(parser.inline_scripts) != 1:
+    print(f"  ERROR: {path} must hold 1 inline <script>, found {len(parser.inline_scripts)}", file=sys.stderr)
+    sys.exit(1)
+
+script_src_tokens = None
+for policy in parser.csp_contents:
+    for directive in policy.split(";"):
+        parts = directive.strip().split()
+        if parts and parts[0].lower() == "script-src":
+            script_src_tokens = parts[1:]
+            break
+    if script_src_tokens is not None:
+        break
+
+if script_src_tokens is None:
+    print(f"  ERROR: {path} has no CSP script-src directive", file=sys.stderr)
+    sys.exit(1)
+
+if "'unsafe-inline'" in [tok.lower() for tok in script_src_tokens]:
+    print(f"  ERROR: {path} script-src permits 'unsafe-inline'", file=sys.stderr)
+    sys.exit(1)
+
+declared_hashes = [tok for tok in script_src_tokens if tok.startswith("'sha256-") and tok.endswith("'")]
+if len(declared_hashes) != 1:
+    print(f"  ERROR: {path} script-src must hold 1 'sha256-...' token, found {declared_hashes}", file=sys.stderr)
+    sys.exit(1)
+
+old_hash = declared_hashes[0]
+new_hash = f"'sha256-{base64.b64encode(hashlib.sha256(parser.inline_scripts[0].encode('utf-8')).digest()).decode('ascii')}'"
+if html.count(old_hash) != 1:
+    print(f"  ERROR: expected 1 occurrence of {old_hash} in {path}, found {html.count(old_hash)}", file=sys.stderr)
+    sys.exit(1)
+
+path.write_text(html.replace(old_hash, new_hash, 1), encoding="utf-8")
+print(f"  updated webview CSP script-src hash to {new_hash}")
+PY
     # A premise of 0022 that applying it cannot see: see the checker's header.
     python3 "$SCRIPT_DIR/check-editcontext-sync.py" "$SRC"
     # What 0024 and 0049 to 0054 decide for a composing keyboard, run on the files they
