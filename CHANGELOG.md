@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The app opts out of the system WebView's usage metrics.
+
 ### Fixed
 
 - A first-time setup resumed after an interruption now checks each file it kept against its checksum.

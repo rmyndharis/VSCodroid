@@ -1,7 +1,7 @@
 # VSCodroid Privacy Policy
 
 **Effective Date: February 13, 2026**
-**Last Updated: December 15, 2026**
+**Last Updated: December 17, 2026**
 
 ## Summary
 
@@ -22,6 +22,8 @@ The third is different in kind and worth reading before you install either of th
 VSCodroid runs a local code editor server entirely on your Android device. The editor interface (VS Code Workbench) connects to this local server over `localhost` (127.0.0.1): your device talking to itself. No data is sent to any external server as part of normal app operation, apart from the connections listed under **Network Access** below, some of which the editor makes on its own.
 
 All code execution -- whether Node.js, Python, Bash, or any other bundled runtime -- happens 100% on your device.
+
+The system WebView that draws the editor is a Google component. VSCodroid opts it out of WebView's usage metrics; its Safe Browsing check of the addresses a page loads stays on.
 
 The app asks for seven Android permissions of its own. `INTERNET` covers the
 connections listed under **Network Access** below, and the loopback
