@@ -212,7 +212,7 @@ function builtInThemeLooks(extensionsDir) {
  * inside it, and a write that cannot finish leaves the existing file untouched.
  */
 function writeThroughRename(target, contents, mode) {
-    const tmp = `${target}.${process.pid}.tmp`;
+    const tmp = `${target}.tmp`;
     try {
         fs.writeFileSync(tmp, contents, mode === undefined ? undefined : { mode });
         fs.renameSync(tmp, target);
@@ -439,6 +439,20 @@ if (!fs.existsSync(rehEntryPoint)) {
     // writes is what the loader expects if upstream ever stops overwriting it.
     process.env.VSCODE_NLS_CONFIG = JSON.stringify({ locale: 'en', availableLanguages: {} });
 
+    // Remove leftover temporary files from prior interrupted starts (including
+    // legacy pid-suffixed names) before any rewrite, even if a page needs no update.
+    const STALE_TMP_PATTERN = /^(product\.json|workbench\.html|callback\.html)(?:\.\d+)?\.tmp$/;
+    for (const dir of [REH_DIR, path.join(REH_DIR, 'out/vs/code/browser/workbench')]) {
+        try {
+            for (const name of fs.readdirSync(dir)) {
+                if (!STALE_TMP_PATTERN.test(name)) continue;
+                try { fs.unlinkSync(path.join(dir, name)); } catch { /* ignore */ }
+            }
+        } catch {
+            // Directory absent or unreadable; individual rewrites report any real failure.
+        }
+    }
+
     // Override product.json.
     //
     // Through a temporary file and a rename, because this process is killed as a
@@ -457,7 +471,7 @@ if (!fs.existsSync(rehEntryPoint)) {
         try {
             const product = JSON.parse(fs.readFileSync(productJsonPath, 'utf8'));
             Object.assign(product, productOverrides);
-            const tmpPath = `${productJsonPath}.${process.pid}.tmp`;
+            const tmpPath = `${productJsonPath}.tmp`;
             try {
                 fs.writeFileSync(tmpPath, JSON.stringify(product, null, 2));
                 fs.renameSync(tmpPath, productJsonPath);

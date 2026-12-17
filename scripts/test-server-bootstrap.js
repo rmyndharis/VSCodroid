@@ -2370,6 +2370,61 @@ for (const value of ['', 'files/untitled-workspaces']) {
     fs.rmSync(dir, { recursive: true, force: true });
 }
 
+// Rewriting product.json and workbench.html replaces each file via rename (new inode),
+// and leftover .tmp files from killed boots are swept at bootstrap startup.
+{
+    const anchor =
+        '<meta id="vscode-workbench-web-configuration" data-settings="{{WORKBENCH_WEB_CONFIGURATION}}">';
+    const dir = fixture(UPSTREAM);
+    const rehDir = path.join(dir, 'vscode-reh');
+    const workbenchDir = path.join(rehDir, 'out', 'vs', 'code', 'browser', 'workbench');
+    fs.mkdirSync(workbenchDir, { recursive: true });
+    const productPath = path.join(rehDir, 'product.json');
+    const pagePath = path.join(workbenchDir, 'workbench.html');
+    const callbackPath = path.join(workbenchDir, 'callback.html');
+    fs.writeFileSync(pagePath, [
+        '<!DOCTYPE html>', '<html>', '\t<head>',
+        '\t\t<script nonce="{{WORKBENCH_SCRIPT_NONCE}}"></script>',
+        `\t\t${anchor}`, '\t</head>', '</html>', '',
+    ].join('\n'));
+    fs.writeFileSync(callbackPath, [
+        '<script>',
+        "window.location.href = 'intent://callback?data=1#Intent;scheme=vscodroid;end';",
+        '</script>',
+        '',
+    ].join('\n'));
+
+    fs.writeFileSync(path.join(rehDir, 'product.json.4242.tmp'), 'stale');
+    fs.writeFileSync(path.join(workbenchDir, 'workbench.html.tmp'), 'stale');
+    fs.writeFileSync(path.join(workbenchDir, 'callback.html.77.tmp'), 'stale');
+
+    const run = boot(dir, { ...UNTITLED_WORKSPACES_ENV, VSCODROID_PACKAGE: 'com.vscodroid' });
+    assert.strictEqual(run.status, 0, `atomic rewrite boot failed:\n${run.output}`);
+
+    const rehTmps = fs.readdirSync(rehDir).filter((n) => n.endsWith('.tmp'));
+    const wbTmps = fs.readdirSync(workbenchDir).filter((n) => n.endsWith('.tmp'));
+    assert.deepStrictEqual(rehTmps, [], `stale .tmp files remained in vscode-reh: ${rehTmps.join(', ')}`);
+    assert.deepStrictEqual(wbTmps, [], `stale .tmp files remained in workbench dir: ${wbTmps.join(', ')}`);
+
+    // Even when workbench.html and callback.html already match and are not rewritten,
+    // leftover .tmp files from a prior killed boot are still swept at startup.
+    fs.writeFileSync(path.join(rehDir, 'product.json.8888.tmp'), 'stale');
+    fs.writeFileSync(path.join(workbenchDir, 'workbench.html.tmp'), 'stale');
+    fs.writeFileSync(path.join(workbenchDir, 'callback.html.tmp'), 'stale');
+    const secondRun = boot(dir, { ...UNTITLED_WORKSPACES_ENV, VSCODROID_PACKAGE: 'com.vscodroid' });
+    assert.strictEqual(secondRun.status, 0, `second boot failed:\n${secondRun.output}`);
+    assert.deepStrictEqual(
+        fs.readdirSync(rehDir).filter((n) => n.endsWith('.tmp')), [],
+        'stale .tmp files remained in vscode-reh after second boot',
+    );
+    assert.deepStrictEqual(
+        fs.readdirSync(workbenchDir).filter((n) => n.endsWith('.tmp')), [],
+        'stale .tmp files remained in workbench dir when pages were not rewritten',
+    );
+
+    fs.rmSync(dir, { recursive: true, force: true });
+}
+
 preloadRidesAsOneToken()
     .then(processMonitorSurvivesTheBootstrap)
     .then(privateSocketBackend)
