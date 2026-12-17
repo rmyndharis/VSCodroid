@@ -630,6 +630,8 @@ linked with independent modules and the result distributed under terms of the
 distributor's choice, provided each module's own licence is met. The written
 offer in this section applies to all of them regardless.
 
+Each release's `build-manifest.txt`, attached to that release on GitHub, lists the exact version and SHA-256 of every Termux package it carries. A request for source should name the VSCodroid version; the written offer below covers the versions that file names.
+
 You may also request a copy of the source code by contacting us (see contact information below). Source code will be provided for a period of three years from the date of distribution of the corresponding binary, for a charge no more than the cost of physically performing the distribution.
 
 ---
@@ -785,4 +787,4 @@ For questions about licenses, trademarks, or legal notices:
 
 ---
 
-_This document was last updated on December 15, 2026._
+_This document was last updated on December 17, 2026._
