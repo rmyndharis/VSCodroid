@@ -1,6 +1,6 @@
 # VSCodroid device run record. Written by scripts/device-test.sh --instrumented. Do not edit.
 [run]
-main-tree ccc6b017b6d239a26959bad9a9839ce130e89217
+main-tree 4823ea926bb6038049a32aeb40c55e0a622b1f81
 androidtest-tree 93b6c08c3b9d5d8f8d13faedcc2345d975dd8fa5
 app-build 5a9f429634f7ef8d6d15d6a5fe573030bfba6c8a
 versions c1e9f76ab491d369140f74ab74dd84d2ee968d9d
@@ -18,10 +18,10 @@ skipped 2
 api 29
 abi arm64-v8a
 device google/sdk_gphone64_arm64/emulator64_arm64:10/QSR1.211112.011/13135432:userdebug/dev-keys
-date 2026-12-18T19:08:37Z
-commit 542f0fd58887
+date 2026-12-18T20:57:43Z
+commit 7533cce2373b
 [run]
-main-tree ccc6b017b6d239a26959bad9a9839ce130e89217
+main-tree 4823ea926bb6038049a32aeb40c55e0a622b1f81
 androidtest-tree 93b6c08c3b9d5d8f8d13faedcc2345d975dd8fa5
 app-build 5a9f429634f7ef8d6d15d6a5fe573030bfba6c8a
 versions c1e9f76ab491d369140f74ab74dd84d2ee968d9d
@@ -39,6 +39,6 @@ skipped 2
 api 36
 abi arm64-v8a
 device google/sdk_gphone64_arm64/emu64a:16/BE4B.251210.005/14574095:user/release-keys
-date 2026-12-18T19:00:20Z
-commit 542f0fd58887
-digest 06c679ab9ed53bd970ff690a6bfef5b9445575b2f0d91d308f31a575570435b3
+date 2026-12-18T20:53:57Z
+commit 7533cce2373b
+digest 2f8d2a9de071426fc389e0e31d8208d270ccf6b42c0ced960b74e5003e45aa3e
