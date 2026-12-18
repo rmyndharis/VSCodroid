@@ -55,18 +55,43 @@ function fixture() {
   };
 }
 
-function applyPatchToFixture(fixtureText, patchText, anchor, fixtureName = 'fixture') {
+function applyPatchToFixture(fixtureText, patchText, anchor, fixtureName = 'fixture', targetFile = undefined) {
   const firstLine = Number(fixtureText.match(/First source line: (\d+)/)[1]);
   const anchorIndex = fixtureText.indexOf(anchor);
   assert.ok(anchorIndex >= 0, `Missing anchor ${anchor} in ${fixtureName}`);
   const original = fixtureText.slice(anchorIndex).trimEnd().split('\n');
   const added = new Map(), removed = new Set();
+  const sourceHeader = fixtureText.match(/^\/\/\s+([^\s]+)\s+at\s+/m);
+  let targetPath = targetFile ?? (sourceHeader ? sourceHeader[1] : undefined);
+  const matchesTarget = filePath => {
+    if (!targetPath) return true;
+    return targetPath.includes('/')
+      ? filePath === targetPath || filePath.endsWith('/' + targetPath)
+      : filePath.split('/').pop() === targetPath;
+  };
   let line;
+  let inTargetFile = true;
   for (const entry of patchText.split('\n')) {
-    if (entry.startsWith('diff --git ')) { line = undefined; continue; }
-    const hunk = entry.match(/^@@ -(\d+)/);
-    if (hunk) { line = Number(hunk[1]); continue; }
-    if (line === undefined || ![' ', '+', '-'].includes(entry[0])) continue;
+    if (entry.startsWith('diff --git ')) {
+      const diffMatch = entry.match(/^diff --git a\/(.+?) b\/(.+)$/);
+      if (diffMatch) {
+        if (targetPath === undefined) targetPath = diffMatch[1];
+        inTargetFile = matchesTarget(diffMatch[1]) || matchesTarget(diffMatch[2]);
+      } else {
+        inTargetFile = false;
+      }
+      line = undefined;
+      continue;
+    }
+    const hunk = entry.match(/^@@ -(\d+)(?:,(\d+))?/);
+    if (hunk) {
+      if (!inTargetFile) { line = undefined; continue; }
+      const oldStart = Number(hunk[1]);
+      const oldCount = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      line = oldCount === 0 ? oldStart + 1 : oldStart;
+      continue;
+    }
+    if (!inTargetFile || line === undefined || ![' ', '+', '-'].includes(entry[0])) continue;
     const index = line - firstLine;
     if (index >= 0 && index < original.length) {
       if (entry[0] === '+') added.set(index, [...(added.get(index) ?? []), entry.slice(1)]);
@@ -705,6 +730,48 @@ function patchedFixtureChecks() {
     applyPatchToFixture(fixtureText, tailInsertPatch, 'alpha()'),
     ['alpha()', 'beta()', 'unchanged()', 'tail()'].join('\n'),
     'insertions after the final line of a fixture must be appended',
+  );
+
+  const overlappingMultiFilePatch = [
+    'diff --git a/src/first.ts b/src/first.ts',
+    '--- a/src/first.ts',
+    '+++ b/src/first.ts',
+    '@@ -10,1 +10,1 @@',
+    '-alpha()',
+    '+alphaFromFirst()',
+    'diff --git a/src/second.ts b/src/second.ts',
+    '--- a/src/second.ts',
+    '+++ b/src/second.ts',
+    '@@ -10,2 +10,2 @@',
+    ' alpha()',
+    '+fromSecond()',
+    ' beta()',
+  ].join('\n');
+  const namedFixtureText = ['// first.ts at abc123.', fixtureText].join('\n');
+  assert.equal(
+    applyPatchToFixture(namedFixtureText, overlappingMultiFilePatch, 'alpha()', 'namedFixture'),
+    ['alphaFromFirst()', 'beta()', 'unchanged()'].join('\n'),
+    'hunks from other files with overlapping line numbers must be ignored',
+  );
+  assert.equal(
+    applyPatchToFixture(fixtureText, overlappingMultiFilePatch, 'alpha()', 'fixture', 'second.ts'),
+    ['alpha()', 'fromSecond()', 'beta()', 'unchanged()'].join('\n'),
+    'explicit targetFile must select only hunks belonging to that file',
+  );
+
+  const u0InsertPatch = [
+    'diff --git a/first.ts b/first.ts',
+    '--- a/first.ts',
+    '+++ b/first.ts',
+    '@@ -10,0 +11,1 @@',
+    '+afterAlpha()',
+    '@@ -12,0 +14,1 @@',
+    '+afterUnchanged()',
+  ].join('\n');
+  assert.equal(
+    applyPatchToFixture(fixtureText, u0InsertPatch, 'alpha()'),
+    ['alpha()', 'afterAlpha()', 'beta()', 'unchanged()', 'afterUnchanged()'].join('\n'),
+    '-U0 pure-insertion hunks (@@ -N,0 +M,K @@) must insert after source line N',
   );
 }
 

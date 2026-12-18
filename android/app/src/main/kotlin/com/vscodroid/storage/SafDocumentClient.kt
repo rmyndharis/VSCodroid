@@ -519,7 +519,7 @@ private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentR
             val idIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
             val nameIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
             val mimeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val sizeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
+            val sizeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
             // Not every provider fills this one, so a missing column is not fatal.
             val modifiedIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
@@ -545,7 +545,12 @@ private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentR
                 // [deviceMatchesMirror] answer every file unlike the mirror unread, and had a
                 // set-aside take it for [UNANSWERED_SIZE] and stop at [MAX_FILE_SIZE] where
                 // phase 2 fetches the document whole. [deviceStamp] reads the column alike.
-                val size = cursor.getLong(sizeIndex).coerceAtLeast(0)
+                val size =
+                    if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                        cursor.getLong(sizeIndex).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
                 val lastModified =
                     if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
                         cursor.getLong(modifiedIndex).coerceAtLeast(0L)
@@ -553,6 +558,13 @@ private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentR
                         0L
                     }
                 val isDir = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
+
+                if (docId.isNullOrEmpty()) {
+                    Logger.w(tag, "Skipped a document without a document ID")
+                    leftOutByName++
+                    hasUnsafeNames = true
+                    continue
+                }
 
                 // Before the name is composed into a path, not after: see
                 // [isSafeSegment].
@@ -1014,7 +1026,7 @@ internal fun SafSyncEngine.deviceStamp(docUri: Uri): Pair<Long, Long>? = try {
         } else {
             0L
         }
-        val size = if (sizeIndex >= 0) cursor.getLong(sizeIndex).coerceAtLeast(0) else 0L
+        val size = if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) cursor.getLong(sizeIndex).coerceAtLeast(0L) else 0L
         modified to size
     }
 } catch (e: Exception) {
@@ -1249,9 +1261,11 @@ private fun SafSyncEngine.readChildren(
         val mimeIndex = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
         while (cursor.moveToNext()) {
             visit(cursor.getString(nameIndex)) {
+                val docId = cursor.getString(idIndex)
+                if (docId.isNullOrEmpty()) throw IOException("Document listing returned an empty document ID")
                 val mime = cursor.getString(mimeIndex)
                 ChildDocument(
-                    cursor.getString(idIndex),
+                    docId,
                     mime?.takeIf { '/' in it }
                         ?.let { it == DocumentsContract.Document.MIME_TYPE_DIR },
                 )
@@ -1378,7 +1392,9 @@ internal fun SafSyncEngine.providerHoldsImpl(treeUri: Uri, relativePath: String)
                 var found: String? = null
                 while (cursor.moveToNext()) {
                     if (cursor.getString(nameIndex) == segment) {
-                        found = cursor.getString(idIndex)
+                        val docId = cursor.getString(idIndex)
+                        if (docId.isNullOrEmpty()) return null
+                        found = docId
                         break
                     }
                 }

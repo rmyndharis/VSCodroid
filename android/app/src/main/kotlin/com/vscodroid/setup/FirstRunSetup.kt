@@ -233,10 +233,15 @@ class FirstRunSetup(
             emptyArray()
         }
         val extensionsToExtract = if (bundledExtensions.isNotEmpty()) {
-            bundledExtensionsToExtract(
-                File(context.filesDir, "home/.vscodroid/extensions"),
-                bundledExtensions.toList(),
-            )
+            val extensionsDir = File(context.filesDir, "home/.vscodroid/extensions")
+            if (hasUnredirectedParent(extensionsDir) && !Files.isSymbolicLink(extensionsDir.toPath())) {
+                bundledExtensionsToExtract(
+                    extensionsDir,
+                    bundledExtensions.toList(),
+                )
+            } else {
+                bundledExtensions.toList()
+            }
         } else {
             emptyList()
         }
@@ -1848,7 +1853,10 @@ class FirstRunSetup(
         val manifest = File(copilotRoot, "package.json")
         if (!manifest.isFile || Files.isSymbolicLink(manifest.toPath())) return false
         val stateFile = File(context.filesDir, "home/.vscodroid/toolchains.json")
-        if (stateFile.isFile && !Files.isSymbolicLink(stateFile.toPath())) {
+        if (hasUnredirectedParent(stateFile) &&
+            stateFile.isFile &&
+            !Files.isSymbolicLink(stateFile.toPath())
+        ) {
             val state = runCatching { org.json.JSONArray(stateFile.readText()) }.getOrNull()
             if (state != null) {
                 val copilotEntry = (0 until state.length())
@@ -1928,12 +1936,8 @@ class FirstRunSetup(
         }
     }
 
-    internal fun hasUnredirectedParent(file: File): Boolean = runCatching {
-        val base = context.filesDir.canonicalFile
-        val expected = File(base, file.relativeTo(context.filesDir).path).absoluteFile
-        expected == expected.normalize() && expected.path.startsWith(base.path + File.separator) &&
-            expected.parentFile.canonicalFile == expected.parentFile
-    }.getOrDefault(false)
+    internal fun hasUnredirectedParent(file: File): Boolean =
+        hasUnredirectedParent(context.filesDir, file)
 
     /**
      * Records the setup that has just completed, and retires the attempt marker.

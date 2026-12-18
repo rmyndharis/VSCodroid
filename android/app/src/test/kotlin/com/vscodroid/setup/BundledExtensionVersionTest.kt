@@ -1,7 +1,9 @@
 package com.vscodroid.setup
 
 import android.content.Context
+import android.content.res.AssetManager
 import com.vscodroid.util.Logger
+import com.vscodroid.webview.InMemoryPreferences
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -12,12 +14,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 
 /**
@@ -190,8 +195,18 @@ class BundledExtensionVersionTest {
         assertNull(setup.vsixInstalledDirs(invalidJson))
 
         val extDir = File(tempDir, "extensions").apply { mkdirs() }
+        val vsixDir = File(extDir, "ms-python.python-2025.1.0").apply { mkdirs() }
+        File(vsixDir, "package.json").writeText("""{"publisher":"ms-python","name":"python","version":"2025.1.0"}""")
         val localResourceDir = File(extDir, "foo.bar-1.2.3").apply { mkdirs() }
+        File(localResourceDir, "package.json").writeText("""{"publisher":"foo","name":"bar","version":"1.2.3"}""")
         val externalResourceDir = File(tempDir, "external/ext.outside-1.0.0").apply { mkdirs() }
+        File(externalResourceDir, "package.json").writeText("""{"publisher":"ext","name":"outside","version":"1.0.0"}""")
+        val galleryDir = File(extDir, "gallery.ext-1.0.0-universal").apply { mkdirs() }
+        File(galleryDir, "package.json").writeText("""{"publisher":"gallery","name":"ext","version":"1.0.0"}""")
+        val abandonedVsixDir = File(extDir, "abandoned.vsix-1.0.0").apply { mkdirs() }
+        File(abandonedVsixDir, "package.json").writeText("""{"publisher":"abandoned","name":"vsix","version":"1.0.0"}""")
+        File(abandonedVsixDir, UNPACK_MARKER_NAME).writeText("")
+        val noPkgDir = File(extDir, "nopkg.vsix-1.0.0").apply { mkdirs() }
 
         val entries = JSONArray().apply {
             put(
@@ -224,6 +239,27 @@ class BundledExtensionVersionTest {
             )
             put(
                 JSONObject().apply {
+                    put("identifier", JSONObject().put("id", "dead.vsix"))
+                    put("relativeLocation", "dead.vsix-1.0.0")
+                    put("metadata", JSONObject().put("source", "vsix"))
+                },
+            )
+            put(
+                JSONObject().apply {
+                    put("identifier", JSONObject().put("id", "abandoned.vsix"))
+                    put("relativeLocation", abandonedVsixDir.name)
+                    put("metadata", JSONObject().put("source", "vsix"))
+                },
+            )
+            put(
+                JSONObject().apply {
+                    put("identifier", JSONObject().put("id", "nopkg.vsix"))
+                    put("location", JSONObject().put("path", noPkgDir.absolutePath))
+                    put("metadata", JSONObject().put("source", "resource"))
+                },
+            )
+            put(
+                JSONObject().apply {
                     put("identifier", JSONObject().put("id", "bundled.ext"))
                     put("relativeLocation", "bundled.ext-1.0.0")
                     put("metadata", JSONObject().put("source", "bundled"))
@@ -248,6 +284,9 @@ class BundledExtensionVersionTest {
                     "ms-python.python-2025.1.0",
                     "foo.bar-1.2.3",
                     "gallery.ext-1.0.0-universal",
+                    "dead.vsix-1.0.0",
+                    abandonedVsixDir.name,
+                    noPkgDir.name,
                 ),
                 ids = setOf(
                     "ms-python.python",
@@ -258,5 +297,115 @@ class BundledExtensionVersionTest {
             ),
             setup.vsixInstalledDirs(manifestFile),
         )
+    }
+
+    @Test
+    fun `extractBundledExtensionsImpl extracts and relists bundled extension over dead or abandoned user entry`() {
+        val filesDir = File(tempDir, "app/files").apply { mkdirs() }
+        val prefs = InMemoryPreferences()
+        val assets = mockk<AssetManager>()
+        val bundledDir = "ms-python.python-2026.4.0"
+        val bundledPkg = """{"publisher":"ms-python","name":"python","version":"2026.4.0"}"""
+        val bundledJs = "// bundled python entry\n"
+
+        every { assets.list(any()) } returns emptyArray()
+        every { assets.open(any()) } throws IOException("absent")
+        every { assets.list("extensions") } returns arrayOf(bundledDir)
+        every { assets.list("extensions/$bundledDir") } returns arrayOf("package.json", "extension.js")
+        every { assets.list("extensions/$bundledDir/package.json") } returns emptyArray()
+        every { assets.list("extensions/$bundledDir/extension.js") } returns emptyArray()
+        every { assets.open("extensions/$bundledDir/package.json") } answers {
+            ByteArrayInputStream(bundledPkg.toByteArray())
+        }
+        every { assets.open("extensions/$bundledDir/extension.js") } answers {
+            ByteArrayInputStream(bundledJs.toByteArray())
+        }
+
+        val appContext = mockk<Context>(relaxed = true)
+        every { appContext.filesDir } returns filesDir
+        every { appContext.assets } returns assets
+        every { appContext.getSharedPreferences(any(), any()) } returns prefs
+        every { appContext.getString(any()) } returns "Extracting extensions"
+
+        val extDir = File(filesDir, "home/.vscodroid/extensions").apply { mkdirs() }
+        // Abandoned older user VSIX directory (present on disk without package.json) + dead gallery entry.
+        val abandonedUserDir = File(extDir, "ms-python.python-2025.1.0").apply { mkdirs() }
+        val manifestFile = File(extDir, "extensions.json")
+        manifestFile.writeText(
+            JSONArray().apply {
+                put(
+                    JSONObject().apply {
+                        put("identifier", JSONObject().put("id", "ms-python.python"))
+                        put("relativeLocation", abandonedUserDir.name)
+                        put("metadata", JSONObject().put("source", "vsix"))
+                    },
+                )
+                put(
+                    JSONObject().apply {
+                        put("identifier", JSONObject().put("id", "ms-python.python"))
+                        put("relativeLocation", "ms-python.python-2026.9.0-universal")
+                        put("metadata", JSONObject().put("source", "gallery"))
+                    },
+                )
+            }.toString(2),
+        )
+
+        FirstRunSetup(appContext, 0, 0, 0, 0).extractBundledExtensionsImpl()
+
+        assertTrue(File(extDir, "$bundledDir/package.json").isFile)
+        assertEquals(bundledJs, File(extDir, "$bundledDir/extension.js").readText())
+        val reconciled = JSONArray(manifestFile.readText())
+        assertEquals(1, reconciled.length())
+        assertEquals(bundledDir, reconciled.getJSONObject(0).getString("relativeLocation"))
+        assertEquals("ms-python.python", reconciled.getJSONObject(0).getJSONObject("identifier").getString("id"))
+    }
+
+    @Test
+    fun `extractBundledExtensionsImpl extracts and relists when user entry directory carries unpack marker`() {
+        val filesDir = File(tempDir, "app2/files").apply { mkdirs() }
+        val prefs = InMemoryPreferences()
+        val assets = mockk<AssetManager>()
+        val bundledDir = "pkief.material-icon-theme-5.37.0"
+        val bundledPkg = """{"publisher":"PKief","name":"material-icon-theme","version":"5.37.0"}"""
+
+        every { assets.list(any()) } returns emptyArray()
+        every { assets.open(any()) } throws IOException("absent")
+        every { assets.list("extensions") } returns arrayOf(bundledDir)
+        every { assets.list("extensions/$bundledDir") } returns arrayOf("package.json")
+        every { assets.list("extensions/$bundledDir/package.json") } returns emptyArray()
+        every { assets.open("extensions/$bundledDir/package.json") } answers {
+            ByteArrayInputStream(bundledPkg.toByteArray())
+        }
+
+        val appContext = mockk<Context>(relaxed = true)
+        every { appContext.filesDir } returns filesDir
+        every { appContext.assets } returns assets
+        every { appContext.getSharedPreferences(any(), any()) } returns prefs
+        every { appContext.getString(any()) } returns "Extracting extensions"
+
+        val extDir = File(filesDir, "home/.vscodroid/extensions").apply { mkdirs() }
+        val markedUserDir = File(extDir, "pkief.material-icon-theme-5.40.0-universal").apply { mkdirs() }
+        File(markedUserDir, "package.json").writeText(
+            """{"publisher":"PKief","name":"material-icon-theme","version":"5.40.0"}""",
+        )
+        File(markedUserDir, UNPACK_MARKER_NAME).writeText("")
+
+        val manifestFile = File(extDir, "extensions.json")
+        manifestFile.writeText(
+            JSONArray().put(
+                JSONObject().apply {
+                    put("identifier", JSONObject().put("id", "pkief.material-icon-theme"))
+                    put("relativeLocation", markedUserDir.name)
+                    put("metadata", JSONObject().put("source", "gallery"))
+                },
+            ).toString(2),
+        )
+
+        FirstRunSetup(appContext, 0, 0, 0, 0).extractBundledExtensionsImpl()
+
+        assertTrue(File(extDir, "$bundledDir/package.json").isFile)
+        val reconciled = JSONArray(manifestFile.readText())
+        assertEquals(1, reconciled.length())
+        assertEquals(bundledDir, reconciled.getJSONObject(0).getString("relativeLocation"))
     }
 }

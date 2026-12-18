@@ -1135,15 +1135,17 @@ class MaintenanceScriptsTest(unittest.TestCase):
         healthy = check()
         self.assertEqual(0, healthy.returncode, healthy.stdout + healthy.stderr)
         build = fixture / ".github/workflows/build.yml"
-        text = build.read_text()
+        lines = build.read_text().splitlines(keepends=True)
         entry = "'scripts/check-editcontext-ime.js', "
-        self.assertEqual(1, text.count(entry))
-        build.write_text(text.replace(entry, "", 1))
+        assets_idx = next(i for i, l in enumerate(lines) if "key: assets-" in l)
+        self.assertIn(entry, lines[assets_idx])
+        lines[assets_idx] = lines[assets_idx].replace(entry, "", 1)
+        build.write_text("".join(lines))
         unkeyed = check()
         self.assertNotEqual(0, unkeyed.returncode, unkeyed.stdout + unkeyed.stderr)
         self.assertIn("check-editcontext-ime.js", unkeyed.stdout)
 
-    def test_build_step_check_requires_codeoss_inputs_in_assets_key(self):
+    def test_build_step_check_requires_codeoss_inputs_in_assets_and_downloads_keys(self):
         fixture, _ = self.step_checks_fixture("build-steps-codeoss-key")
         checker = fixture / "scripts/check-build-steps.py"
 
@@ -1153,14 +1155,38 @@ class MaintenanceScriptsTest(unittest.TestCase):
 
         healthy = check()
         self.assertEqual(0, healthy.returncode, healthy.stdout + healthy.stderr)
+
         build = fixture / ".github/workflows/build.yml"
-        text = build.read_text()
+        release = fixture / ".github/workflows/release.yml"
+        build_orig = build.read_text()
+        release_orig = release.read_text()
         target = "'docker/codeoss-build.Dockerfile', "
-        self.assertIn(target, text)
-        build.write_text(text.replace(target, "", 1))
-        missing = check()
-        self.assertNotEqual(0, missing.returncode, missing.stdout + missing.stderr)
-        self.assertIn("docker/codeoss-build.Dockerfile", missing.stdout)
+
+        for label, wf, orig, key_prefix in (
+            ("assets", build, build_orig, "key: assets-"),
+            ("build-downloads", build, build_orig, "key: downloads-"),
+            ("release-downloads", release, release_orig, "key: downloads-"),
+        ):
+            with self.subTest(cache_key=label):
+                lines = orig.splitlines(keepends=True)
+                idx = next(i for i, l in enumerate(lines) if key_prefix in l)
+                self.assertIn(target, lines[idx])
+                lines[idx] = lines[idx].replace(target, "", 1)
+                wf.write_text("".join(lines))
+                missing = check()
+                self.assertNotEqual(0, missing.returncode, missing.stdout + missing.stderr)
+                self.assertIn("docker/codeoss-build.Dockerfile", missing.stdout)
+                wf.write_text(orig)
+
+        # Commented-out key lines must not satisfy the live key check, and missing codeoss-build.yml must fail closed.
+        build.write_text(build_orig.replace("          key: assets-", "          # key: assets-", 1))
+        commented = check()
+        self.assertNotEqual(0, commented.returncode, commented.stdout + commented.stderr)
+        build.write_text(build_orig)
+
+        (fixture / ".github/workflows/codeoss-build.yml").unlink()
+        no_codeoss = check()
+        self.assertNotEqual(0, no_codeoss.returncode, no_codeoss.stdout + no_codeoss.stderr)
 
     def test_build_step_check_refuses_a_guide_naming_another_npm_major(self):
         fixture = self.root / "build-steps-npm"
@@ -2734,8 +2760,11 @@ termux_download_packages fixture
             raise mod.Unreachable("network down")
 
         mod.fetch = fail_fetch
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(1, mod.main(["--require-answer"]), out.getvalue())
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(err):
+            self.assertEqual(1, mod.main(["--require-answer"]), out.getvalue() + err.getvalue())
+        self.assertIn("FAIL -- could not read TERMUX_PKG_LICENSE", err.getvalue())
+        self.assertEqual("", out.getvalue())
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(0, mod.main([]), out.getvalue())
 
@@ -3489,6 +3518,33 @@ esac
             mod.active_packs(root / "nonexistent/settings.gradle.kts")
         self.assertIn("is absent", str(missing_settings.exception))
 
+        fenced_with_blanks = root / "docs/fenced-blanks.md"
+        write(fenced_with_blanks, "\n".join([
+            "```kotlin",
+            'include(":toolchain_ruby")',
+            'include(":toolchain_java")',
+            "",
+            'include(":toolchain_cpp")',
+            'include(":toolchain_codex")',
+            'include(":toolchain_copilot")',
+            "```",
+        ]) + "\n")
+        self.assertEqual([], mod.pack_list_findings(packs, docs=[fenced_with_blanks], root=root))
+
+        fenced_incomplete = root / "docs/fenced-incomplete.md"
+        write(fenced_incomplete, "\n".join([
+            "```kotlin",
+            'include(":toolchain_ruby")',
+            'include(":toolchain_java")',
+            "",
+            'include(":toolchain_codex")',
+            "```",
+        ]) + "\n")
+        fenced_hits = mod.pack_list_findings(packs, docs=[fenced_incomplete], root=root)
+        self.assertEqual(1, len(fenced_hits), fenced_hits)
+        self.assertIn("toolchain_cpp", fenced_hits[0][2])
+        self.assertIn("toolchain_copilot", fenced_hits[0][2])
+
     # -- verify-server-tree.py -------------------------------------------
 
     def test_mobile_css_targets_exist_upstream(self):
@@ -3514,7 +3570,8 @@ esac
         self.assertIn(".monaco-menu", missing[0])
 
         with_runtime = appended + ".monaco-menu .submenu-indicator { font-size: 16px; }\n"
-        self.assertEqual([], mod.mobile_css_problems(upstream_with_all + with_runtime, ".submenu-indicator"))
+        self.assertEqual([], mod.mobile_css_problems(upstream_with_all + with_runtime, '".submenu-indicator"'))
+        self.assertEqual([], mod.mobile_css_problems(upstream_with_all + with_runtime, 'E("span.submenu-indicator"+t)'))
         missing_runtime = mod.mobile_css_problems(upstream_with_all + with_runtime, "")
         self.assertEqual(1, len(missing_runtime), missing_runtime)
         self.assertIn(".submenu-indicator", missing_runtime[0])
@@ -3572,6 +3629,60 @@ esac
         zero_tokens = "/* VSCodroid: Mobile-friendly */\n/* nothing here */\n"
         self.assertTrue(mod.mobile_css_problems(zero_tokens), "0 selector tokens after marker must fail")
 
+        # CSS Nesting inside rule blocks, leading-hyphen classes, upstream comments/strings/urls, and JS comments/templates.
+        self.assertTrue(
+            mod.mobile_css_problems(
+                upstream_with_all + "\n/* VSCodroid: Mobile-friendly */\n"
+                ".monaco-menu { &.nested-only { color: red; } }\n"
+            ),
+            "nested selector inside rule block must be verified",
+        )
+        self.assertTrue(
+            mod.mobile_css_problems(
+                upstream_with_all + "\n/* VSCodroid: Mobile-friendly */\n.--custom-token .-neg-token { color: red; }\n"
+            ),
+            "leading-hyphen class tokens must be verified",
+        )
+        self.assertEqual(
+            [],
+            mod.mobile_css_problems(
+                ".--custom-token .-neg-token { color: inherit; }\n"
+                "/* VSCodroid: Mobile-friendly */\n.--custom-token .-neg-token { color: red; }\n"
+            ),
+        )
+        self.assertTrue(
+            mod.mobile_css_problems(
+                "/* .fake-up */\n.a { content: '.fake-up'; background: url(.fake-up); }\n"
+                "/* VSCodroid: Mobile-friendly */\n.fake-up { color: red; }\n"
+            ),
+            "upstream comments, strings, and url() must not satisfy mobile selectors",
+        )
+        self.assertTrue(
+            mod.mobile_css_problems(
+                upstream_with_all + "\n/* VSCodroid: Mobile-friendly */\n.js-comment-only { color: red; }\n",
+                '// ".js-comment-only"\n/* ".js-comment-only" */\nconst t = `x ${obj.js-comment-only}`;',
+            ),
+            "JS comments and template expressions must not satisfy mobile selectors",
+        )
+
+        # script-src-elem across CSP meta policies must be checked as strictly as script-src.
+        csp_tree = self.root / "csp-elem-tree"
+        csp_html = csp_tree / "out/vs/workbench/contrib/webview/browser/pre/index.html"
+        script_body = "console.log('csp');"
+        good_csp_hash = base64.b64encode(hashlib.sha256(script_body.encode("utf-8")).digest()).decode("ascii")
+        write(
+            csp_html,
+            "<!doctype html><html><head>"
+            f"<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'sha256-{good_csp_hash}'; script-src-elem 'unsafe-inline';\">"
+            f"</head><body><script>{script_body}</script></body></html>\n",
+        )
+        out = io.StringIO()
+        mod.failed = False
+        with contextlib.redirect_stdout(out):
+            mod.check_webview_pre_csp(csp_tree)
+        self.assertTrue(mod.failed, out.getvalue())
+        self.assertIn("FAIL", out.getvalue())
+
         # --update-webview-csp CLI updates inline script SHA-256 hash cleanly.
         index_html = self.root / "webview-pre/index.html"
         write(
@@ -3625,10 +3736,17 @@ esac
             mod.resolved_packages(root)
         musl_tsv.write_text(musl_saved)
 
-        # Record only API 29 first -> write_minified reports missing [run] API 36.
+        # Record only API 29 first -> write_minified requires committed DEVICE_RUN_PACKAGES and reports missing [run] API 36.
         self.assertEqual(0, self.instrumented_run(root, clean, api=29)["status"])
         apk = root / "app-release.apk"
         apk.write_bytes(b"apk-bytes\n")
+        dirty_pkg_status, dirty_pkg_msg = mod.write_minified(root, str(apk), 36, "arm64-v8a", "fixture/device")
+        self.assertEqual(1, dirty_pkg_status)
+        self.assertIn("uncommitted change", dirty_pkg_msg)
+        for args in (["add", "--", "DEVICE_RUN_PACKAGES"],
+                     [*self.GIT_IDENTITY, "commit", "-q", "-m", "record packages"]):
+            subprocess.run(["git", *args], cwd=root, env={**os.environ, **self.GIT_ISOLATED}, check=True,
+                           capture_output=True)
         status, msg = mod.write_minified(root, str(apk), 36, "arm64-v8a", "fixture/device")
         self.assertEqual(0, status, msg)
         self.assertIn("API 36", msg)
@@ -3642,6 +3760,10 @@ esac
             subprocess.run(["git", *args], cwd=corrupt_root, env={**os.environ, **self.GIT_ISOLATED}, check=True,
                            capture_output=True)
         self.assertEqual(0, self.instrumented_run(corrupt_root, clean, api=29)["status"])
+        for args in (["add", "--", "DEVICE_RUN_PACKAGES"],
+                     [*self.GIT_IDENTITY, "commit", "-q", "-m", "record packages"]):
+            subprocess.run(["git", *args], cwd=corrupt_root, env={**os.environ, **self.GIT_ISOLATED}, check=True,
+                           capture_output=True)
         corrupt_text = "[run]\nbroken = true\n"
         (corrupt_root / "DEVICE_RUN_RECORD").write_text(corrupt_text)
         corrupt_apk = corrupt_root / "app-release.apk"
@@ -3654,8 +3776,31 @@ esac
         self.assertEqual(0, self.instrumented_run(root, clean, api=36)["status"])
         status, msg = mod.write_minified(root, str(apk), 36, "arm64-v8a", "fixture/device")
         self.assertEqual(0, status, msg)
+        self.assertIn("Commit DEVICE_RUN_RECORD alone", msg)
         ok_problems, _ = mod.check(root, tag=True)
         self.assertEqual([], ok_problems, ok_problems)
+
+        # Dirty SERVER_SHA256 must fail write_minified.
+        pin_path = root / "SERVER_SHA256"
+        saved_pin = pin_path.read_text()
+        pin_path.write_text(f"{'0' * 64}  vscode-reh-web-linux-arm64-1.2.3.tar.gz\n")
+        dirty_pin_status, dirty_pin_msg = mod.write_minified(root, str(apk), 36, "arm64-v8a", "fixture/device")
+        self.assertEqual(1, dirty_pin_status)
+        self.assertIn("uncommitted change", dirty_pin_msg)
+        pin_path.write_text(saved_pin)
+
+        # Stale carried-over [run] entry must be dropped rather than certified as complete.
+        rec_path = root / "DEVICE_RUN_RECORD"
+        runs_cur, _, _ = mod.read_record_full(rec_path)
+        runs_cur[0]["main-tree"] = "a" * 40
+        rec_path.write_text(mod.render(runs_cur), encoding="utf-8")
+        stale_status, stale_msg = mod.write_minified(root, str(apk), 36, "arm64-v8a", "fixture/device")
+        self.assertEqual(0, stale_status, stale_msg)
+        self.assertIn("Still needed: [run] for API 29", stale_msg)
+        self.assertNotIn("Commit DEVICE_RUN_RECORD alone", stale_msg)
+        self.assertEqual(0, self.instrumented_run(root, clean, api=29)["status"])
+        self.assertEqual(0, self.instrumented_run(root, clean, api=36)["status"])
+        self.assertEqual(0, mod.write_minified(root, str(apk), 36, "arm64-v8a", "fixture/device")[0])
 
         # Out-of-range API fails write_minified.
         out_of_range, _ = mod.write_minified(root, str(apk), 28, "arm64-v8a", "fixture/device")

@@ -7,6 +7,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.channels.Channels
+import java.nio.channels.SeekableByteChannel
 import java.nio.file.LinkOption
 import java.nio.file.OpenOption
 import java.nio.file.Path
@@ -386,7 +387,12 @@ internal class OutboundSource(
     val input: InputStream,
     val attributes: BasicFileAttributes,
     val path: OutboundPath,
+    private val channel: SeekableByteChannel,
 ) : Closeable {
+    private val initialChannelSize: Long = channel.size()
+
+    fun channelSize(): Long = runCatching { channel.size() }.getOrDefault(initialChannelSize)
+
     override fun close() = closeOutboundResources(input, path.directories)
 }
 

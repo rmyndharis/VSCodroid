@@ -516,6 +516,7 @@ class SafUploadInterruptionTest {
                 else -> 3
             }
         }
+        every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE) } returns 3
         every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED) } returns 4
         every { cursor.isNull(any()) } returns false
         every { cursor.getString(0) } returns "doc:notes.txt"
@@ -562,6 +563,7 @@ class SafUploadInterruptionTest {
                 else -> 3
             }
         }
+        every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE) } returns 3
         every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED) } returns 4
         every { cursor.isNull(any()) } returns false
         every { cursor.getString(0) } returns "doc:notes.txt"

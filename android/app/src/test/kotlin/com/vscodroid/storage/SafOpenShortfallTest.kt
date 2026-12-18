@@ -162,6 +162,7 @@ class SafOpenShortfallTest {
                 else -> 3
             }
         }
+        every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE) } returns 3
         every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED) } answers {
             if (hasClock) 4 else -1
         }

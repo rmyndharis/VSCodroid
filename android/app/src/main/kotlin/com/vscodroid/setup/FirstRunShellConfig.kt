@@ -34,8 +34,17 @@ import java.nio.file.LinkOption
  */
 internal fun FirstRunSetup.setupOpensslConfigImpl() {
     val file = File(context.filesDir, "usr/etc/tls/openssl.cnf")
-    if (file.isFile && runCatching { file.readText() }.getOrNull() == OPENSSL_CONF_CONTENT) return
-    file.parentFile?.mkdirs()
+    val tlsDir = file.parentFile ?: return
+    if (!ensureUnredirectedDir(context.filesDir, tlsDir)) {
+        Logger.w(tag, "Could not prepare usr/etc/tls for OpenSSL config; path is redirected or not a directory")
+        return
+    }
+    if (!Files.isSymbolicLink(file.toPath()) &&
+        file.isFile &&
+        runCatching { file.readText() }.getOrNull() == OPENSSL_CONF_CONTENT
+    ) {
+        return
+    }
     writeAtomically(file, { Logger.w(tag, it) }) { out ->
         out.write(OPENSSL_CONF_CONTENT.toByteArray())
     }
@@ -98,19 +107,25 @@ internal fun FirstRunSetup.setupGitCaBundleImpl() {
             .map { File(it) }
             .firstOrNull { it.isDirectory }
         if (storePems == null && caDir == null) return
+        val tlsDir = bundle.parentFile ?: return
+        if (!ensureUnredirectedDir(context.filesDir, tlsDir)) {
+            Logger.w(tag, "Could not prepare usr/etc/tls for CA bundle; path is redirected or not a directory")
+            return
+        }
         // Include the source to invalidate older empty-store fallback bundles.
         val fingerprint = sha256HexOf(
             if (storePems == null) "system-directory-v2:${caDir?.path}"
             else "android-ca-store-v2:${storePems.joinToString("")}",
         )
-        if (bundle.isFile && (bundle.length() > 0 || storePems?.isEmpty() == true) &&
+        if (!Files.isSymbolicLink(bundle.toPath()) &&
+            !Files.isSymbolicLink(marker.toPath()) &&
+            bundle.isFile && (bundle.length() > 0 || storePems?.isEmpty() == true) &&
             bundle.lastModified() >= (caDir?.lastModified() ?: 0) &&
             runCatching { marker.readText() }.getOrNull() == fingerprint
         ) {
             return
         }
 
-        bundle.parentFile?.mkdirs()
         val certs = if (storePems == null) caDir?.listFiles()?.sortedBy { it.name } ?: return
             else emptyList()
         // Atomic, and the guard above is why. Writing straight to the final
@@ -248,19 +263,27 @@ internal fun FirstRunSetup.deviceCertificatePems(): List<String>? {
  */
 internal fun FirstRunSetup.setupGitCoreImpl() {
     val config = File(context.filesDir, "usr/etc/gitconfig")
+    val etcDir = config.parentFile
     // A file of NULs counts as empty (see isLeftBlank): git refuses a config it cannot parse, so every git
     // command failed. Whitespace does not: git reads it as a config with nothing in it, which may be chosen.
-    if (!config.exists() || runCatching { config.readText().all { it == '\u0000' } }.getOrDefault(false)) {
-        config.parentFile?.mkdirs()
+    if (etcDir == null || !ensureUnredirectedDir(context.filesDir, etcDir)) {
+        Logger.w(tag, "Could not prepare usr/etc for gitconfig; path is redirected or not a directory")
+    } else if (Files.isSymbolicLink(config.toPath()) || !config.exists() ||
+        runCatching { config.readText().all { it == '\u0000' } }.getOrDefault(false)
+    ) {
         writeAtomically(config, { Logger.w(tag, it) }) { out ->
             out.write("[core]\n\tpager = cat\n".toByteArray())
         }
     }
     val nativeLibDir = context.applicationInfo.nativeLibraryDir
     val gitCorePath = File(context.filesDir, "usr/lib/git-core")
+    if (!ensureUnredirectedExistingDir(context.filesDir, gitCorePath)) {
+        Logger.d(tag, "No unredirected usr/lib/git-core directory found, skipping git-core setup")
+        return
+    }
     val manifestFile = File(gitCorePath, "gitcore-symlinks")
 
-    if (!manifestFile.exists()) {
+    if (!manifestFile.isFile || Files.isSymbolicLink(manifestFile.toPath())) {
         Logger.d(tag, "No gitcore-symlinks manifest found, skipping git-core setup")
         return
     }
@@ -361,7 +384,10 @@ internal fun FirstRunSetup.unlinkStale(link: File, what: String): Boolean {
 internal fun FirstRunSetup.setupToolSymlinksImpl() {
     val nativeLibDir = context.applicationInfo.nativeLibraryDir
     val binDir = File(context.filesDir, "usr/bin")
-    binDir.mkdirs()
+    if (!ensureUnredirectedDir(context.filesDir, binDir)) {
+        Logger.w(tag, "Could not prepare usr/bin for tool symlinks; path is redirected or not a directory")
+        return
+    }
 
     val tools = mapOf(
         "bash" to "libbash.so",
@@ -441,7 +467,10 @@ internal fun FirstRunSetup.setupRipgrepVscodeSymlinkImpl() {
     )
 
     for (rgBinDir in binDirs) {
-        rgBinDir.mkdirs()
+        if (!ensureUnredirectedDir(context.filesDir, rgBinDir)) {
+            Logger.w(tag, "Could not prepare ${rgBinDir.name} for ripgrep symlink; path is redirected or not a directory")
+            continue
+        }
         val rgLink = File(rgBinDir, "rg")
 
         val linkExists = try { Os.lstat(rgLink.absolutePath); true } catch (e: Exception) { false }
@@ -494,7 +523,10 @@ internal fun FirstRunSetup.setupCopilotAndroidAliasesImpl() {
 
     // ripgrep-universal directory alias; its rg is the Bionic symlink.
     val rgBin = File(serverRoot, "node_modules/@vscode/ripgrep-universal/bin")
-    if (File(rgBin, "linux-arm64").isDirectory) {
+    if (hasUnredirectedParent(context.filesDir, rgBin) &&
+        isRealDirectory(rgBin) &&
+        isRealDirectory(File(rgBin, "linux-arm64"))
+    ) {
         relinkCopilotAlias(File(rgBin, "android-arm64"), "linux-arm64", tag)
     }
 }
@@ -506,6 +538,7 @@ internal fun FirstRunSetup.setupCopilotAndroidAliasesImpl() {
  */
 internal fun setupCopilotExtensionAlias(filesDir: File, tag: String) {
     val copilotRoot = resolveCopilotExtensionRoot(filesDir) ?: return
+    if (!hasUnredirectedParent(filesDir, copilotRoot)) return
     val nodeModules = File(copilotRoot, "node_modules")
     val ghDir = File(nodeModules, "@github")
     val extCopilot = File(ghDir, "copilot")
@@ -526,8 +559,9 @@ internal fun setupCopilotExtensionAlias(filesDir: File, tag: String) {
         if (Files.isSymbolicLink(aliasManifest.toPath())) return
         if (aliasManifest.exists() && !isRealRegularFile(aliasManifest)) return
         if (!aliasManifest.exists() || aliasManifest.readText() != manifest) {
-            aliasManifest.writeText(manifest)
-            Logger.i(tag, "copilot alias: extension copilot-android-arm64 pinned to $version")
+            if (writeAtomically(aliasManifest, { Logger.w(tag, it) }) { it.write(manifest.toByteArray()) }) {
+                Logger.i(tag, "copilot alias: extension copilot-android-arm64 pinned to $version")
+            }
         }
     } catch (e: Exception) {
         Logger.d(tag, "copilot extension alias failed: ${e.message}")
@@ -667,22 +701,26 @@ internal fun FirstRunSetup.writeSshConfig(): Boolean {
  */
 internal fun FirstRunSetup.createNpmWrappersImpl() {
     val nativeLibDir = context.applicationInfo.nativeLibraryDir
-    val filesDir = context.filesDir.absolutePath
-    val npmCliJs = "$filesDir/usr/lib/node_modules/npm/bin/npm-cli.js"
+    val npmCliJs = File(context.filesDir, "usr/lib/node_modules/npm/bin/npm-cli.js")
 
     // Only set up if npm was actually extracted
-    if (!File(npmCliJs).exists()) {
+    if (!hasUnredirectedParent(context.filesDir, npmCliJs) ||
+        Files.isSymbolicLink(npmCliJs.toPath()) ||
+        !npmCliJs.isFile
+    ) {
         Logger.d(tag, "npm not extracted yet, skipping npm setup")
         return
     }
 
     // Remove stale script-based wrappers from previous versions
     val binDir = File(context.filesDir, "usr/bin")
-    for (name in listOf("npm", "npx")) {
-        val script = File(binDir, name)
-        if (script.exists() && !isSymlink(script)) {
-            script.delete()
-            Logger.d(tag, "Removed stale $name script wrapper")
+    if (ensureUnredirectedExistingDir(context.filesDir, binDir)) {
+        for (name in listOf("npm", "npx")) {
+            val script = File(binDir, name)
+            if (!Files.isSymbolicLink(script.toPath()) && !isSymlink(script) && script.isFile) {
+                script.delete()
+                Logger.d(tag, "Removed stale $name script wrapper")
+            }
         }
     }
 
@@ -839,46 +877,61 @@ internal fun FirstRunSetup.createNpmWrappersImpl() {
     // set it, with nothing on screen and nothing in the log to say so. The
     // owned lines are ASCII, so encoding the result back through the same
     // mapping is lossless as well.
-    val written = holdingWriteLock(npmrc, throughLink = false) {
-        val existing = if (npmrc.exists()) String(npmrc.readBytes(), Charsets.ISO_8859_1) else ""
-        val carriedOver = existing
-            .lines()
-            .filterNot { ownedLine.containsMatchIn(it) }
-            .dropLastWhile { it.isBlank() }
-        val expectedContent =
-            (listOf("script-shell=$bashPath", "os=android") + carriedOver)
-                .joinToString("\n", postfix = "\n")
-        // Compared against that same decoding rather than a second `readText`.
-        // A file holding one byte that is not valid UTF-8 would never compare
-        // equal to what was just written to it, so every launch would rewrite an
-        // already-correct file for ever.
-        if (existing == expectedContent) return@holdingWriteLock true
-        // Atomically, like every other setup file this class writes. This one
-        // was the exception, and it is a bad one to be: `writeText` truncates
-        // before it writes, so a write that runs out of disk leaves an empty
-        // `.npmrc` rather than the previous one. Empty means no
-        // `script-shell`, and npm then hands every lifecycle script to
-        // `/bin/sh`. That path does exist on Android, as a symlink into
-        // `/system/bin` -- measured on an API 36 emulator, `ls -l /bin/sh`
-        // and `/system/bin/sh` are the same 312024-byte mksh. So the failure
-        // is not ENOENT but a shell that is not bash: a postinstall using
-        // `[[`, arrays or `source` dies with a syntax error, for a reason
-        // nothing on screen connects to storage.
-        //
-        // Nothing repairs it either: repairTruncatedSetupFiles covers
-        // `.bashrc` and `settings.json`, and an empty `.npmrc` is
-        // indistinguishable from one a user emptied on purpose. The rewrite
-        // above is reached only when the content differs, and an empty file
-        // does differ, but only on a launch that has room, which is the
-        // launch that would not have broken it.
-        npmrc.parentFile?.mkdirs()
-        val ok = writeAtomically(npmrc) { it.write(expectedContent.toByteArray(Charsets.ISO_8859_1)) }
-        if (ok) {
-            Logger.d(tag, "Updated ${npmrc.name}")
+    val written = if (linked) {
+        val etcDir = npmrc.parentFile
+        if (etcDir == null || !ensureUnredirectedDir(context.filesDir, etcDir)) {
+            Logger.w(tag, "Could not prepare usr/etc for npmrc; path is redirected or not a directory")
+            false
         } else {
-            Logger.w(tag, "Could not update ${npmrc.name}; it keeps whatever it held before")
+            holdingWriteLock(npmrc, throughLink = false) {
+                val existing = if (!Files.isSymbolicLink(npmrc.toPath()) && npmrc.isFile) {
+                    String(npmrc.readBytes(), Charsets.ISO_8859_1)
+                } else {
+                    ""
+                }
+                val carriedOver = existing
+                    .lines()
+                    .filterNot { ownedLine.containsMatchIn(it) }
+                    .dropLastWhile { it.isBlank() }
+                val expectedContent =
+                    (listOf("script-shell=$bashPath", "os=android") + carriedOver)
+                        .joinToString("\n", postfix = "\n")
+                if (existing == expectedContent && !Files.isSymbolicLink(npmrc.toPath())) {
+                    return@holdingWriteLock true
+                }
+                val ok = writeAtomically(npmrc) { it.write(expectedContent.toByteArray(Charsets.ISO_8859_1)) }
+                if (ok) {
+                    Logger.d(tag, "Updated ${npmrc.name}")
+                } else {
+                    Logger.w(tag, "Could not update ${npmrc.name}; it keeps whatever it held before")
+                }
+                ok
+            }
         }
-        ok
+    } else {
+        holdingWriteLock(npmrc, throughLink = false) {
+            val existing = if (npmrc.exists()) String(npmrc.readBytes(), Charsets.ISO_8859_1) else ""
+            val carriedOver = existing
+                .lines()
+                .filterNot { ownedLine.containsMatchIn(it) }
+                .dropLastWhile { it.isBlank() }
+            val expectedContent =
+                (listOf("script-shell=$bashPath", "os=android") + carriedOver)
+                    .joinToString("\n", postfix = "\n")
+            // Compared against that same decoding rather than a second `readText`.
+            // A file holding one byte that is not valid UTF-8 would never compare
+            // equal to what was just written to it, so every launch would rewrite an
+            // already-correct file for ever.
+            if (existing == expectedContent) return@holdingWriteLock true
+            npmrc.parentFile?.mkdirs()
+            val ok = writeAtomically(npmrc) { it.write(expectedContent.toByteArray(Charsets.ISO_8859_1)) }
+            if (ok) {
+                Logger.d(tag, "Updated ${npmrc.name}")
+            } else {
+                Logger.w(tag, "Could not update ${npmrc.name}; it keeps whatever it held before")
+            }
+            ok
+        }
     }
     // Only once the global file holds the lines: until then the linked file's are all npm has.
     if (linked && written) dropDeviceLinesFromLinkedNpmrc(ownNpmrc)
@@ -1072,15 +1125,26 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
                 // for the next launch if it cannot be kept.
                 val aside = File(context.filesDir, "home/.vscodroid/bashrc.before-repair")
                 val kept = !beyondHeader || run {
-                    aside.parentFile?.mkdirs()
+                    val asideDir = aside.parentFile ?: return@run false
+                    if (!ensureUnredirectedDir(context.filesDir, asideDir)) {
+                        Logger.w(
+                            tag,
+                            "Could not prepare home/.vscodroid for bashrc.before-repair; path is redirected or not a directory",
+                        )
+                        return@run false
+                    }
                     // The same text again is a rewrite that failed after the text was kept. Anything
                     // else at the name is an earlier repair's, the only copy of what that one replaced,
                     // so it moves to a free name of its own before this one takes the place.
-                    val same = runCatching { aside.isFile && aside.readBytes().contentEquals(bytes) }.getOrDefault(false)
+                    val asideIsLink = Files.isSymbolicLink(aside.toPath())
+                    val same = !asideIsLink && runCatching {
+                        aside.isFile && aside.readBytes().contentEquals(bytes)
+                    }.getOrDefault(false)
                     same || (
-                        (!aside.exists() || aside.renameTo(
+                        (asideIsLink || !aside.exists() || aside.renameTo(
                             generateSequence(aside.lastModified()) { it + 1 }
-                                .map { File("${aside.path}.$it") }.first { !it.exists() },
+                                .map { File("${aside.path}.$it") }
+                                .first { !it.exists() && !Files.isSymbolicLink(it.toPath()) },
                         )) && writeAtomically(aside, { Logger.w(tag, it) }) { it.write(bytes ?: ByteArray(0)) }
                         )
                 }
@@ -1323,6 +1387,11 @@ internal fun FirstRunSetup.ensureToolchainEnvSourcingImpl() {
  */
 internal fun FirstRunSetup.createBashEnvFileImpl() {
     val envFile = File(Environment.getBashEnvPath(context))
+    val envDir = envFile.parentFile ?: return
+    if (!ensureUnredirectedDir(context.filesDir, envDir)) {
+        Logger.w(tag, "Could not prepare home/.vscodroid for bash-env.sh; path is redirected or not a directory")
+        return
+    }
     // platform-fix.js reaches a shell through NODE_OPTIONS, and VS Code deletes
     // NODE_OPTIONS from the extension host's environment. A bash the extension
     // host starts, the Claude Code panel's Bash tool among them, would then run
@@ -1345,9 +1414,13 @@ esac
 # On-demand toolchain env vars
 [ -f "${'$'}HOME/.vscodroid/toolchain-env.sh" ] && . "${'$'}HOME/.vscodroid/toolchain-env.sh"
 """
-    if (envFile.isFile && runCatching { envFile.readText() }.getOrNull() == content) return
+    if (!Files.isSymbolicLink(envFile.toPath()) &&
+        envFile.isFile &&
+        runCatching { envFile.readText() }.getOrNull() == content
+    ) {
+        return
+    }
 
-    envFile.parentFile?.mkdirs()
     // Atomic because every non-interactive shell in the app sources this
     // file: a truncated copy is not a missing command but a syntax error
     // printed by every task, npm script and build the editor starts, with

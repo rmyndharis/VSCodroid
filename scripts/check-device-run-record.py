@@ -608,10 +608,11 @@ def write_minified(root, apk, api, abi, device, now=None):
     else:
         packages_sha256 = sha256_of(pkg_path)
 
-    paths = [tree for _, tree in MINIFIED_TREES]
+    paths = [tree for _, tree in MINIFIED_TREES] + [published.PIN, PACKAGES]
     status = git(root, "status", "--porcelain", "--untracked-files=all", "--", *paths)
     trees = {name: git(root, "rev-parse", f"HEAD:{tree}") for name, tree in MINIFIED_TREES}
-    if status is None or None in trees.values():
+    run_trees = {name: git(root, "rev-parse", f"HEAD:{tree}") for name, tree in TREES}
+    if status is None or None in trees.values() or None in run_trees.values():
         problems.append("git cannot read the status or the trees here, so what the minified run saw cannot be named")
     elif status:
         shown = status.splitlines()
@@ -619,14 +620,32 @@ def write_minified(root, apk, api, abi, device, now=None):
                         f"built from, so the record could not say which commit it certifies: "
                         f"{'; '.join(shown[:5])}{' ...' if len(shown) > 5 else ''}. Commit them and run again")
 
+    expected = sum(load("check-instrumented-inventory").count_tests(root / "android/app/src/androidTest").values())
+    if not expected:
+        problems.append("no @Test found under android/app/src/androidTest, so the count has nothing to be held to")
+
     target = root / RECORD
     runs = []
     if target.exists() or target.is_symlink():
         previous, _, prev_problems = read_record_full(target)
         if prev_problems:
             problems.append(f"existing {RECORD} cannot be parsed: {'; '.join(prev_problems)}")
-        else:
-            runs = previous
+        elif not problems:
+            server_name = published.tarball_name(version)
+            by_level = {}
+            for run in previous:
+                level = run["api"]
+                if (
+                    level in levels
+                    and level not in by_level
+                    and not run_problems(run, expected)
+                    and all(run[key] == head for key, head in run_trees.items())
+                    and run["server-name"] == server_name
+                    and run["server-sha256"] == server_sha256
+                    and run["packages-sha256"] == packages_sha256
+                ):
+                    by_level[level] = run
+            runs = [by_level[level] for level in sorted(by_level)]
 
     if problems:
         return 1, "; ".join(problems)
@@ -1015,6 +1034,24 @@ def self_test() -> int:
 
     min_repo = fixture()
     pair(min_repo)
+    apk_file = Path(scratch.name) / "app-release.apk"
+    apk_file.write_bytes(b"signed release apk bytes\n")
+
+    # Dirty DEVICE_RUN_PACKAGES (untracked) or dirty SERVER_SHA256 must be refused by write_minified.
+    status, message = write_minified(min_repo, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    if status == 0 or "uncommitted change" not in message:
+        print(f"  FAIL   self-test: write_minified accepted uncommitted {PACKAGES}: status={status} {message!r}")
+        return 1
+    commit(min_repo, "record packages", PACKAGES)
+
+    saved_pin = (min_repo / "SERVER_SHA256").read_text()
+    put(min_repo, "SERVER_SHA256", f"{'0' * 64}  {tarball}\n")
+    status, message = write_minified(min_repo, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    if status == 0 or "uncommitted change" not in message:
+        print(f"  FAIL   self-test: write_minified accepted dirty SERVER_SHA256: status={status} {message!r}")
+        return 1
+    put(min_repo, "SERVER_SHA256", saved_pin)
+
     if check(min_repo, tag=False)[0]:
         print(f"  FAIL   self-test: record without [minified] was refused without --tag: {check(min_repo, tag=False)[0]}")
         return 1
@@ -1026,8 +1063,6 @@ def self_test() -> int:
         print(f"  FAIL   self-test: CLI --tag did not refuse record without [minified]: rc={rc} {output!r}")
         return 1
 
-    apk_file = Path(scratch.name) / "app-release.apk"
-    apk_file.write_bytes(b"signed release apk bytes\n")
     status, message = write_minified(min_repo, apk_file, "36", "arm64-v8a", "fixture/device:16")
     if status or check(min_repo, tag=False)[0] or check(min_repo, tag=True)[0]:
         print(f"  FAIL   self-test: --write-minified record was not accepted: status={status} {message} "
@@ -1041,6 +1076,7 @@ def self_test() -> int:
     # Duplicate [minified] section is refused.
     dup_min = fixture()
     pair(dup_min)
+    commit(dup_min, "record packages", PACKAGES)
     write_minified(dup_min, apk_file, "36", "arm64-v8a", "fixture/device:16")
     min_body = "[minified]\n" + lines_of(dup_min).split("[minified]\n", 1)[1]
     signed(dup_min, lines_of(dup_min) + min_body)
@@ -1050,8 +1086,9 @@ def self_test() -> int:
     # Stale keep-rules or main-tree in [minified] is accepted without --tag, refused with --tag.
     stale_keep = fixture()
     pair(stale_keep)
+    commit(stale_keep, "record packages", PACKAGES)
     write_minified(stale_keep, apk_file, "36", "arm64-v8a", "fixture/device:16")
-    commit(stale_keep, "the record", RECORD, PACKAGES)
+    commit(stale_keep, "the record", RECORD)
     put(stale_keep, KEEP_RULES, "-keep class com.vscodroid.** { *; }\n-keep class extra.** { *; }\n")
     commit(stale_keep, "edit keep rules", KEEP_RULES)
     if check(stale_keep, tag=False)[0]:
@@ -1067,6 +1104,7 @@ def self_test() -> int:
 
     stale_main = fixture()
     pair(stale_main)
+    commit(stale_main, "record packages", PACKAGES)
     write_minified(stale_main, apk_file, "36", "arm64-v8a", "fixture/device:16")
     runs_m, min_m, _ = read_record_full(stale_main / RECORD)
     min_m["main-tree"] = "e" * 40
@@ -1103,6 +1141,7 @@ def self_test() -> int:
     # Corrupt DEVICE_RUN_RECORD is refused by write_minified rather than silently erasing [run] entries.
     corrupt_rec = fixture()
     pair(corrupt_rec)
+    commit(corrupt_rec, "record packages", PACKAGES)
     put(corrupt_rec, RECORD, "corrupt\n")
     status, message = write_minified(corrupt_rec, apk_file, "36", "arm64-v8a", "fixture/device:16")
     if status == 0 or "cannot be parsed" not in message or (corrupt_rec / RECORD).read_text() != "corrupt\n":
@@ -1112,14 +1151,32 @@ def self_test() -> int:
     # Incomplete [run] entries cause write_minified to report Still needed: [run] for API ...
     partial_min = fixture()
     record(partial_min, "29")
+    commit(partial_min, "record packages", PACKAGES)
     status, message = write_minified(partial_min, apk_file, "29", "arm64-v8a", "fixture/device:10")
     if status != 0 or "Still needed: [run] for API 36" not in message:
         print(f"  FAIL   self-test: write_minified did not report missing [run] level: status={status} {message!r}")
         return 1
 
+    # Stale or invalid carried-over [run] entries are dropped by write_minified and never reported as complete.
+    stale_runs_repo = fixture()
+    pair(stale_runs_repo)
+    commit(stale_runs_repo, "record packages", PACKAGES)
+    runs_sr, _, _ = read_record_full(stale_runs_repo / RECORD)
+    runs_sr[0]["main-tree"] = "e" * 40
+    put(stale_runs_repo, RECORD, render(runs_sr))
+    status, message = write_minified(stale_runs_repo, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    if status != 0 or "Still needed: [run] for API 29" not in message or "Commit DEVICE_RUN_RECORD alone" in message:
+        print(f"  FAIL   self-test: write_minified carried over stale [run]: status={status} {message!r}")
+        return 1
+    kept_runs, kept_min, _ = read_record_full(stale_runs_repo / RECORD)
+    if [r["api"] for r in kept_runs] != [36] or kept_min is None:
+        print(f"  FAIL   self-test: write_minified kept stale [run] or lost [minified]: kept={kept_runs}")
+        return 1
+
     # [minified] binds to server-sha256, packages-sha256, api range, and 64-hex digests; missing PACKAGES under --tag does not crash.
     bad_min = fixture()
     pair(bad_min)
+    commit(bad_min, "record packages", PACKAGES)
     write_minified(bad_min, apk_file, "36", "arm64-v8a", "fixture/device:16")
     runs_m, min_m, _ = read_record_full(bad_min / RECORD)
     bad_hex = dict(min_m, **{"apk-sha256": "not-hex"})
@@ -1129,6 +1186,7 @@ def self_test() -> int:
 
     bad_srv = fixture()
     pair(bad_srv)
+    commit(bad_srv, "record packages", PACKAGES)
     write_minified(bad_srv, apk_file, "36", "arm64-v8a", "fixture/device:16")
     runs_m, min_m, _ = read_record_full(bad_srv / RECORD)
     put(bad_srv, RECORD, render(runs_m, dict(min_m, **{"server-sha256": "f" * 64})))
@@ -1138,6 +1196,7 @@ def self_test() -> int:
 
     bad_pkg = fixture()
     pair(bad_pkg)
+    commit(bad_pkg, "record packages", PACKAGES)
     write_minified(bad_pkg, apk_file, "36", "arm64-v8a", "fixture/device:16")
     runs_m, min_m, _ = read_record_full(bad_pkg / RECORD)
     put(bad_pkg, RECORD, render(runs_m, dict(min_m, **{"packages-sha256": "f" * 64})))
@@ -1151,6 +1210,7 @@ def self_test() -> int:
 
     bad_api = fixture()
     pair(bad_api)
+    commit(bad_api, "record packages", PACKAGES)
     write_minified(bad_api, apk_file, "36", "arm64-v8a", "fixture/device:16")
     runs_m, min_m, _ = read_record_full(bad_api / RECORD)
     put(bad_api, RECORD, render(runs_m, dict(min_m, api=28)))
@@ -1161,6 +1221,7 @@ def self_test() -> int:
     # Fresh write() drops stale [minified] when packages change.
     pkg_drift = fixture()
     pair(pkg_drift)
+    commit(pkg_drift, "record packages", PACKAGES)
     write_minified(pkg_drift, apk_file, "36", "arm64-v8a", "fixture/device:16")
     put(pkg_drift, "toolchains/termux-packages/resolved-termux-tools.tsv",
         f"bash pool/main/b/bash/bash_5.3.21_aarch64.deb {'9' * 64}\n")

@@ -296,6 +296,7 @@ class SafProviderClaimWaitTest {
                 else -> 3
             }
         }
+        every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE) } returns 3
         every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED) } returns 4
         every { cursor.isNull(any()) } returns false
         every { cursor.getString(0) } returns "doc:notes.md"
@@ -423,6 +424,7 @@ class SafProviderClaimWaitTest {
                 every { getColumnIndex(any()) } answers {
                     when (firstArg<String>()) {
                         DocumentsContract.Document.COLUMN_MIME_TYPE -> 2
+                        DocumentsContract.Document.COLUMN_SIZE -> 3
                         DocumentsContract.Document.COLUMN_LAST_MODIFIED -> 4
                         else -> -1
                     }
@@ -693,6 +695,7 @@ class SafProviderClaimWaitTest {
                         else -> 3
                     }
                 }
+                every { getColumnIndex(DocumentsContract.Document.COLUMN_SIZE) } returns 3
                 every { getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED) } returns 4
                 every { isNull(any<Int>()) } returns false
                 every { getString(0) } answers { entries[idx].first }

@@ -193,6 +193,7 @@ class SafConcurrentWriteTest {
                 else -> 3
             }
         }
+        every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE) } returns 3
         every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED) } returns 4
         every { cursor.isNull(any()) } returns false
         every { cursor.getString(0) } returns "doc:$name"
@@ -822,6 +823,7 @@ class SafConcurrentWriteTest {
                 else -> 3
             }
         }
+        every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE) } returns 3
         every { cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED) } returns -1
         every { cursor.isNull(any()) } returns false
         every { cursor.getString(0) } returns "shared"

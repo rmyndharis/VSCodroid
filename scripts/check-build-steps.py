@@ -3,7 +3,7 @@
 
     check-build-steps.py
 
-Ten assertions, nearly all about scripts nobody notices are missing until an
+Fifteen assertions, nearly all about scripts nobody notices are missing until an
 app is built without them, or shipped without them having run:
 
   * every shell script a workflow runs is mentioned in CONTRIBUTING.md, so
@@ -37,8 +37,10 @@ app is built without them, or shipped without them having run:
     them at all. A scripts/check-*.js is asked the same question;
   * build.yml's assets cache key hashes every script that shapes the server
     tree, every licence notice the build job copies into the cached tree, and
-    every input in codeoss-build.yml's server cache key, so an edit to one
-    cannot meet an exact hit and ship the cached copy.
+    every input in codeoss-build.yml's server cache key, and both build.yml's
+    and release.yml's downloads cache keys hash every codeoss-build.yml server
+    cache input, so an edit to one cannot meet an exact hit and ship the cached
+    copy.
 
 A workflow step or job only counts as running what it names when it can run
 and fail: one under an `if:` that LIVE_CONDITIONS does not list for its
@@ -352,6 +354,16 @@ def main() -> int:
         return 1
 
 
+def live_hashfiles_args(path: pathlib.Path, key_prefix: str) -> str:
+    """Return the argument list inside hashFiles(...) on a live `key:` line."""
+    pattern = re.compile(rf"^\s*key:\s*{re.escape(key_prefix)}[^\n]*?\bhashFiles\(([^)]*)\)")
+    for line in executable_lines(path).splitlines():
+        match = pattern.match(line)
+        if match:
+            return match.group(1)
+    return ""
+
+
 def _main() -> int:
     if not WORKFLOWS.is_dir():
         print(f"  FAIL   no workflows at {WORKFLOWS}")
@@ -566,76 +578,106 @@ def _main() -> int:
     # else, and a tree check that counts what the script writes is satisfied by
     # the copy already there.
     build_sh = ROOT / "scripts" / "build-vscode-oss.sh"
-    workflow = ROOT / ".github" / "workflows" / "build.yml"
-    key_line = next(
-        (l for l in workflow.read_text().splitlines() if "assets-" in l and "hashFiles" in l),
-        "",
-    ) if workflow.is_file() else ""
-    if build_sh.is_file() and workflow.is_file():
-        shapers = set(re.findall(r'\$SCRIPT_DIR/([\w.-]+\.(?:py|js))', build_sh.read_text()))
-        keyed = set(re.findall(r"scripts/([\w.-]+\.(?:py|js))", key_line))
-        missing_from_key = shapers - keyed
-        if missing_from_key:
-            report("scripts that shape the server tarball but are not in the assets cache key",
-                   missing_from_key,
-                   ".github/workflows/build.yml, the assets- hashFiles list",
-                   "On a cache hit the cached tree is used as it is, so the key is the only"
-                   " thing that can notice a change to a script that shapes it.")
-            failed = True
-        elif shapers:
-            print(f"  ok     all {len(shapers)} scripts that shape the server tree are in "
-                  "the assets cache key")
+    workflow = WORKFLOWS / "build.yml"
+    release_wf = WORKFLOWS / "release.yml"
+    codeoss_wf = WORKFLOWS / "codeoss-build.yml"
+    for required in (build_sh, workflow, release_wf, codeoss_wf):
+        if not required.is_file():
+            print(f"  FAIL   {required.relative_to(ROOT)} is missing; cannot verify cache keys")
+            return 1
+
+    assets_hash_args = live_hashfiles_args(workflow, "assets-")
+    assets_inputs = re.findall(r"'([^']+)'", assets_hash_args)
+    if not assets_inputs:
+        print("  FAIL   could not read hashFiles() inputs from build.yml's live assets- key; "
+              "the pattern stopped matching")
+        return 1
+
+    shapers = set(re.findall(r'\$SCRIPT_DIR/([\w.-]+\.(?:py|js))', executable_lines(build_sh)))
+    keyed = {
+        m.group(1)
+        for inp in assets_inputs
+        if (m := re.fullmatch(r"scripts/([\w.-]+\.(?:py|js))", inp))
+    }
+    missing_from_key = shapers - keyed
+    if missing_from_key:
+        report("scripts that shape the server tarball but are not in the assets cache key",
+               missing_from_key,
+               ".github/workflows/build.yml, the assets- hashFiles list",
+               "On a cache hit the cached tree is used as it is, so the key is the only"
+               " thing that can notice a change to a script that shapes it.")
+        failed = True
+    elif shapers:
+        print(f"  ok     all {len(shapers)} scripts that shape the server tree are in "
+              "the assets cache key")
 
     # The same question of what the build job's scripts copy in from the repository
     # itself rather than produce. download-termux-tools.sh and
     # download-musl-loader.sh place licenses/LICENSE.ICU and licenses/COPYRIGHT.musl
     # under assets/usr/share/doc, which the assets cache restores whole, so an edit
     # to either text alone met an exact hit and the debug APK kept the old notice.
-    if workflow.is_file():
-        notices = set()
-        for script in sorted(ci_pr):
-            path = ROOT / "scripts" / script
-            if path.is_file():
-                notices |= set(re.findall(r"\$ROOT_DIR/(licenses/[\w.+-]+)", executable_lines(path)))
-        globs = re.findall(r"'([^']+)'", key_line)
-        unkeyed = {n for n in notices if not any(fnmatch.fnmatchcase(n, g) for g in globs)}
-        if not notices:
-            print("  FAIL   no build job script names a file under licenses/; the pattern "
-                  "stopped matching, so this rule was about to pass by reading nothing")
-            return 1
-        if unkeyed:
-            report("licence notices the build job copies into the cached tree but the assets "
-                   "cache key does not hash", unkeyed,
-                   ".github/workflows/build.yml, the assets- hashFiles list",
-                   "On an exact hit the cached copy ships, whatever the file says now.")
-            failed = True
-        else:
-            print(f"  ok     all {len(notices)} licence notices the build job copies into the "
-                  "cached tree are in the assets cache key")
+    notices = set()
+    for script in sorted(ci_pr):
+        path = ROOT / "scripts" / script
+        if path.is_file():
+            notices |= set(re.findall(r"\$ROOT_DIR/(licenses/[\w.+-]+)", executable_lines(path)))
+    unkeyed = {n for n in notices if not any(fnmatch.fnmatchcase(n, g) for g in assets_inputs)}
+    if not notices:
+        print("  FAIL   no build job script names a file under licenses/; the pattern "
+              "stopped matching, so this rule was about to pass by reading nothing")
+        return 1
+    if unkeyed:
+        report("licence notices the build job copies into the cached tree but the assets "
+               "cache key does not hash", unkeyed,
+               ".github/workflows/build.yml, the assets- hashFiles list",
+               "On an exact hit the cached copy ships, whatever the file says now.")
+        failed = True
+    else:
+        print(f"  ok     all {len(notices)} licence notices the build job copies into the "
+              "cached tree are in the assets cache key")
 
-    codeoss_wf = WORKFLOWS / "codeoss-build.yml"
-    codeoss_key_line = next(
-        (l for l in codeoss_wf.read_text().splitlines() if "codeoss-" in l and "hashFiles" in l),
-        "",
-    ) if codeoss_wf.is_file() else ""
-    if workflow.is_file() and codeoss_wf.is_file():
-        codeoss_inputs = set(re.findall(r"'([^']+)'", codeoss_key_line))
-        assets_inputs = set(re.findall(r"'([^']+)'", key_line))
-        if not codeoss_inputs or not assets_inputs:
-            print("  FAIL   could not read hashFiles() inputs from codeoss-build.yml or build.yml; "
-                  "the pattern stopped matching")
-            return 1
-        missing_codeoss = codeoss_inputs - assets_inputs
+    codeoss_hash_args = live_hashfiles_args(codeoss_wf, "codeoss-")
+    codeoss_inputs = set(re.findall(r"'([^']+)'", codeoss_hash_args))
+    if not codeoss_inputs:
+        print("  FAIL   could not read hashFiles() inputs from codeoss-build.yml; "
+              "the pattern stopped matching")
+        return 1
+
+    build_downloads_args = live_hashfiles_args(workflow, "downloads-")
+    build_downloads_inputs = set(re.findall(r"'([^']+)'", build_downloads_args))
+    if not build_downloads_inputs:
+        print("  FAIL   could not read hashFiles() inputs from build.yml's live downloads- key; "
+              "the pattern stopped matching")
+        return 1
+
+    release_downloads_args = live_hashfiles_args(release_wf, "downloads-")
+    release_downloads_inputs = set(re.findall(r"'([^']+)'", release_downloads_args))
+    if not release_downloads_inputs:
+        print("  FAIL   could not read hashFiles() inputs from release.yml's live downloads- key; "
+              "the pattern stopped matching")
+        return 1
+
+    for label, target_inputs, where, why in (
+        ("the assets cache key", set(assets_inputs),
+         ".github/workflows/build.yml, the assets- hashFiles list",
+         "On an assets cache hit the cached tree ships as it is, so every server build input "
+         "must invalidate the assets cache too."),
+        ("build.yml's downloads cache key", build_downloads_inputs,
+         ".github/workflows/build.yml, the downloads- hashFiles list",
+         "On a downloads cache hit stale intermediates stay around, so every server build input "
+         "must invalidate the downloads cache too."),
+        ("release.yml's downloads cache key", release_downloads_inputs,
+         ".github/workflows/release.yml, the downloads- hashFiles list",
+         "On a downloads cache hit stale intermediates stay around, so every server build input "
+         "must invalidate the downloads cache too."),
+    ):
+        missing_codeoss = codeoss_inputs - target_inputs
         if missing_codeoss:
-            report("codeoss-build cache inputs missing from the assets cache key",
-                   missing_codeoss,
-                   ".github/workflows/build.yml, the assets- hashFiles list",
-                   "On an assets cache hit the cached tree ships as it is, so every server build input "
-                   "must invalidate the assets cache too.")
+            report(f"codeoss-build cache inputs missing from {label}",
+                   missing_codeoss, where, why)
             failed = True
         else:
-            print(f"  ok     all {len(codeoss_inputs)} codeoss-build cache inputs are in "
-                  "the assets cache key")
+            print(f"  ok     all {len(codeoss_inputs)} codeoss-build cache inputs are in {label}")
 
     unwired = checkers - wired
     if unwired:

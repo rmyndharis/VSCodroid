@@ -1606,10 +1606,30 @@ class ProcessManagerTest {
 
     @Test
     fun `reads the token the server wrote`() {
-        writeTokenFile("  6f1e4c2a-token\n")
+        val token = writeTokenFile("6f1e4c2a-token\n")
         becomeReady()
 
-        assertEquals("6f1e4c2a-token", manager.connectionToken, "surrounding whitespace must be trimmed")
+        assertEquals("6f1e4c2a-token", manager.connectionToken, "trailing LF must be stripped")
+
+        manager.stopServer()
+        token.writeText("6f1e4c2a-token\r\n")
+        becomeReady()
+
+        assertEquals("6f1e4c2a-token", manager.connectionToken, "trailing CRLF must be stripped")
+    }
+
+    @Test
+    fun `rejects leading or trailing spaces in the token file`() {
+        val token = writeTokenFile("  6f1e4c2a-token\n")
+        becomeReady()
+
+        assertNull(manager.connectionToken, "leading spaces must not be trimmed")
+
+        manager.stopServer()
+        token.writeText("6f1e4c2a-token \n")
+        becomeReady()
+
+        assertNull(manager.connectionToken, "trailing spaces before newline must be rejected")
     }
 
     @Test

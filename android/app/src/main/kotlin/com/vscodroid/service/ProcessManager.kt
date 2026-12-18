@@ -20,9 +20,16 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
+import java.nio.file.DirectoryStream
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributeView
+import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.UUID
@@ -569,15 +576,87 @@ class ProcessManager internal constructor(
      */
     internal var watchIntervalMs: Long = ADOPTED_WATCH_INTERVAL_MS
 
+    private data class AnchoredTokenPath(
+        val root: Path,
+        val parents: List<Path>,
+        val leaf: Path,
+    )
+
+    private fun resolveAnchoredTokenPath(): AnchoredTokenPath? {
+        val filesDir = context.filesDir
+        val rawRoot = filesDir.toPath().toAbsolutePath().normalize()
+        val canonicalRoot = try {
+            filesDir.canonicalFile.toPath()
+        } catch (_: IOException) {
+            return null
+        }
+        if (Files.isSymbolicLink(rawRoot) || Files.isSymbolicLink(canonicalRoot)) return null
+        val rawTokenPath = File(Environment.getConnectionTokenPath(context)).toPath()
+        if (!rawTokenPath.isAbsolute) return null
+        if (rawTokenPath.any { it.toString() == "." || it.toString() == ".." }) return null
+        val target = rawTokenPath.normalize()
+        val (anchorRoot, relative) = when {
+            target != rawRoot && target.startsWith(rawRoot) -> rawRoot to rawRoot.relativize(target)
+            target != canonicalRoot && target.startsWith(canonicalRoot) ->
+                canonicalRoot to canonicalRoot.relativize(target)
+            else -> return null
+        }
+        if (relative.nameCount < 1) return null
+        if (!Files.isDirectory(anchorRoot, LinkOption.NOFOLLOW_LINKS)) return null
+        val parents = (0 until relative.nameCount - 1).map { relative.getName(it) }
+        return AnchoredTokenPath(anchorRoot, parents, relative.fileName)
+    }
+
+    private fun openOrCreateAnchoredSubdirectory(
+        parent: SecureDirectoryStream<Path>,
+        parentPath: Path,
+        segment: Path,
+    ): SecureDirectoryStream<Path> {
+        return try {
+            parent.newDirectoryStream(segment, LinkOption.NOFOLLOW_LINKS)
+        } catch (missing: NoSuchFileException) {
+            val existing = try {
+                parent.getFileAttributeView(
+                    segment,
+                    BasicFileAttributeView::class.java,
+                    LinkOption.NOFOLLOW_LINKS,
+                )?.readAttributes()
+            } catch (_: NoSuchFileException) {
+                null
+            }
+            if (existing != null) {
+                throw IOException("Refusing non-directory token path segment: $segment", missing)
+            }
+            try {
+                Files.createDirectory(parentPath.resolve(segment))
+            } catch (_: FileAlreadyExistsException) {
+                // Concurrent creation; the NOFOLLOW_LINKS open below verifies it is a real directory.
+            }
+            parent.newDirectoryStream(segment, LinkOption.NOFOLLOW_LINKS)
+        }
+    }
+
     // Read only by [probeReadiness] and [rotateConnectionToken] / [startServer] off the main
     // thread, and kept in [cachedToken] until the next readiness replaces it: the getter is asked
     // on every intercepted request, and the workbench issues hundreds during a cold load.
     private fun readTokenFile(): String? {
+        val anchored = resolveAnchoredTokenPath() ?: return null
+        val streams = mutableListOf<DirectoryStream<Path>>()
         return try {
-            val path = File(Environment.getConnectionTokenPath(context)).toPath()
-            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null
-            Files.newByteChannel(
-                path,
+            val rootOpened = Files.newDirectoryStream(anchored.root).also { streams.add(it) }
+            var current = rootOpened as? SecureDirectoryStream<Path> ?: return null
+            for (segment in anchored.parents) {
+                current = current.newDirectoryStream(segment, LinkOption.NOFOLLOW_LINKS)
+                streams.add(current)
+            }
+            val attrs = current.getFileAttributeView(
+                anchored.leaf,
+                BasicFileAttributeView::class.java,
+                LinkOption.NOFOLLOW_LINKS,
+            )?.readAttributes() ?: return null
+            if (!attrs.isRegularFile || attrs.size() > MAX_TOKEN_FILE_BYTES) return null
+            current.newByteChannel(
+                anchored.leaf,
                 setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS),
             ).use { channel ->
                 if (channel.size() > MAX_TOKEN_FILE_BYTES) return null
@@ -591,12 +670,16 @@ class ProcessManager internal constructor(
                 buffer.flip()
                 buffer.get(bytes)
                 String(bytes, Charsets.UTF_8)
-                    .trim()
+                    .let { if (it.endsWith("\r\n")) it.dropLast(2) else it.removeSuffix("\n") }
                     .takeIf { CONNECTION_TOKEN_PATTERN.matches(it) }
             }
+        } catch (_: NoSuchFileException) {
+            null
         } catch (e: Exception) {
             Logger.w(tag, "Could not read the connection token: ${e.message}")
             null
+        } finally {
+            streams.asReversed().forEach { runCatching { it.close() } }
         }
     }
 
@@ -616,59 +699,112 @@ class ProcessManager internal constructor(
      * through, since truncating or rewriting through it would modify its target.
      */
     private fun rotateConnectionToken(): Boolean {
-        val path = File(Environment.getConnectionTokenPath(context)).toPath()
+        val anchored = resolveAnchoredTokenPath() ?: return false
         val fresh = UUID.randomUUID().toString().toByteArray(Charsets.US_ASCII)
-        var rotatedInPlace = false
-        if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-            try {
-                Files.newByteChannel(
-                    path,
-                    setOf(StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS),
-                ).use { channel ->
-                    val buffer = ByteBuffer.wrap(fresh)
-                    while (buffer.hasRemaining()) {
-                        channel.write(buffer)
-                    }
-                    channel.truncate(fresh.size.toLong())
-                }
-                if (!Files.isSymbolicLink(path)) {
-                    runCatching { Files.setPosixFilePermissions(path, TOKEN_FILE_PERMISSIONS) }
-                }
-                rotatedInPlace = true
-            } catch (e: IOException) {
-                Logger.w(tag, "Could not rewrite the connection token: ${e.message}")
-            } catch (e: SecurityException) {
-                Logger.w(tag, "Could not rewrite the connection token: ${e.message}")
+        val streams = mutableListOf<DirectoryStream<Path>>()
+        return try {
+            val rootOpened = Files.newDirectoryStream(anchored.root).also { streams.add(it) }
+            var current = rootOpened as? SecureDirectoryStream<Path> ?: return false
+            var currentPath = anchored.root
+            for (segment in anchored.parents) {
+                current = openOrCreateAnchoredSubdirectory(current, currentPath, segment)
+                streams.add(current)
+                currentPath = currentPath.resolve(segment)
             }
-        }
-        if (!rotatedInPlace || readTokenFile() == null) {
-            try {
-                Files.deleteIfExists(path)
-                path.parent?.let { Files.createDirectories(it) }
-                val ownerOnly = PosixFilePermissions.asFileAttribute(TOKEN_FILE_PERMISSIONS)
-                Files.newByteChannel(
-                    path,
-                    setOf(
-                        StandardOpenOption.CREATE_NEW,
-                        StandardOpenOption.WRITE,
+            var rotatedInPlace = false
+            val leafAttrs = try {
+                current.getFileAttributeView(
+                    anchored.leaf,
+                    BasicFileAttributeView::class.java,
+                    LinkOption.NOFOLLOW_LINKS,
+                )?.readAttributes()
+            } catch (_: NoSuchFileException) {
+                null
+            }
+            if (leafAttrs != null && leafAttrs.isRegularFile) {
+                try {
+                    val posixView = current.getFileAttributeView(
+                        anchored.leaf,
+                        PosixFileAttributeView::class.java,
                         LinkOption.NOFOLLOW_LINKS,
-                    ),
-                    ownerOnly,
-                ).use { channel ->
-                    val buffer = ByteBuffer.wrap(fresh)
-                    while (buffer.hasRemaining()) {
-                        channel.write(buffer)
+                    ) ?: throw IOException("POSIX attribute view unavailable for connection token")
+                    posixView.setPermissions(TOKEN_FILE_PERMISSIONS)
+                    current.newByteChannel(
+                        anchored.leaf,
+                        setOf(StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS),
+                    ).use { channel ->
+                        val buffer = ByteBuffer.wrap(fresh)
+                        while (buffer.hasRemaining()) {
+                            channel.write(buffer)
+                        }
+                        channel.truncate(fresh.size.toLong())
                     }
+                    rotatedInPlace = true
+                } catch (e: IOException) {
+                    Logger.w(tag, "Could not rewrite the connection token: ${e.message}")
+                } catch (e: SecurityException) {
+                    Logger.w(tag, "Could not rewrite the connection token: ${e.message}")
+                } catch (e: UnsupportedOperationException) {
+                    Logger.w(tag, "Could not rewrite the connection token: ${e.message}")
                 }
-            } catch (e: IOException) {
-                Logger.w(tag, "Could not write the connection token: ${e.message}")
-                return false
-            } catch (e: SecurityException) {
-                Logger.w(tag, "Could not write the connection token: ${e.message}")
-                return false
             }
+            if (!rotatedInPlace || readTokenFile() == null) {
+                try {
+                    val currentLeafAttrs = try {
+                        current.getFileAttributeView(
+                            anchored.leaf,
+                            BasicFileAttributeView::class.java,
+                            LinkOption.NOFOLLOW_LINKS,
+                        )?.readAttributes()
+                    } catch (_: NoSuchFileException) {
+                        null
+                    }
+                    if (currentLeafAttrs != null) {
+                        try {
+                            if (currentLeafAttrs.isDirectory) {
+                                current.deleteDirectory(anchored.leaf)
+                            } else {
+                                current.deleteFile(anchored.leaf)
+                            }
+                        } catch (_: NoSuchFileException) {
+                        }
+                    }
+                    val ownerOnly = PosixFilePermissions.asFileAttribute(TOKEN_FILE_PERMISSIONS)
+                    current.newByteChannel(
+                        anchored.leaf,
+                        setOf(
+                            StandardOpenOption.CREATE_NEW,
+                            StandardOpenOption.WRITE,
+                            LinkOption.NOFOLLOW_LINKS,
+                        ),
+                        ownerOnly,
+                    ).use { channel ->
+                        val buffer = ByteBuffer.wrap(fresh)
+                        while (buffer.hasRemaining()) {
+                            channel.write(buffer)
+                        }
+                    }
+                } catch (e: IOException) {
+                    Logger.w(tag, "Could not write the connection token: ${e.message}")
+                    return false
+                } catch (e: SecurityException) {
+                    Logger.w(tag, "Could not write the connection token: ${e.message}")
+                    return false
+                } catch (e: UnsupportedOperationException) {
+                    Logger.w(tag, "Could not write the connection token: ${e.message}")
+                    return false
+                }
+            }
+            readTokenFile() != null
+        } catch (e: IOException) {
+            Logger.w(tag, "Could not prepare the connection token directory: ${e.message}")
+            false
+        } catch (e: SecurityException) {
+            Logger.w(tag, "Could not prepare the connection token directory: ${e.message}")
+            false
+        } finally {
+            streams.asReversed().forEach { runCatching { it.close() } }
         }
-        return readTokenFile() != null
     }
 
     // -- Callbacks --
