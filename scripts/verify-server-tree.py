@@ -9,6 +9,7 @@ other gate and only show up on a device.
     verify-server-tree.py <tree>
     verify-server-tree.py --without-copilot <tree>
     verify-server-tree.py --copilot-only <copilot-dir>
+    verify-server-tree.py --update-webview-csp <file>
     verify-server-tree.py --self-test
 """
 
@@ -265,16 +266,8 @@ class _WebviewCspParser(HTMLParser):
             self._buf.append(data)
 
 
-def check_webview_pre_csp(tree):
-    """Verify webview pre/index.html pins its inline script by exact SHA-256 without 'unsafe-inline'."""
-    rel = "out/vs/workbench/contrib/webview/browser/pre/index.html"
-    path = tree / rel
-    try:
-        html = path.read_text(encoding="utf-8")
-    except OSError as e:
-        check(False, f"{rel} is readable", str(e))
-        return
-
+def _parse_webview_pre_csp(html: str, label: str):
+    """Return `(inline_scripts, script_src_tokens, expected_hashes, declared_hashes)` for `label`."""
     parser = _WebviewCspParser()
     parser.feed(html)
     parser.close()
@@ -289,6 +282,28 @@ def check_webview_pre_csp(tree):
         if script_src_tokens is not None:
             break
 
+    expected_hashes = [
+        f"'sha256-{base64.b64encode(hashlib.sha256(body.encode('utf-8')).digest()).decode('ascii')}'"
+        for body in parser.inline_scripts
+    ]
+    declared_hashes = (
+        [tok for tok in script_src_tokens if tok.startswith("'sha256-") and tok.endswith("'")]
+        if script_src_tokens is not None else []
+    )
+    return parser.inline_scripts, script_src_tokens, expected_hashes, declared_hashes
+
+
+def check_webview_pre_csp(tree):
+    """Verify webview pre/index.html pins its inline script by exact SHA-256 without 'unsafe-inline'."""
+    rel = "out/vs/workbench/contrib/webview/browser/pre/index.html"
+    path = tree / rel
+    try:
+        html = path.read_text(encoding="utf-8")
+    except OSError as e:
+        check(False, f"{rel} is readable", str(e))
+        return
+
+    _, script_src_tokens, expected_hashes, declared_hashes = _parse_webview_pre_csp(html, rel)
     if script_src_tokens is None:
         check(False, "webview pre/index.html CSP script-src omits 'unsafe-inline'",
               "no <meta http-equiv=\"Content-Security-Policy\"> script-src directive found")
@@ -301,15 +316,169 @@ def check_webview_pre_csp(tree):
           "webview pre/index.html CSP script-src omits 'unsafe-inline'",
           "script-src permits 'unsafe-inline'; pin the inline script by exact SHA-256 in patch 0005")
 
-    expected_hashes = [
-        f"'sha256-{base64.b64encode(hashlib.sha256(body.encode('utf-8')).digest()).decode('ascii')}'"
-        for body in parser.inline_scripts
-    ]
-    declared_hashes = [tok for tok in script_src_tokens if tok.startswith("'sha256-") and tok.endswith("'")]
     ok_hashes = bool(expected_hashes) and set(expected_hashes) == set(declared_hashes)
     check(ok_hashes,
           "webview pre/index.html CSP script-src SHA-256 matches inline script",
           f"expected {expected_hashes or ['<no inline script>']}, found {declared_hashes or ['<none>']}")
+
+
+def update_webview_csp(index_path: pathlib.Path) -> int:
+    """Update the single inline-script sha256 token in webview pre/index.html."""
+    try:
+        html = index_path.read_text(encoding="utf-8")
+    except OSError as e:
+        print(f"  ERROR: {index_path}: {e}", file=sys.stderr)
+        return 1
+
+    inline_scripts, script_src_tokens, expected_hashes, declared_hashes = _parse_webview_pre_csp(
+        html, str(index_path)
+    )
+    if len(inline_scripts) != 1:
+        print(
+            f"  ERROR: {index_path} must hold 1 inline <script>, found {len(inline_scripts)}",
+            file=sys.stderr,
+        )
+        return 1
+    if script_src_tokens is None:
+        print(f"  ERROR: {index_path} has no CSP script-src directive", file=sys.stderr)
+        return 1
+    if "'unsafe-inline'" in [tok.lower() for tok in script_src_tokens]:
+        print(f"  ERROR: {index_path} script-src permits 'unsafe-inline'", file=sys.stderr)
+        return 1
+    if len(declared_hashes) != 1:
+        print(
+            f"  ERROR: {index_path} script-src must hold 1 'sha256-...' token, found {declared_hashes}",
+            file=sys.stderr,
+        )
+        return 1
+
+    old_hash = declared_hashes[0]
+    new_hash = expected_hashes[0]
+    if html.count(old_hash) != 1:
+        print(
+            f"  ERROR: expected 1 occurrence of {old_hash} in {index_path}, found {html.count(old_hash)}",
+            file=sys.stderr,
+        )
+        return 1
+
+    index_path.write_text(html.replace(old_hash, new_hash, 1), encoding="utf-8")
+    print(f"  updated webview CSP script-src hash to {new_hash}")
+    return 0
+
+
+RULE_NESTING_AT_RULES = frozenset({
+    "@media",
+    "@supports",
+    "@container",
+    "@layer",
+    "@scope",
+    "@document",
+    "@starting-style",
+    "@keyframes",
+    "@-webkit-keyframes",
+})
+
+
+def _extract_mobile_selectors(appended: str) -> list[str]:
+    """Collect rule selector text from appended CSS while ignoring declarations, comments, strings, and url()."""
+    body = re.sub(r"^.*?\*/", "", appended, count=1, flags=re.S)
+    selector_chunks: list[str] = []
+    prelude: list[str] = []
+    brace_stack: list[str] = []
+    i = 0
+    n = len(body)
+
+    def in_selector_context() -> bool:
+        return not brace_stack or brace_stack[-1] == "at-rule"
+
+    while i < n:
+        ch = body[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if body[i] == "\\":
+                    i += 2
+                    continue
+                if body[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            if in_selector_context():
+                prelude.append(" ")
+            continue
+        if body.startswith("/*", i):
+            end = body.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            if in_selector_context():
+                prelude.append(" ")
+            continue
+        if (
+            body[i:i + 4].lower() == "url("
+            and (i == 0 or not (body[i - 1].isalnum() or body[i - 1] in ("_", "-")))
+        ):
+            i += 4
+            depth = 1
+            while i < n and depth > 0:
+                c = body[i]
+                if c in ("'", '"'):
+                    q = c
+                    i += 1
+                    while i < n:
+                        if body[i] == "\\":
+                            i += 2
+                            continue
+                        if body[i] == q:
+                            i += 1
+                            break
+                        i += 1
+                elif body.startswith("/*", i):
+                    end = body.find("*/", i + 2)
+                    i = n if end < 0 else end + 2
+                elif c == "\\":
+                    i += 2
+                elif c == "(":
+                    depth += 1
+                    i += 1
+                elif c == ")":
+                    depth -= 1
+                    i += 1
+                else:
+                    i += 1
+            if in_selector_context():
+                prelude.append(" ")
+            continue
+        if ch == "{":
+            if in_selector_context():
+                header = "".join(prelude).strip()
+                if header.startswith("@"):
+                    at_match = re.match(r"^@[A-Za-z-]+", header)
+                    at_name = at_match.group(0).lower() if at_match else ""
+                    brace_stack.append("at-rule" if at_name in RULE_NESTING_AT_RULES else "decl")
+                else:
+                    if header:
+                        selector_chunks.append(header)
+                    brace_stack.append("decl")
+            else:
+                brace_stack.append("decl")
+            prelude.clear()
+            i += 1
+            continue
+        if ch == "}":
+            if brace_stack:
+                brace_stack.pop()
+            prelude.clear()
+            i += 1
+            continue
+        if ch == ";":
+            if in_selector_context():
+                prelude.clear()
+            i += 1
+            continue
+        if in_selector_context():
+            prelude.append(ch)
+        i += 1
+    return selector_chunks
 
 
 def mobile_css_problems(css: str, workbench_js: str = "") -> list[str]:
@@ -318,15 +487,21 @@ def mobile_css_problems(css: str, workbench_js: str = "") -> list[str]:
     if marker not in css:
         return []
     upstream, appended = css.split(marker, 1)
-    appended = re.sub(r"^.*?\*/", "", appended, count=1, flags=re.S)
-    appended = re.sub(r"/\*.*?\*/", "", appended, flags=re.S)
-    selectors = re.sub(r"\{[^}]*\}", " ", appended)
+    selectors = " ".join(_extract_mobile_selectors(appended))
     tokens = list(dict.fromkeys(re.findall(r"\.[A-Za-z][\w-]*", selectors)))
-    return [
-        f"mobile CSS targets {token}, absent from upstream workbench styles"
-        for token in tokens
-        if token not in upstream and token not in workbench_js
-    ]
+    if not tokens:
+        return ["mobile CSS contains no selector classes to verify"]
+    problems = []
+    for token in tokens:
+        escaped = re.escape(token)
+        in_upstream = bool(re.search(escaped + r"(?![\w-])", upstream))
+        in_js = bool(
+            workbench_js
+            and re.search(r"(?<![A-Za-z0-9_$\)\]\?])" + escaped + r"(?![\w-])", workbench_js)
+        )
+        if not in_upstream and not in_js:
+            problems.append(f"mobile CSS targets {token}, absent from upstream workbench styles")
+    return problems
 
 
 def check_copilot_package(copilot_root, label_prefix="extensions/copilot"):
@@ -1259,7 +1434,67 @@ def self_test() -> int:
     if mobile_css_problems(".monaco-menu .missing-class { color: inherit; }\n" + mobile_rule):
         print("  FAIL   self-test: mobile_css_problems rejected a class present upstream")
         return 1
-    print("  ok     self-test: mobile_css_problems verifies mobile CSS selector classes exist upstream")
+    if not mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n@media (max-width: 768px) { .monaco-menu .missing-media { min-height: 44px; } }\n"):
+        print("  FAIL   self-test: mobile_css_problems missed an unknown selector nested in @media")
+        return 1
+    if mobile_css_problems(".monaco-menu .in-media { color: inherit; }\n/* VSCodroid: Mobile-friendly */\n@media (max-width: 768px) { .monaco-menu .in-media { min-height: 44px; } }\n"):
+        print("  FAIL   self-test: mobile_css_problems rejected a valid selector nested in @media")
+        return 1
+    if not mobile_css_problems(upstream_css + '\n/* VSCodroid: Mobile-friendly */\n.monaco-menu { content: "}"; } .still-missing { color: red; }\n'):
+        print("  FAIL   self-test: mobile_css_problems was fooled by '}' inside a CSS string")
+        return 1
+    if mobile_css_problems(upstream_css + '\n/* VSCodroid: Mobile-friendly */\n@font-face { src: url(font.woff2); }\n.monaco-menu { background: url(bg.png); }\n'):
+        print("  FAIL   self-test: mobile_css_problems misread declaration url() or @font-face as a selector class")
+        return 1
+    if not mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n/* nothing here */\n"):
+        print("  FAIL   self-test: mobile_css_problems accepted empty selector tokens")
+        return 1
+    if not mobile_css_problems(".menu-item { color: inherit; }\n/* VSCodroid: Mobile-friendly */\n.menu { color: red; }\n"):
+        print("  FAIL   self-test: mobile_css_problems accepted prefix-only upstream CSS match")
+        return 1
+    if not mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.menu { color: red; }\n", "const x = obj.menu; fn().menu; arr[0].menu; opt?.menu;"):
+        print("  FAIL   self-test: mobile_css_problems accepted property-access JS match")
+        return 1
+    if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.menu { color: red; }\n", 'el.className = ".menu";'):
+        print("  FAIL   self-test: mobile_css_problems rejected valid class string in workbench_js")
+        return 1
+    print("  ok     self-test: mobile_css_problems enforces boundaries, nesting, strings, url(), and non-empty selectors")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = pathlib.Path(tmp)
+        pre_index = tree / "out/vs/workbench/contrib/webview/browser/pre/index.html"
+        pre_index.parent.mkdir(parents=True)
+        script_body = "\n\t\tconst disableServiceWorker = true;\n\t"
+        placeholder = "'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='"
+        pre_index.write_text(
+            f'<head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src {placeholder} \'self\';"></head>'
+            f'<body><script type="module">{script_body}</script></body>',
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            [sys.executable, str(pathlib.Path(__file__).resolve()), "--update-webview-csp", str(pre_index)],
+            capture_output=True, text=True,
+        )
+        if res.returncode != 0:
+            print(f"  FAIL   self-test: --update-webview-csp failed: {res.stdout} {res.stderr}")
+            return 1
+        out = io.StringIO()
+        failed = False
+        with contextlib.redirect_stdout(out):
+            check_webview_pre_csp(tree)
+        if failed:
+            print(f"  FAIL   self-test: check_webview_pre_csp failed after --update-webview-csp:\n{out.getvalue()}")
+            return 1
+        pre_index.write_text(
+            '<head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\';"></head>'
+            f'<body><script type="module">{script_body}</script></body>',
+            encoding="utf-8",
+        )
+        if update_webview_csp(pre_index) == 0:
+            print("  FAIL   self-test: update_webview_csp accepted 'unsafe-inline'")
+            return 1
+    failed = False
+    print("  ok     self-test: --update-webview-csp updates inline script SHA-256 and refuses unsafe-inline")
     return 0
 
 
@@ -1267,6 +1502,8 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if args == ["--self-test"]:
         sys.exit(self_test())
+    if len(args) == 2 and args[0] == "--update-webview-csp":
+        sys.exit(update_webview_csp(pathlib.Path(args[1])))
     without_copilot = False
     copilot_mode = False
     if len(args) == 2 and args[0] == "--without-copilot":
@@ -1279,7 +1516,7 @@ if __name__ == "__main__":
         target = args[0]
     else:
         print(
-            "usage: verify-server-tree.py [--without-copilot | --copilot-only] <dir> | --self-test",
+            "usage: verify-server-tree.py [--without-copilot | --copilot-only] <dir> | --update-webview-csp <file> | --self-test",
             file=sys.stderr,
         )
         sys.exit(2)

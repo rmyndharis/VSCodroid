@@ -75,10 +75,17 @@ MINIFIED_TREES = (
     ("versions", "android/gradle/libs.versions.toml"),
     ("keep-rules", KEEP_RULES),
 )
+BASE_PACKAGE_TSVS = (
+    "toolchains/termux-packages/resolved-termux-tools.tsv",
+    "toolchains/termux-packages/resolved-python.tsv",
+    "toolchains/termux-packages/resolved-node.tsv",
+    "toolchains/musl/resolved-musl.tsv",
+)
 NUMBERS = ("tests", "failures", "errors", "skipped", "api")
 FIELDS = ("main-tree", "androidtest-tree", "app-build", "versions", "server-name", "server-sha256",
           "packages-sha256", "tests", "failures", "errors", "skipped", "api", "abi", "device", "date", "commit")
-MINIFIED_FIELDS = ("main-tree", "app-build", "versions", "keep-rules", "apk-sha256", "api", "device", "date")
+MINIFIED_FIELDS = ("main-tree", "app-build", "versions", "keep-rules", "server-sha256", "packages-sha256",
+                   "apk-sha256", "api", "device", "date")
 MINIFIED_NUMBERS = ("api",)
 # The tests that skip by design on every device: both read an assumption that the script never
 # satisfies (a visual checkpoint token, an isolated filesystem). Nothing else in androidTest
@@ -197,6 +204,9 @@ def parse_record(text):
         for name in MINIFIED_FIELDS:
             if name not in minified:
                 return [], None, [f"field {name!r} is missing"]
+        for name in ("apk-sha256", "server-sha256", "packages-sha256"):
+            if not re.fullmatch(r"[0-9a-f]{64}", minified[name]):
+                return [], None, [f"minified {name!r} is not 64 lowercase hex digits"]
     return runs, minified, []
 
 
@@ -270,6 +280,10 @@ def check(root=ROOT, tag=False):
                 f"and commit {RECORD} before tagging"
             )
         else:
+            if not (min(levels) <= minified["api"] <= max(levels)):
+                problems.append(
+                    f"minified: API {minified['api']} is outside [{min(levels)}, {max(levels)}]"
+                )
             for name, tree in MINIFIED_TREES:
                 head = git(root, "rev-parse", f"HEAD:{tree}")
                 if head is None:
@@ -288,6 +302,11 @@ def check(root=ROOT, tag=False):
         if run["server-name"] != published.tarball_name(version) or run["server-sha256"] != pinned:
             problems.append(f"API {run['api']} used {run['server-name']} {run['server-sha256'][:12]}; "
                             f"{published.PIN} pins {pinned[:12]}, the server this release ships")
+    if tag and minified is not None and minified["server-sha256"] != pinned:
+        problems.append(
+            f"minified: server {minified['server-sha256'][:12]} does not match "
+            f"{published.PIN} ({pinned[:12]})"
+        )
     pkg_path = root / PACKAGES
     if not pkg_path.is_file():
         problems.append(f"{PACKAGES} does not exist, so the resolved packages the run saw are not recorded")
@@ -299,27 +318,47 @@ def check(root=ROOT, tag=False):
                     f"API {run['api']}: {PACKAGES} is not the package list the run saw: the record holds "
                     f"{run['packages-sha256'][:12]}, {PACKAGES} has {pkg_digest[:12]}"
                 )
+        if tag and minified is not None and minified["packages-sha256"] != pkg_digest:
+            problems.append(
+                f"minified: {PACKAGES} is not the package list the minified run saw: the record holds "
+                f"{minified['packages-sha256'][:12]}, {PACKAGES} has {pkg_digest[:12]}"
+            )
     return problems, notes
 
 
 def resolved_packages(root: Path = ROOT) -> list[str]:
-    """Sorted tab-separated rows of every resolved Termux and musl TSV under toolchains/."""
-    tsv_paths = sorted((root / "toolchains/termux-packages").glob("resolved-*.tsv"))
-    musl_tsv = root / "toolchains/musl/resolved-musl.tsv"
-    if musl_tsv.is_file():
-        tsv_paths.append(musl_tsv)
+    """Sorted tab-separated rows of the 4 base resolved Termux and musl TSVs under toolchains/."""
     rows = []
-    for tsv_path in tsv_paths:
+    for rel in BASE_PACKAGE_TSVS:
+        tsv_path = root / rel
+        if not tsv_path.is_file():
+            raise ValueError(f"missing resolved package TSV: {rel}")
+        file_rows = []
         for line in tsv_path.read_text(encoding="utf-8").splitlines():
-            fields = line.split()
-            if fields:
-                rows.append("\t".join([tsv_path.name, *fields]))
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            fields = stripped.split()
+            file_rows.append("\t".join([tsv_path.name, *fields]))
+        if not file_rows:
+            raise ValueError(f"empty resolved package TSV: {rel}")
+        rows.extend(file_rows)
     return sorted(rows)
+
+
+def resolved_packages_checked(root: Path = ROOT) -> tuple[list[str], list[str]]:
+    """Return `(rows, problems)` from `resolved_packages(root)` without raising on missing/unreadable TSVs."""
+    try:
+        return resolved_packages(root), []
+    except (ValueError, OSError, UnicodeError) as error:
+        return [], [str(error)]
 
 
 def check_packages(root: Path = ROOT):
     """Compare resolved package TSVs on disk against DEVICE_RUN_PACKAGES."""
-    resolved = resolved_packages(root)
+    resolved, pkg_problems = resolved_packages_checked(root)
+    if pkg_problems:
+        return pkg_problems, []
     if not resolved:
         return ["no resolved package TSVs found; run scripts/build-all.sh first"], []
     pkg_path = root / PACKAGES
@@ -443,8 +482,10 @@ def write(root, results, api, abi, device, now=None):
                         f"built from, so the record could not say which commit it certifies: "
                         f"{'; '.join(shown[:5])}{' ...' if len(shown) > 5 else ''}. Commit them and run again")
 
-    packages = resolved_packages(root)
-    if not packages:
+    packages, pkg_problems = resolved_packages_checked(root)
+    if pkg_problems:
+        problems.extend(pkg_problems)
+    elif not packages:
         problems.append("no resolved package TSVs found; run scripts/build-all.sh first")
 
     published = load("check-server-published")
@@ -480,17 +521,21 @@ def write(root, results, api, abi, device, now=None):
     target = root / RECORD
     packages_target = root / PACKAGES
     previous, prev_minified, _ = read_record_full(target)
-    preserved_minified = None
-    if prev_minified is not None:
-        minified_heads = {key: git(root, "rev-parse", f"HEAD:{tree}") for key, tree in MINIFIED_TREES}
-        if None not in minified_heads.values() and all(
-            prev_minified[key] == head for key, head in minified_heads.items()
-        ):
-            preserved_minified = prev_minified
     with tempfile.TemporaryDirectory(dir=root) as directory:
         scratch_pkg = Path(directory) / PACKAGES
         scratch_pkg.write_text("\n".join(packages) + "\n", encoding="utf-8")
         packages_sha256 = sha256_of(scratch_pkg)
+        preserved_minified = None
+        if prev_minified is not None:
+            minified_heads = {key: git(root, "rev-parse", f"HEAD:{tree}") for key, tree in MINIFIED_TREES}
+            if (
+                None not in minified_heads.values()
+                and all(prev_minified[key] == head for key, head in minified_heads.items())
+                and prev_minified["server-sha256"] == digest
+                and prev_minified["packages-sha256"] == packages_sha256
+                and min(levels) <= prev_minified["api"] <= max(levels)
+            ):
+                preserved_minified = prev_minified
         fields = {"main-tree": trees["main-tree"], "androidtest-tree": trees["androidtest-tree"],
                   "app-build": trees["app-build"], "versions": trees["versions"],
                   "server-name": name, "server-sha256": digest, "packages-sha256": packages_sha256,
@@ -510,7 +555,7 @@ def write(root, results, api, abi, device, now=None):
         os.replace(scratch_pkg, packages_target)
         os.replace(scratch_rec, target)
     missing = sorted(levels - runs.keys())
-    next_step = (f"Still needed: API {missing[0]}" if missing
+    next_step = (f"Still needed: API {', '.join(str(level) for level in missing)}" if missing
                  else f"All levels recorded. Commit {RECORD} and {PACKAGES} together and alone")
     return 0, (f"{RECORD} written: {fields['tests']} tests, {fields['skipped']} skipped, API {api}, {abi}, "
                f"trees {trees['main-tree'][:12]} and {trees['androidtest-tree'][:12]}, server "
@@ -531,6 +576,38 @@ def write_minified(root, apk, api, abi, device, now=None):
     if not re.fullmatch(r"[1-9][0-9]{0,2}", str(api)):
         problems.append(f"the API level {api!r} is not a number")
 
+    levels, bad = required_levels(root)
+    problems.extend(bad)
+    if re.fullmatch(r"[1-9][0-9]{0,2}", str(api)) and levels and not (min(levels) <= int(api) <= max(levels)):
+        problems.append(f"API {api} is outside [{min(levels)}, {max(levels)}]")
+
+    published = load("check-server-published")
+    version, problem = version_of(root)
+    server_sha256 = ""
+    if problem:
+        problems.append(problem)
+    else:
+        pinned, problem = published.committed_digest(version, root)
+        if problem:
+            problems.append(problem)
+        else:
+            server_sha256 = pinned
+            tarball = root / "server" / published.tarball_name(version)
+            if tarball.is_file():
+                tarball_digest = sha256_of(tarball)
+                if tarball_digest != pinned:
+                    problems.append(
+                        f"server/{tarball.name} is {tarball_digest[:12]}, and {published.PIN} pins "
+                        f"{pinned[:12]}: fetch the pinned server before recording a minified run"
+                    )
+
+    pkg_path = root / PACKAGES
+    packages_sha256 = ""
+    if not pkg_path.is_file():
+        problems.append(f"{PACKAGES} is missing; run scripts/device-test.sh --instrumented first")
+    else:
+        packages_sha256 = sha256_of(pkg_path)
+
     paths = [tree for _, tree in MINIFIED_TREES]
     status = git(root, "status", "--porcelain", "--untracked-files=all", "--", *paths)
     trees = {name: git(root, "rev-parse", f"HEAD:{tree}") for name, tree in MINIFIED_TREES}
@@ -541,19 +618,28 @@ def write_minified(root, apk, api, abi, device, now=None):
         problems.append(f"{len(shown)} uncommitted change(s) under {', '.join(paths)}, which the release APK was "
                         f"built from, so the record could not say which commit it certifies: "
                         f"{'; '.join(shown[:5])}{' ...' if len(shown) > 5 else ''}. Commit them and run again")
+
+    target = root / RECORD
+    runs = []
+    if target.exists() or target.is_symlink():
+        previous, _, prev_problems = read_record_full(target)
+        if prev_problems:
+            problems.append(f"existing {RECORD} cannot be parsed: {'; '.join(prev_problems)}")
+        else:
+            runs = previous
+
     if problems:
         return 1, "; ".join(problems)
 
     when = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
     one_line = " ".join(str(device).split())[:200] or "unknown"
-    target = root / RECORD
-    previous, _, prev_problems = read_record_full(target)
-    runs = previous if not prev_problems else []
     minified = {
         "main-tree": trees["main-tree"],
         "app-build": trees["app-build"],
         "versions": trees["versions"],
         "keep-rules": trees["keep-rules"],
+        "server-sha256": server_sha256,
+        "packages-sha256": packages_sha256,
         "apk-sha256": apk_sha256,
         "api": int(api),
         "device": one_line,
@@ -563,8 +649,11 @@ def write_minified(root, apk, api, abi, device, now=None):
         scratch_rec = Path(directory) / RECORD
         scratch_rec.write_text(render(runs, minified), encoding="utf-8")
         os.replace(scratch_rec, target)
+    missing_runs = sorted(levels - {run["api"] for run in runs})
+    next_step = (f"Still needed: [run] for API {', '.join(str(level) for level in missing_runs)}"
+                 if missing_runs else f"Commit {RECORD} alone")
     return 0, (f"{RECORD} updated with [minified]: API {api}, {abi}, apk {apk_sha256[:12]}, "
-               f"keep-rules {trees['keep-rules'][:12]}. Commit {RECORD} alone")
+               f"keep-rules {trees['keep-rules'][:12]}. {next_step}")
 
 
 def self_test() -> int:
@@ -619,8 +708,12 @@ def self_test() -> int:
         for member, text in (("product.json", '{"version": "1.2.3"}\n'), ("vscodroid-patches.json", "{}\n")):
             put(root, f"server/vscode-reh/{member}", text)
             put(root, f"android/app/src/main/assets/vscode-reh/{member}", text)
-        put(root, "toolchains/termux-packages/resolved-base.tsv",
+        put(root, "toolchains/termux-packages/resolved-termux-tools.tsv",
             f"bash pool/main/b/bash/bash_5.3.20_aarch64.deb {'1' * 64}\n")
+        put(root, "toolchains/termux-packages/resolved-python.tsv",
+            f"python pool/main/p/python/python_3.12.9_aarch64.deb {'3' * 64}\n")
+        put(root, "toolchains/termux-packages/resolved-node.tsv",
+            f"nodejs-lts pool/main/n/nodejs-lts/nodejs-lts_24.22.3_aarch64.deb {'4' * 64}\n")
         put(root, "toolchains/musl/resolved-musl.tsv",
             f"musl\t1.2.5-r24\t{'2' * 64}\n")
         results(root)
@@ -876,14 +969,16 @@ def self_test() -> int:
 
     pkg_repo = fixture()
     pair(pkg_repo)
+    put(pkg_repo, "toolchains/termux-packages/resolved-cpp.tsv",
+        f"clang pool/main/c/clang/clang_20.0.0_aarch64.deb {'5' * 64}\n")
     rc, output = run_packages(pkg_repo)
     if rc != 0:
-        print(f"  FAIL   self-test: matching resolved packages were refused by --packages: rc={rc} {output!r}")
+        print(f"  FAIL   self-test: matching resolved packages (with optional pack TSV) were refused by --packages: rc={rc} {output!r}")
         return 1
 
     mismatched = fixture()
     pair(mismatched)
-    put(mismatched, "toolchains/termux-packages/resolved-base.tsv",
+    put(mismatched, "toolchains/termux-packages/resolved-termux-tools.tsv",
         f"bash pool/main/b/bash/bash_5.3.21_aarch64.deb {'3' * 64}\n")
     rc, output = run_packages(mismatched)
     if rc == 0 or "bash" not in output or "5.3.20" not in output or "5.3.21" not in output:
@@ -892,13 +987,20 @@ def self_test() -> int:
 
     no_tsvs = fixture()
     pair(no_tsvs)
-    (no_tsvs / "toolchains/termux-packages/resolved-base.tsv").unlink()
-    (no_tsvs / "toolchains/musl/resolved-musl.tsv").unlink()
+    (no_tsvs / "toolchains/termux-packages/resolved-termux-tools.tsv").unlink()
     rc, output = run_packages(no_tsvs)
-    if rc == 0 or "no resolved package TSVs found" not in output:
-        print(f"  FAIL   self-test: --packages did not refuse missing resolved TSVs: rc={rc} {output!r}")
+    if rc == 0 or "missing resolved package TSV" not in output:
+        print(f"  FAIL   self-test: --packages did not refuse missing base TSV: rc={rc} {output!r}")
         return 1
-    print("  ok     self-test: --packages accepts matching resolved TSVs and refuses drift or missing TSVs")
+
+    empty_tsv = fixture()
+    pair(empty_tsv)
+    put(empty_tsv, "toolchains/termux-packages/resolved-node.tsv", "\n")
+    rc, output = run_packages(empty_tsv)
+    if rc == 0 or "empty resolved package TSV" not in output:
+        print(f"  FAIL   self-test: --packages did not refuse empty base TSV: rc={rc} {output!r}")
+        return 1
+    print("  ok     self-test: --packages checks the 4 base TSVs, ignores optional packs, and refuses drift, missing, or empty TSVs")
 
     # Minified run record and --tag enforcement.
     def run_cli(repo, *cli_args):
@@ -976,10 +1078,11 @@ def self_test() -> int:
         print(f"  FAIL   self-test: stale [minified] main-tree was not refused by --tag: {check(stale_main, tag=True)[0]}")
         return 1
 
-    # --write-minified preserves existing [run] sections and refuses dirty keep-rules or missing APK.
+    # --write-minified preserves existing [run] sections and refuses dirty keep-rules, missing APK,
+    # out-of-range API, or corrupt existing DEVICE_RUN_RECORD.
     rc, output = run_cli(min_repo, "--write-minified", "--apk", str(apk_file), "--api", "29", "--abi", "arm64-v8a",
                          "--device", "fixture/device:10")
-    if rc != 0 or check(min_repo, tag=True)[0]:
+    if rc != 0 or "Commit DEVICE_RUN_RECORD alone" not in output or check(min_repo, tag=True)[0]:
         print(f"  FAIL   self-test: CLI --write-minified failed: rc={rc} {output!r} {check(min_repo, tag=True)[0]}")
         return 1
     put(min_repo, KEEP_RULES, "-keep class dirty.** { *; }\n")
@@ -991,6 +1094,78 @@ def self_test() -> int:
                          "--api", "29", "--abi", "arm64-v8a")
     if rc == 0 or "missing or not a regular file" not in output:
         print(f"  FAIL   self-test: --write-minified accepted missing APK: rc={rc} {output!r}")
+        return 1
+    rc, output = run_cli(min_repo, "--write-minified", "--apk", str(apk_file), "--api", "28", "--abi", "arm64-v8a")
+    if rc == 0 or "outside [29, 36]" not in output:
+        print(f"  FAIL   self-test: --write-minified accepted out-of-range API: rc={rc} {output!r}")
+        return 1
+
+    # Corrupt DEVICE_RUN_RECORD is refused by write_minified rather than silently erasing [run] entries.
+    corrupt_rec = fixture()
+    pair(corrupt_rec)
+    put(corrupt_rec, RECORD, "corrupt\n")
+    status, message = write_minified(corrupt_rec, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    if status == 0 or "cannot be parsed" not in message or (corrupt_rec / RECORD).read_text() != "corrupt\n":
+        print(f"  FAIL   self-test: write_minified overwrote corrupt record: status={status} {message!r}")
+        return 1
+
+    # Incomplete [run] entries cause write_minified to report Still needed: [run] for API ...
+    partial_min = fixture()
+    record(partial_min, "29")
+    status, message = write_minified(partial_min, apk_file, "29", "arm64-v8a", "fixture/device:10")
+    if status != 0 or "Still needed: [run] for API 36" not in message:
+        print(f"  FAIL   self-test: write_minified did not report missing [run] level: status={status} {message!r}")
+        return 1
+
+    # [minified] binds to server-sha256, packages-sha256, api range, and 64-hex digests; missing PACKAGES under --tag does not crash.
+    bad_min = fixture()
+    pair(bad_min)
+    write_minified(bad_min, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    runs_m, min_m, _ = read_record_full(bad_min / RECORD)
+    bad_hex = dict(min_m, **{"apk-sha256": "not-hex"})
+    put(bad_min, RECORD, render(runs_m, bad_hex))
+    if not refused("invalid minified apk-sha256", bad_min, "not 64 lowercase hex digits"):
+        return 1
+
+    bad_srv = fixture()
+    pair(bad_srv)
+    write_minified(bad_srv, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    runs_m, min_m, _ = read_record_full(bad_srv / RECORD)
+    put(bad_srv, RECORD, render(runs_m, dict(min_m, **{"server-sha256": "f" * 64})))
+    if not any("does not match SERVER_SHA256" in p for p in check(bad_srv, tag=True)[0]):
+        print(f"  FAIL   self-test: --tag accepted mismatched minified server-sha256: {check(bad_srv, tag=True)[0]}")
+        return 1
+
+    bad_pkg = fixture()
+    pair(bad_pkg)
+    write_minified(bad_pkg, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    runs_m, min_m, _ = read_record_full(bad_pkg / RECORD)
+    put(bad_pkg, RECORD, render(runs_m, dict(min_m, **{"packages-sha256": "f" * 64})))
+    if not any("is not the package list the minified run saw" in p for p in check(bad_pkg, tag=True)[0]):
+        print(f"  FAIL   self-test: --tag accepted mismatched minified packages-sha256: {check(bad_pkg, tag=True)[0]}")
+        return 1
+    (bad_pkg / PACKAGES).unlink()
+    if not any(f"{PACKAGES} does not exist" in p for p in check(bad_pkg, tag=True)[0]):
+        print(f"  FAIL   self-test: --tag did not handle missing {PACKAGES}: {check(bad_pkg, tag=True)[0]}")
+        return 1
+
+    bad_api = fixture()
+    pair(bad_api)
+    write_minified(bad_api, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    runs_m, min_m, _ = read_record_full(bad_api / RECORD)
+    put(bad_api, RECORD, render(runs_m, dict(min_m, api=28)))
+    if not any("API 28 is outside [29, 36]" in p for p in check(bad_api, tag=True)[0]):
+        print(f"  FAIL   self-test: --tag accepted out-of-range minified api: {check(bad_api, tag=True)[0]}")
+        return 1
+
+    # Fresh write() drops stale [minified] when packages change.
+    pkg_drift = fixture()
+    pair(pkg_drift)
+    write_minified(pkg_drift, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    put(pkg_drift, "toolchains/termux-packages/resolved-termux-tools.tsv",
+        f"bash pool/main/b/bash/bash_5.3.21_aarch64.deb {'9' * 64}\n")
+    if record(pkg_drift, "29")[0] or read_record_full(pkg_drift / RECORD)[1] is not None:
+        print("  FAIL   self-test: --write preserved a stale [minified] section after packages changed")
         return 1
     print("  ok     self-test: [minified] and --tag enforce release APK certification on tags without blocking non-tag checks")
     return 0

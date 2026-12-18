@@ -62,6 +62,9 @@ class DownloadMeasureWiringTest {
 
     @Test
     fun `nothing but the descriptor decides`() {
+        assertTrue(body.contains("measureDocument(contentResolver, destination)")) {
+            "measureDestination in MainActivity no longer delegates to measureDocument(contentResolver, destination)"
+        }
         for (listing in listOf(".query(", "COLUMN_SIZE", "COLUMN_LAST_MODIFIED", "currentTimeMillis")) {
             assertFalse(body.contains(listing)) {
                 "measureDestination reads $listing, and a listing or a clock cannot tell a new document from one the user had"

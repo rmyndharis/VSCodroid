@@ -123,14 +123,26 @@ jobs:
           echo "pnpm=$pnpm_version" >> "$GITHUB_OUTPUT"
           echo "Building with pnpm $pnpm_version"
 
+      # Skipped outright on a fresh build: nothing is restored, and the post step
+      # that would save the new tarball does not run either. cache-hit is then
+      # empty, which the five conditions below read as a miss.
+      - name: Cache the server tarball
+        id: cache
+        if: ${{ !inputs.fresh }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/codeoss/vscode-reh-web-linux-arm64-${{ steps.pin.outputs.version }}.tar.gz
+          key: codeoss-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.version }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('VSCODE_VERSION', 'VSCODE_COMMIT', 'patches/**', 'branding/**', 'docker/codeoss-build.Dockerfile', 'scripts/build-vscode-oss.sh', 'scripts/patch-js-debug-env.py', 'scripts/patch-language-detection.py', 'scripts/test-language-detection.py', 'scripts/check-editcontext-sync.py', 'scripts/check-editcontext-ime.js', 'scripts/check-patch-fingerprints.py', 'scripts/check-patch-premises.py', 'scripts/verify-server-tree.py', 'scripts/verify-android-elf.py', 'scripts/fetch-vscode-oss.sh', '.github/workflows/codeoss-build.yml') }}
+
       - name: Install pinned Node
+        if: steps.cache.outputs.cache-hit != 'true'
         timeout-minutes: 5
         env:
           PINNED_NODE: ${{ steps.pin.outputs.node }}
           RUNNER_ARCH_NAME: ${{ runner.arch }}
         run: |
           read_pin() {
-            sed -n "s/^ARG $1=//p" docker/codeoss-build.Dockerfile | head -n 1
+            sed -n "s/^ARG $1=//p; T; q" docker/codeoss-build.Dockerfile
           }
           node_version="$(read_pin NODE_VERSION)"
           node_sha256_arm64="$(read_pin NODE_SHA256_ARM64)"
@@ -172,58 +184,65 @@ jobs:
           }
           echo "Installed Node ${actual} (${node_arch})"
 
-      # Skipped outright on a fresh build: nothing is restored, and the post step
-      # that would save the new tarball does not run either. cache-hit is then
-      # empty, which the three conditions below read as a miss.
-      - name: Cache the server tarball
-        id: cache
-        if: ${{ !inputs.fresh }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/codeoss/vscode-reh-web-linux-arm64-${{ steps.pin.outputs.version }}.tar.gz
-          key: codeoss-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.version }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('VSCODE_VERSION', 'VSCODE_COMMIT', 'patches/**', 'branding/**', 'docker/codeoss-build.Dockerfile', 'scripts/build-vscode-oss.sh', 'scripts/patch-js-debug-env.py', 'scripts/patch-language-detection.py', 'scripts/test-language-detection.py', 'scripts/check-editcontext-sync.py', 'scripts/check-editcontext-ime.js', 'scripts/check-patch-fingerprints.py', 'scripts/check-patch-premises.py', 'scripts/verify-server-tree.py', 'scripts/verify-android-elf.py', 'scripts/fetch-vscode-oss.sh', '.github/workflows/codeoss-build.yml') }}
-
       - name: Install pinned pnpm
         if: steps.cache.outputs.cache-hit != 'true'
         timeout-minutes: 5
         env:
           PINNED_PNPM: ${{ steps.pin.outputs.pnpm }}
+          RUNNER_ARCH_NAME: ${{ runner.arch }}
         run: |
           read_pin() {
-            sed -n "s/^ARG $1=//p" docker/codeoss-build.Dockerfile | head -n 1
+            sed -n "s/^ARG $1=//p; T; q" docker/codeoss-build.Dockerfile
           }
           pnpm_version="$(read_pin PNPM_VERSION)"
           pnpm_sha256="$(read_pin PNPM_SHA256)"
+          pnpm_exe_sha256_arm64="$(read_pin PNPM_EXE_SHA256_ARM64)"
+          pnpm_exe_sha256_x64="$(read_pin PNPM_EXE_SHA256_X64)"
           [ -n "$pnpm_version" ] || { echo "PNPM_VERSION missing from docker/codeoss-build.Dockerfile" >&2; exit 1; }
           [ -n "$pnpm_sha256" ] || { echo "PNPM_SHA256 missing from docker/codeoss-build.Dockerfile" >&2; exit 1; }
           if [ "$pnpm_version" != "$PINNED_PNPM" ]; then
             echo "Dockerfile PNPM_VERSION ($pnpm_version) != package.json ($PINNED_PNPM)" >&2
             exit 1
           fi
+          case "${RUNNER_ARCH_NAME:-$(uname -m)}" in
+            ARM64|aarch64) pnpm_arch=arm64; pnpm_exe_sha256="$pnpm_exe_sha256_arm64" ;;
+            X64|x86_64) pnpm_arch=x64; pnpm_exe_sha256="$pnpm_exe_sha256_x64" ;;
+            *) echo "Unsupported runner architecture: ${RUNNER_ARCH_NAME:-$(uname -m)}" >&2; exit 1 ;;
+          esac
+          [ -n "$pnpm_exe_sha256" ] || { echo "pnpm exe SHA-256 missing for $pnpm_arch in docker/codeoss-build.Dockerfile" >&2; exit 1; }
           pnpm_tarball="pnpm-${pnpm_version}.tgz"
           pnpm_url="https://registry.npmjs.org/pnpm/-/${pnpm_tarball}"
+          pnpm_exe_tarball="exe.linux-${pnpm_arch}-${pnpm_version}.tgz"
+          pnpm_exe_url="https://registry.npmjs.org/@pnpm/exe.linux-${pnpm_arch}/-/${pnpm_exe_tarball}"
           work="${RUNNER_TEMP}/pnpm-download"
           mkdir -p "$work"
           cd "$work"
-          for attempt in 1 2 3; do
-            if curl -fsSL -o "$pnpm_tarball" "$pnpm_url"; then
-              break
-            fi
-            if [ "$attempt" = 3 ]; then
-              echo "curl $pnpm_url failed three times" >&2
-              exit 1
-            fi
-            sleep $(( attempt * 5 ))
-          done
+          download_tarball() {
+            local file="$1" url="$2" attempt
+            for attempt in 1 2 3; do
+              if curl -fsSL -o "$file" "$url"; then
+                return 0
+              fi
+              if [ "$attempt" = 3 ]; then
+                echo "curl $url failed three times" >&2
+                exit 1
+              fi
+              sleep $(( attempt * 5 ))
+            done
+          }
+          download_tarball "$pnpm_exe_tarball" "$pnpm_exe_url"
+          echo "${pnpm_exe_sha256}  ${pnpm_exe_tarball}" | sha256sum -c -
+          download_tarball "$pnpm_tarball" "$pnpm_url"
           echo "${pnpm_sha256}  ${pnpm_tarball}" | sha256sum -c -
-          npm install -g "./${pnpm_tarball}"
-          rm -f "$pnpm_tarball"
+          npm install -g --offline --omit=optional "./${pnpm_exe_tarball}"
+          npm install -g --offline --omit=optional "./${pnpm_tarball}"
+          rm -f "$pnpm_exe_tarball" "$pnpm_tarball"
           actual="$(pnpm --pm-on-fail=ignore --version)"
           [ "$actual" = "$pnpm_version" ] || {
             echo "Expected pnpm ${pnpm_version}, found ${actual}" >&2
             exit 1
           }
-          echo "Installed pnpm ${actual}"
+          echo "Installed pnpm ${actual} (${pnpm_arch})"
 
       # Bounded the way build.yml's "Install system dependencies" is, for the
       # reason given there: a stalled mirror holds an unbounded refresh until the

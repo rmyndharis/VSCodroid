@@ -22,6 +22,14 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_TSV = ROOT / "patches/premises.tsv"
 
 
+class MissingTargetError(Exception):
+    """Raised when a premise row names a path absent from the source tree."""
+
+
+def _raise_walk_error(err: OSError) -> None:
+    raise err
+
+
 def parse_premises(tsv_path: pathlib.Path) -> list[tuple[str, int, str, str]]:
     if not tsv_path.is_file():
         raise OSError(f"missing premises table: {tsv_path}")
@@ -37,6 +45,14 @@ def parse_premises(tsv_path: pathlib.Path) -> list[tuple[str, int, str, str]]:
         rel_path, count_str, patch, literal = parts
         if not rel_path or not patch or not literal or not count_str.isdigit():
             raise ValueError(f"{tsv_path}:{lineno}: invalid premise row {raw_line!r}")
+        if (
+            os.path.isabs(rel_path)
+            or "\\" in rel_path
+            or pathlib.PurePosixPath(rel_path).is_absolute()
+            or pathlib.PureWindowsPath(rel_path).is_absolute()
+            or ".." in pathlib.PurePosixPath(rel_path).parts
+        ):
+            raise ValueError(f"{tsv_path}:{lineno}: unsafe relative path {rel_path!r}")
         rows.append((rel_path, int(count_str), patch, literal))
     if not rows:
         raise ValueError(f"{tsv_path}: no premise rows found")
@@ -48,12 +64,12 @@ def count_literal(source_dir: pathlib.Path, rel_path: str, literal: str) -> int:
     if target.is_symlink() and not target.exists():
         raise OSError(f"dangling symlink: {target}")
     if not target.exists():
-        return 0
+        raise MissingTargetError(f"{rel_path} is missing from {source_dir}")
     if target.is_file():
         return target.read_text(encoding="utf-8").count(literal)
     if target.is_dir():
         total = 0
-        for dirpath, dirnames, filenames in os.walk(target):
+        for dirpath, dirnames, filenames in os.walk(target, onerror=_raise_walk_error):
             dirnames[:] = sorted(name for name in dirnames if name != "test")
             for name in sorted(filenames):
                 if name.endswith(".ts"):
@@ -85,6 +101,10 @@ def main(argv: list[str] | None = None) -> int:
     for rel_path, expected, patch, literal in rows:
         try:
             found = count_literal(source_dir, rel_path, literal)
+        except MissingTargetError as exc:
+            print(f'  FAILED  {patch}: {exc} (expected {expected} of "{literal}")', file=sys.stderr)
+            mismatches += 1
+            continue
         except (OSError, UnicodeDecodeError) as exc:
             print(f"  ERROR   {rel_path}: cannot read it: {exc}", file=sys.stderr)
             return 2

@@ -1580,10 +1580,11 @@ for (const [label, call] of [
 // shell's own start of something there is refused as well; one that names something in ~/.gemini and also names
 // the linker, which the shell could run, is made as that direct start instead.
 const OFF_BIN = path.join(OFF_HOME, '.gemini/bin');
+const CANONICAL_OFF_ENGINE = fs.realpathSync(OFF_ENGINE);
 for (const [how, call, expected] of [
     ['spawn', [BIONIC_LINKER, [OFF_ENGINE, ...HUB_ARGS], SPAWN_OPTIONS], [OFF_ENGINE, HUB_ARGS, SPAWN_OPTIONS]],
     ['spawn', ['linker64', [OFF_ENGINE, '--remote-control']], [OFF_ENGINE, ['--remote-control']]],
-    ['spawn', [BIONIC_LINKER, ['./agy', '--hub'], { cwd: OFF_BIN }], [OFF_ENGINE, ['--hub'], { cwd: OFF_BIN }]],
+    ['spawn', [BIONIC_LINKER, ['./agy', '--hub'], { cwd: OFF_BIN }], [CANONICAL_OFF_ENGINE, ['--hub'], { cwd: OFF_BIN }]],
     ['spawnSync', [BIONIC_LINKER, [OFF_ENGINE, ...HUB_ARGS], SPAWN_OPTIONS], [OFF_ENGINE, HUB_ARGS, SPAWN_OPTIONS]],
     ['execFile', [BIONIC_LINKER, [OFF_ENGINE, '--hub'], CALLBACK], [OFF_ENGINE, ['--hub'], null]],
     ['promisified', [BIONIC_LINKER, [OFF_ENGINE, '--hub'], VERSION_OPTIONS], [OFF_ENGINE, ['--hub'], VERSION_OPTIONS]],
@@ -1592,7 +1593,7 @@ for (const [how, call, expected] of [
     // gate must coerce rest[0][0] as well instead of treating only typeof === 'string' as linked.
     ['spawn', [BIONIC_LINKER, [bytes(OFF_ENGINE), ...HUB_ARGS], SPAWN_OPTIONS], [OFF_ENGINE, HUB_ARGS, SPAWN_OPTIONS]],
     ['spawn', [BIONIC_LINKER, [{ '@toString': OFF_ENGINE }, '--hub'], SPAWN_OPTIONS], [OFF_ENGINE, ['--hub'], SPAWN_OPTIONS]],
-    ['spawn', [BIONIC_LINKER, [bytes('./agy'), '--hub'], { cwd: OFF_BIN }], [OFF_ENGINE, ['--hub'], { cwd: OFF_BIN }]],
+    ['spawn', [BIONIC_LINKER, [bytes('./agy'), '--hub'], { cwd: OFF_BIN }], [CANONICAL_OFF_ENGINE, ['--hub'], { cwd: OFF_BIN }]],
     ['spawnSync', ['linker64', [bytes(OFF_ENGINE), '--remote-control']], [OFF_ENGINE, ['--remote-control']]],
     // Non-string argv entries must be frozen into plain strings once so a stateful toString() cannot
     // present a benign value during gate checks and mutate to the engine or a disallowed flag at exec.
@@ -1679,9 +1680,9 @@ checked++;
     const FILES = path.join(REAL_DATA, 'files');
     const FROM_FILES = path.relative(FILES, OFF_ENGINE);
     for (const [how, call, expected, cwd] of [
-        ['execSync', ['linker64 ./agy --hub', { cwd: bytes(OFF_BIN) }], ['execFileSync', OFF_ENGINE, [], { cwd: asBuffer(OFF_BIN), shell: false }]],
-        ['spawnSync', ['linker64', ['./agy', '--hub'], { cwd: bytes(OFF_BIN) }], ['spawnSync', OFF_ENGINE, ['--hub'], { cwd: asBuffer(OFF_BIN) }]],
-        ['execFileSync', ['linker64', ['./agy', '--hub'], { cwd: bytes(OFF_BIN) }], ['execFileSync', OFF_ENGINE, ['--hub'], { cwd: asBuffer(OFF_BIN) }]],
+        ['execSync', ['linker64 ./agy --hub', { cwd: bytes(OFF_BIN) }], ['execFileSync', CANONICAL_OFF_ENGINE, [], { cwd: asBuffer(OFF_BIN), shell: false }]],
+        ['spawnSync', ['linker64', ['./agy', '--hub'], { cwd: bytes(OFF_BIN) }], ['spawnSync', CANONICAL_OFF_ENGINE, ['--hub'], { cwd: asBuffer(OFF_BIN) }]],
+        ['execFileSync', ['linker64', ['./agy', '--hub'], { cwd: bytes(OFF_BIN) }], ['execFileSync', CANONICAL_OFF_ENGINE, ['--hub'], { cwd: asBuffer(OFF_BIN) }]],
         ['spawn', ['linker64', [FROM_FILES, '--hub'], { cwd: bytes('/') }], ['spawn', path.join(fs.realpathSync(FILES), FROM_FILES), ['--hub'], { cwd: asBuffer('/') }], FILES],
         ['exec', ['linker64 ./agy --hub', { cwd: bytes('/') }, CALLBACK], ['execFile', path.join(fs.realpathSync(OFF_BIN), 'agy'), [], { cwd: asBuffer('/'), shell: false }, null], OFF_BIN],
         // Asynchronous, so not where the Buffer points: ./agy is not the engine here.
@@ -2524,10 +2525,11 @@ for (const [label, file, args] of KEEP) {
     assert.strictEqual(bareSpawn[2].env.TERMUX_EXEC__PROC_SELF_EXE, PROG);
 
     // 2. spawn('tools/prog', { cwd })
+    const CANONICAL_REL_PROG = fs.realpathSync(REL_PROG);
     const relSpawn = runWithPath(['tools/prog', ['--flag'], { cwd: homeDir }]);
     assert.strictEqual(relSpawn[0], BIONIC_LINKER, `spawn('tools/prog', { cwd }) did not start through linker: ${JSON.stringify(relSpawn)}`);
-    assert.deepStrictEqual(relSpawn[1], [REL_PROG, '--flag'], `spawn('tools/prog', { cwd }) did not resolve argv[0] after linker: ${JSON.stringify(relSpawn)}`);
-    assert.strictEqual(relSpawn[2].env.TERMUX_EXEC__PROC_SELF_EXE, REL_PROG);
+    assert.deepStrictEqual(relSpawn[1], [CANONICAL_REL_PROG, '--flag'], `spawn('tools/prog', { cwd }) did not resolve argv[0] after linker: ${JSON.stringify(relSpawn)}`);
+    assert.strictEqual(relSpawn[2].env.TERMUX_EXEC__PROC_SELF_EXE, CANONICAL_REL_PROG);
 
     // 3. execFile('prog')
     const bareExec = runWithPath(['plain', ['prog', ['--version']]], { record: RECORD_EXEC, main: EXEC_MAIN });
@@ -2573,6 +2575,89 @@ for (const [label, file, args] of KEEP) {
         'bare agy on PATH bypassed the runEngine gate',
     );
     checked += 9;
+
+    // 5. Empty PATH segments (and PATH="") search canonical cwd (matching Bionic execvpe),
+    // symlinked cwd with .. resolves against realPathOf(cwd), and throughLinker does not
+    // invoke resolveProgram a second time.
+    const cwdBinDir = path.join(homeDir, 'cwd-bin');
+    const CWD_PROG = put(path.join(cwdBinDir, 'cwdprog'), elf64(BIONIC_LINKER));
+    fs.chmodSync(CWD_PROG, 0o755);
+    const CANONICAL_CWD_PROG = fs.realpathSync(CWD_PROG);
+    for (const [label, pathEnv] of [
+        ['empty PATH string', ''],
+        ['leading colon in PATH', `:${binDir}`],
+        ['consecutive colons in PATH', `${binDir}::/usr/bin`],
+        ['trailing colon in PATH', `${binDir}:`],
+    ]) {
+        const got = runWithPath(['cwdprog', ['--flag']], { pathEnv, cwd: cwdBinDir });
+        assert.strictEqual(got[0], BIONIC_LINKER, `${label}: did not start through linker: ${JSON.stringify(got)}`);
+        assert.deepStrictEqual(got[1], [CANONICAL_CWD_PROG, '--flag'], `${label}: did not resolve against cwd`);
+        assert.strictEqual(got[2].env.TERMUX_EXEC__PROC_SELF_EXE, CANONICAL_CWD_PROG);
+        checked++;
+    }
+
+    const SIBLING_PROG = put(path.join(homeDir, 'sibling-prog'), elf64(BIONIC_LINKER));
+    fs.chmodSync(SIBLING_PROG, 0o755);
+    const CANONICAL_SIBLING_PROG = fs.realpathSync(SIBLING_PROG);
+    const toolsLink = path.join(tmp, 'tools-cwd-link');
+    fs.symlinkSync(toolsDir, toolsLink);
+    const symlinkCwdGot = runWithPath(['../sibling-prog', ['--flag'], { cwd: toolsLink }]);
+    assert.strictEqual(symlinkCwdGot[0], BIONIC_LINKER, `symlinked cwd with .. did not start through linker: ${JSON.stringify(symlinkCwdGot)}`);
+    assert.deepStrictEqual(symlinkCwdGot[1], [CANONICAL_SIBLING_PROG, '--flag'], 'symlinked cwd with .. used lexical cwd instead of canonical cwd');
+    checked++;
+
+    const ONCE_PROG = put(path.join(binDir, 'onceprog'), elf64(BIONIC_LINKER));
+    fs.chmodSync(ONCE_PROG, 0o755);
+    const COUNT_STAT = path.join(tmp, 'count-stat.js');
+    fs.writeFileSync(
+        COUNT_STAT,
+        "const fs = require('fs');\n" +
+            "const origStat = fs.statSync;\n" +
+            "globalThis.__onceProgStats = 0;\n" +
+            "fs.statSync = function (p) {\n" +
+            "    if (typeof p === 'string' && p.endsWith('/onceprog')) globalThis.__onceProgStats++;\n" +
+            "    return origStat.apply(this, arguments);\n" +
+            "};\n" +
+            "const cp = require('child_process');\n" +
+            "cp.spawn = function () { console.log(JSON.stringify({ stats: globalThis.__onceProgStats, args: Array.prototype.slice.call(arguments) })); return 'child'; };\n",
+    );
+    const onceOut = runWithPath(['onceprog', ['--flag']], { record: COUNT_STAT });
+    assert.strictEqual(onceOut.args[0], BIONIC_LINKER);
+    assert.strictEqual(onceOut.stats, 1, `resolveProgram ran ${onceOut.stats} times instead of once`);
+    checked++;
+
+    // 6. Sibling canonicalPath(cwd) checks in engineCall (linked mode) and geminiNamed:
+    // an explicit symlinked cwd pointing into OFF_HOME/tools resolves ../.gemini/bin/agy
+    // and PATH=../.gemini/bin into OFF_HOME/.gemini on both Linux and macOS.
+    const offToolsDir = path.join(OFF_HOME, 'tools');
+    fs.mkdirSync(offToolsDir, { recursive: true });
+    const offToolsLink = path.join(tmp, 'off-tools-link');
+    fs.symlinkSync(offToolsDir, offToolsLink);
+    const CANONICAL_OFF_ENGINE_SYM = fs.realpathSync(OFF_ENGINE);
+
+    assert.deepStrictEqual(
+        callUnder('spawn', [BIONIC_LINKER, ['../.gemini/bin/agy', '--hub', '--hub-port=41000'], { cwd: offToolsLink }], { home: OFF_HOME }),
+        ['spawn', CANONICAL_OFF_ENGINE_SYM, ['--hub', '--hub-port=41000'], { cwd: offToolsLink }],
+        'linked relative ../.gemini path from symlinked cwd bypassed runEngine refusal',
+    );
+    assert.deepStrictEqual(
+        spawnedUnder([ENGINE, ['../.gemini/bin/agy'], { cwd: offToolsLink }], { home: OFF_HOME }),
+        [BIONIC_LINKER, [ENGINE, '../.gemini/bin/agy'], { cwd: offToolsLink }],
+        'geminiNamed did not canonicalize symlinked cwd for relative argument',
+    );
+    assert.deepStrictEqual(
+        spawnedUnder([ENGINE, ['--flag'], { cwd: offToolsLink, env: { PATH: '../.gemini/bin:/usr/bin' } }], { home: OFF_HOME }),
+        [BIONIC_LINKER, [ENGINE, '--flag'], { cwd: offToolsLink, env: { PATH: '../.gemini/bin:/usr/bin' } }],
+        'geminiNamed did not canonicalize symlinked cwd for relative PATH entry',
+    );
+    const plainToolsDir = path.join(tmp, 'plain-tools');
+    fs.mkdirSync(plainToolsDir, { recursive: true });
+    assert.strictEqual(
+        spawnedUnder([ENGINE, ['../.gemini/bin/agy'], { cwd: plainToolsDir }], { home: OFF_HOME })[2].env.LD_PRELOAD,
+        PRELOAD,
+        'non-gemini relative argument outside ~/.gemini unexpectedly lost interceptor env',
+    );
+    checked += 4;
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

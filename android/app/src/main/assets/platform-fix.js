@@ -299,13 +299,13 @@ if (process.platform === 'android') {
     if (typeof file !== 'string' || !file) return file;
     if (path.isAbsolute(file)) return file;
     if (cwd === null) return file;
-    if (file.indexOf('/') >= 0) return path.resolve(cwd, file);
+    var base = canonicalPath(cwd);
+    if (file.indexOf('/') >= 0) return path.resolve(base, file);
     var pathEnv = (options && options.env != null) ? options.env.PATH : process.env.PATH;
-    if (typeof pathEnv !== 'string' || !pathEnv) return file;
+    if (typeof pathEnv !== 'string') return file;
     var dirs = pathEnv.split(':');
     for (var i = 0; i < dirs.length; i++) {
-      if (!dirs[i]) continue;
-      var candidate = path.resolve(cwd, dirs[i], file);
+      var candidate = path.resolve(base, dirs[i] || '.', file);
       try {
         if (fs.statSync(candidate).isFile()) {
           fs.accessSync(candidate, fs.constants.X_OK);
@@ -329,11 +329,10 @@ if (process.platform === 'android') {
     var tail = rest.slice(listed ? 1 : 0);
     var options = tail[0];
     if (options && options.shell) return null;
-    var resolved = resolveProgram(file, options, cwd);
-    if (!bionicInAppData(resolved)) return null;
+    if (!bionicInAppData(file)) return null;
     var args = Array.isArray(rest[0]) ? rest[0] : [];
     // Not to a start that could reach ~/.gemini, the engine's own included (see ENGINE_SETTING).
-    var env = geminiNamed([resolved].concat(args), options, false, cwd) ? null : interceptorEnv(options && options.env, resolved);
+    var env = geminiNamed([file].concat(args), options, false, cwd) ? null : interceptorEnv(options && options.env, file);
     // Node would hand argv0 to the linker as its own argv[0], which the linker does not read: the program it starts
     // is given its path there either way. All argv0 changed was the first word of the process in /proc, where the
     // process monitor and endEarlierHub look for the linker, so a copy of the options goes without it.
@@ -341,7 +340,7 @@ if (process.platform === 'android') {
       tail = withOptions(tail, env ? { env: env } : {});
       delete tail[0].argv0;
     }
-    return [LINKER, [resolved].concat(change ? change(args) : args)].concat(tail);
+    return [LINKER, [file].concat(change ? change(args) : args)].concat(tail);
   }
 
   // The Antigravity engine's page refuses to be framed by anything but a short
@@ -571,19 +570,20 @@ if (process.platform === 'android') {
     var root = gemini && path.isAbsolute(gemini) ? geminiRoot() : null;
     if (root === null) return null;
     if (cwd === null) return gemini;
+    var base = canonicalPath(cwd);
     var spelled = false;
     for (var i = 0; i < words.length; i++) {
       var word = String(words[i]);
       if (shell) word = word.replace(/["'\\]/g, '').replace(/^(?:~|\$\{HOME\}|\$HOME)(?=\/|$)/, HOME);
       if (!word) continue;
-      var full = path.resolve(cwd, word);
+      var full = path.resolve(base, word);
       if (within(root, full)) return full;
       if (shell && word.indexOf('.gemini') >= 0) spelled = true;
     }
     var env = (options && options.env) || process.env;
     var dirs = typeof env.PATH === 'string' ? env.PATH.split(':') : [];
-    var searched = dirs.some(function (dir) { return dir !== '' && within(root, path.resolve(cwd, dir)); });
-    return spelled || searched || within(root, cwd) ? gemini : null;
+    var searched = dirs.some(function (dir) { return dir !== '' && within(root, path.resolve(base, dir)); });
+    return spelled || searched || within(root, base) ? gemini : null;
   }
 
   var WEBVIEW_ORIGIN = 'https://*.vscode-cdn.net';
@@ -1087,7 +1087,7 @@ if (process.platform === 'android') {
     var firstArg = isLinker && Array.isArray(rest[0]) && rest[0].length > 0 ? rest[0][0] : null;
     var linked = firstArg !== null && firstArg !== '' && firstArg.charAt(0) !== '-';
     if (linked) {
-      file = cwd === null ? firstArg : path.resolve(cwd, firstArg);
+      file = cwd === null ? firstArg : path.resolve(canonicalPath(cwd), firstArg);
       rest = [rest[0].slice(1)].concat(rest.slice(1));
     }
     // The options are the first of what follows, or the second after an argument list, as in throughLinker.
@@ -1106,7 +1106,7 @@ if (process.platform === 'android') {
     if (refused || (gemini && !on)) endEarlierHub();
     if (refused) return linked ? { call: [file].concat(rest) } : {};
     if (!relay) hub = null;
-    var call = throughLinker(file, rest, hub ? function () { return hub.args; } : null, cwd);
+    var call = throughLinker(candidate, rest, hub ? function () { return hub.args; } : null, cwd);
     if (!call && isLinker && frozen !== null) {
       return { call: [origFile].concat(origRest) };
     }

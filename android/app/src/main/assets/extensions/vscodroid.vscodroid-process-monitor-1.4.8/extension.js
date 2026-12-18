@@ -19,7 +19,7 @@ const POLL_INTERVAL_MS = 10_000;
 // writes is a writer that has stopped rather than one that is a beat behind. It
 // does stop if the editor server itself goes down while this extension runs, or if
 // the writer fails before writing; process-monitor.js is preloaded into the
-// editor server (server.js:1102-1125), so a killed bootstrap leaves the writer
+// editor server (server.js:1130-1138), so a killed bootstrap leaves the writer
 // running. Nothing here could tell a stopped writer from a steady count, because
 // poll() swallows every read and parse failure and keeps the last snapshot.
 const STALE_AFTER_MS = 3 * POLL_INTERVAL_MS;

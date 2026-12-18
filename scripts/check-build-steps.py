@@ -3,7 +3,7 @@
 
     check-build-steps.py
 
-Nine assertions, nearly all about scripts nobody notices are missing until an
+Ten assertions, nearly all about scripts nobody notices are missing until an
 app is built without them, or shipped without them having run:
 
   * every shell script a workflow runs is mentioned in CONTRIBUTING.md, so
@@ -36,8 +36,9 @@ app is built without them, or shipped without them having run:
     Gradle. The answerable question for this family is whether anything runs
     them at all. A scripts/check-*.js is asked the same question;
   * build.yml's assets cache key hashes every script that shapes the server
-    tree and every licence notice the build job copies into the cached tree, so
-    an edit to one cannot meet an exact hit and ship the cached copy.
+    tree, every licence notice the build job copies into the cached tree, and
+    every input in codeoss-build.yml's server cache key, so an edit to one
+    cannot meet an exact hit and ship the cached copy.
 
 A workflow step or job only counts as running what it names when it can run
 and fail: one under an `if:` that LIVE_CONDITIONS does not list for its
@@ -611,6 +612,30 @@ def _main() -> int:
         else:
             print(f"  ok     all {len(notices)} licence notices the build job copies into the "
                   "cached tree are in the assets cache key")
+
+    codeoss_wf = WORKFLOWS / "codeoss-build.yml"
+    codeoss_key_line = next(
+        (l for l in codeoss_wf.read_text().splitlines() if "codeoss-" in l and "hashFiles" in l),
+        "",
+    ) if codeoss_wf.is_file() else ""
+    if workflow.is_file() and codeoss_wf.is_file():
+        codeoss_inputs = set(re.findall(r"'([^']+)'", codeoss_key_line))
+        assets_inputs = set(re.findall(r"'([^']+)'", key_line))
+        if not codeoss_inputs or not assets_inputs:
+            print("  FAIL   could not read hashFiles() inputs from codeoss-build.yml or build.yml; "
+                  "the pattern stopped matching")
+            return 1
+        missing_codeoss = codeoss_inputs - assets_inputs
+        if missing_codeoss:
+            report("codeoss-build cache inputs missing from the assets cache key",
+                   missing_codeoss,
+                   ".github/workflows/build.yml, the assets- hashFiles list",
+                   "On an assets cache hit the cached tree ships as it is, so every server build input "
+                   "must invalidate the assets cache too.")
+            failed = True
+        else:
+            print(f"  ok     all {len(codeoss_inputs)} codeoss-build cache inputs are in "
+                  "the assets cache key")
 
     unwired = checkers - wired
     if unwired:

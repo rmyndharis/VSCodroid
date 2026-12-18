@@ -644,6 +644,23 @@ class FirstRunAssetWalkTest {
     fun `redirected symlink destination parent refuses, closes stream, and protects target`() {
         val outsideDir = File(cacheDir, "outside-server").apply { mkdirs() }
         val sentinel = File(outsideDir, "server.js").apply { writeText("untouched") }
+        val serverDir = File(filesDir, "server").apply { mkdirs() }
+        val redirected = File(serverDir, "redirected")
+        Files.createSymbolicLink(redirected.toPath(), outsideDir.toPath())
+
+        every { assets.list("server.js") } returns emptyArray()
+        val setup = FirstRunSetup(context, 0, 0, 0, 0)
+        assertFalse(invokeExtractAssetDir(setup, "server.js", "server/redirected/server.js", true))
+
+        assertTrue(readFirstWriteFailure(setup)?.contains("symbolic link") == true)
+        assertEquals("untouched", sentinel.readText())
+        assertAllOpenedStreamsClosed()
+    }
+
+    @Test
+    fun `redirected symlink at built-in server root is unlinked during runSetup and protects target`() {
+        val outsideDir = File(cacheDir, "outside-server-root").apply { mkdirs() }
+        val sentinel = File(outsideDir, "server.js").apply { writeText("untouched") }
         val serverDir = File(filesDir, "server")
         Files.createSymbolicLink(serverDir.toPath(), outsideDir.toPath())
 
@@ -652,8 +669,10 @@ class FirstRunAssetWalkTest {
         val setup = FirstRunSetup(context, 0, 0, 0, 0)
         val result = runBlocking { setup.runSetup() }
 
-        assertEquals(FirstRunSetup.SetupResult.ERROR, result)
-        assertTrue(readFirstWriteFailure(setup)?.contains("symbolic link") == true)
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, result)
+        assertFalse(Files.isSymbolicLink(serverDir.toPath()))
+        assertTrue(serverDir.isDirectory)
+        assertTrue(File(serverDir, "server.js").isFile)
         assertEquals("untouched", sentinel.readText())
         assertAllOpenedStreamsClosed()
     }
