@@ -274,14 +274,26 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
 
                 manager.installFromStaging(packName, extractDir, download.transferId)
             } catch (e: ManifestSignatureInvalid) {
-                Logger.e(manager.tag, "Digest manifest signature check failed for $packName", e)
-                manager.failState(packName, ToolchainFailure.DIGEST, download.transferId)
+                if (download.cancelled) {
+                    Logger.i(manager.tag, "HTTP download cancelled for $packName")
+                } else {
+                    Logger.e(manager.tag, "Digest manifest signature check failed for $packName", e)
+                    manager.failState(packName, ToolchainFailure.DIGEST, download.transferId)
+                }
             } catch (e: ReleaseMismatch) {
-                Logger.e(manager.tag, "Digest manifest is not from the release $packName was pinned to", e)
-                manager.failState(packName, ToolchainFailure.WRONG_RELEASE, download.transferId)
+                if (download.cancelled) {
+                    Logger.i(manager.tag, "HTTP download cancelled for $packName")
+                } else {
+                    Logger.e(manager.tag, "Digest manifest is not from the release $packName was pinned to", e)
+                    manager.failState(packName, ToolchainFailure.WRONG_RELEASE, download.transferId)
+                }
             } catch (e: MissingFromRelease) {
-                Logger.e(manager.tag, "Not published in the release: $packName", e)
-                manager.failState(packName, ToolchainFailure.NOT_PUBLISHED, download.transferId)
+                if (download.cancelled) {
+                    Logger.i(manager.tag, "HTTP download cancelled for $packName")
+                } else {
+                    Logger.e(manager.tag, "Not published in the release: $packName", e)
+                    manager.failState(packName, ToolchainFailure.NOT_PUBLISHED, download.transferId)
+                }
             } catch (e: IOException) {
                 if (download.cancelled) {
                     Logger.i(manager.tag, "HTTP download cancelled for $packName")
@@ -290,11 +302,21 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                     manager.failState(packName, ToolchainFailure.NETWORK, download.transferId)
                 }
             } catch (e: SecurityException) {
-                Logger.e(manager.tag, "Zip security violation for $packName", e)
-                manager.failState(packName, ToolchainFailure.CORRUPT, download.transferId)
+                if (download.cancelled) {
+                    Logger.i(manager.tag, "HTTP download cancelled for $packName")
+                } else {
+                    Logger.e(manager.tag, "Zip security violation for $packName", e)
+                    manager.failState(packName, ToolchainFailure.CORRUPT, download.transferId)
+                }
             } catch (e: Exception) {
-                Logger.e(manager.tag, "Unexpected error downloading $packName", e)
-                manager.failState(packName, ToolchainFailure.INTERNAL, download.transferId)
+                // Concurrent HttpURLConnection.disconnect() on cancel can surface non-IOException
+                // failures (such as NullPointerException in JDK HttpURLConnection) on the reader thread.
+                if (download.cancelled) {
+                    Logger.i(manager.tag, "HTTP download cancelled for $packName")
+                } else {
+                    Logger.e(manager.tag, "Unexpected error downloading $packName", e)
+                    manager.failState(packName, ToolchainFailure.INTERNAL, download.transferId)
+                }
             } finally {
                 val heldThePack = synchronized(download) { ToolchainManager.httpDownloads.remove(packName, download) }
                 if (stagingCreated && hasUnredirectedParent(stagingBase, tempDir)) {
@@ -349,7 +371,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
             }
         }
         if (cancelled) {
-            conn.disconnect()
+            runCatching { conn.disconnect() }
             throw IOException("Download cancelled")
         }
     }
@@ -410,7 +432,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                 return body(conn)
             } finally {
                 clearActiveConnection(download, conn)
-                conn.disconnect()
+                runCatching { conn.disconnect() }
             }
         }
 
@@ -542,7 +564,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
             }
         } finally {
             clearActiveConnection(download, conn)
-            conn.disconnect()
+            runCatching { conn.disconnect() }
         }
     }
 
@@ -587,7 +609,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
             }
         } finally {
             clearActiveConnection(download, conn)
-            conn.disconnect()
+            runCatching { conn.disconnect() }
         }
     }
 
