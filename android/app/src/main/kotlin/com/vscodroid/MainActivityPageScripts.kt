@@ -1,12 +1,17 @@
 package com.vscodroid
 
 import android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+import android.content.Context
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebView
 import java.io.File
+import java.lang.ref.WeakReference
+import java.util.Collections
+import java.util.WeakHashMap
 import com.vscodroid.MainActivity.Companion.KEY_FULL_SCREEN
 import com.vscodroid.util.EditorLocale
+import com.vscodroid.util.Environment
 import com.vscodroid.bridge.AndroidBridge
 import com.vscodroid.bridge.ClipboardBridge
 import com.vscodroid.bridge.SecurityManager
@@ -190,6 +195,8 @@ internal fun MainActivity.injectSafeAreaCSS() {
  * logged and the string that is loaded cannot drift apart.
  */
 internal fun MainActivity.applyEditorLanguage() {
+    val contextKey = runCatching { applicationContext }.getOrNull() ?: this
+    scheduleProductPrefixLoad(contextKey, port = 0)
     val bundle = EditorLocale.forDevice(applicationContext.assets) ?: "en"
     try {
         CookieManager.getInstance().apply {
@@ -230,6 +237,126 @@ internal fun MainActivity.applySecretStorage() {
     }
 }
 
+private const val PRODUCT_JSON_RELATIVE_PATH = "vscode-reh/product.json"
+private const val MAX_PRODUCT_JSON_BYTES = 1_048_576L
+private val productPrefixLock = Any()
+private val cachedProductPrefixes = WeakHashMap<Context, String>()
+private val loadingProductThreads = WeakHashMap<Context, Thread>()
+private val pendingProductPrefixPorts = WeakHashMap<Context, Int>()
+
+internal fun parseServerPathPrefix(productJson: String): String? {
+    return try {
+        val obj = JSONObject(productJson)
+        val quality = obj.optString("quality", "").ifBlank { "oss" }
+        val commit = obj.optString("commit", "").ifBlank { "dev" }
+        "$quality-$commit".takeIf { VSCodroidWebViewClient.isValidServerPathPrefix(it) }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun readProductPathPrefixOffMainThread(context: Context): String? {
+    val installed = runCatching { File(Environment.getServerDir(context), PRODUCT_JSON_RELATIVE_PATH) }.getOrNull()
+    if (installed != null && installed.isFile && installed.length() in 1..MAX_PRODUCT_JSON_BYTES) {
+        runCatching { installed.readText(Charsets.UTF_8) }.getOrNull()?.let { text ->
+            parseServerPathPrefix(text)?.let { return it }
+        }
+    }
+    val assets = runCatching { context.assets }.getOrNull() ?: return null
+    val hasAsset = runCatching {
+        assets.list("vscode-reh")?.contains("product.json") == true
+    }.getOrDefault(false)
+    if (!hasAsset) return null
+    val text = runCatching {
+        assets.open(PRODUCT_JSON_RELATIVE_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }.getOrNull() ?: return null
+    return parseServerPathPrefix(text)
+}
+
+private fun expireShadowingConnectionTokenCookies(cookieManager: CookieManager, prefixes: Collection<String>) {
+    for (prefix in prefixes) {
+        if (!VSCodroidWebViewClient.isValidServerPathPrefix(prefix)) continue
+        cookieManager.setCookie(
+            "http://127.0.0.1/$prefix/",
+            VSCodroidWebViewClient.expiredConnectionTokenCookie("/$prefix"),
+        )
+        cookieManager.setCookie(
+            "http://127.0.0.1/$prefix/",
+            VSCodroidWebViewClient.expiredConnectionTokenCookie("/$prefix/"),
+        )
+    }
+}
+
+internal fun activeProductPrefixLoader(contextKey: Context): Thread? =
+    synchronized(productPrefixLock) { loadingProductThreads[contextKey] }
+
+/**
+ * Resolves and caches the server's `<quality>-<commit>` path prefix on an I/O thread so
+ * cold-start [applyConnectionToken] calls can expire any shadowing path-scoped cookies
+ * synchronously before `WebView.loadUrl` starts loading static assets.
+ */
+internal fun warmProductPathPrefixOnIo(context: Context): String? {
+    val contextKey = runCatching { context.applicationContext }.getOrNull() ?: context
+    synchronized(productPrefixLock) {
+        cachedProductPrefixes[contextKey]?.let { return it }
+    }
+    val prefix = try {
+        readProductPathPrefixOffMainThread(contextKey)
+    } catch (_: Exception) {
+        null
+    }
+    if (prefix != null) {
+        synchronized(productPrefixLock) {
+            cachedProductPrefixes[contextKey] = prefix
+        }
+    }
+    return prefix
+}
+
+internal fun MainActivity.scheduleProductPrefixLoad(contextKey: Context, port: Int): Thread? {
+    val activityRef = WeakReference(this)
+    val loader = synchronized(productPrefixLock) {
+        if (port > 0) {
+            pendingProductPrefixPorts[contextKey] = port
+        }
+        if (contextKey in cachedProductPrefixes || contextKey in loadingProductThreads) {
+            return null
+        }
+        val worker = thread(start = false, isDaemon = true, name = "vscodroid-product-prefix") {
+            val prefix = try {
+                readProductPathPrefixOffMainThread(contextKey)
+            } catch (_: Exception) {
+                null
+            }
+            val pendingPort = synchronized(productPrefixLock) {
+                loadingProductThreads.remove(contextKey)
+                if (prefix != null) {
+                    cachedProductPrefixes[contextKey] = prefix
+                }
+                pendingProductPrefixPorts.remove(contextKey) ?: 0
+            }
+            val effectivePort = if (pendingPort > 0) pendingPort else port
+            val activity = activityRef.get()
+            if (prefix != null && effectivePort > 0 && activity != null &&
+                VSCodroidWebViewClient.connectionTokenCookie(effectivePort) { activity.nodeService?.getConnectionToken() } != null
+            ) {
+                try {
+                    CookieManager.getInstance().apply {
+                        setAcceptCookie(true)
+                        expireShadowingConnectionTokenCookies(this, listOf(prefix))
+                    }
+                } catch (_: Exception) {
+                    // Best-effort cleanup; the next load or foreground resume expires it too.
+                }
+            }
+        }
+        loadingProductThreads[contextKey] = worker
+        worker
+    }
+    loader.start()
+    return loader
+}
+
 /**
  * Writes the editor's connection token into the cookie the server would set from it, for the page
  * loaded from [port].
@@ -240,19 +367,50 @@ internal fun MainActivity.applySecretStorage() {
  * announcing readiness again. Written at every load, where it also follows the new token a restart
  * makes, and on every return to the foreground, before the reload that needs it.
  *
+ * Also expires any stale path-scoped `vscode-tkn` cookies under `/<quality>-<commit>` (and
+ * `/<quality>-<commit>/`) so RFC 6265 path-specificity matching cannot shadow the `Path=/`
+ * cookie with an old token after a server restart.
+ *
  * Nothing is written unless the app's own listener holds [port] and the token is one the server
  * would have kept; see [VSCodroidWebViewClient.connectionTokenCookie]. The value is never logged, and
  * a refusal names the exception's class alone, since its message may quote what was written.
  */
 internal fun MainActivity.applyConnectionToken(port: Int) {
+    applyConnectionTokenForPrefixes(port, emptySet())
+}
+
+internal fun MainActivity.applyConnectionTokenForPrefixes(port: Int, extraPrefixes: Set<String>) {
     val cookie = VSCodroidWebViewClient.connectionTokenCookie(port) { nodeService?.getConnectionToken() } ?: return
+    val contextKey = runCatching { applicationContext }.getOrNull() ?: this
+    val clientPrefixes = (webView?.webViewClient as? VSCodroidWebViewClient)?.observedStaticPrefixes().orEmpty()
+    val cachedPrefix = synchronized(productPrefixLock) { cachedProductPrefixes[contextKey] }
+    val prefixes = buildSet {
+        addAll(clientPrefixes)
+        if (cachedPrefix != null) add(cachedPrefix)
+        addAll(extraPrefixes)
+    }.filter { VSCodroidWebViewClient.isValidServerPathPrefix(it) }
     try {
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
             setCookie("http://127.0.0.1/", cookie)
+            expireShadowingConnectionTokenCookies(this, prefixes)
         }
     } catch (e: Exception) {
         Logger.w(tag, "Could not refresh the editor's session cookie: ${e.javaClass.simpleName}")
+    }
+    if (cachedPrefix == null) {
+        scheduleProductPrefixLoad(contextKey, port)
+        val racedPrefix = synchronized(productPrefixLock) { cachedProductPrefixes[contextKey] }
+        if (racedPrefix != null && racedPrefix !in prefixes) {
+            try {
+                CookieManager.getInstance().apply {
+                    setAcceptCookie(true)
+                    expireShadowingConnectionTokenCookies(this, listOf(racedPrefix))
+                }
+            } catch (_: Exception) {
+                // Best-effort cleanup; the next load or foreground resume expires it too.
+            }
+        }
     }
 }
 

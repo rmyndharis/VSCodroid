@@ -256,13 +256,20 @@ class CrossPortLoopbackIsolationTest {
     fun `active editor port on 127_0_0_1 remains untouched`() {
         // The request is a frame's document, as the helper builds one. Whether the editor origin loads such a
         // document is the frame gate's decision (`FrameDocumentGateTest`), not the isolation's, so the isolation is
-        // asked for it directly, and the client for the page itself, which the origin does load.
+        // asked for it directly, and the client for the workbench root, which the origin does load, while a
+        // non-workbench main-frame path is refused with 403 by the main-frame route gate.
         val req = request(host = "127.0.0.1", port = EDITOR_PORT, encodedPath = "/workbench")
         assertNull(VSCodroidWebViewClient.interceptCrossPortLoopback(req, EDITOR_PORT))
         assertNull(
             client().shouldInterceptRequest(
+                view, request(host = "127.0.0.1", port = EDITOR_PORT, encodedPath = "/", isForMainFrame = true),
+            ),
+        )
+        assertForbidden(
+            client().shouldInterceptRequest(
                 view, request(host = "127.0.0.1", port = EDITOR_PORT, encodedPath = "/workbench", isForMainFrame = true),
             ),
+            "non-workbench main-frame path on editor port",
         )
         assertNull(serviceWorkerClient().shouldInterceptRequest(req))
     }

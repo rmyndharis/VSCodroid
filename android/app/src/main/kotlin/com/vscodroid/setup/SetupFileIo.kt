@@ -437,12 +437,8 @@ private fun releaseWriteLock(path: String, lock: DestinationLock) = synchronized
  * a symlink leaf itself (the caller resolves the leaf via [linkTarget] when `throughLink` is true).
  * Walks up past any missing ancestor directories so keys match before and after `mkdirs()`.
  */
-private fun lockKey(file: File): String {
+internal fun lockKey(file: File): String {
     val raw = file.toPath().toAbsolutePath()
-    try {
-        return raw.toRealPath(LinkOption.NOFOLLOW_LINKS).toString()
-    } catch (_: IOException) {
-    }
     val missing = ArrayDeque<java.nio.file.Path>()
     var current: java.nio.file.Path? = raw
     while (current != null) {
@@ -451,6 +447,8 @@ private fun lockKey(file: File): String {
         if (name != null) missing.addFirst(name)
         if (parent == null) break
         try {
+            // Resolve symlinks along existing ancestors via parent.toRealPath() without following
+            // a symlink leaf itself (raw.toRealPath(NOFOLLOW_LINKS) leaves ancestor symlinks unresolved).
             var resolved = parent.toRealPath()
             for (part in missing) {
                 resolved = resolved.resolve(part)

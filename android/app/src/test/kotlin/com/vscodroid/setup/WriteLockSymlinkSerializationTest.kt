@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -387,5 +388,78 @@ class WriteLockSymlinkSerializationTest {
             assertFalse(contender.isAlive)
             assertTrue(enteredWhileHeld.get())
         }
+    }
+
+    @Test
+    fun `AssetDigestManifest knownLockKey matches SetupFileIo lockKey through symlinked parent directories`() {
+        val realDataRoot = File(filesDir, "data/data/com.vscodroid/files/server").apply { mkdirs() }
+        val userZeroParent = File(filesDir, "data/user").apply { mkdirs() }
+        val aliasDataRoot = File(userZeroParent, "0")
+        val realDataUser = File(filesDir, "data/data").apply { mkdirs() }
+        Files.createSymbolicLink(aliasDataRoot.toPath(), realDataUser.toPath())
+
+        val aliasServerDir = File(aliasDataRoot, "com.vscodroid/files/server")
+        val payload = "console.log('ok');\n".toByteArray()
+        val aliasFile = File(aliasServerDir, "server.js").apply { writeBytes(payload) }
+        val realFile = File(realDataRoot, "server.js")
+
+        val digest = MessageDigest.getInstance("SHA-256").digest(payload)
+        val entry = AssetDigestManifest.Entry(payload.size.toLong(), digest)
+        val verifiedParent = requireNotNull(verifyParentDirSnapshot(aliasServerDir, lockKey(aliasServerDir)))
+        val manifestLockKey = knownLockKeyFor(verifiedParent, aliasFile)
+
+        assertEquals(lockKey(aliasFile), manifestLockKey)
+        assertEquals(lockKey(realFile), manifestLockKey)
+
+        // Verify fileMatchesDigest via verifiedParent serializes with writeAtomically on the direct path.
+        val readEntered = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        val writeEnteredWhileReading = AtomicBoolean(false)
+        val digestMatched = AtomicBoolean(false)
+        val readerFailure = AtomicReference<Throwable?>()
+        val writerFailure = AtomicReference<Throwable?>()
+
+        val reader = Thread {
+            runCatching {
+                val ok = fileMatchesDigest(
+                    file = aliasFile,
+                    expected = entry,
+                    parentIsUnredirected = { true },
+                    verifiedParent = verifiedParent,
+                    afterRead = {
+                        readEntered.countDown()
+                        assertTrue(releaseRead.await(5, TimeUnit.SECONDS))
+                    },
+                )
+                digestMatched.set(ok)
+            }.onFailure { readerFailure.set(it) }
+        }
+        val writer = Thread {
+            runCatching {
+                writeAtomically(realFile, throughLink = false) { out ->
+                    writeEnteredWhileReading.set(true)
+                    out.write("replaced".toByteArray())
+                }
+            }.onFailure { writerFailure.set(it) }
+        }
+
+        reader.start()
+        assertTrue(readEntered.await(5, TimeUnit.SECONDS))
+        writer.start()
+        Thread.sleep(150)
+        assertFalse(
+            writeEnteredWhileReading.get(),
+            "writeAtomically bypassed fileMatchesDigest verifiedParent lock across symlinked parent directories",
+        )
+        releaseRead.countDown()
+
+        reader.join(5_000)
+        writer.join(5_000)
+        assertFalse(reader.isAlive)
+        assertFalse(writer.isAlive)
+        assertNull(readerFailure.get())
+        assertNull(writerFailure.get())
+        assertTrue(digestMatched.get())
+        assertEquals("replaced", realFile.readText())
     }
 }

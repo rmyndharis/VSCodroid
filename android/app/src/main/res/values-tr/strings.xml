@@ -360,6 +360,8 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">Bu yerel kopya, cihaz klasörüne hiç aktarılmamış dosyalar içerebilir. Devam etmeden önce gereken dosyaları başka bir yere kaydedin ve bu kopyayı kullanan işleri durdurun. Kaldırma işlemi geri alınamaz.</string>
+    <!-- Confirmation when every local file matches the device folder. -->
+    <string name="saf_mirror_clean_copy">Bu yerel kopyadaki tüm dosyalar cihaz klasörüyle eşleşiyor. Kaldırıldığında eşitlenen dosyalar kaybolmadan depolama alanı açılır.</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->

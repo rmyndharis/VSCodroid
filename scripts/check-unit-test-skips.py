@@ -7,6 +7,8 @@ import sys
 import xml.etree.ElementTree as ET
 
 
+MIN_TESTS = 100
+
 PACK_SKIPS = {
     ("com.vscodroid.setup.ToolchainCppPackTest", name) for name in (
         "the manifest the script writes asks for what the manager honours()",
@@ -22,7 +24,12 @@ def main():
     parser.add_argument("results", type=Path, help="Gradle test-results directory")
     parser.add_argument("--allow-pack-skips", action="store_true",
                         help="allow the four pack-dependent cases in pull-request builds")
+    parser.add_argument("--min-tests", type=int, default=MIN_TESTS,
+                        help=f"minimum total testcases required (default: {MIN_TESTS})")
     args = parser.parse_args()
+    if args.min_tests < 1:
+        print(f"  FAIL   --min-tests must be >= 1, got {args.min_tests}")
+        return 1
     reports = sorted(args.results.glob("TEST-*.xml"))
     if not reports:
         print(f"  FAIL   no JUnit XML reports in {args.results}")
@@ -58,6 +65,9 @@ def main():
                 failed = True
     if not total:
         print("  FAIL   no testcases were reported")
+        failed = True
+    elif total < args.min_tests:
+        print(f"  FAIL   only {total} testcase(s) reported, minimum required is {args.min_tests}")
         failed = True
     print(f"  {'FAIL' if failed else 'ok  '}   {total} testcases, {skipped} skipped, "
           f"{len(reports)} reports checked")

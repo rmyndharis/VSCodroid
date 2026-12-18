@@ -194,6 +194,8 @@ class NavigationLifetimeTest {
         every { activity["rememberedWorkspaceFolder"]() } answers { callOriginal() }
         every { activity["folderFromUrl"](isNull<String>()) } answers { callOriginal() }
         every { activity["workspaceQueryFromUrl"](isNull<String>()) } answers { callOriginal() }
+        every { activity["validateKnownWorkspace"](isNull<String>(), isNull<String>(), isNull<String>()) } answers { callOriginal() }
+        every { activity["isWorkspacePrepared"](any<String>()) } returns true
         every { activity["loadVSCode"](any<Int>(), isNull<String>(), isNull<String>()) } answers { callOriginal() }
         every { activity["showErrorPage"](any<String>(), any<String>(), any<String>()) } answers { callOriginal() }
         mockkObject(Environment)

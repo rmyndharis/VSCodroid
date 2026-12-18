@@ -24,6 +24,10 @@ on:
         description: Runner to build on (must be arm64)
         default: ubuntu-24.04-arm
         type: string
+      allow_republish:
+        description: Allow overwriting an existing server-<version> tag/asset when commit or digest differs
+        default: false
+        type: boolean
 
 # Read by default; the one job that publishes raises it, the way release.yml
 # separates its signed build from its publish. The build job clones the VS Code
@@ -77,22 +81,146 @@ jobs:
           name: vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}
           path: ${{ runner.temp }}/codeoss
 
-      # What the release carries before this run replaces it. The upload overwrites
-      # the asset, so this is the only time its old size and digest can be read, and
-      # the summary at the end sets them beside the new ones: that comparison is how a
-      # republish is checked. A rebuild of the same inputs is not always byte for byte
-      # the same, so an identical digest says nothing changed and a different one asks
-      # for a comparison of the two trees before the new line is committed.
+      # What the release carries before this run updates it, plus the SHA-256
+      # digest and commit-scoped immutable tag for this build. Reading both the
+      # existing release asset and the existing tag commit here lets the guard
+      # step refuse an unintended overwrite of `server-<version>` while every
+      # build still publishes its permanent `server-<version>-<short_sha>`
+      # archive release.
       - name: Note the asset published before this run
         id: before
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: server-${{ needs.build.outputs.version }}
           ASSET: vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}.tar.gz
+          TARBALL: ${{ runner.temp }}/codeoss/vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}.tar.gz
+          BUILT: ${{ needs.build.outputs.sha256 }}
         run: |
-          previous=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
-            --jq ".assets[] | select(.name == \"$ASSET\") | [.size, .digest] | @tsv" 2>/dev/null || true)
-          echo "previous=${previous:-none}" >> "$GITHUB_OUTPUT"
+          digest=$(sha256sum "$TARBALL" | cut -d' ' -f1)
+          if [ "$digest" != "$BUILT" ]; then
+            echo "::error::The tarball this job downloaded hashes to $digest and the build job reported $BUILT. The transfer between the two jobs changed it."
+            exit 1
+          fi
+          short_sha=${GITHUB_SHA:0:12}
+          immutable_tag="${TAG}-${short_sha}"
+
+          err=$(mktemp)
+          trap 'rm -f "$err"' EXIT
+          if previous=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq ".assets[] | select(.name == \"$ASSET\") | [.size, .digest] | @tsv" 2>"$err"); then
+            :
+          elif grep -qiE "release not found|404|Not Found" "$err"; then
+            previous=""
+          else
+            echo "::error::Failed to query release $TAG: $(cat "$err")"
+            exit 1
+          fi
+          if previous_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2>"$err"); then
+            :
+          elif grep -qiE "404|Not Found" "$err"; then
+            previous_sha=""
+          else
+            echo "::error::Failed to query tag $TAG: $(cat "$err")"
+            exit 1
+          fi
+          if immutable_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$immutable_tag" --jq .object.sha 2>"$err"); then
+            :
+          elif grep -qiE "404|Not Found" "$err"; then
+            immutable_sha=""
+          else
+            echo "::error::Failed to query immutable tag $immutable_tag: $(cat "$err")"
+            exit 1
+          fi
+          if immutable_asset=$(gh release view "$immutable_tag" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq ".assets[] | select(.name == \"$ASSET\") | .digest" 2>"$err"); then
+            :
+          elif grep -qiE "release not found|404|Not Found" "$err"; then
+            immutable_asset=""
+          else
+            echo "::error::Failed to query immutable release $immutable_tag: $(cat "$err")"
+            exit 1
+          fi
+          immutable_exists=false
+          if [ -n "$immutable_sha" ]; then
+            if [ "$immutable_sha" != "$GITHUB_SHA" ]; then
+              echo "::error::Immutable tag $immutable_tag already points to $immutable_sha instead of $GITHUB_SHA."
+              exit 1
+            fi
+            if [ "$immutable_asset" = "sha256:$digest" ]; then
+              immutable_exists=true
+            elif [ -n "$immutable_asset" ]; then
+              # A fresh rebuild on the same commit can differ byte-for-byte; keep the earlier
+              # immutable archive intact and archive this build under a run-scoped immutable tag.
+              immutable_tag="${immutable_tag}-r${GITHUB_RUN_ID}"
+            fi
+          fi
+
+          {
+            echo "previous=${previous:-none}"
+            echo "previous_sha=${previous_sha:-none}"
+            echo "short_sha=$short_sha"
+            echo "digest=$digest"
+            echo "immutable_tag=$immutable_tag"
+            echo "immutable_exists=$immutable_exists"
+          } >> "$GITHUB_OUTPUT"
+
+      # Protect the shared `server-<version>` tag and asset against silent
+      # overwrite when pointing to another commit or carrying another digest,
+      # unless workflow_dispatch explicitly requested `allow_republish: true`.
+      # Runs before publishing any archive release so a refused dispatch leaves
+      # no orphan tags or releases behind.
+      - name: Guard server-<version> against silent overwrite
+        env:
+          TAG: server-${{ needs.build.outputs.version }}
+          PREVIOUS: ${{ steps.before.outputs.previous }}
+          PREVIOUS_SHA: ${{ steps.before.outputs.previous_sha }}
+          DIGEST: ${{ steps.before.outputs.digest }}
+          ALLOW_REPUBLISH: ${{ inputs.allow_republish }}
+        run: |
+          if [ "$PREVIOUS" = none ] && [ "$PREVIOUS_SHA" = none ]; then
+            echo "$TAG does not exist yet; proceeding with initial publish."
+            exit 0
+          fi
+          before_digest=none
+          if [ "$PREVIOUS" != none ]; then
+            read -r _ before_digest <<< "$PREVIOUS"
+            before_digest=${before_digest#sha256:}
+          fi
+          if [ "$PREVIOUS_SHA" = "$GITHUB_SHA" ] && [ "$before_digest" = "$DIGEST" ]; then
+            echo "$TAG already points to $GITHUB_SHA with matching digest $DIGEST."
+            exit 0
+          fi
+          if [ "$ALLOW_REPUBLISH" != "true" ]; then
+            echo "::error::Refusing to overwrite $TAG without allow_republish=true. Existing tag commit: $PREVIOUS_SHA, existing digest: $before_digest; this build: $GITHUB_SHA, digest: $DIGEST. Re-run with allow_republish=true to publish."
+            exit 1
+          fi
+          echo "allow_republish=true set; updating $TAG from ($PREVIOUS_SHA, $before_digest) to ($GITHUB_SHA, $DIGEST)."
+
+      # Every published build permanently archives its exact tarball under an
+      # immutable commit-scoped release/tag (`server-<version>-<short_sha>`, or
+      # `-r<run_id>` on a fresh rebuild of the same commit) with commit SHA and
+      # SHA-256 digest in its notes, never force-moving tags.
+      - name: Publish immutable commit-scoped server archive
+        if: steps.before.outputs.immutable_exists != 'true'
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          tag_name: ${{ steps.before.outputs.immutable_tag }}
+          target_commitish: ${{ github.sha }}
+          name: Code - OSS server ${{ needs.build.outputs.version }} (${{ steps.before.outputs.short_sha }})
+          body: |
+            Immutable commit-scoped Code - OSS `vscode-reh-web-linux-arm64` server archive for VS Code ${{ needs.build.outputs.version }}.
+
+            - Commit: `${{ github.sha }}`
+            - Ref: `${{ github.ref_name }}`
+            - Asset: `vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}.tar.gz`
+            - SHA-256: `${{ steps.before.outputs.digest }}`
+            - Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+            Not an app release. Never force-moved.
+          make_latest: false
+          prerelease: true
+          fail_on_unmatched_files: true
+          files: ${{ runner.temp }}/codeoss/vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}.tar.gz
 
       # The artifact above expires; this does not. release.yml and local builds
       # fetch from here, so the tree a release ships is the one the build job
@@ -118,10 +246,7 @@ jobs:
       # can promote this. Nothing reads the pointer to find this tarball:
       # fetch-vscode-oss.sh asks for server-$VSCODE_VERSION by name.
       #
-      # The notes name the commit, ref and run that were built. The action
-      # rewrites them on every publish, so a rebuild at the same version
-      # updates them. target_commitish places a tag this step creates; GitHub
-      # ignores it for a tag that already exists, which the next step moves.
+      # The notes name the commit, ref, SHA-256 digest, and immutable archive tag.
       - name: Publish the server tarball
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
@@ -131,7 +256,7 @@ jobs:
           body: |
             Code - OSS `vscode-reh-web-linux-arm64` server tree for VS Code ${{ needs.build.outputs.version }}, built from source with the patches and branding in this repository applied before the build.
 
-            Built from `${{ github.sha }}` on `${{ github.ref_name }}`, run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
+            Built from `${{ github.sha }}` on `${{ github.ref_name }}`, SHA-256 `${{ steps.before.outputs.digest }}`, archived at `${{ steps.before.outputs.immutable_tag }}`, run ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.
 
             Consumed by `scripts/fetch-vscode-oss.sh`. Not an app release.
           make_latest: false
@@ -142,25 +267,21 @@ jobs:
           fail_on_unmatched_files: true
           files: ${{ runner.temp }}/codeoss/vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}.tar.gz
 
-      # The release API never moves an existing tag, so a rebuild at a version
-      # already published left the tag on the commit that first published it:
-      # server-1.139.1 named 6c5dc847, which pins 1.138.0, while its tarball
-      # came from bdcba46d. This moves it to the commit that was built. It runs
-      # after the upload so that a refusal leaves the asset and the notes
-      # correct, and it fails the job rather than leave the tag elsewhere.
-      #
-      # Only the remote tag moves. A clone that fetched it before keeps the
-      # old commit without a word, and `git fetch --tags` there refuses the
-      # update ("would clobber existing tag"), so the release notes are the
-      # record of what was built. A clone catches up with
-      #   git fetch --force origin 'refs/tags/server-*:refs/tags/server-*'
+      # The release API never moves an existing tag, so an explicit republish at
+      # a version already published moves it to the commit that was built (after
+      # the guard step above confirmed `allow_republish: true`).
       - name: Point the tag at the commit that was built
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: server-${{ needs.build.outputs.version }}
+          ALLOW_REPUBLISH: ${{ inputs.allow_republish }}
         run: |
           at=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
           [ "$at" = "$GITHUB_SHA" ] && exit 0
+          if [ "${ALLOW_REPUBLISH:-false}" != "true" ]; then
+            echo "::error::$TAG points to $at instead of $GITHUB_SHA and allow_republish is not true."
+            exit 1
+          fi
           gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
             -f sha="$GITHUB_SHA" -F force=true --silent || {
             echo "::error::$TAG is published but still names $at. Move it with: git push --force origin $GITHUB_SHA:refs/tags/$TAG"
@@ -169,19 +290,14 @@ jobs:
           echo "Moved $TAG from $at to $GITHUB_SHA"
 
       # The repository's record of this publish, which fetch-vscode-oss.sh and the release
-      # gate hold the tarball to. The asset is replaced in place by every publish, so the
-      # digest the release states is only as good as the release; the line printed here
-      # is committed as SERVER_SHA256, after the comparison below, in a commit that changes
-      # no input of the server tree (that file is not one, on purpose).
-      #
-      # The file is hashed again here and has to equal what the build job reported: it went
-      # through an artifact upload and download on the way, and the release carries what
-      # this job holds.
+      # gate hold the tarball to. The line printed here is committed as SERVER_SHA256,
+      # after the comparison below, in a commit that changes no input of the server tree.
       - name: Print the line that pins this server
         env:
           TARBALL: ${{ runner.temp }}/codeoss/vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}.tar.gz
           BUILT: ${{ needs.build.outputs.sha256 }}
           PREVIOUS: ${{ steps.before.outputs.previous }}
+          IMMUTABLE_TAG: ${{ steps.before.outputs.immutable_tag }}
         run: |
           digest=$(sha256sum "$TARBALL" | cut -d' ' -f1)
           if [ "$digest" != "$BUILT" ]; then
@@ -211,6 +327,8 @@ jobs:
             echo '```'
             echo "$line"
             echo '```'
+            echo
+            echo "Immutable archive release: \`$IMMUTABLE_TAG\`"
             echo
             echo "| | size | sha256 |"
             echo "| --- | --- | --- |"

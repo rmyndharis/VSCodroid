@@ -2,9 +2,14 @@ package com.vscodroid.setup
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.res.AssetManager
+import com.google.android.play.core.assetpacks.AssetPackManagerFactory
 import com.vscodroid.R
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
+import com.vscodroid.webview.InMemoryPreferences
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -14,6 +19,7 @@ import io.mockk.mockkStatic
 import io.mockk.unmockkObject
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -24,9 +30,12 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Paths
+import java.security.MessageDigest
 
 /**
  * What `repairTruncatedSetupFiles` must leave behind when its rewrite fails.
@@ -808,5 +817,132 @@ class TruncatedRepairRetryTest {
         FirstRunSetup(context).repairTruncatedSetupFiles()
 
         for (name in loginFiles.keys) assertFalse(File(filesDir, "home/$name").exists(), "a launch made $name")
+    }
+
+    @Test
+    fun `needsInstallRepair preserves ServerReadyHelper compatibility and triggers on unverified or damaged critical files`() {
+        val repairPrefs = InMemoryPreferences()
+        val assets = mockk<AssetManager>()
+        val nativeLibDir = File(filesDir.parentFile, "native").apply { mkdirs() }
+        File(nativeLibDir, "libbash.so").writeText("#!/bin/sh\n")
+
+        val pm = mockk<PackageManager>(relaxed = true)
+        val pkgInfo = mockk<PackageInfo>(relaxed = true).apply {
+            versionName = "1.14.0"
+            @Suppress("DEPRECATION")
+            versionCode = 26
+            lastUpdateTime = 123456L
+        }
+        every { pkgInfo.longVersionCode } returns 26L
+        @Suppress("DEPRECATION")
+        every { pm.getPackageInfo("com.vscodroid", 0) } returns pkgInfo
+
+        val repairContext = mockk<Context>(relaxed = true)
+        every { repairContext.filesDir } returns filesDir
+        every { repairContext.cacheDir } returns File(filesDir.parentFile, "cache").apply { mkdirs() }
+        every { repairContext.assets } returns assets
+        every { repairContext.packageName } returns "com.vscodroid"
+        every { repairContext.packageManager } returns pm
+        every { repairContext.getSharedPreferences(any(), any()) } returns repairPrefs
+        every { repairContext.getExternalFilesDir(null) } returns File(filesDir.parentFile, "external")
+        every { repairContext.applicationInfo } returns ApplicationInfo().apply {
+            this.nativeLibraryDir = nativeLibDir.absolutePath
+        }
+
+        mockkStatic(AssetPackManagerFactory::class)
+        every { AssetPackManagerFactory.getInstance(any()) } returns mockk(relaxed = true)
+
+        val criticalPayloads = linkedMapOf(
+            "vscode-reh/out/server-main.js" to "server/vscode-reh/out/server-main.js" to "console.log('main');\n",
+            "server.js" to "server/server.js" to "console.log('server');\n",
+            "platform-fix.js" to "server/platform-fix.js" to "console.log('fix');\n",
+            "process-monitor.js" to "server/process-monitor.js" to "console.log('mon');\n",
+            "dns-proxy.js" to "server/dns-proxy.js" to "console.log('dns');\n",
+            "xdg-open.js" to "server/xdg-open.js" to "console.log('xdg');\n",
+        )
+        fun shaHex(bytes: ByteArray): String =
+            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+        val manifestText = buildString {
+            appendLine(AssetDigestManifest.HEADER)
+            for ((paths, body) in criticalPayloads) {
+                val (assetPath, _) = paths
+                val bytes = body.toByteArray()
+                appendLine("${shaHex(bytes)}\t${bytes.size}\t$assetPath")
+            }
+            appendLine("${AssetDigestManifest.TRAILER_PREFIX}${criticalPayloads.size}")
+        }
+
+        every { assets.list(any()) } returns emptyArray()
+        every { assets.list("") } returns arrayOf(
+            AssetDigestManifest.ASSET_NAME,
+            "vscode-reh",
+            "server.js",
+            "platform-fix.js",
+            "process-monitor.js",
+            "dns-proxy.js",
+            "xdg-open.js",
+        )
+        every { assets.list("vscode-reh") } returns arrayOf("out")
+        every { assets.list("vscode-reh/out") } returns arrayOf("server-main.js")
+        every { assets.open(any()) } throws IOException("absent")
+        every { assets.open(AssetDigestManifest.ASSET_NAME) } answers {
+            ByteArrayInputStream(manifestText.toByteArray())
+        }
+        for ((paths, body) in criticalPayloads) {
+            every { assets.open(paths.first) } answers { ByteArrayInputStream(body.toByteArray()) }
+        }
+
+        // Plant intact critical files + usr/bin/bash symlink + user files in home/ and projects/.
+        for ((paths, body) in criticalPayloads) {
+            File(filesDir, paths.second).apply {
+                parentFile?.mkdirs()
+                writeText(body)
+            }
+        }
+        val bashLink = File(filesDir, "usr/bin/bash").apply { parentFile?.mkdirs() }
+        Files.createSymbolicLink(bashLink.toPath(), File(nativeLibDir, "libbash.so").toPath())
+        val userNote = File(filesDir, "home/notes.txt").apply { parentFile?.mkdirs(); writeText("keep-home") }
+        val userProject = File(filesDir, "projects/demo/app.ts").apply { parentFile?.mkdirs(); writeText("keep-proj") }
+
+        // Simulate ServerReadyHelper.markSetupComplete(): version prefs set, setup_media_verified absent.
+        repairPrefs.edit()
+            .putString("setup_version", "1.14.0")
+            .putInt("setup_version_code", 26)
+            .putLong("setup_package_update_time", 123456L)
+            .commit()
+
+        val setup = FirstRunSetup(repairContext, assetBytes = 0L, largestAssetBytes = 0L, bundledUsrBytes = 0L, bundledExtensionBytes = 0L)
+        assertFalse(setup.isFirstRun())
+        assertFalse(
+            setup.needsInstallRepair(),
+            "absent setup_media_verified with intact critical files must remain ServerReadyHelper-compatible",
+        )
+
+        // 1. Explicit setup_media_verified = false triggers repair.
+        repairPrefs.edit().putBoolean("setup_media_verified", false).commit()
+        assertTrue(setup.needsInstallRepair(), "setup_media_verified=false must trigger repair")
+
+        // 2. Verified true with intact files returns false, but zeroed/NUL/missing critical file returns true.
+        repairPrefs.edit().putBoolean("setup_media_verified", true).commit()
+        assertFalse(setup.needsInstallRepair())
+
+        val serverMain = File(filesDir, "server/vscode-reh/out/server-main.js")
+        val originalLen = serverMain.length().toInt()
+        serverMain.writeBytes(ByteArray(originalLen)) // same-length NUL pages after power loss
+        assertTrue(setup.needsInstallRepair(), "NUL-filled server-main.js must trigger repair")
+
+        // 3. Running setup with forceRepair = true heals server-main.js, preserves home/ & projects/, and marks media verified.
+        val res = runBlocking { setup.runSetup(forceRepair = true) }
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, res)
+        assertEquals("console.log('main');\n", serverMain.readText())
+        assertEquals("keep-home", userNote.readText())
+        assertEquals("keep-proj", userProject.readText())
+        assertTrue(repairPrefs.getBoolean("setup_media_verified", false))
+        assertFalse(setup.needsInstallRepair())
+
+        // 4. Missing usr/bin/bash also triggers repair.
+        assertTrue(bashLink.delete())
+        assertTrue(setup.needsInstallRepair(), "missing usr/bin/bash must trigger repair")
     }
 }

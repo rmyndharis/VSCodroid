@@ -733,6 +733,7 @@ class ToolchainLifecycleHardeningTest {
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelAt)
 
             assertTrue(elapsedMs < 2_000, "stalled fetchManifest took ${elapsedMs}ms to cancel")
+            assertFalse(reports.any { it.first == AssetPackStatus.FAILED }, "cancel must not report FAILED: $reports")
             assertTrue(reports.any { it.first == AssetPackStatus.CANCELED }, "expected CANCELED: $reports")
         } finally {
             releaseServer.countDown()
@@ -740,6 +741,30 @@ class ToolchainLifecycleHardeningTest {
             server.close()
             serverThread.join(2_000)
         }
+    }
+
+    @Test
+    fun `non-IOException surfaced after cancel reports CANCELED instead of INTERNAL failure`() {
+        installedBy("com.example.sideloader")
+        stubSingleToolchain("http://127.0.0.1:1/download/toolchain_test.zip")
+
+        val done = CountDownLatch(1)
+        val m = manager()
+        m.onStateChange = { _, status, _, why, _ ->
+            reports.add(status to why)
+            if (status == AssetPackStatus.CANCELED || status == AssetPackStatus.FAILED) {
+                done.countDown()
+            }
+        }
+        every { anyConstructed<StatFs>().availableBytes } answers {
+            m.cancel("toolchain_test")
+            throw NullPointerException("simulated concurrent HttpURLConnection.disconnect()")
+        }
+
+        m.install("toolchain_test")
+        assertTrue(done.await(3, TimeUnit.SECONDS), "cancelled download never reported terminal state")
+        assertFalse(reports.any { it.first == AssetPackStatus.FAILED }, "unexpected FAILED report after cancel: $reports")
+        assertTrue(reports.any { it.first == AssetPackStatus.CANCELED }, "expected CANCELED: $reports")
     }
 
     // Shell function naming, install path confinement, and shared ownership on uninstall
@@ -1176,6 +1201,36 @@ class ToolchainLifecycleHardeningTest {
             File(destTrunc, "usr/first.txt").exists(),
             "IOException during zip extraction left earlier extracted files behind",
         )
+
+        // Zip-slip entries (traversal and rooted/drive-prefixed paths) must throw SecurityException
+        // and write nothing inside or outside destDir.
+        for ((index, entryName) in listOf("../x", "a/../../x", "/abs/path", "\\abs\\path", "C:drive.txt").withIndex()) {
+            val destSlip = File(filesDir, "extract-slip-$index").apply { mkdirs() }
+            val preExistingAbs = File(destSlip, "abs/path").apply {
+                parentFile?.mkdirs()
+                writeText("untouched-inside")
+            }
+            val outsideSentinel = File(filesDir, "x")
+            assertFalse(outsideSentinel.exists(), "pre-condition: sentinel $outsideSentinel already exists")
+            val slipZip = File(filesDir, "slip-$index.zip")
+            ZipOutputStream(slipZip.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry(entryName))
+                zip.write("evil".toByteArray())
+                zip.closeEntry()
+            }
+            val err = assertThrows(
+                SecurityException::class.java,
+                { extractToolchainZip(slipZip, destSlip, appRoot = filesDir) },
+                "zip-slip entry '$entryName' must throw SecurityException",
+            )
+            assertTrue(
+                err.message?.contains("Zip slip", ignoreCase = true) == true,
+                "expected Zip slip message for '$entryName', got: ${err.message}",
+            )
+            assertFalse(outsideSentinel.exists(), "zip-slip entry '$entryName' wrote outside destDir")
+            assertFalse(destSlip.exists(), "failed zip-slip extraction left staging dir behind for '$entryName'")
+            assertFalse(preExistingAbs.exists())
+        }
     }
 
     @Test

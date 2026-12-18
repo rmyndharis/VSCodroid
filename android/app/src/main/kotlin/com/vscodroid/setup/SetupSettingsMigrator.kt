@@ -29,7 +29,10 @@ internal fun FirstRunSetup.updateSettingsNativeLibPathsImpl() {
 
 
 /** The body of [updateSettingsNativeLibPaths], run under the lock on [settingsFile]. */
-internal fun FirstRunSetup.refreshSettings(settingsFile: File) {
+internal fun FirstRunSetup.refreshSettings(
+    settingsFile: File,
+    tsServerMaxMemoryMb: Int? = tsServerMemoryCeiling(),
+) {
     if (!settingsFile.isFile) return
 
     // Two passes over one document, written once. They are separate
@@ -109,9 +112,12 @@ internal fun FirstRunSetup.refreshSettings(settingsFile: File) {
     } else {
         null
     }
-    val updated = settingsWithLayoutDefaults(pruned ?: refreshed ?: current, isCompactScreen())
-        ?: pruned
-        ?: refreshed
+    val layoutUpdated = settingsWithLayoutDefaults(pruned ?: refreshed ?: current, isCompactScreen())
+    val memoryUpdated = settingsWithTsServerMemory(
+        layoutUpdated ?: pruned ?: refreshed ?: current,
+        tsServerMaxMemoryMb,
+    )
+    val updated = (memoryUpdated ?: layoutUpdated ?: pruned ?: refreshed)
         ?: run {
             // Nothing to write at all, which for a run that pruned means the
             // document was already free of them. That is this migration's
@@ -195,7 +201,9 @@ internal fun FirstRunSetup.migrateSettingsToMachinePathImpl() {
 internal fun FirstRunSetup.legacySettingsFile() = File(context.filesDir, "home/.vscodroid/User/settings.json")
 
 
-internal fun FirstRunSetup.createDefaultSettingsImpl() {
+internal fun FirstRunSetup.createDefaultSettingsImpl(
+    tsServerMaxMemoryMb: Int? = tsServerMemoryCeiling(),
+) {
     // Environment.getMachineSettingsPath explains why it is this path and not
     // the `User/` one that looks like the obvious home for user settings.
     val settingsFile = File(Environment.getMachineSettingsPath(context))
@@ -208,7 +216,7 @@ internal fun FirstRunSetup.createDefaultSettingsImpl() {
             // failure here means no terminal profile, no git.path, no
             // claudeProcessWrapper and no verifySignature until the app
             // updates -- reported to the user as a successful first run.
-            if (!writeDefaultSettings()) {
+            if (!writeDefaultSettings(tsServerMaxMemoryMb)) {
                 // Not for a link into a folder that has gone, for the reason createBashrc gives:
                 // the launch repair writes through it once the folder is back (repairTruncatedSetupFiles).
                 if (!Files.isSymbolicLink(settingsFile.toPath())) throw IOException("could not write $settingsFile")
@@ -274,7 +282,9 @@ internal fun FirstRunSetup.withdrawRestoredEngineConsentImpl() {
  * @return true if settings.json now holds these defaults; on false it is
  *   untouched, per [writeAtomically].
  */
-internal fun FirstRunSetup.writeDefaultSettings(): Boolean {
+internal fun FirstRunSetup.writeDefaultSettings(
+    tsServerMaxMemoryMb: Int? = tsServerMemoryCeiling(),
+): Boolean {
     val nativeLibDir = context.applicationInfo.nativeLibraryDir
     // Environment.getMachineSettingsPath explains why it is this path and not
     // the `User/` one that looks like the obvious home for user settings.
@@ -454,11 +464,12 @@ internal fun FirstRunSetup.writeDefaultSettings(): Boolean {
     // gets the line from the refresh on the launch after. One writer of the
     // line, [ensureTerminalPreload], so the two paths cannot disagree on
     // its shape.
+    val withMemory = settingsWithTsServerMemory(defaults, tsServerMaxMemoryMb) ?: defaults
     val preloadPath = Environment.getExecPreloadPath(context)
     val content = if (File(preloadPath).isFile) {
-        ensureTerminalPreload(defaults, preloadPath, context.packageName) ?: defaults
+        ensureTerminalPreload(withMemory, preloadPath, context.packageName) ?: withMemory
     } else {
-        defaults
+        withMemory
     }
     return writeAtomically(settingsFile, throughLink = true) { it.write(content.toByteArray()) }
 }
@@ -763,6 +774,95 @@ internal fun settingsWithLayoutDefaults(content: String, compactScreen: Boolean)
     SettingPin("vscodroid.layout.compactScreen", """(?:true|false)""", compactScreen.toString())
         .applyTo(content)
         .takeIf { it != content }
+
+
+internal const val TS_SERVER_MAX_MEMORY_KEY = "typescript.tsserver.maxTsServerMemory"
+
+private val TS_SERVER_MAX_MEMORY_PATHS = listOf(
+    listOf("typescript.tsserver.maxTsServerMemory"),
+    listOf("typescript.tsserver", "maxTsServerMemory"),
+    listOf("typescript", "tsserver", "maxTsServerMemory"),
+)
+
+/**
+ * Whether [content] already explicitly configures `typescript.tsserver.maxTsServerMemory`
+ * (either as a dotted root key or in nested `typescript.tsserver` / `typescript` object form),
+ * ignoring comments and unrelated nested blocks.
+ */
+internal fun hasExplicitTsServerMaxMemory(content: String): Boolean {
+    val brace = rootBraceIndex(content).takeIf { it >= 0 } ?: return false
+    val masked = commentsBlanked(content)
+    val keys = ArrayList<String?>()
+    val objects = ArrayList<Boolean>()
+    var key: String? = null
+    var wantKey = false
+    var i = brace
+    while (i < masked.length) {
+        val c = masked[i]
+        when {
+            c == '{' || c == '[' -> {
+                if (key != null && (keys.drop(1) + key) in TS_SERVER_MAX_MEMORY_PATHS) {
+                    return true
+                }
+                keys.add(key)
+                objects.add(c == '{')
+                key = null
+                wantKey = c == '{'
+            }
+            c == '}' || c == ']' -> {
+                if (keys.isEmpty()) return false
+                keys.removeAt(keys.lastIndex)
+                objects.removeAt(objects.lastIndex)
+                key = null
+                if (keys.isEmpty()) break
+                wantKey = false
+            }
+            c == ',' -> {
+                key = null
+                wantKey = objects.last()
+            }
+            c == '"' -> {
+                val close = jsonStringEnd(masked, i)
+                if (close < 0) return false
+                if (wantKey) {
+                    key = decodedKey(masked, i, close)
+                    wantKey = false
+                } else {
+                    if (key != null && (keys.drop(1) + key) in TS_SERVER_MAX_MEMORY_PATHS) {
+                        return true
+                    }
+                    key = null
+                }
+                i = close
+            }
+            c == ':' || c.isWhitespace() -> Unit
+            else -> {
+                var end = i + 1
+                while (end < masked.length && (masked[end].isLetterOrDigit() || masked[end] in "+-._")) end++
+                if (key != null && (keys.drop(1) + key) in TS_SERVER_MAX_MEMORY_PATHS) {
+                    return true
+                }
+                key = null
+                i = end - 1
+            }
+        }
+        i++
+    }
+    return false
+}
+
+/**
+ * Inserts `"typescript.tsserver.maxTsServerMemory": <maxMemoryMb>` into [content] when
+ * [maxMemoryMb] is positive and the document does not already set it explicitly, or returns
+ * `null` when nothing needs changing.
+ */
+internal fun settingsWithTsServerMemory(content: String, maxMemoryMb: Int?): String? {
+    if (maxMemoryMb == null || maxMemoryMb <= 0) return null
+    if (rootBraceIndex(content) < 0) return null
+    if (hasExplicitTsServerMaxMemory(content)) return null
+    return insertSetting(content, TS_SERVER_MAX_MEMORY_KEY, maxMemoryMb.toString())
+        .takeIf { it != content }
+}
 
 
 /**

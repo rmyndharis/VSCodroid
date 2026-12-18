@@ -124,6 +124,12 @@ class WorkspaceGateTest {
                 EqMatcher("text/html"), anything(), EqMatcher(200), EqMatcher("OK"), headerMatcher, bodyMatcher,
             ).reasonPhrase
         } returns "BARE_PAGE"
+        every {
+            constructedWith<WebResourceResponse>(
+                EqMatcher("text/plain"), EqMatcher("utf-8"), EqMatcher(403), EqMatcher("Forbidden"),
+                EqMatcher(mapOf("Cache-Control" to "no-store")), anything(),
+            ).reasonPhrase
+        } returns "FORBIDDEN"
     }
 
     private fun client(withGate: Boolean = true) = VSCodroidWebViewClient(
@@ -843,11 +849,20 @@ class WorkspaceGateTest {
         val c = client()
         val query = folderQuery(site)
         assertNull(c.shouldInterceptRequest(view, request(query, mainFrame = false).first), "a subframe")
-        assertNull(c.shouldInterceptRequest(view, request(query, method = "POST").first), "a POST")
-        assertNull(c.shouldInterceptRequest(view, request(query, method = null).first), "no method")
-        assertNull(
-            c.shouldInterceptRequest(view, request(query, path = "/vscode-remote-resource").first),
-            "a route of the server that is not the workbench: not a load of the editor, and the page does not take one",
+        assertEquals(
+            "FORBIDDEN",
+            c.shouldInterceptRequest(view, request(query, method = "POST").first)?.reasonPhrase,
+            "a main-frame POST to / is refused with 403 rather than bypassing WorkspaceGate",
+        )
+        assertEquals(
+            "FORBIDDEN",
+            c.shouldInterceptRequest(view, request(query, method = null).first)?.reasonPhrase,
+            "a main-frame request with no method is refused with 403",
+        )
+        assertEquals(
+            "FORBIDDEN",
+            c.shouldInterceptRequest(view, request(query, path = "/vscode-remote-resource").first)?.reasonPhrase,
+            "a non-workbench main-frame route is refused with 403 before reaching the server",
         )
         assertEquals(0, host.raised)
         assertBarePage(

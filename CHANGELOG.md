@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The editor no longer opens on a bare "Forbidden" page when its access token could not be written; the start fails and says why.
 - An extension that starts a program by name or by a relative path now reaches programs kept in the app's storage.
 - Switching off `vscodroid.antigravity.runEngine` now also holds back engine launches started through a relative path, `PATH`, or a symlinked working directory.
+- Non-root and non-GET main-frame requests on the editor origin are refused before reaching the local server, and stale path-scoped session cookies are cleared before assets load.
+- Live server recovery and retry flows now preserve the workbench's unsaved-change prompt instead of replacing the page silently.
+- Reopening a device folder on a storage provider with coarse modification timestamps no longer rewrites unchanged files already delivered by the app.
+- First-time setup on devices with 4 GB of RAM or less now caps the TypeScript server heap at 512 MB unless configured by the user.
 
 ## [1.14.0] - 2026-12-16
 

@@ -14,10 +14,11 @@ guest (see android/app/src/androidTest/README.md), so maintainers run it locally
 DEVICE_RUN_RECORD sits at the root alongside DEVICE_RUN_PACKAGES. Each [run] section identifies
 one API level and holds:
 
-  * the git TREE/BLOB ids of android/app/src/main, android/app/src/androidTest,
-    android/app/build.gradle.kts, and android/gradle/libs.versions.toml. Git object ids, unlike
-    a commit id, survive a squash merge, so a record made on a branch holds on main when those
-    inputs did not change;
+  * the git TREE/BLOB/glob ids of android/app/src/main, android/app/src/androidTest,
+    android/app/build.gradle.kts, android/gradle/libs.versions.toml, scripts/*.c,
+    scripts/download-extensions.sh, scripts/download-npm.sh, and wheelhouse.json. Git object
+    ids, unlike a commit id, survive a squash merge, so a record made on a branch holds on
+    main when those inputs did not change;
   * the server the run was made against: the name and sha256 of the tarball in server/, which
     has to be the one SERVER_SHA256 pins, the one the release will ship;
   * the sha256 of DEVICE_RUN_PACKAGES, which records the resolved Termux and musl packages;
@@ -43,6 +44,7 @@ tree that is to be released.
 """
 
 import argparse
+import fnmatch
 import hashlib
 import importlib.util
 import os
@@ -53,7 +55,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from collections import Counter
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = Path(__file__).resolve().parent
@@ -68,12 +70,20 @@ TREES = (
     ("androidtest-tree", "android/app/src/androidTest"),
     ("app-build", "android/app/build.gradle.kts"),
     ("versions", "android/gradle/libs.versions.toml"),
+    ("scripts-c", "scripts/*.c"),
+    ("download-extensions", "scripts/download-extensions.sh"),
+    ("download-npm", "scripts/download-npm.sh"),
+    ("wheelhouse", "wheelhouse.json"),
 )
 MINIFIED_TREES = (
     ("main-tree", "android/app/src/main"),
     ("app-build", "android/app/build.gradle.kts"),
     ("versions", "android/gradle/libs.versions.toml"),
     ("keep-rules", KEEP_RULES),
+    ("scripts-c", "scripts/*.c"),
+    ("download-extensions", "scripts/download-extensions.sh"),
+    ("download-npm", "scripts/download-npm.sh"),
+    ("wheelhouse", "wheelhouse.json"),
 )
 BASE_PACKAGE_TSVS = (
     "toolchains/termux-packages/resolved-termux-tools.tsv",
@@ -82,9 +92,13 @@ BASE_PACKAGE_TSVS = (
     "toolchains/musl/resolved-musl.tsv",
 )
 NUMBERS = ("tests", "failures", "errors", "skipped", "api")
-FIELDS = ("main-tree", "androidtest-tree", "app-build", "versions", "server-name", "server-sha256",
+FIELDS = ("main-tree", "androidtest-tree", "app-build", "versions",
+          "scripts-c", "download-extensions", "download-npm", "wheelhouse",
+          "server-name", "server-sha256",
           "packages-sha256", "tests", "failures", "errors", "skipped", "api", "abi", "device", "date", "commit")
-MINIFIED_FIELDS = ("main-tree", "app-build", "versions", "keep-rules", "server-sha256", "packages-sha256",
+MINIFIED_FIELDS = ("main-tree", "app-build", "versions", "keep-rules",
+                   "scripts-c", "download-extensions", "download-npm", "wheelhouse",
+                   "server-sha256", "packages-sha256",
                    "apk-sha256", "api", "device", "date")
 MINIFIED_NUMBERS = ("api",)
 # The tests that skip by design on every device: both read an assumption that the script never
@@ -113,6 +127,55 @@ def git(root, *args):
     """git's output, or None when it fails."""
     done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
     return done.stdout.strip() if done.returncode == 0 else None
+
+
+def resolve_tree_id(root, target):
+    """Resolve a committed git tree, blob, or glob target deterministically."""
+    if "*" not in target and "?" not in target and "[" not in target:
+        return git(root, "rev-parse", f"HEAD:{target}")
+    target_parts = PurePosixPath(target).parts
+    static_parts = []
+    for part in target_parts:
+        if any(ch in part for ch in "*?["):
+            break
+        static_parts.append(part)
+    ls_args = ["ls-tree", "-r", "HEAD"]
+    if static_parts:
+        ls_args.append("/".join(static_parts))
+    listing = git(root, *ls_args)
+    if listing is None:
+        return None
+    rows = []
+    for raw in listing.splitlines():
+        if not raw:
+            continue
+        meta, _, rel = raw.partition("\t")
+        rel_parts = PurePosixPath(rel).parts
+        if len(rel_parts) != len(target_parts):
+            continue
+        if not all(fnmatch.fnmatchcase(r, t) for r, t in zip(rel_parts, target_parts)):
+            continue
+        parts = meta.split()
+        if len(parts) != 3:
+            continue
+        mode, obj_type, sha = parts
+        rows.append((rel, f"{mode} {obj_type} {sha} {rel}\n"))
+    if not rows:
+        return None
+    rows.sort(key=lambda item: item[0])
+    payload = "".join(line for _, line in rows)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def dirty_status(root, entries, extra_paths):
+    """Return porcelain status for tracked trees, blobs, globs, and extra paths."""
+    paths = [target for _, target in entries] + list(extra_paths)
+    specs = [
+        f":(glob){p}" if any(ch in p for ch in "*?[") else p
+        for p in paths
+    ]
+    # Every untracked file by name, whatever status.showUntrackedFiles says on this machine.
+    return paths, git(root, "status", "--porcelain", "--untracked-files=all", "--", *specs)
 
 
 def version_of(root):
@@ -258,7 +321,7 @@ def check(root=ROOT, tag=False):
     problems.extend(f"unexpected run for API {level}" for level in sorted(seen - levels))
     notes = []
     for name, tree in TREES:
-        head = git(root, "rev-parse", f"HEAD:{tree}")
+        head = resolve_tree_id(root, tree)
         if head is None:
             problems.append(f"git cannot name HEAD:{tree}")
         else:
@@ -287,7 +350,7 @@ def check(root=ROOT, tag=False):
                     f"minified: API {minified['api']} is outside [{min(levels)}, {max(levels)}]"
                 )
             for name, tree in MINIFIED_TREES:
-                head = git(root, "rev-parse", f"HEAD:{tree}")
+                head = resolve_tree_id(root, tree)
                 if head is None:
                     problems.append(f"git cannot name HEAD:{tree}")
                 elif head != minified[name]:
@@ -473,10 +536,8 @@ def write(root, results, api, abi, device, now=None):
     if not unclean and levels and int(api) not in levels:
         problems.append(f"API {api} is outside the required levels {sorted(levels)}")
     published = load("check-server-published")
-    paths = [tree for _, tree in TREES] + [published.PIN, "VSCODE_VERSION"]
-    # Every untracked file by name, whatever status.showUntrackedFiles says on this machine.
-    status = git(root, "status", "--porcelain", "--untracked-files=all", "--", *paths)
-    trees = {name: git(root, "rev-parse", f"HEAD:{tree}") for name, tree in TREES}
+    paths, status = dirty_status(root, TREES, [published.PIN, "VSCODE_VERSION"])
+    trees = {name: resolve_tree_id(root, tree) for name, tree in TREES}
     if status is None or None in trees.values():
         problems.append("git cannot read the status or the trees here, so what the run saw cannot be named")
     elif status:
@@ -529,7 +590,7 @@ def write(root, results, api, abi, device, now=None):
         packages_sha256 = sha256_of(scratch_pkg)
         preserved_minified = None
         if prev_minified is not None:
-            minified_heads = {key: git(root, "rev-parse", f"HEAD:{tree}") for key, tree in MINIFIED_TREES}
+            minified_heads = {key: resolve_tree_id(root, tree) for key, tree in MINIFIED_TREES}
             if (
                 None not in minified_heads.values()
                 and all(prev_minified[key] == head for key, head in minified_heads.items())
@@ -538,8 +599,7 @@ def write(root, results, api, abi, device, now=None):
                 and min(levels) <= prev_minified["api"] <= max(levels)
             ):
                 preserved_minified = prev_minified
-        fields = {"main-tree": trees["main-tree"], "androidtest-tree": trees["androidtest-tree"],
-                  "app-build": trees["app-build"], "versions": trees["versions"],
+        fields = {**trees,
                   "server-name": name, "server-sha256": digest, "packages-sha256": packages_sha256,
                   "tests": counts["tests"], "failures": counts["failures"], "errors": counts["errors"],
                   "skipped": counts["skipped"], "api": int(api), "abi": abi, "device": one_line,
@@ -610,10 +670,11 @@ def write_minified(root, apk, api, abi, device, now=None):
     else:
         packages_sha256 = sha256_of(pkg_path)
 
-    paths = [tree for _, tree in MINIFIED_TREES] + ["android/app/src/androidTest", "VSCODE_VERSION", published.PIN, PACKAGES]
-    status = git(root, "status", "--porcelain", "--untracked-files=all", "--", *paths)
-    trees = {name: git(root, "rev-parse", f"HEAD:{tree}") for name, tree in MINIFIED_TREES}
-    run_trees = {name: git(root, "rev-parse", f"HEAD:{tree}") for name, tree in TREES}
+    paths, status = dirty_status(
+        root, MINIFIED_TREES, ["android/app/src/androidTest", "VSCODE_VERSION", published.PIN, PACKAGES]
+    )
+    trees = {name: resolve_tree_id(root, tree) for name, tree in MINIFIED_TREES}
+    run_trees = {name: resolve_tree_id(root, tree) for name, tree in TREES}
     if status is None or None in trees.values() or None in run_trees.values():
         problems.append("git cannot read the status or the trees here, so what the minified run saw cannot be named")
     elif status:
@@ -655,10 +716,7 @@ def write_minified(root, apk, api, abi, device, now=None):
     when = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
     one_line = " ".join(str(device).split())[:200] or "unknown"
     minified = {
-        "main-tree": trees["main-tree"],
-        "app-build": trees["app-build"],
-        "versions": trees["versions"],
-        "keep-rules": trees["keep-rules"],
+        **trees,
         "server-sha256": server_sha256,
         "packages-sha256": packages_sha256,
         "apk-sha256": apk_sha256,
@@ -724,7 +782,12 @@ def self_test() -> int:
         put(root, "SERVER_SHA256", f"{hashlib.sha256(tarball_bytes).hexdigest()}  {tarball}\n")
         put(root, "android/app/src/main/Main.kt", "class Main\n")
         put(root, "android/app/src/androidTest/kotlin/ATest.kt", ATEST)
-        commit(root, "fixture", ".gitignore", "VSCODE_VERSION", "SERVER_SHA256", "android/app", "android/gradle")
+        put(root, "scripts/shim.c", "int main(void) { return 0; }\n")
+        put(root, "scripts/download-extensions.sh", "#!/bin/bash\nexit 0\n")
+        put(root, "scripts/download-npm.sh", "#!/bin/bash\nexit 0\n")
+        put(root, "wheelhouse.json", '{"wheels": []}\n')
+        commit(root, "fixture", ".gitignore", "VSCODE_VERSION", "SERVER_SHA256",
+               "android/app", "android/gradle", "scripts", "wheelhouse.json")
         put(root, f"server/{tarball}", tarball_bytes)
         for member, text in (("product.json", '{"version": "1.2.3"}\n'), ("vscodroid-patches.json", "{}\n")):
             put(root, f"server/vscode-reh/{member}", text)
@@ -857,6 +920,14 @@ def self_test() -> int:
          lambda r: alter(r, **{"app-build": "c" * 40})),
         ("a version catalog other than the app's", "android/gradle/libs.versions.toml is not the tree",
          lambda r: alter(r, **{"versions": "c" * 40})),
+        ("C shims other than the app's", "scripts/*.c is not the tree",
+         lambda r: alter(r, **{"scripts-c": "c" * 64})),
+        ("an extension downloader other than the app's", "scripts/download-extensions.sh is not the tree",
+         lambda r: alter(r, **{"download-extensions": "c" * 40})),
+        ("an npm downloader other than the app's", "scripts/download-npm.sh is not the tree",
+         lambda r: alter(r, **{"download-npm": "c" * 40})),
+        ("a wheelhouse manifest other than the app's", "wheelhouse.json is not the tree",
+         lambda r: alter(r, **{"wheelhouse": "c" * 40})),
         ("a record with no packages-sha256", "'packages-sha256' is missing", no_packages_sha256),
         ("no VSCODE_VERSION to name the server by", "VSCODE_VERSION cannot be read",
          lambda r: (r / "VSCODE_VERSION").unlink()),
@@ -881,6 +952,16 @@ def self_test() -> int:
          moves_on("android/app/src/main/Main.kt", "class Main2\n")),
         ("a change under src/androidTest", "android/app/src/androidTest is not the tree",
          moves_on("android/app/src/androidTest/kotlin/ATest.kt", ATEST + "// edited\n")),
+        ("a change to scripts/*.c", "scripts/*.c is not the tree",
+         moves_on("scripts/shim.c", "int main(void) { return 1; }\n")),
+        ("a new C shim under scripts/", "scripts/*.c is not the tree",
+         moves_on("scripts/extra-shim.c", "int helper(void) { return 2; }\n")),
+        ("a change to scripts/download-extensions.sh", "scripts/download-extensions.sh is not the tree",
+         moves_on("scripts/download-extensions.sh", "#!/bin/bash\nexit 1\n")),
+        ("a change to scripts/download-npm.sh", "scripts/download-npm.sh is not the tree",
+         moves_on("scripts/download-npm.sh", "#!/bin/bash\nexit 1\n")),
+        ("a change to wheelhouse.json", "wheelhouse.json is not the tree",
+         moves_on("wheelhouse.json", '{"wheels": ["demo"]}\n')),
         ("a test added", "sources hold 4",
          moves_on("android/app/src/androidTest/kotlin/BTest.kt", "class BTest {\n    @Test fun four() {}\n}\n")),
         ("a server republished and pinned again", "pins",
@@ -956,6 +1037,14 @@ def self_test() -> int:
          lambda r: put(r, "SERVER_SHA256", f"{'0' * 64}  {tarball}\n"), {}, 2),
         ("dirty VSCODE_VERSION", "uncommitted change",
          lambda r: put(r, "VSCODE_VERSION", "9.9.9\n"), {}, 2),
+        ("untracked C shim under scripts/", "uncommitted change",
+         lambda r: put(r, "scripts/untracked-shim.c", "int x(void) { return 0; }\n"), {}, 2),
+        ("dirty scripts/download-extensions.sh", "uncommitted change",
+         lambda r: put(r, "scripts/download-extensions.sh", "#!/bin/bash\necho dirty\n"), {}, 2),
+        ("dirty scripts/download-npm.sh", "uncommitted change",
+         lambda r: put(r, "scripts/download-npm.sh", "#!/bin/bash\necho dirty\n"), {}, 2),
+        ("dirty wheelhouse.json", "uncommitted change",
+         lambda r: put(r, "wheelhouse.json", '{"dirty": true}\n'), {}, 2),
         ("no VSCODE_VERSION", "VSCODE_VERSION cannot be read", lambda r: (r / "VSCODE_VERSION").unlink(), {}, 2),
         ("no server tarball", "is missing: run scripts/fetch-vscode-oss.sh",
          lambda r: (r / f"server/{tarball}").unlink(), {}, 2),
@@ -1144,6 +1233,38 @@ def self_test() -> int:
     if not any("android/app/src/main is not what the minified run saw" in p for p in check(stale_main, tag=True)[0]):
         print(f"  FAIL   self-test: stale [minified] main-tree was not refused by --tag: {check(stale_main, tag=True)[0]}")
         return 1
+
+    # Stale scripts/*.c, download-extensions.sh, download-npm.sh, or wheelhouse.json invalidates [minified] under --tag.
+    for changed_path, content in (
+        ("scripts/shim.c", "int main(void) { return 2; }\n"),
+        ("scripts/download-extensions.sh", "#!/bin/bash\necho changed\n"),
+        ("scripts/download-npm.sh", "#!/bin/bash\necho changed\n"),
+        ("wheelhouse.json", '{"wheels": ["v2"]}\n'),
+    ):
+        stale_input = fixture()
+        pair(stale_input)
+        commit(stale_input, "record packages", PACKAGES)
+        write_minified(stale_input, apk_file, "36", "arm64-v8a", "fixture/device:16")
+        commit(stale_input, "the record", RECORD)
+        put(stale_input, changed_path, content)
+        commit(stale_input, f"edit {changed_path}", changed_path)
+        probs = check(stale_input, tag=True)[0]
+        if not any(f"minified: {changed_path if not changed_path.endswith('.c') else 'scripts/*.c'} is not what the minified run saw" in p for p in probs):
+            print(f"  FAIL   self-test: changed {changed_path} was not refused for [minified] by --tag: {probs}")
+            return 1
+        # Dirty/untracked scripts/*.c or wheelhouse.json is refused by write_minified.
+    put(min_repo, "scripts/untracked-min.c", "int m(void) { return 0; }\n")
+    rc, output = run_cli(min_repo, "--write-minified", "--apk", str(apk_file), "--api", "29", "--abi", "arm64-v8a")
+    if rc == 0 or "uncommitted change" not in output:
+        print(f"  FAIL   self-test: --write-minified accepted untracked scripts/*.c: rc={rc} {output!r}")
+        return 1
+    (min_repo / "scripts/untracked-min.c").unlink()
+    put(min_repo, "wheelhouse.json", '{"dirty": true}\n')
+    rc, output = run_cli(min_repo, "--write-minified", "--apk", str(apk_file), "--api", "29", "--abi", "arm64-v8a")
+    if rc == 0 or "uncommitted change" not in output:
+        print(f"  FAIL   self-test: --write-minified accepted dirty wheelhouse.json: rc={rc} {output!r}")
+        return 1
+    put(min_repo, "wheelhouse.json", '{"wheels": []}\n')
 
     # --write-minified preserves existing [run] sections and refuses dirty keep-rules, missing APK,
     # out-of-range API, or corrupt existing DEVICE_RUN_RECORD.

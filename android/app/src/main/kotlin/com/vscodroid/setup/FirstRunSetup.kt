@@ -3,6 +3,7 @@ package com.vscodroid.setup
 import android.content.Context
 import com.vscodroid.BuildConfig
 import com.vscodroid.R
+import com.vscodroid.service.tsServerMemoryCeilingForDevice
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.util.StorageManager
@@ -177,6 +178,94 @@ class FirstRunSetup(
     )
 
     /**
+     * Whether an install whose version record matches the current APK still needs
+     * extraction repair before launching the server.
+     *
+     * Treats an absent [KEY_MEDIA_VERIFIED] as compatible with legacy records and
+     * instrumented test helpers, while triggering repair when [KEY_MEDIA_VERIFIED]
+     * is explicitly `false` or when any critical runtime entrypoint is missing,
+     * empty, blank/NUL-filled, or fails digest verification against
+     * [AssetDigestManifest].
+     */
+    fun needsInstallRepair(): Boolean {
+        if (prefs.contains(KEY_MEDIA_VERIFIED) && !prefs.getBoolean(KEY_MEDIA_VERIFIED, true)) {
+            return true
+        }
+        val bash = File(context.filesDir, "usr/bin/bash")
+        if (!hasUnredirectedParent(bash) || !bash.isFile || bash.length() <= 0L) {
+            return true
+        }
+        val roots = try {
+            context.assets.list("")?.toSet() ?: emptySet()
+        } catch (_: IOException) {
+            emptySet()
+        }
+        val digests = if (AssetDigestManifest.ASSET_NAME in roots) {
+            loadAssetDigestManifest()
+        } else {
+            null
+        }
+        val buf = if (digests != null) ByteArray(65_536) else null
+        val byteBuf = buf?.let { ByteBuffer.wrap(it) }
+        val md = if (digests != null) MessageDigest.getInstance("SHA-256") else null
+        for ((assetPath, destPath) in CRITICAL_INSTALL_ASSETS) {
+            val destFile = File(context.filesDir, destPath)
+            if (!hasUnredirectedParent(destFile) ||
+                Files.isSymbolicLink(destFile.toPath()) ||
+                !destFile.isFile ||
+                destFile.length() <= 0L
+            ) {
+                return true
+            }
+            val entry = digests?.entries?.get(assetPath)
+            if (entry != null) {
+                if (!fileMatchesDigest(
+                        file = destFile,
+                        expected = entry,
+                        parentIsUnredirected = ::hasUnredirectedParent,
+                        buffer = buf!!,
+                        byteBuffer = byteBuf!!,
+                        digest = md!!,
+                    )
+                ) {
+                    return true
+                }
+            } else if (isPrefixAllNulOrBlank(destFile)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isPrefixAllNulOrBlank(file: File): Boolean {
+        return try {
+            val sampleSize = minOf(file.length(), 4096L).toInt()
+            if (sampleSize <= 0) return true
+            val buf = ByteArray(sampleSize)
+            file.inputStream().use { input ->
+                var off = 0
+                while (off < buf.size) {
+                    val n = input.read(buf, off, buf.size - off)
+                    if (n <= 0) break
+                    off += n
+                }
+                if (off == 0) return true
+                for (i in 0 until off) {
+                    val b = buf[i].toInt() and 0xFF
+                    if (b != 0 && b != ' '.code && b != '\n'.code && b != '\r'.code && b != '\t'.code) {
+                        return false
+                    }
+                }
+                true
+            }
+        } catch (_: IOException) {
+            true
+        }
+    }
+
+    /**
+     * @param forceRepair when true, re-run extraction repair even if [isFirstRun]
+     *   is false, provided [needsInstallRepair] still reports missing or damaged files.
      * @param beforeUnpack called once, with the lock held, by the instance that
      *   is about to do the work, and never by one that waited only to find it
      *   done. Where SplashActivity takes its foreground hold: taken before the
@@ -188,7 +277,10 @@ class FirstRunSetup(
      *   on. Handing the hold to whoever reaches this line keeps the release
      *   with the write.
      */
-    suspend fun runSetup(beforeUnpack: () -> Unit = {}): SetupResult = setupMutex.withLock {
+    suspend fun runSetup(
+        forceRepair: Boolean = false,
+        beforeUnpack: () -> Unit = {},
+    ): SetupResult = setupMutex.withLock {
         // Two Splash instances can exist at once, each calling this from its
         // own lifecycleScope: MainActivity hands a VIEW launch back here while
         // a launcher-task Splash may be mid-setup, and a config-change relaunch
@@ -199,7 +291,7 @@ class FirstRunSetup(
         // winner's markSetupComplete() flips isFirstRun() before the lock is
         // released.
         try {
-            if (!isFirstRun()) return@withLock SetupResult.SUCCESS
+            if (!isFirstRun() && !(forceRepair && needsInstallRepair())) return@withLock SetupResult.SUCCESS
             beforeUnpack()
             setupActive.set(true)
             ToolchainManager.awaitDerivedFilesBarrier()
@@ -675,7 +767,10 @@ class FirstRunSetup(
                 } else {
                     "$attempt$MIXED_TREE"
                 }
-            prefs.edit(commit = true) { putString(KEY_EXTRACTION_ATTEMPT, marker) }
+            prefs.edit(commit = true) {
+                putString(KEY_EXTRACTION_ATTEMPT, marker)
+                putBoolean(KEY_MEDIA_VERIFIED, false)
+            }
 
             reportProgress(context.getString(R.string.setup_step_directories), 2)
             createDirectories()
@@ -1034,12 +1129,8 @@ class FirstRunSetup(
                 return false
             }
         }
-        val canonicalDir = try {
-            destDir.canonicalPath
-        } catch (_: IOException) {
-            null
-        }
         val dirExisted = destDir.isDirectory
+        val canonicalDir = if (dirExisted && assetDigests != null) lockKey(destDir) else null
         destDir.mkdirs()
         val verifiedParent = if (dirExisted && assetDigests != null && canonicalDir != null) {
             verifyParentDirSnapshot(destDir, canonicalDir)
@@ -1645,6 +1736,8 @@ class FirstRunSetup(
     internal fun isCompactScreen(): Boolean =
         context.resources.configuration.smallestScreenWidthDp < COMPACT_SCREEN_DP
 
+    internal fun tsServerMemoryCeiling(): Int? = tsServerMemoryCeilingForDevice(context)
+
     /**
      * The bundled extension identifiers this app recorded the last time it set
      * up extensions.
@@ -1958,6 +2051,7 @@ class FirstRunSetup(
             putString(KEY_VERSION, getCurrentVersion())
             putInt(KEY_VERSION_CODE, getCurrentVersionCode())
             putLong(KEY_PACKAGE_UPDATE_TIME, packageUpdateTime())
+            putBoolean(KEY_MEDIA_VERIFIED, true)
             remove(KEY_EXTRACTION_ATTEMPT)
         }
     }
@@ -2259,6 +2353,16 @@ class FirstRunSetup(
         private const val KEY_VERSION = "setup_version"
         private const val KEY_VERSION_CODE = "setup_version_code"
         private const val KEY_PACKAGE_UPDATE_TIME = "setup_package_update_time"
+        private const val KEY_MEDIA_VERIFIED = "setup_media_verified"
+
+        private val CRITICAL_INSTALL_ASSETS = listOf(
+            "vscode-reh/out/server-main.js" to "server/vscode-reh/out/server-main.js",
+            "server.js" to "server/server.js",
+            "platform-fix.js" to "server/platform-fix.js",
+            "process-monitor.js" to "server/process-monitor.js",
+            "dns-proxy.js" to "server/dns-proxy.js",
+            "xdg-open.js" to "server/xdg-open.js",
+        )
 
         /**
          * That the pre-pivot server tree has been reclaimed on this device.

@@ -56,6 +56,16 @@ internal class WorkspaceTrust(
 ) {
     private val lock = Any()
 
+    internal data class PreparedPathTrust(
+        val key: String,
+        val untitledWorkspaceFile: Boolean,
+    )
+
+    @Volatile
+    private var mirrorsSpellingsCache: Pair<String, String>? = null
+
+    private val activePrepared = ThreadLocal<Pair<String, PreparedPathTrust>>()
+
     /**
      * The identity of [path] for this record, the same whichever way it is spelled.
      *
@@ -82,8 +92,12 @@ internal class WorkspaceTrust(
             // Under the copies' directory as it is written and as it canonicalises: they differ where
             // the data directory is behind a link, and a path still in its named form (a link that
             // leads nowhere is returned as it stands) is read against whichever it was spelled with.
-            val written = ownSpelling(File(mirrorsRoot()).toPath().normalize().toString())
-            val canonical = ownSpelling(File(mirrorsRoot()).canonicalPath)
+            val (written, canonical) = mirrorsSpellingsCache ?: run {
+                val root = File(mirrorsRoot())
+                val resolved = ownSpelling(root.toPath().normalize().toString()) to ownSpelling(root.canonicalPath)
+                mirrorsSpellingsCache = resolved
+                resolved
+            }
             SafStorageManager.mirrorSpelling(SafStorageManager.mirrorSpelling(real, canonical), written)
         } catch (_: Exception) {
             // A path the platform cannot spell (a NUL, a loop): its own text, which only ever asks
@@ -93,13 +107,56 @@ internal class WorkspaceTrust(
     }
 
     /**
+     * Resolves the canonical trust key and untitled-workspace status for [path] on an I/O thread
+     * and returns a one-shot snapshot so the caller can evaluate [isTrustedPrepared] on the UI
+     * thread without disk I/O. Never cached across navigations so retargeted symlinks cannot
+     * inherit a previous trust resolution.
+     */
+    internal fun resolveOnIo(path: String): PreparedPathTrust {
+        projectsKey()
+        val key = keyOf(path)
+        val untitled = isUntitledWorkspaceFile(key)
+        return PreparedPathTrust(key, untitled)
+    }
+
+    /**
+     * Evaluates trust for a one-shot [PreparedPathTrust] resolved by [resolveOnIo] without
+     * touching the filesystem again.
+     */
+    internal fun isTrustedPrepared(prepared: PreparedPathTrust): Boolean = try {
+        isTrustedKey(prepared.key) || prepared.untitledWorkspaceFile
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Binds [prepared] on the current thread for the duration of [block] so synchronous
+     * [isTrusted] calls inside [block] incur zero disk I/O without caching across navigations.
+     */
+    internal fun <T> withPrepared(path: String, prepared: PreparedPathTrust, block: () -> T): T {
+        val previous = activePrepared.get()
+        activePrepared.set(path to prepared)
+        return try {
+            block()
+        } finally {
+            if (previous == null) activePrepared.remove() else activePrepared.set(previous)
+        }
+    }
+
+    /**
      * Whether [path] itself needs no question: it is trusted, or it is an untitled workspace's file
      * ([isUntitledWorkspaceFile]). The folders a workspace file opens, and what opens with a folder
-     * ([untrustedWith]), are the gate's to check. Never throws: a failure to tell asks.
+     * ([untrustedWith]), are the gate's to check. Always resolves [path] live outside an active
+     * [withPrepared] call so symlink changes take effect immediately. Never throws: a failure to tell asks.
      */
     fun isTrusted(path: String): Boolean = try {
-        val key = keyOf(path)
-        isTrustedKey(key) || isUntitledWorkspaceFile(key)
+        val prepared = activePrepared.get()?.takeIf { it.first == path }?.second
+        if (prepared != null) {
+            isTrustedKey(prepared.key) || prepared.untitledWorkspaceFile
+        } else {
+            val key = keyOf(path)
+            isTrustedKey(key) || isUntitledWorkspaceFile(key)
+        }
     } catch (_: Exception) {
         false
     }

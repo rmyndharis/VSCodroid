@@ -2143,15 +2143,16 @@ class ProcessManager internal constructor(
      * Anyone raising this number is taking a larger step than it looks, which is
      * the reason [heapOverrideMaxMb] is as conservative as it is.
      *
-     * NOT THE LARGEST V8 HEAP ON THE DEVICE, and this is the other thing the
+     * NOT THE ONLY V8 HEAP ON THE DEVICE, and this is the other thing the
      * number invites a reader to assume. `typescript-language-features` builds
-     * tsserver's own `--max-old-space-size` from `tsserver.maxMemory`, whose
-     * upstream default is 3072 with no reference to device RAM, and tsserver is
-     * forked by the Extension Host so nothing here is on its path. On a 4 GB phone
-     * the editor server gets 462 MB from this function while one language server
-     * gets 3072. Whether that number should be clamped, pinned or left is a
-     * product decision and not settled here; it is written down so the next reader
-     * does not conclude this function bounds the device.
+     * tsserver's own `--max-old-space-size` from `typescript.tsserver.maxTsServerMemory`,
+     * whose upstream default is 3072 with no reference to device RAM, and
+     * tsserver is forked by the Extension Host so nothing here is on its path.
+     * On devices with RAM <= 4 GB (or `isLowRamDevice == true`), setup derives a
+     * proportional cap via [tsServerMemoryCeilingMb] (`256` on low-RAM devices,
+     * `clamp(totalRamMb / 8, 256, 512)` on <= 4096 MB) and writes it into
+     * `Machine/settings.json` unless the user has already configured that key;
+     * devices above 4 GB retain upstream's 3072 default.
      */
     private fun heapCeilingForDevice(): Int = try {
         val am = context.getSystemService(ActivityManager::class.java)
@@ -3087,6 +3088,33 @@ internal fun heapCeilingMb(totalRamMb: Long, isLowRam: Boolean, requestedMb: Int
     return (totalRamMb / 8).coerceIn(
         HEAP_CEILING_MIN_MB.toLong(), HEAP_CEILING_MAX_MB.toLong()
     ).toInt()
+}
+
+/**
+ * Proportional `typescript.tsserver.maxTsServerMemory` ceiling (in MB) for devices
+ * with at most 4 GB of RAM, or `null` when upstream's default (3072 MB) should stand.
+ *
+ * `typescript-language-features` spawns up to two `tsserver.js` processes (semantic
+ * and syntax) passing `--max-old-space-size=<maxTsServerMemory>`. Keeping each
+ * capped at `clamp(T / 8, 256, 512)` on <= 4096 MB devices (and `256` when
+ * `isLowRam` is true) prevents two 3072 MB V8 heaps from triggering Android's LMK
+ * alongside the editor server isolates.
+ */
+internal fun tsServerMemoryCeilingMb(totalRamMb: Long, isLowRam: Boolean): Int? {
+    if (isLowRam) return HEAP_CEILING_MIN_MB
+    if (totalRamMb <= 0) return null
+    if (totalRamMb <= 4096L) return (totalRamMb / 8L).coerceIn(256L, 512L).toInt()
+    return null
+}
+
+/** Reads device RAM via [ActivityManager] and returns [tsServerMemoryCeilingMb], or `null` if unreadable. */
+internal fun tsServerMemoryCeilingForDevice(context: Context): Int? = try {
+    val am = context.getSystemService(ActivityManager::class.java) ?: return null
+    val info = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+    val totalMb = info.totalMem / 1_048_576L
+    tsServerMemoryCeilingMb(totalMb, am.isLowRamDevice)
+} catch (_: Exception) {
+    null
 }
 
 /**

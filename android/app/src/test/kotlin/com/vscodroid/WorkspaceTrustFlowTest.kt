@@ -3,6 +3,8 @@ package com.vscodroid
 import android.net.Uri
 import android.os.SystemClock
 import android.webkit.WebView
+import androidx.lifecycle.LifecycleCoroutineScope
+import androidx.lifecycle.lifecycleScope
 import com.vscodroid.bridge.AuthTabWindow
 import com.vscodroid.service.NodeService
 import com.vscodroid.service.mockEditorGateway
@@ -19,6 +21,13 @@ import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -56,6 +65,7 @@ class WorkspaceTrustFlowTest {
     private lateinit var projects: File
     private lateinit var copies: File
     private lateinit var service: NodeService
+    private lateinit var testScope: CoroutineScope
     private val loads = mutableListOf<String>()
 
     private fun field(name: String) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
@@ -108,6 +118,12 @@ class WorkspaceTrustFlowTest {
         every { activity["navigateToFolder"](any<Int>(), any<String>(), any<String>()) } answers { callOriginal() }
         every { activity["loadTrustedWorkspace"](any<String>()) } answers { callOriginal() }
         every { activity["openEmptyWorkspaceWindow"]() } answers { callOriginal() }
+        every { activity["isWorkspacePrepared"](any<String>()) } answers { callOriginal() }
+        every { activity["prepareWorkspaceOnIo"](or(isNull<String>(), any<String>())) } answers { callOriginal() }
+        every { activity["validatedFolderFromUrl"](any<String>()) } answers { callOriginal() }
+        every { activity["isPreparedWorkspaceFile"](any<String>()) } answers { callOriginal() }
+        every { activity["preparedWorkspacesMap"]() } answers { callOriginal() }
+        every { activity["clearPendingLiveReplacement"]() } answers { callOriginal() }
         set("tag", "MainActivity")
         set("webView", view)
         set("nodeService", service)
@@ -115,20 +131,31 @@ class WorkspaceTrustFlowTest {
         set("downloads", mockk<DownloadCoordinator>(relaxed = true))
         set("appNavigation", AppNavigationMark(10_000))
         set("serverPort", 13337)
+        mockkStatic("androidx.lifecycle.LifecycleOwnerKt")
+        testScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val lifecycleScope = mockk<LifecycleCoroutineScope>()
+        every { lifecycleScope.coroutineContext } returns testScope.coroutineContext
+        every { activity.lifecycleScope } returns lifecycleScope
     }
 
     @AfterEach
     fun tearDown() {
+        testScope.cancel()
         AuthTabWindow.beginPage()
         unmockkAll()
     }
 
     private fun dir(parent: File, name: String) = File(parent, name).also { check(it.mkdirs()) }
 
+    private fun drainLifecycle() = runBlocking {
+        testScope.coroutineContext.job.children.toList().joinAll()
+    }
+
     private fun navigate(path: String?) {
         MainActivity::class.java.getDeclaredMethod(
             "navigateToFolder", Int::class.javaPrimitiveType, String::class.java, String::class.java,
         ).apply { isAccessible = true }.invoke(activity, 13337, path, "LIVE")
+        drainLifecycle()
     }
 
     private fun assertNothingRecordedOf(folder: File) {
@@ -208,8 +235,10 @@ class WorkspaceTrustFlowTest {
         trust.trust(site.path)
         val held = "http://127.0.0.1:13337/?folder=${site.path}&payload=%5B%5D&tkn=STALE"
         every { activity["folderFromUrl"](held) } returns site.path
+        every { activity["validatedFolderFromUrl"](held) } returns site.path
 
         callPrivate("loadTrustedWorkspace", held)
+        drainLifecycle()
 
         assertEquals(listOf("http://127.0.0.1:13337/?folder=${site.path}&payload=%5B%5D&tkn=LIVE"), loads)
         assertEquals(site.path, openFolder(), "seeded before the load, as the screen's own loads are")
@@ -224,8 +253,10 @@ class WorkspaceTrustFlowTest {
         every { service.isServerReady() } returns false
         val held = "http://127.0.0.1:13337/?folder=${site.path}&tkn=STALE"
         every { activity["folderFromUrl"](held) } returns site.path
+        every { activity["validatedFolderFromUrl"](held) } returns site.path
 
         callPrivate("loadTrustedWorkspace", held)
+        drainLifecycle()
 
         assertEquals(emptyList<String>(), loads, "the token of a server that is gone was sent to the one that is coming up")
         assertEquals(site.path, prefs.getString("last_workspace_folder", null), "the folder the server loads once it is up")

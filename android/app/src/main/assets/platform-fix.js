@@ -681,7 +681,11 @@ if (process.platform === 'android') {
       back = front;
       while (back === front) back = 20000 + Math.floor(Math.random() * 40000);
     }
-    return { front: front, back: back, args: args.map(function (arg) { return arg === ports[0] ? '--hub-port=' + back : arg; }) };
+    return {
+      front: front,
+      back: back,
+      args: args.map(function (arg) { return arg === ports[0] ? '--hub-port=' + back : arg; }),
+    };
   }
 
   /**
@@ -757,7 +761,7 @@ if (process.platform === 'android') {
     }
     var server = http.createServer({ headersTimeout: HEADERS_MS, requestTimeout: REQUEST_MS }, function (req, res) {
       if (!ownHost(req.headers.host, front)) {
-        res.writeHead(403);
+        res.writeHead(403, 'Forbidden', { Connection: 'close' });
         res.end();
         return;
       }
@@ -939,9 +943,10 @@ if (process.platform === 'android') {
     if (!HUB_NOTE) return;
     try {
       // Into a regular file only, opened without waiting: an open for writing of a FIFO waits for a reader.
-      var fd = fs.openSync(HUB_NOTE, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NONBLOCK, 0o666);
+      var fd = fs.openSync(HUB_NOTE, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NONBLOCK, 0o600);
       try {
         if (!fs.fstatSync(fd).isFile()) return;
+        fs.fchmodSync(fd, 0o600);
         fs.writeSync(fd, JSON.stringify({ pid: child.pid, port: port }));
       } finally {
         fs.closeSync(fd);
@@ -1019,30 +1024,48 @@ if (process.platform === 'android') {
     try { return '' + value; } catch (e) { return null; }
   }
 
+  var utilTypes = require('util').types;
+
   /**
-   * Freezes an argument array containing any non-string element into plain strings once,
-   * preventing stateful objects from returning a different value when Node coerces argv later.
-   * Returns null when every entry is already a string (or not an array). For synchronous and
-   * shell calls, where Node throws on uncoercible values, returns undefined so Node throws;
-   * for async non-shell spawn and execFile, substitutes '' to match ProcessWrap::Spawn.
+   * Freezes an argument array containing any non-string, accessor, sparse, or proxied element into
+   * plain strings in a single pass, preventing stateful objects or getters from returning a different
+   * value when Node coerces argv later. Returns null when every entry is already an own plain string.
+   * For synchronous and shell calls, where Node throws on uncoercible values, returns undefined so
+   * Node throws; for async non-shell spawn and execFile, substitutes '' to match ProcessWrap::Spawn.
    */
   function freezeArgs(list, throwOnUncoercible) {
     if (!Array.isArray(list)) return null;
-    var hasNonString = false;
-    for (var i = 0; i < list.length; i++) {
-      if (typeof list[i] !== 'string') { hasNonString = true; break; }
-    }
-    if (!hasNonString) return null;
-    var out = new Array(list.length);
-    for (var j = 0; j < list.length; j++) {
-      var s = argText(list[j]);
-      if (s === null) {
-        if (throwOnUncoercible) return undefined;
-        s = '';
+    var isProxy = !!(utilTypes && typeof utilTypes.isProxy === 'function' && utilTypes.isProxy(list));
+    var len = list.length;
+    var out = new Array(len);
+    var needsCopy = isProxy;
+    for (var i = 0; i < len; i++) {
+      var elem;
+      var desc = isProxy ? null : Object.getOwnPropertyDescriptor(list, i);
+      if (!desc || 'get' in desc || 'set' in desc) {
+        needsCopy = true;
+        try {
+          elem = list[i];
+        } catch (e) {
+          if (throwOnUncoercible) return undefined;
+          elem = '';
+        }
+      } else {
+        elem = desc.value;
       }
-      out[j] = s;
+      if (typeof elem === 'string') {
+        out[i] = elem;
+      } else {
+        needsCopy = true;
+        var s = argText(elem);
+        if (s === null) {
+          if (throwOnUncoercible) return undefined;
+          s = '';
+        }
+        out[i] = s;
+      }
     }
-    return out;
+    return needsCopy ? out : null;
   }
 
   /**

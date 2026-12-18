@@ -1,6 +1,7 @@
 package com.vscodroid
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.w3c.dom.Element
@@ -49,14 +50,45 @@ class BackupRulesParityTest {
         return nodes.item(0) as Element
     }
 
+    private val expectedAllowlist = setOf("file:home/.vscodroid/data/Machine")
+
+    private val forbiddenPaths = setOf(
+        "",
+        ".",
+        "home",
+        "home/.ssh",
+        "home/.vscodroid/data",
+        "home/.vscodroid/data/token",
+        "server",
+        "usr",
+    )
+
+    private val forbiddenDomains = setOf("sharedpref", "root")
+
+    private fun isNarrowAllowlist(entries: Set<String>): Boolean {
+        if (entries != expectedAllowlist) return false
+        return entries.none { entry ->
+            val domain = entry.substringBefore(':')
+            val path = entry.substringAfter(':', "")
+            domain in forbiddenDomains || path in forbiddenPaths
+        }
+    }
+
     @Test
-    fun `both generations back up the same allowlist and nothing is excluded by name`() {
+    fun `both generations back up the exact narrow allowlist and nothing is excluded by name`() {
         val old = rules(root(legacy))
         val cloud = rules(section("cloud-backup"))
         val transfer = rules(section("device-transfer"))
 
-        // The control: a parse that matched nothing would make three empty sets equal.
-        assertTrue(old.first.isNotEmpty()) { "backup_rules.xml names no <include>, so it backs up everything" }
+        assertEquals(expectedAllowlist, old.first) {
+            "backup_rules.xml must contain only the exact Machine settings allowlist: $expectedAllowlist"
+        }
+        assertEquals(expectedAllowlist, cloud.first) {
+            "<cloud-backup> must contain only the exact Machine settings allowlist: $expectedAllowlist"
+        }
+        assertEquals(expectedAllowlist, transfer.first) {
+            "<device-transfer> must contain only the exact Machine settings allowlist: $expectedAllowlist"
+        }
         assertEquals(cloud, old) {
             "backup_rules.xml (Android 11 and below) and the <cloud-backup> section of " +
                 "data_extraction_rules.xml (Android 12 and above) no longer agree"
@@ -67,6 +99,43 @@ class BackupRulesParityTest {
         assertEquals(0, old.second) {
             "an <exclude> is back: these files are allowlists, and a denylist protects only what " +
                 "somebody remembered to list"
+        }
+        assertEquals(0, cloud.second) {
+            "<cloud-backup> must not use <exclude> elements"
+        }
+        assertEquals(0, transfer.second) {
+            "<device-transfer> must not use <exclude> elements"
+        }
+    }
+
+    @Test
+    fun `broad or sensitive paths and disallowed backup domains are rejected`() {
+        val sections = listOf(
+            "backup_rules.xml" to rules(root(legacy)).first,
+            "cloud-backup" to rules(section("cloud-backup")).first,
+            "device-transfer" to rules(section("device-transfer")).first,
+        )
+        for ((name, entries) in sections) {
+            assertTrue(isNarrowAllowlist(entries)) { "$name deviated from $expectedAllowlist: $entries" }
+            for (path in forbiddenPaths) {
+                assertFalse(entries.any { it.substringAfter(':', "") == path }) {
+                    "$name must not back up forbidden path '$path': $entries"
+                }
+            }
+            for (domain in forbiddenDomains) {
+                assertFalse(entries.any { it.substringBefore(':') == domain }) {
+                    "$name must not back up forbidden domain '$domain': $entries"
+                }
+            }
+        }
+        for (path in forbiddenPaths) {
+            assertFalse(isNarrowAllowlist(setOf("file:$path")), "validator accepted forbidden path '$path'")
+        }
+        for (domain in forbiddenDomains) {
+            assertFalse(
+                isNarrowAllowlist(setOf("$domain:home/.vscodroid/data/Machine")),
+                "validator accepted forbidden domain '$domain'",
+            )
         }
     }
 

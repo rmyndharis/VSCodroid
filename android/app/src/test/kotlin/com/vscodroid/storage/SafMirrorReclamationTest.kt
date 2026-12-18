@@ -580,4 +580,25 @@ class SafMirrorReclamationTest {
 
         assertEquals(0, manager.reclaimRevokedMirrorsSync())
     }
+
+    @Test
+    fun `a record's receipt journal goes with its orphan record or forced removal and stays beside a retained copy`() {
+        val (staleDir, _) = mirrorFor(revokedUri)
+        val retainedReceipts = File(mirrorsDir, staleDir.name + RECEIPTS_RECORD_SUFFIX).apply { writeText("keep\n") }
+        val orphanRecord = File(mirrorsDir, "0123456789ab" + SafSyncEngine.SYNCED_RECORD_SUFFIX)
+            .apply { writeText(SafSyncEngine.RECORD_HEADER) }
+        val orphanReceipts = File(mirrorsDir, "0123456789ab" + RECEIPTS_RECORD_SUFFIX).apply { writeText("orphan\n") }
+        val loneReceipts = File(mirrorsDir, "ba9876543210" + RECEIPTS_RECORD_SUFFIX).apply { writeText("lone\n") }
+        every { resolver.persistedUriPermissions } returns emptyList()
+
+        manager.reclaimRevokedMirrorsSync()
+
+        assertFalse(orphanRecord.exists(), "precondition: the orphan record was not removed")
+        assertFalse(orphanReceipts.exists(), "the receipt journal outlived the orphan record it was beside")
+        assertFalse(loneReceipts.exists(), "a lone receipt journal with neither a record nor a copy was left behind")
+        assertTrue(retainedReceipts.isFile, "a retained mirror lost its receipt journal")
+
+        assertTrue(manager.reclaimMirror(staleDir.name, force = true) >= 0)
+        assertFalse(retainedReceipts.exists(), "reclaimMirror left behind the removed mirror's receipt journal")
+    }
 }

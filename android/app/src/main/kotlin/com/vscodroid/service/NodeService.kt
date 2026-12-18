@@ -356,7 +356,8 @@ class NodeService : Service() {
         // instance dies with the service, but the two teardown paths disagreeing
         // is how the next reader learns the wrong order.
         serviceScope.cancel()
-        processManager.stopServer()
+        val processes = if (::processManager.isInitialized) processManager else null
+        processes?.let(::stopOnDestroyOffMainThread)
         // Deliberately does NOT call [removeNotification]. Reaching here after
         // [shutdown] there is nothing left to remove, and reaching here any other
         // way means the system destroyed a service that was in the terminal state,
@@ -377,7 +378,7 @@ class NodeService : Service() {
      * The token for authenticated editor routes, or null while the server is not ready
      * or a stop/restart is already tearing it down.
      */
-    fun getConnectionToken(): String? = if (stopInFlight) null else processManager.connectionToken
+    fun getConnectionToken(): String? = if (stopInFlight || destroyed) null else processManager.connectionToken
 
     /**
      * Whether the server has answered a health check and has not stopped since.
@@ -393,7 +394,7 @@ class NodeService : Service() {
      * removed pair could not offer, and the reason a caller should not have to
      * choose between three names to find it.
      */
-    fun isServerReady(): Boolean = !stopInFlight && processManager.isReady()
+    fun isServerReady(): Boolean = !stopInFlight && !destroyed && processManager.isReady()
 
     /**
      * The most recent thing worth saying about the start, or null if there is
@@ -996,7 +997,14 @@ class NodeService : Service() {
         // the adopted half, reporting through the crash path, which cancels this
         // job.
         while (processManager.hasLiveServer()) {
-            delay(lateReadinessPollMs(SystemClock.elapsedRealtime() - startedAt))
+            val elapsedBeforeDelay = SystemClock.elapsedRealtime() - startedAt
+            if (elapsedBeforeDelay >= LATE_READY_MAX_WAIT_MS) {
+                failLateReadiness()
+                return
+            }
+            val pollDelay = lateReadinessPollMs(elapsedBeforeDelay)
+                .coerceAtMost((LATE_READY_MAX_WAIT_MS - elapsedBeforeDelay).coerceAtLeast(1L))
+            delay(pollDelay)
 
             val ready = withContext(Dispatchers.IO) { processManager.probeReadiness() }
             if (ready) {
@@ -1005,7 +1013,12 @@ class NodeService : Service() {
                 return
             }
 
-            if (!noticed && SystemClock.elapsedRealtime() - startedAt >= LATE_READY_NOTICE_MS) {
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            if (elapsed >= LATE_READY_MAX_WAIT_MS) {
+                failLateReadiness()
+                return
+            }
+            if (!noticed && elapsed >= LATE_READY_NOTICE_MS) {
                 noticed = true
                 Logger.w(tag, "Server still has not answered; saying so while continuing to ask")
                 // Not error_server_timeout, which is what the branch above says
@@ -1022,6 +1035,14 @@ class NodeService : Service() {
         // no process at all: it leaves here when the adoption watch clears the
         // flag just as readily as when a spawned process dies.
         Logger.w(tag, "No server of ours is left to answer; nothing more to ask")
+    }
+
+    private suspend fun failLateReadiness() {
+        Logger.e(tag, "Server did not become ready within ${LATE_READY_MAX_WAIT_MS / 1000}s; stopping wedged server")
+        withContext(Dispatchers.IO) { processManager.stopServer() }
+        if (!isServiceRunning || stopInFlight || destroyed) return
+        reportFailure(getString(R.string.error_server_timeout))
+        serviceScope.launch { retryOrGiveUp() }
     }
 
     /**
@@ -1650,6 +1671,12 @@ internal const val LATE_READY_SLOW_POLL_MS = 30_000L
 internal const val LATE_READY_NOTICE_MS = 90_000L
 
 /**
+ * Maximum time [awaitLateReadiness] waits for a live process to answer before
+ * treating it as wedged, stopping it, and handing recovery to [retryOrGiveUp].
+ */
+internal const val LATE_READY_MAX_WAIT_MS = 10 * 60_000L
+
+/**
  * How long to wait before the next probe, given how long the late poll has run.
  *
  * A step rather than a curve, because the only thing it has to get right is that
@@ -1868,6 +1895,19 @@ private fun reapOffMainThread(reap: () -> Unit) {
             Logger.e("NodeService", "Reaping the terminal server failed", e)
         }
     }, "server-terminal-reap").apply {
+        isDaemon = true
+        start()
+    }
+}
+
+internal fun stopOnDestroyOffMainThread(processes: ProcessManager) {
+    Thread({
+        try {
+            processes.stopServer()
+        } catch (e: Throwable) {
+            Logger.e("NodeService", "Stopping the server during destroy failed", e)
+        }
+    }, "server-destroy").apply {
         isDaemon = true
         start()
     }

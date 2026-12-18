@@ -239,5 +239,75 @@ class AppNavigationMarkingTest {
             "initBridge constructs the chrome client without reloadWaits, so a veto of the reload for a folder " +
                 "that arrived raises the platform's dialog on every try",
         )
+        assertTrue(
+            SourceScan.body(source, "private fun initBridge(").contains("onBeforeUnloadPrompt = ::onBeforeUnloadPrompt"),
+            "initBridge constructs the chrome client without onBeforeUnloadPrompt, so a declined " +
+                "replacement leaves workbenchLoaded cleared",
+        )
+    }
+
+    @Test
+    fun `server crash recovery over a live workbench preserves beforeunload vetoes`() {
+        val source = mainActivity()
+        val callbacks = SourceScan.body(source, "private fun setupServiceCallbacks(")
+        val ready = callbacks.substring(callbacks.indexOf("onServerReady"), callbacks.indexOf("onServerError"))
+
+        val prevPort = ready.indexOf("val previousPort = serverPort")
+        val setPort = ready.indexOf("serverPort = port")
+        assertTrue(prevPort in 0 until setPort) {
+            "onServerReady must capture previousPort before overwriting serverPort so live workbenches " +
+                "remain detectable across port changes"
+        }
+        assertTrue(
+            ready.contains("!sameServer && isLiveWorkbench(previousPort)") &&
+                ready.contains("recoverLiveWorkbench(port, previousPort)"),
+        ) {
+            "onServerReady must route crash recovery over a live workbench through recoverLiveWorkbench"
+        }
+
+        val recover = SourceScan.body(source, "private fun recoverLiveWorkbench(")
+        assertTrue(
+            recover.contains("isEditorTypingRecent(") &&
+                recover.contains("attemptRecoveryLoad(allowWait = true)") &&
+                recover.contains("attemptRecoveryLoad(allowWait = false)") &&
+                recover.contains("recoveryUnmarkedLoadPending = true") &&
+                !recover.contains("markAppNavigation()"),
+        ) {
+            "recoverLiveWorkbench must wait for typing/backup flush with reloadWaits and fall back to an " +
+                "unmarked, unwaited reload without calling markAppNavigation()"
+        }
+
+        val navigate = SourceScan.body(source, "internal fun navigateToFolder(")
+        assertTrue(navigate.contains("if (!suppressNavigationMark)")) {
+            "navigateToFolder must honor suppressNavigationMark so crash recovery leaves beforeunload unmarked"
+        }
+
+        val init = SourceScan.body(source, "private fun initBridge(")
+        assertTrue(init.contains("_recoveryReloadWaits?.clear()")) {
+            "onNavigationStarted must clear _recoveryReloadWaits when a navigation commits"
+        }
+    }
+
+    @Test
+    fun `live workbench replacements in showErrorPage and retryServerStart wait and restore on cancel`() {
+        val source = mainActivity()
+        for (declaration in listOf("private fun showErrorPage(", "internal fun retryServerStart(")) {
+            val body = SourceScan.body(source, declaration)
+            assertTrue(
+                body.contains("replaceLiveWorkbench(") &&
+                    body.contains("if (!liveWorkbench)") &&
+                    body.contains("pendingLiveReplacementRestore ="),
+            ) {
+                "$declaration must route live workbench replacements through replaceLiveWorkbench, skip " +
+                    "markAppNavigation() for live workbenches, and register state restoration if cancelled"
+            }
+        }
+        val gaveUp = SourceScan.body(source, "private fun showServerGaveUpWithLog(")
+        assertTrue(
+            gaveUp.contains("val wasWorkbenchLoaded = workbenchLoaded") &&
+                gaveUp.contains("pendingGaveUpWorkbenchLoaded = wasWorkbenchLoaded"),
+        ) {
+            "showServerGaveUpWithLog must preserve whether a live workbench was loaded before clearing workbenchLoaded"
+        }
     }
 }

@@ -360,6 +360,8 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">Diese lokale Kopie kann Dateien enthalten, die den Geräteordner nie erreicht haben. Speichern Sie benötigte Dateien an einem anderen Ort und beenden Sie die Arbeit mit der Kopie, bevor Sie fortfahren. Das Entfernen kann nicht rückgängig gemacht werden.</string>
+    <!-- Confirmation when every local file matches the device folder. -->
+    <string name="saf_mirror_clean_copy">Alle Dateien in dieser lokalen Kopie stimmen mit dem Geräteordner überein. Durch das Entfernen wird Speicherplatz freigegeben, ohne dass synchronisierte Dateien verloren gehen.</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->

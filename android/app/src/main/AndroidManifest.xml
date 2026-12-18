@@ -132,8 +132,10 @@
              it, or the default projects directory if that folder is gone.
 
              Safe to declare because almost nothing on these two screens resolves
-             by night. The module has no values-night directory at all, and every
-             colour these layouts render is a fixed @color: backgroundTint,
+             by night. `values-night/colors.xml` exists, but it overrides only
+             `colorDialogButtonText` for Material3/AppCompat AlertDialog action
+             buttons (which are inflated fresh on open), while every colour the
+             persistent Activity layouts render is a fixed @color: backgroundTint,
              textColor, progressTint, indeterminateTint, and the card's
              cardBackgroundColor. The one thing not pinned, stated because an
              earlier version of this comment claimed there was nothing: the two
@@ -147,13 +149,14 @@
              uiMode is also wider than night. CONFIG_UI_MODE covers the whole
              uiMode field, so this suppresses relaunch for car, desk, television,
              appliance and vr-headset modes too. There are no ui-mode-qualified
-             resources here either, so that costs nothing today.
+             resources for persistent Activity views today, so that costs nothing.
 
-             If anyone adds a values-night or values-television qualifier, or
-             switches one of these layouts to ?attr/colorSurface, this declaration
-             becomes a bug: the framework stops relaunching and nothing
-             re-resolves, leaving the screen in the previous appearance. Handle
-             onConfigurationChanged then, or take uiMode back out.
+             If anyone adds values-night colours/layouts read by persistent
+             Activity views or a values-television qualifier, or switches one of
+             these layouts to ?attr/colorSurface, this declaration becomes a bug:
+             the framework stops relaunching and nothing re-resolves, leaving the
+             screen in the previous appearance. Handle onConfigurationChanged
+             then, or take uiMode back out.
 
              MainActivity also handles density because moving to another display
              can change it during a session. Its key row rebuilds its pixel sizes

@@ -682,6 +682,7 @@ const runHubDriver = (driver) => retryOnTakenPort(() => JSON.parse(execFileSync(
 ).trim().split('\n').pop()));
 const HUB_DRIVER = path.join(tmp, 'hub-driver.js');
 fs.writeFileSync(HUB_DRIVER, `
+const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const free = () => new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
@@ -706,11 +707,16 @@ const getAs = (port, path, host) => new Promise((resolve) => {
 setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1); }, 20000).unref();
 (async () => {
     const front = await free();
+    const noteFile = process.env.HOME + '/.vscodroid/antigravity-hub.json';
+    // Plant a loose-permission file first to prove fchmodSync tightens existing files to 0o600.
+    fs.writeFileSync(noteFile, '{"pid":1,"port":1}', { mode: 0o644 });
+    fs.chmodSync(noteFile, 0o644);
     const child = require('child_process').spawn(process.argv[2], ['--hub', '--hub-port=' + front, '--app_data_dir=antigravity']);
     const spawned = globalThis.__spawned;
     const back = Number(spawned[1].find((a) => a.startsWith('--hub-port=')).split('=')[1]);
-    const noteFile = process.env.HOME + '/.vscodroid/antigravity-hub.json';
-    const out = { front, back, spawned, noteAfterSpawn: JSON.parse(require('fs').readFileSync(noteFile, 'utf8')) };
+    const noteAfterSpawn = JSON.parse(fs.readFileSync(noteFile, 'utf8'));
+    const noteMode = fs.statSync(noteFile).mode & 0o777;
+    const out = { front, back, spawned, noteAfterSpawn, noteMode };
     await new Promise((r) => setTimeout(r, 150));
     out.beforeEngine = (await get(front, '/healthz')).status;
     const seen = { requests: 0 };
@@ -862,6 +868,13 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
     const before = seen.requests;
     out.foreignHost = await getAs(front, '/page', 'evil.example:' + front);
     out.foreignHostPort = await getAs(front, '/page', '127.0.0.1:' + (front + 1));
+    out.foreignPreflight = await new Promise((resolve) => {
+        const req = http.request({ host: '127.0.0.1', port: front, method: 'OPTIONS', path: '/echo-preflight', agent: false, timeout: 3000, headers: { Host: 'evil.example:' + front } }, (res) => {
+            res.resume();
+            res.on('end', () => resolve(res.statusCode));
+        });
+        req.end();
+    });
     out.noHostReached = seen.requests - before;
     out.localhostHost = await getAs(front, '/page', 'localhost:' + front);
     const reqWithHeaders = (method, path, headers) => new Promise((resolve, reject) => {
@@ -1035,7 +1048,8 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
     const upgradeRaw = (extraHeaders) => new Promise((resolve, reject) => {
         const socket = net.connect(front, '127.0.0.1', () => {
             socket.write(
-                'GET /ws HTTP/1.1\\r\\n' + extraHeaders.join('\\r\\n') +
+                'GET /ws HTTP/1.1\\r\\n' +
+                extraHeaders.join('\\r\\n') +
                 '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n',
             );
         });
@@ -1473,6 +1487,7 @@ fs.writeFileSync(
         "    : v && Array.isArray(v['@buffer']) ? Buffer.from(v['@buffer']) : v && Array.isArray(v['@uint8']) ? Uint8Array.from(v['@uint8'])\n" +
         "    : v && typeof v['@toString'] === 'string' ? { toString() { return v['@toString']; } }\n" +
         "    : v && Array.isArray(v['@flip']) ? (() => { let n = 0; return { toString() { return v['@flip'][Math.min(n++, v['@flip'].length - 1)]; } }; })()\n" +
+        "    : v && Array.isArray(v['@getterFlip']) ? (() => { const a = []; let n = 0; Object.defineProperty(a, 0, { enumerable: true, get() { return v['@getterFlip'][Math.min(n++, v['@getterFlip'].length - 1)]; } }); for (let i = 1; i < (v.rest || []).length + 1; i++) a[i] = v.rest[i - 1]; return a; })()\n" +
         "    : v === '@symbol' ? Symbol('x') : v === '@nullproto' ? Object.create(null)\n" +
         "    : v === '@throw' ? { toString() { throw new Error('boom'); } } : v));\n" +
         "const args = call.map((x) => (x === '@callback' ? function () {} : x === '@undefined' ? undefined : x));\n" +
@@ -1595,10 +1610,12 @@ for (const [how, call, expected] of [
     ['spawn', [BIONIC_LINKER, [{ '@toString': OFF_ENGINE }, '--hub'], SPAWN_OPTIONS], [OFF_ENGINE, ['--hub'], SPAWN_OPTIONS]],
     ['spawn', [BIONIC_LINKER, [bytes('./agy'), '--hub'], { cwd: OFF_BIN }], [CANONICAL_OFF_ENGINE, ['--hub'], { cwd: OFF_BIN }]],
     ['spawnSync', ['linker64', [bytes(OFF_ENGINE), '--remote-control']], [OFF_ENGINE, ['--remote-control']]],
-    // Non-string argv entries must be frozen into plain strings once so a stateful toString() cannot
-    // present a benign value during gate checks and mutate to the engine or a disallowed flag at exec.
+    // Non-string argv entries and accessor/getter array elements must be frozen into plain strings once so
+    // a stateful toString() or getter cannot present a benign value during gate checks and mutate at exec.
     ['spawn', [BIONIC_LINKER, [{ '@flip': ['/usr/bin/true', OFF_ENGINE] }, '--hub'], SPAWN_OPTIONS], [BIONIC_LINKER, ['/usr/bin/true', '--hub'], SPAWN_OPTIONS]],
     ['spawn', [BIONIC_LINKER, [{ '@flip': ['--list', OFF_ENGINE] }, '--hub'], SPAWN_OPTIONS], [BIONIC_LINKER, ['--list', '--hub'], SPAWN_OPTIONS]],
+    ['spawn', [BIONIC_LINKER, { '@getterFlip': ['/usr/bin/true', OFF_ENGINE], rest: ['--hub'] }, SPAWN_OPTIONS], [BIONIC_LINKER, ['/usr/bin/true', '--hub'], SPAWN_OPTIONS]],
+    ['spawn', [BIONIC_LINKER, { '@getterFlip': ['--list', OFF_ENGINE], rest: ['--hub'] }, SPAWN_OPTIONS], [BIONIC_LINKER, ['--list', '--hub'], SPAWN_OPTIONS]],
     // Async spawn and execFile do not throw on uncoercible argv elements (Symbol, null-prototype object,
     // or throwing toString): Node's ProcessWrap turns them into '' and still executes, so the gate must
     // substitute '' and refuse rather than bailing out.
@@ -1616,6 +1633,11 @@ assert.deepStrictEqual(
     callUnder('spawn', [HUB_ENGINE, [{ '@flip': ['--version', '--remote-control'] }], SPAWN_OPTIONS], { home: HUB_HOME }),
     ['spawn', BIONIC_LINKER, [HUB_ENGINE, '--version'], SPAWN_OPTIONS],
     'setting on, a stateful argv object was not frozen to its inspected string before passing to the linker',
+);
+assert.deepStrictEqual(
+    callUnder('spawn', [HUB_ENGINE, { '@getterFlip': ['--version', '--remote-control'], rest: [] }, SPAWN_OPTIONS], { home: HUB_HOME }),
+    ['spawn', BIONIC_LINKER, [HUB_ENGINE, '--version'], SPAWN_OPTIONS],
+    'setting on, a stateful array-index getter was not frozen to its inspected string before passing to the linker',
 );
 for (const [how, call, expected] of [
     ['spawn', [BIONIC_LINKER, [HUB_ENGINE, '--remote-control', '@symbol'], SPAWN_OPTIONS], [HUB_ENGINE, ['--remote-control', ''], SPAWN_OPTIONS]],
@@ -1913,6 +1935,7 @@ for (const [label, extra] of [
 }
 const hubRun = runHubDriver(HUB_DRIVER);
 assert.deepStrictEqual(hubRun.noteAfterSpawn, { pid: 4242, port: hubRun.back }, 'the note does not name the engine that was started and the port it was given');
+assert.strictEqual(hubRun.noteMode, 0o600, `antigravity-hub.json permissions were ${hubRun.noteMode.toString(8)}, wanted 600`);
 assert.strictEqual(hubRun.noteAfterExit, false, 'the note outlived the engine it names');
 assert.strictEqual(hubRun.spawned[0], BIONIC_LINKER, 'the engine was not started through the linker');
 assert.strictEqual(hubRun.spawned[1][0], HUB_ENGINE);
@@ -1922,6 +1945,7 @@ assert.deepStrictEqual(
     'the engine\'s other arguments changed, or its port was not swapped',
 );
 assert.strictEqual(hubRun.beforeEngine, 502, 'the extension\'s probe needs a not-ready answer while the engine is not accepting');
+assert.strictEqual(hubRun.foreignPreflight, 403, 'OPTIONS preflight with foreign Host was allowed');
 assert.strictEqual(hubRun.page.status, 200);
 assert.strictEqual(hubRun.page.body, 'hello /page?x=1', 'the body did not pass through untouched');
 assert.deepStrictEqual(hubRun.page.cookies, ['a=1', 'b=2'], 'repeated headers were merged or dropped');
@@ -2116,7 +2140,6 @@ assert.strictEqual(hubRun.engineSawWaiterLeave, true, 'a client that left before
 assert.strictEqual(hubRun.upgradeHost, `127.0.0.1:${hubRun.back}`, 'the engine saw an upgrade whose Host is not its own');
 assert.ok(hubRun.hangingEnded.error && hubRun.hangingEnded.error !== 'still open' && hubRun.hangingEnded.error !== 'no answer', 'a response open when the engine ended stayed open: ' + JSON.stringify(hubRun.hangingEnded));
 checked += 17;
-checked++;
 
 // Any app on the phone can connect to the relay, which runs in the editor server and shares its file
 // descriptors with the extension host and the terminal host. So it holds 32 connections at once and closes

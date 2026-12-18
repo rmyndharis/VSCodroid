@@ -39,6 +39,9 @@ class ClearableStorageTest {
     @TempDir
     lateinit var cacheDir: File
 
+    @TempDir
+    lateinit var noBackupDir: File
+
     private lateinit var context: Context
 
     @BeforeEach
@@ -53,6 +56,7 @@ class ClearableStorageTest {
         context = mockk(relaxed = true)
         every { context.filesDir } returns filesDir
         every { context.cacheDir } returns cacheDir
+        every { context.noBackupFilesDir } returns noBackupDir
         // getStorageBreakdown asks Environment.getProjectsDir, which reads the
         // shared-storage directory; a relaxed mock answers a File with no path.
         every { context.getExternalFilesDir(null) } returns File(filesDir.parentFile, "external")
@@ -126,39 +130,37 @@ class ClearableStorageTest {
      */
     @Test
     fun `the toolchain staging bytes the cache row counts are bytes the clear frees`() {
-        val staging = File(cacheDir, "toolchain-download/toolchain_java-1700000000/payload.bin")
+        val staging = File(noBackupDir, "toolchain-download/toolchain_java-1700000000/payload.bin")
         staging.parentFile?.mkdirs()
         staging.writeText("x".repeat(8192))
+        val legacyStaging = File(cacheDir, "toolchain-download/toolchain_ruby-1600000000/legacy.bin")
+        legacyStaging.parentFile?.mkdirs()
+        legacyStaging.writeText("y".repeat(4096))
 
-        val counted = StorageManager.getStorageBreakdown(context).getLong("cache")
+        val breakdown = StorageManager.getStorageBreakdown(context)
+        val counted = breakdown.getLong("cache")
         assertTrue(
-            counted >= 8192,
-            "the cache row does not even count these bytes, so this proves nothing",
+            counted >= 8192 + 4096,
+            "the cache row does not count active and legacy staging bytes ($counted), so this proves nothing",
         )
+        assertEquals(counted, breakdown.getLong("total"), "staging bytes should be counted once in total")
 
         val freed = StorageManager.clearCaches(context)
 
         assertTrue(!staging.exists(), "$staging survived a clear that counted it")
-        assertTrue(freed >= 8192, "only $freed bytes were reported freed")
+        assertTrue(!legacyStaging.exists(), "$legacyStaging survived a clear that counted it")
+        assertTrue(freed >= 8192 + 4096, "only $freed bytes were reported freed")
     }
 
-    /**
-     * And the directory a download is still using is left alone, which is why
-     * this is not one more line beside the others. Each transfer writes its
-     * archive, expands it and copies out of it in a directory of its own;
-     * removing that under a running download fails the transfer, and can leave
-     * the copy into `usr/` reading a tree being deleted beneath it. The storage
-     * screen is exactly where a user goes while a large download is running.
-     */
     @Test
     fun `a staging directory a running download owns survives the clear`() {
         mockkObject(ToolchainManager.Companion)
         every { ToolchainManager.packsDownloading() } returns mapOf("toolchain_java" to 40)
 
-        val live = File(cacheDir, "toolchain-download/toolchain_java-1700000000/payload.bin")
+        val live = File(noBackupDir, "toolchain-download/toolchain_java-1700000000/payload.bin")
         live.parentFile?.mkdirs()
         live.writeText("x".repeat(8192))
-        val abandoned = File(cacheDir, "toolchain-download/toolchain_ruby-1600000000/payload.bin")
+        val abandoned = File(noBackupDir, "toolchain-download/toolchain_ruby-1600000000/payload.bin")
         abandoned.parentFile?.mkdirs()
         abandoned.writeText("x".repeat(8192))
 
@@ -166,6 +168,42 @@ class ClearableStorageTest {
 
         assertTrue(live.exists(), "$live was pulled out from under a running download")
         assertTrue(!abandoned.exists(), "$abandoned belongs to no download and should have gone")
+    }
+
+    @Test
+    fun `a staging directory owned by an in-flight toolchain install survives the clear`() {
+        ToolchainManager.installsInFlight.add("toolchain_python")
+        try {
+            val installing = File(noBackupDir, "toolchain-download/toolchain_python-1700000000/extract.bin")
+            installing.parentFile?.mkdirs()
+            installing.writeText("x".repeat(8192))
+            val abandoned = File(noBackupDir, "toolchain-download/toolchain_ruby-1600000000/payload.bin")
+            abandoned.parentFile?.mkdirs()
+            abandoned.writeText("x".repeat(8192))
+
+            StorageManager.clearCaches(context)
+
+            assertTrue(installing.exists(), "$installing was pulled out from under an in-flight install")
+            assertTrue(!abandoned.exists(), "$abandoned belongs to no install and should have gone")
+        } finally {
+            ToolchainManager.installsInFlight.remove("toolchain_python")
+        }
+    }
+
+    @Test
+    fun `null noBackupFilesDir falls back to filesDir without double-counting total`() {
+        every { context.noBackupFilesDir } returns null
+        val fallbackStaging = File(filesDir, "toolchain-download/toolchain_java-1700000000/payload.bin")
+        fallbackStaging.parentFile?.mkdirs()
+        fallbackStaging.writeText("z".repeat(4096))
+
+        val breakdown = StorageManager.getStorageBreakdown(context)
+        assertEquals(4096L, breakdown.getLong("cache"))
+        assertEquals(4096L, breakdown.getLong("total"))
+
+        val freed = StorageManager.clearCaches(context)
+        assertTrue(!fallbackStaging.exists())
+        assertTrue(freed >= 4096L)
     }
 
     /**

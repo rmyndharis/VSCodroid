@@ -84,11 +84,12 @@ jobs:
   build-release:
     name: Build Release
     runs-on: ubuntu-latest
-    # The toolchain manifest signing key is read from this environment. It
-    # allows only main and v* tags, so a workflow on any other branch cannot
-    # read what is stored in it, and a dispatch from another ref is refused
-    # before the first step. The keystore secrets remain repository secrets;
-    # deployments to this environment require a reviewer.
+    # All five release secrets (TOOLCHAIN_SIGNING_KEY_PEM, KEYSTORE_BASE64,
+    # KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD) are stored in the
+    # `release` environment rather than repository secrets. It allows only
+    # main and v* tags, so a workflow on any other branch cannot read what is
+    # stored in it, and a dispatch from another ref is refused before the
+    # first step. Deployments to this environment require a reviewer.
     environment: release
     # Two Gradle release builds plus ~450 MB of toolchain downloads, ~90 MB of
     # them the C/C++ toolchain's. Raised before the first tag rather than after
@@ -972,23 +973,32 @@ jobs:
         working-directory: android
         run: ./gradlew assembleDebugAndroidTest
 
-      # Decode signing keystore from base64 secret
+      # Decode signing keystore from base64 secret in the `release` environment.
       #
-      # The emptiness test is the whole of the addition, and it is not
-      # theoretical: an unset or cleared KEYSTORE_BASE64 makes base64 read empty
-      # input, exit 0, and leave a zero-byte keystore.jks. The first complaint
-      # then comes from validateSigningRelease inside assembleRelease below,
-      # naming a keystore format rather than the secret, an hour into a release.
-      # A malformed secret already fails here: `base64 -d` is the last command
-      # of the pipeline, so its status is the pipeline's.
+      # Validates all four keystore secrets from the `release` environment
+      # before decoding. An unset or cleared KEYSTORE_BASE64 makes base64 read
+      # empty input, exit 0, and leave a zero-byte keystore.jks, and an empty
+      # password/alias fails only later inside validateSigningRelease an hour
+      # into a release. A malformed secret already fails here: `base64 -d` is
+      # the last command of the pipeline, so its status is the pipeline's.
       - name: Decode keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          for secret_name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!secret_name:-}" ]; then
+              echo "::error::$secret_name is unset or empty in the 'release' environment;" \
+                   "all four keystore secrets must be configured in the 'release' environment."
+              exit 1
+            fi
+          done
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/keystore.jks
           if [ ! -s android/keystore.jks ]; then
-            echo "::error::KEYSTORE_BASE64 decoded to nothing. The repository" \
-                 "secret is unset or empty; the signing key is not in this build."
+            echo "::error::KEYSTORE_BASE64 decoded to nothing. The 'release'" \
+                 "environment secret is invalid or empty; the signing key is not in this build."
             exit 1
           fi
 

@@ -218,8 +218,35 @@ class SafReplacedDocumentTest : SafInitialSyncTestBase() {
 
         assertEquals("saved in the editor", mirrorFile("notes.txt").readText())
         assertEquals(listOf("notes.txt"), names(), "a copy was kept of bytes the device holds already")
+        assertTrue(written.isEmpty(), "a delivered save under a coarser clock was rewritten to the device: $written")
         assertEquals(emptyList<String>(), localCopies)
         assertEquals(1, reads, "the document was read from the device more than once to find that nothing changed")
+        assertEquals(DEVICE_TIME + 60_000, mirrorFile("notes.txt").lastModified(), "the mirror copy was not restamped to the provider time")
+    }
+
+    @Test
+    fun `a genuine local edit after a delivered save under a coarser clock writes back without a device copy`() {
+        mirrorFile("notes.txt").apply {
+            writeText("saved in the editor")
+            assertTrue(setLastModified(DEVICE_TIME + 60_900))
+        }
+        val identity = SafSyncEngine(context).identityLine("notes.txt", mirrorFile("notes.txt"))
+        record.writeText(SafSyncEngine.RECORD_HEADER + "\n" + SafSyncEngine.recordLine(identity, digestOf("saved in the editor")))
+        mirrorFile("notes.txt").apply {
+            writeText("edited locally afterwards")
+            assertTrue(setLastModified(DEVICE_TIME + 61_000))
+        }
+        deviceHolds("saved in the editor", DEVICE_TIME + 60_000)
+
+        sync()
+
+        assertEquals(
+            "edited locally afterwards",
+            written["doc-uri:doc:notes.txt"]?.toString(Charsets.UTF_8),
+            "the genuine local edit was not written back to the device",
+        )
+        assertEquals(listOf("notes.txt"), names(), "a spare .device- copy was created for our own delivered save")
+        assertEquals("edited locally afterwards", mirrorFile("notes.txt").readText())
     }
 
     /**
