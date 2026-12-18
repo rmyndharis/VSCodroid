@@ -2970,6 +2970,13 @@ class BuildAndDeviceScriptsTest(unittest.TestCase):
         npm = (SOURCE / "scripts/download-npm.sh").read_text()
         if re_module.search(r'NODE_VERSION="\$\{NODE_VERSION:-' + re_module.escape(version) + r'\}"', addons):
             self.assertIn(f'NODE_TARBALL_SHA256="{pins["NODE_SHA256_ARM64"]}"', npm)
+        pnpm_pins = dict(re_module.findall(r"(?m)^ARG (PNPM(?:_EXE)?_SHA256(?:_ARM64|_X64)?)=([0-9a-f]{64})$", text))
+        self.assertEqual({"PNPM_SHA256", "PNPM_EXE_SHA256_ARM64", "PNPM_EXE_SHA256_X64"}, set(pnpm_pins), text)
+        self.assertIn('npm install -g --offline --omit=optional "./$pnpm_exe_tarball"', text)
+        self.assertIn('npm install -g --offline --omit=optional "./$pnpm_tarball"', text)
+        workflow = (SOURCE / ".github/workflows/codeoss-build.yml").read_text()
+        self.assertIn('npm install -g --offline --omit=optional "./${pnpm_exe_tarball}"', workflow)
+        self.assertIn('npm install -g --offline --omit=optional "./${pnpm_tarball}"', workflow)
 
     # -- write-build-manifest.py -----------------------------------------
 

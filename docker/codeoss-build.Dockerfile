@@ -25,8 +25,13 @@ ENV DEBIAN_FRONTEND=noninteractive
 ARG NODE_VERSION=24.22.3
 
 # Matches packageManager in root package.json at the VS Code tag being built.
+# pnpm 12's wrapper package resolves its native binary from @pnpm/exe.linux-<arch>,
+# so pin both the wrapper and the per-architecture executable tarball for offline
+# installation.
 ARG PNPM_VERSION=12.16.0
 ARG PNPM_SHA256=27711dcf64784549d4d617fcc114062e25c2b5d49d5ee53fede8895541967670
+ARG PNPM_EXE_SHA256_ARM64=723fdc3b7fd07b76491babf49bbd6aca645a720509ca8007e0eb81f7ff82ebbf
+ARG PNPM_EXE_SHA256_X64=b5485196241eb63259c9083384769ed1c011fdd14367ea22d44d9cc26f405a9d
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
@@ -63,23 +68,28 @@ ARG NODE_SHA256_X64=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66
 # cleared by mistake fails closed rather than comparing against nothing.
 RUN set -eux; \
     case "$(dpkg --print-architecture)" in \
-        arm64) node_arch=arm64; node_sha256="$NODE_SHA256_ARM64" ;; \
-        amd64) node_arch=x64; node_sha256="$NODE_SHA256_X64" ;; \
+        arm64) node_arch=arm64; node_sha256="$NODE_SHA256_ARM64"; pnpm_exe_sha256="$PNPM_EXE_SHA256_ARM64" ;; \
+        amd64) node_arch=x64; node_sha256="$NODE_SHA256_X64"; pnpm_exe_sha256="$PNPM_EXE_SHA256_X64" ;; \
         *) echo "unsupported build arch: $(dpkg --print-architecture)" >&2; exit 1 ;; \
     esac; \
     test -n "$node_sha256"; \
     test -n "$PNPM_SHA256"; \
+    test -n "$pnpm_exe_sha256"; \
     tarball="node-v${NODE_VERSION}-linux-${node_arch}.tar.xz"; \
     pnpm_tarball="pnpm-${PNPM_VERSION}.tgz"; \
+    pnpm_exe_tarball="exe.linux-${node_arch}-${PNPM_VERSION}.tgz"; \
     cd /tmp; \
     curl -fsSL -o "$tarball" "https://nodejs.org/dist/v${NODE_VERSION}/$tarball"; \
     echo "$node_sha256  $tarball" | sha256sum -c -; \
     tar -xJf "$tarball" -C /usr/local --strip-components=1; \
     rm -f "$tarball"; \
+    curl -fsSL -o "$pnpm_exe_tarball" "https://registry.npmjs.org/@pnpm/exe.linux-${node_arch}/-/$pnpm_exe_tarball"; \
+    echo "$pnpm_exe_sha256  $pnpm_exe_tarball" | sha256sum -c -; \
     curl -fsSL -o "$pnpm_tarball" "https://registry.npmjs.org/pnpm/-/$pnpm_tarball"; \
     echo "$PNPM_SHA256  $pnpm_tarball" | sha256sum -c -; \
-    npm install -g --offline "$pnpm_tarball"; \
-    rm -f "$pnpm_tarball"; \
+    npm install -g --offline --omit=optional "./$pnpm_exe_tarball"; \
+    npm install -g --offline --omit=optional "./$pnpm_tarball"; \
+    rm -f "$pnpm_exe_tarball" "$pnpm_tarball"; \
     node --version; \
     npm --version; \
     pnpm --version
