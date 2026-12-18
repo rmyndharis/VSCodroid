@@ -626,9 +626,19 @@ class NodeService : Service() {
      * first server of a process.
      */
     private fun stopEnded() {
+        val release = releaseOriginOnStop
+        if (release?.getAndSet(false) == true) {
+            // Keep stopInFlight set until the blocking away-origin release completes off-main.
+            val processes = processManager
+            stopOffMainThread(
+                stop = { processes.releaseAwayOrigin() },
+                onMain = mainExecutor,
+                ended = ::stopEnded,
+            )
+            return
+        }
         stopInFlight = false
         stopInFlightProcessWide = false
-        if (releaseOriginOnStop?.getAndSet(false) == true) processManager.releaseAwayOrigin()
         if (isServiceRunning) {
             launchServer()
             return

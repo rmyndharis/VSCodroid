@@ -20,17 +20,36 @@ import org.json.JSONObject
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.nio.channels.SeekableByteChannel
+import java.nio.file.DirectoryStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.OpenOption
+import java.nio.file.Path
+import java.nio.file.SecureDirectoryStream
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileAttribute
+import java.nio.file.attribute.FileAttributeView
+import java.nio.file.attribute.FileTime
+import java.nio.file.attribute.GroupPrincipal
+import java.nio.file.attribute.PosixFileAttributeView
+import java.nio.file.attribute.PosixFileAttributes
+import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.attribute.UserPrincipal
 import java.util.Collections
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
@@ -143,10 +162,142 @@ class ServiceLifecycleHardeningTest {
 
         service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
         end!!.run()
+        assertTrue(
+            NodeService.isStopInFlight,
+            "isStopInFlight must remain true until deferred releaseAwayOrigin completes",
+        )
+        assertFalse("stopSelf" in events, "stopSelf must not run before deferred releaseAwayOrigin finishes")
 
+        runEnd()
+
+        assertFalse(NodeService.isStopInFlight, "isStopInFlight must clear once releaseAwayOrigin finishes")
         verify(exactly = 1) { processes.releaseAwayOrigin() }
+        assertTrue("releaseAwayOrigin on server-stop" in events)
         assertTrue("stopSelf" in events)
         assertFalse("launchServer" in events)
+        assertTrue(
+            events.indexOf("releaseAwayOrigin on server-stop") < events.indexOf("stopSelf"),
+            "releaseAwayOrigin must complete before stopSelf: $events",
+        )
+    }
+
+    @Test
+    fun `stopEnded dispatches releaseAwayOrigin on server-stop thread and holds stopInFlight until release completes`() {
+        val releaseStarted = CountDownLatch(1)
+        val allowReleaseFinish = CountDownLatch(1)
+        every { processes.releaseAwayOrigin() } answers {
+            events += "releaseAwayOrigin on ${Thread.currentThread().name}"
+            releaseStarted.countDown()
+            assertTrue(allowReleaseFinish.await(5, TimeUnit.SECONDS))
+        }
+
+        service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+        release.countDown()
+        val firstEnd = posted.poll(10, TimeUnit.SECONDS)!!
+        Thread.getAllStackTraces().keys.filter { it.name == "server-stop" }.forEach { it.join(5_000) }
+
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
+        firstEnd.run()
+
+        assertTrue(releaseStarted.await(5, TimeUnit.SECONDS), "releaseAwayOrigin was not dispatched off main")
+        assertTrue(NodeService.isStopInFlight, "isStopInFlight must remain true while releaseAwayOrigin runs")
+        assertTrue(posted.isEmpty(), "second stopEnded must not be posted before releaseAwayOrigin returns")
+
+        allowReleaseFinish.countDown()
+        runEnd()
+
+        assertFalse(NodeService.isStopInFlight)
+        assertTrue("releaseAwayOrigin on server-stop" in events)
+        assertEquals(
+            listOf(
+                "stopServer on server-stop",
+                "releaseAwayOrigin on server-stop",
+                "stopForeground ${ServiceCompat.STOP_FOREGROUND_REMOVE}",
+                "removeNotification",
+                "stopSelf",
+                "told",
+            ),
+            events.toList(),
+        )
+    }
+
+    @Test
+    fun `rapid ACTION_RESTART then ACTION_STOP then ACTION_START waits for releaseAwayOrigin before launching`() {
+        val releaseStarted = CountDownLatch(1)
+        val allowReleaseFinish = CountDownLatch(1)
+        every { processes.releaseAwayOrigin() } answers {
+            events += "releaseAwayOrigin on ${Thread.currentThread().name}"
+            releaseStarted.countDown()
+            assertTrue(allowReleaseFinish.await(5, TimeUnit.SECONDS))
+        }
+
+        service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+        release.countDown()
+        val firstEnd = posted.poll(10, TimeUnit.SECONDS)!!
+        Thread.getAllStackTraces().keys.filter { it.name == "server-stop" }.forEach { it.join(5_000) }
+
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
+        firstEnd.run()
+
+        assertTrue(releaseStarted.await(5, TimeUnit.SECONDS))
+        service.onStartCommand(command(null), 0, 3)
+        assertFalse("launchServer" in events, "ACTION_START must wait until releaseAwayOrigin completes")
+        assertTrue(NodeService.isStopInFlight)
+
+        allowReleaseFinish.countDown()
+        runEnd()
+
+        assertFalse(NodeService.isStopInFlight)
+        assertFalse("stopSelf" in events)
+        assertEquals(
+            listOf(
+                "stopServer on server-stop",
+                "releaseAwayOrigin on server-stop",
+                "launchServer",
+            ),
+            events.toList(),
+        )
+    }
+
+    @Test
+    fun `releaseAwayOrigin throwing an exception still completes teardown and clears stopInFlight`() {
+        every { processes.releaseAwayOrigin() } throws IllegalStateException("gateway release failed")
+
+        service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+        release.countDown()
+        val firstEnd = posted.poll(10, TimeUnit.SECONDS)!!
+        Thread.getAllStackTraces().keys.filter { it.name == "server-stop" }.forEach { it.join(5_000) }
+
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
+        firstEnd.run()
+        runEnd()
+
+        assertFalse(NodeService.isStopInFlight, "stopInFlight must clear even if releaseAwayOrigin throws")
+        assertTrue(events.containsAll(listOf("stopForeground ${ServiceCompat.STOP_FOREGROUND_REMOVE}", "removeNotification", "stopSelf", "told")))
+        assertFalse("launchServer" in events)
+    }
+
+    @Test
+    fun `releaseAwayOrigin throwing an exception still launches pending ACTION_START`() {
+        every { processes.releaseAwayOrigin() } throws IllegalStateException("gateway release failed")
+
+        service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+        release.countDown()
+        val firstEnd = posted.poll(10, TimeUnit.SECONDS)!!
+        Thread.getAllStackTraces().keys.filter { it.name == "server-stop" }.forEach { it.join(5_000) }
+
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
+        service.onStartCommand(command(null), 0, 3)
+        firstEnd.run()
+        runEnd()
+
+        assertFalse(NodeService.isStopInFlight)
+        assertTrue("launchServer" in events)
+        assertFalse("stopSelf" in events)
     }
 
     @Test
@@ -161,7 +312,13 @@ class ServiceLifecycleHardeningTest {
             isAccessible = true
         }
 
+        val readToken = ProcessManager::class.java.getDeclaredMethod("readTokenFile").apply {
+            isAccessible = true
+        }
+
         assertEquals(true, rotate.invoke(manager))
+        val firstToken = readToken.invoke(manager) as? String
+        assertTrue(firstToken != null && runCatching { UUID.fromString(firstToken) }.isSuccess)
         assertEquals(
             PosixFilePermissions.fromString("rw-------"),
             Files.getPosixFilePermissions(tokenFile.toPath()),
@@ -170,11 +327,109 @@ class ServiceLifecycleHardeningTest {
 
         Files.setPosixFilePermissions(tokenFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
         assertEquals(true, rotate.invoke(manager))
+        val secondToken = readToken.invoke(manager) as? String
+        assertTrue(secondToken != null && runCatching { UUID.fromString(secondToken) }.isSuccess)
+        assertNotEquals(firstToken, secondToken, "rotation must mint a new UUID token")
         assertEquals(
             PosixFilePermissions.fromString("rw-------"),
             Files.getPosixFilePermissions(tokenFile.toPath()),
             "in-place token rotation must ensure 0600 permissions",
         )
+
+        Files.setPosixFilePermissions(tokenFile.toPath(), PosixFilePermissions.fromString("r--------"))
+        assertEquals(true, rotate.invoke(manager))
+        val thirdToken = readToken.invoke(manager) as? String
+        assertTrue(thirdToken != null && runCatching { UUID.fromString(thirdToken) }.isSuccess)
+        assertNotEquals(secondToken, thirdToken, "0400 rotation must mint a new UUID token")
+        assertEquals(
+            PosixFilePermissions.fromString("rw-------"),
+            Files.getPosixFilePermissions(tokenFile.toPath()),
+            "0400 token file must be restored to 0600 permissions",
+        )
+    }
+
+    @Test
+    fun `rotateConnectionToken falls back to delete and CREATE_NEW 0600 when chmod fails`() {
+        mockkObject(Environment)
+        val tokenFile = File(tempDir, "data/token").apply {
+            parentFile!!.mkdirs()
+            writeText("stale-token-before-chmod-failure")
+        }
+        Files.setPosixFilePermissions(tokenFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+        val originalInode = Files.getAttribute(tokenFile.toPath(), "unix:ino")
+        every { Environment.getConnectionTokenPath(any()) } returns tokenFile.path
+
+        mockkStatic(Files::class)
+        every { Files.newDirectoryStream(any<Path>()) } answers {
+            val dir = firstArg<Path>()
+            val real = callOriginal() as SecureDirectoryStream<Path>
+            if (dir == tempDir.toPath()) ChmodFailingSecureDirectoryStream(real) else real
+        }
+
+        val gateway = EditorGateway().also { gateways += it }
+        val manager = ProcessManager(context, gateway).also { managers += it }
+        val rotate = ProcessManager::class.java.getDeclaredMethod("rotateConnectionToken").apply {
+            isAccessible = true
+        }
+        val readToken = ProcessManager::class.java.getDeclaredMethod("readTokenFile").apply {
+            isAccessible = true
+        }
+
+        assertEquals(true, rotate.invoke(manager))
+        val rotated = readToken.invoke(manager) as? String
+        assertTrue(rotated != null && runCatching { UUID.fromString(rotated) }.isSuccess)
+        assertNotEquals("stale-token-before-chmod-failure", rotated)
+        assertEquals(
+            PosixFilePermissions.fromString("rw-------"),
+            Files.getPosixFilePermissions(tokenFile.toPath()),
+            "chmod failure fallback must create a fresh 0600 file",
+        )
+        assertNotEquals(
+            originalInode,
+            Files.getAttribute(tokenFile.toPath(), "unix:ino"),
+            "chmod failure must fall back to delete + CREATE_NEW rather than writing through the old inode",
+        )
+    }
+
+    @Test
+    fun `rotateConnectionToken rejects parent symlinks, escaped paths, and symlinked filesDir`() {
+        mockkObject(Environment)
+        val outside = File(tempDir.parentFile, "outside-${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            val gateway = EditorGateway().also { gateways += it }
+            val manager = ProcessManager(context, gateway).also { managers += it }
+            val rotate = ProcessManager::class.java.getDeclaredMethod("rotateConnectionToken").apply {
+                isAccessible = true
+            }
+
+            // Parent directory symlink under filesDir pointing outside.
+            val linkedParent = File(tempDir, "linked-parent")
+            Files.createSymbolicLink(linkedParent.toPath(), outside.toPath())
+            every { Environment.getConnectionTokenPath(any()) } returns File(linkedParent, "token").path
+            assertEquals(false, rotate.invoke(manager), "symlinked parent directory must be rejected")
+            assertFalse(File(outside, "token").exists(), "must not create token through symlinked parent")
+
+            // Path with '..' traversal out of filesDir.
+            File(tempDir, "data").mkdirs()
+            every { Environment.getConnectionTokenPath(any()) } returns "${tempDir.path}/data/../outside-rel/token"
+            assertEquals(false, rotate.invoke(manager), "dot-dot segments in token path must be rejected")
+            assertFalse(File(tempDir, "outside-rel/token").exists())
+
+            // Path strictly outside filesDir.
+            every { Environment.getConnectionTokenPath(any()) } returns File(outside, "direct-token").path
+            assertEquals(false, rotate.invoke(manager), "token path outside filesDir must be rejected")
+            assertFalse(File(outside, "direct-token").exists())
+
+            // Symlinked context.filesDir.
+            val symlinkedFiles = File(tempDir, "symlinked-files")
+            Files.createSymbolicLink(symlinkedFiles.toPath(), outside.toPath())
+            every { context.filesDir } returns symlinkedFiles
+            every { Environment.getConnectionTokenPath(any()) } returns File(symlinkedFiles, "data/token").path
+            assertEquals(false, rotate.invoke(manager), "symlinked filesDir must be rejected")
+            assertFalse(File(outside, "data/token").exists())
+        } finally {
+            outside.deleteRecursively()
+        }
     }
 
     @Test
@@ -201,7 +456,81 @@ class ServiceLifecycleHardeningTest {
         assertNull(readToken.invoke(manager), "token with invalid characters must be rejected")
 
         tokenFile.writeText("  valid_Token-123 \n")
+        assertNull(readToken.invoke(manager), "leading/trailing spaces must not be trimmed")
+
+        tokenFile.writeText("  valid_Token-123\n")
+        assertNull(readToken.invoke(manager), "leading spaces must be rejected")
+
+        tokenFile.writeText("valid_Token-123 \n")
+        assertNull(readToken.invoke(manager), "trailing spaces must be rejected")
+
+        tokenFile.writeText("valid_Token-123\n")
         assertEquals("valid_Token-123", readToken.invoke(manager))
+
+        tokenFile.writeText("valid_Token-123\r\n")
+        assertEquals("valid_Token-123", readToken.invoke(manager))
+
+        tokenFile.writeText("valid_Token-123\r")
+        assertEquals("valid_Token-123", readToken.invoke(manager))
+    }
+
+    @Test
+    @Timeout(5)
+    fun `readTokenFile enforces 4096 byte boundary and rejects directories, FIFOs, dangling symlinks, and parent symlinks`() {
+        mockkObject(Environment)
+        val tokenFile = File(tempDir, "data/token").apply { parentFile!!.mkdirs() }
+        every { Environment.getConnectionTokenPath(any()) } returns tokenFile.path
+
+        val gateway = EditorGateway().also { gateways += it }
+        val manager = ProcessManager(context, gateway).also { managers += it }
+        val readToken = ProcessManager::class.java.getDeclaredMethod("readTokenFile").apply {
+            isAccessible = true
+        }
+
+        // Exact 4096-byte boundary.
+        val exact4096 = "a".repeat(4096)
+        tokenFile.writeText(exact4096)
+        assertEquals(exact4096, readToken.invoke(manager), "4096-byte token must be accepted")
+
+        tokenFile.writeText("a".repeat(4094) + "\r\n")
+        assertEquals("a".repeat(4094), readToken.invoke(manager), "4096-byte file with CRLF must be accepted")
+
+        tokenFile.writeText("a".repeat(4096) + "\n")
+        assertNull(readToken.invoke(manager), "4097-byte token file must be rejected")
+
+        // Directory at token path.
+        assertTrue(tokenFile.delete())
+        assertTrue(tokenFile.mkdir())
+        assertNull(readToken.invoke(manager), "directory at token path must be rejected")
+        assertTrue(tokenFile.delete())
+
+        // Dangling symlink at token path.
+        Files.createSymbolicLink(tokenFile.toPath(), File(tempDir, "missing-target").toPath())
+        assertNull(readToken.invoke(manager), "dangling symlink at token path must be rejected")
+        Files.delete(tokenFile.toPath())
+
+        // FIFO (named pipe) at token path must be rejected immediately without blocking.
+        val mkfifoExit = ProcessBuilder("mkfifo", tokenFile.path).start().waitFor()
+        assertEquals(0, mkfifoExit, "mkfifo must succeed on test host")
+        assertNull(readToken.invoke(manager), "FIFO at token path must be rejected without blocking")
+        Files.delete(tokenFile.toPath())
+
+        // Parent directory symlink pointing outside filesDir.
+        val outside = File(tempDir.parentFile, "outside-read-${UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            File(outside, "token").writeText("valid-outside-token")
+            val linkedParent = File(tempDir, "linked-read-parent")
+            Files.createSymbolicLink(linkedParent.toPath(), outside.toPath())
+            every { Environment.getConnectionTokenPath(any()) } returns File(linkedParent, "token").path
+            assertNull(readToken.invoke(manager), "symlinked parent directory must be rejected")
+
+            // Escaped relative path must be rejected.
+            every { Environment.getConnectionTokenPath(any()) } returns "${tempDir.path}/data/../data/token"
+            tokenFile.writeText("valid-token")
+            assertNull(readToken.invoke(manager), "dot-dot segments in token path must be rejected")
+        } finally {
+            outside.deleteRecursively()
+        }
     }
 
     @Test
@@ -348,6 +677,10 @@ class ServiceLifecycleHardeningTest {
             verify(exactly = 1) { gateway.selectBackend(recordedSocket, runId) }
             verify(exactly = 1) { gateway.withdrawBackend(runId) }
             assertEquals(listOf(4243), reaped, "mid-probe token loss must still reap the recorded server")
+            assertFalse(
+                File(tempDir, "server/editor-server.pid").exists(),
+                "mid-probe token loss must delete editor-server.pid",
+            )
         } finally {
             stub.close()
             stubThread.join(1_000)
@@ -374,5 +707,46 @@ class ServiceLifecycleHardeningTest {
         assertTrue(Files.isRegularFile(tokenFile.toPath()))
         assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(tokenFile.toPath()))
         assertEquals("keep-me-unchanged", victimTarget.readText(), "symlink target must not be modified")
+    }
+
+    private class ChmodFailingSecureDirectoryStream(
+        private val delegate: SecureDirectoryStream<Path>,
+    ) : SecureDirectoryStream<Path> by delegate {
+        override fun newDirectoryStream(path: Path, vararg options: LinkOption): SecureDirectoryStream<Path> =
+            ChmodFailingSecureDirectoryStream(delegate.newDirectoryStream(path, *options))
+
+        override fun newByteChannel(
+            path: Path,
+            options: Set<OpenOption>,
+            vararg attrs: FileAttribute<*>,
+        ): SeekableByteChannel = delegate.newByteChannel(path, options, *attrs)
+
+        @Suppress("UNCHECKED_CAST")
+        override fun <V : FileAttributeView> getFileAttributeView(
+            path: Path,
+            type: Class<V>,
+            vararg options: LinkOption,
+        ): V {
+            val view = delegate.getFileAttributeView(path, type, *options)
+            if (type == PosixFileAttributeView::class.java && view is PosixFileAttributeView) {
+                return object : PosixFileAttributeView {
+                    override fun name(): String = view.name()
+                    override fun readAttributes(): PosixFileAttributes = view.readAttributes()
+                    override fun setTimes(
+                        lastModifiedTime: FileTime?,
+                        lastAccessTime: FileTime?,
+                        createTime: FileTime?,
+                    ) = view.setTimes(lastModifiedTime, lastAccessTime, createTime)
+
+                    override fun setOwner(owner: UserPrincipal) = view.setOwner(owner)
+                    override fun getOwner(): UserPrincipal = view.getOwner()
+                    override fun setGroup(group: GroupPrincipal) = view.setGroup(group)
+                    override fun setPermissions(perms: Set<PosixFilePermission>) {
+                        throw IOException("chmod refused")
+                    }
+                } as V
+            }
+            return view
+        }
     }
 }
