@@ -273,7 +273,7 @@ internal fun bundledDirsToExtract(
     uninstalled: Set<String> = emptySet(),
     listed: Set<String>? = null,
     userInstalled: Set<String> = emptySet(),
-    userInstalledIds: Set<String> = emptySet(),
+    userInstalledIds: Set<String>? = null,
 ): List<String> {
     // An abandoned directory is wreckage, not an install: it must not count as
     // a copy of its own version that makes unpacking it redundant. Nor does one
@@ -295,12 +295,18 @@ internal fun bundledDirsToExtract(
         .mapNotNull(::splitExtensionDir)
         .map { it.first.lowercase(Locale.ROOT) }
         .toSet()
-    val userInstalledIdSet = userInstalledIds.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
-    val userInstalledDirIds = counted
-        .filter { it in userInstalled }
-        .mapNotNull(::splitExtensionDir)
-        .map { it.first.lowercase(Locale.ROOT) }
-        .toSet()
+    val userInstalledIdSet = userInstalledIds
+        ?.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
+        .orEmpty()
+    val userInstalledDirIds = if (userInstalledIds == null) {
+        counted
+            .filter { it in userInstalled }
+            .mapNotNull(::splitExtensionDir)
+            .map { it.first.lowercase(Locale.ROOT) }
+            .toSet()
+    } else {
+        emptySet()
+    }
     return bundled.filter { dir ->
         if (dir.startsWith(OWN_EXTENSION_PREFIX)) return@filter true
         if (dir in present && dir !in abandoned) return@filter false

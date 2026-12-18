@@ -619,3 +619,55 @@ internal fun unlinkRedirectedPath(root: File, dir: File): Boolean {
         false
     }
 }
+
+
+/**
+ * Whether [file] sits strictly inside [root] with no symbolic-link ancestor
+ * between [root] and [file]'s parent directory.
+ */
+internal fun hasUnredirectedParent(root: File, file: File): Boolean = runCatching {
+    val base = root.canonicalFile
+    val expected = File(base, file.relativeTo(root).path).absoluteFile
+    expected == expected.normalize() && expected.path.startsWith(base.path + File.separator) &&
+        expected.parentFile.canonicalFile == expected.parentFile
+}.getOrDefault(false)
+
+
+/**
+ * Ensures [dir] inside [root] already exists as a real directory with no
+ * symbolic links along its path from [root], unlinking any redirected symlink
+ * components inside [root] without touching their targets. Does not create
+ * [dir] when it is absent.
+ */
+internal fun ensureUnredirectedExistingDir(root: File, dir: File): Boolean {
+    if (!hasUnredirectedParent(root, dir) || Files.isSymbolicLink(dir.toPath())) {
+        if (!unlinkRedirectedPath(root, dir) ||
+            !hasUnredirectedParent(root, dir) ||
+            Files.isSymbolicLink(dir.toPath())
+        ) {
+            return false
+        }
+    }
+    return dir.isDirectory
+}
+
+
+/**
+ * Ensures [dir] inside [root] exists as a real directory with no symbolic
+ * links along its path from [root], unlinking any redirected symlink
+ * components inside [root] without touching their targets before creating it.
+ */
+internal fun ensureUnredirectedDir(root: File, dir: File): Boolean {
+    if (!hasUnredirectedParent(root, dir) || Files.isSymbolicLink(dir.toPath())) {
+        if (!unlinkRedirectedPath(root, dir) ||
+            !hasUnredirectedParent(root, dir) ||
+            Files.isSymbolicLink(dir.toPath())
+        ) {
+            return false
+        }
+    }
+    return (dir.isDirectory || dir.mkdirs()) &&
+        hasUnredirectedParent(root, dir) &&
+        !Files.isSymbolicLink(dir.toPath()) &&
+        dir.isDirectory
+}

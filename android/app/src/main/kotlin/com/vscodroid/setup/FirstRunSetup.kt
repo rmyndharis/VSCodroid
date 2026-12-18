@@ -233,10 +233,15 @@ class FirstRunSetup(
             emptyArray()
         }
         val extensionsToExtract = if (bundledExtensions.isNotEmpty()) {
-            bundledExtensionsToExtract(
-                File(context.filesDir, "home/.vscodroid/extensions"),
-                bundledExtensions.toList(),
-            )
+            val extensionsDir = File(context.filesDir, "home/.vscodroid/extensions")
+            if (hasUnredirectedParent(extensionsDir) && !Files.isSymbolicLink(extensionsDir.toPath())) {
+                bundledExtensionsToExtract(
+                    extensionsDir,
+                    bundledExtensions.toList(),
+                )
+            } else {
+                bundledExtensions.toList()
+            }
         } else {
             emptyList()
         }
@@ -1928,12 +1933,8 @@ class FirstRunSetup(
         }
     }
 
-    internal fun hasUnredirectedParent(file: File): Boolean = runCatching {
-        val base = context.filesDir.canonicalFile
-        val expected = File(base, file.relativeTo(context.filesDir).path).absoluteFile
-        expected == expected.normalize() && expected.path.startsWith(base.path + File.separator) &&
-            expected.parentFile.canonicalFile == expected.parentFile
-    }.getOrDefault(false)
+    internal fun hasUnredirectedParent(file: File): Boolean =
+        hasUnredirectedParent(context.filesDir, file)
 
     /**
      * Records the setup that has just completed, and retires the attempt marker.

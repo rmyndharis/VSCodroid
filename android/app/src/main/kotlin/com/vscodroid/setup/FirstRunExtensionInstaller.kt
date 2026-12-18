@@ -48,7 +48,7 @@ internal fun FirstRunSetup.bundledExtensionsToExtract(extensionsDir: File, bundl
     // [bundledDirsToExtract], and a directory belonging to a user's own
     // gallery install is not ours to call unfinished.
     val abandoned = installed
-        .filter { it in bundled && unpackWasAbandoned(File(extensionsDir, it)) }
+        .filter { unpackWasAbandoned(File(extensionsDir, it)) }
         .toSet()
     // And which fetched ids the user has removed, so they are not unpacked
     // into a directory nothing would list. The manifest reconcile below
@@ -308,10 +308,10 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
     val sweptAlready = retiredExtensionsSwept()
     val owed = retiredIdsToSweep(sweptAlready)
     if (owed.isNotEmpty()) {
-        if (userInstalled == null) {
-            Logger.w(tag, "Could not read ${manifestFile.path}; skipping retired extension sweep")
+        if (userInstalled == null || elsewhere == null) {
+            Logger.w(tag, "Could not read extension manifests; skipping retired extension sweep")
         } else {
-            for (name in retiredFetchedExtensionDirs(present, owed, userInstalled = userInstalled.dirs)) {
+            for (name in retiredFetchedExtensionDirs(present, owed, userInstalled = userInstalled.dirs + elsewhere)) {
                 if (removeExtensionDir(File(extensionsDir, name), context.filesDir.parentFile)) {
                     Logger.i(tag, "Removed a bundled extension this build no longer ships: $name")
                 }
@@ -335,7 +335,10 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
     // unless every profile's manifest could be read.
     // Superseded default entries will be replaced even when another profile
     // needs the old directory, so they cannot make the new copy an orphan.
-    val listed = manifestEntryDirs(manifestFile)?.filterNot { it.second in superseded }
+    val listed = manifestEntryDirs(manifestFile)?.filterNot {
+        it.second in superseded ||
+            (it.second.isNotEmpty() && unpackWasAbandoned(File(extensionsDir, it.second)))
+    }
     if (listed != null && elsewhere != null) {
         val onDisk = extensionsDir.list()?.toList() ?: emptyList()
         for (name in orphanedBundledCopies(onDisk, bundled.toList(), listed, elsewhere)) {
@@ -404,13 +407,15 @@ internal fun FirstRunSetup.manifestEntryDirs(manifestFile: File): List<Pair<Stri
 }
 
 
-private fun isDirectChildOfExtensionsDir(
+internal fun isDirectChildOfExtensionsDir(
     locPath: String,
     extensionsCanonical: File?,
 ): Boolean = locPath.isNotEmpty() && extensionsCanonical != null && runCatching {
     val candidate = File(locPath)
-    candidate.parentFile?.canonicalFile == extensionsCanonical &&
-        candidate.canonicalFile.parentFile == extensionsCanonical
+    candidate.isAbsolute &&
+        candidate.name.isNotEmpty() &&
+        candidate.toPath().none { it.toString() == "." || it.toString() == ".." } &&
+        candidate.parentFile?.canonicalFile == extensionsCanonical
 }.getOrDefault(false)
 
 
@@ -444,15 +449,19 @@ internal fun FirstRunSetup.vsixInstalledDirs(manifestFile: File): UserInstalledE
                 .lowercase(Locale.ROOT)
             val relLoc = entry.optString("relativeLocation")
             val locPath = entry.optJSONObject("location")?.optString("path").orEmpty()
+            val target = when {
+                relLoc.isNotEmpty() -> manifestFile.parentFile?.let { File(it, relLoc) }
+                locPath.isNotEmpty() -> File(locPath)
+                else -> null
+            }
             if (relLoc.isNotEmpty()) {
                 dirs.add(relLoc)
-                if (id.isNotEmpty()) ids.add(id)
-            } else {
-                if (id.isNotEmpty()) ids.add(id)
-                if (isDirectChildOfExtensionsDir(locPath, extensionsCanonical)) {
-                    val name = File(locPath).name
-                    if (name.isNotEmpty()) dirs.add(name)
-                }
+            } else if (isDirectChildOfExtensionsDir(locPath, extensionsCanonical)) {
+                val name = File(locPath).name
+                if (name.isNotEmpty()) dirs.add(name)
+            }
+            if (id.isNotEmpty() && target != null && target.exists() && !unpackWasAbandoned(target)) {
+                ids.add(id)
             }
         }
         UserInstalledExtensions(dirs = dirs, ids = ids)
@@ -695,9 +704,12 @@ internal fun FirstRunSetup.reconcileExtensionsManifestImpl(
             val relativeLocation = entry.optString("relativeLocation")
             val path = entry.optJSONObject("location")?.optString("path").orEmpty()
             val shouldDrop = if (relativeLocation.isNotEmpty()) {
-                relativeLocation in supersededDirs || !File(extensionsDir, relativeLocation).exists()
+                val target = File(extensionsDir, relativeLocation)
+                relativeLocation in supersededDirs || !target.exists() || unpackWasAbandoned(target)
             } else if (path.isNotEmpty()) {
-                !File(path).exists() ||
+                val target = File(path)
+                !target.exists() ||
+                    unpackWasAbandoned(target) ||
                     (isDirectChildOfExtensionsDir(path, extensionsCanonical) &&
                         File(path).name in supersededDirs)
             } else {

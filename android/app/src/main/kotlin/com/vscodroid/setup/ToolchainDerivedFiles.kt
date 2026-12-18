@@ -655,12 +655,19 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
 
     private fun refreshTrampolineLinksLocked(commands: Set<String>) {
         val target = Environment.getTrampolinePath(manager.context)
-        if (commands.isNotEmpty() && !manager.tcBinDir.exists() && !manager.tcBinDir.mkdirs()) {
-            Logger.w(
-                manager.tag,
-                "Could not create ${manager.tcBinDir.absolutePath}; " +
-                    "toolchain commands stay unreachable to anything but bash",
-            )
+        val ready = if (commands.isNotEmpty()) {
+            ensureUnredirectedDir(manager.context.filesDir, manager.tcBinDir)
+        } else {
+            ensureUnredirectedExistingDir(manager.context.filesDir, manager.tcBinDir)
+        }
+        if (!ready) {
+            if (commands.isNotEmpty()) {
+                Logger.w(
+                    manager.tag,
+                    "Could not create ${manager.tcBinDir.absolutePath}; " +
+                        "toolchain commands stay unreachable to anything but bash",
+                )
+            }
             return
         }
 
