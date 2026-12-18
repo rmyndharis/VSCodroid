@@ -547,7 +547,11 @@ private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentR
                 // phase 2 fetches the document whole. [deviceStamp] reads the column alike.
                 val size = cursor.getLong(sizeIndex).coerceAtLeast(0)
                 val lastModified =
-                    if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) cursor.getLong(modifiedIndex) else 0L
+                    if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
+                        cursor.getLong(modifiedIndex).coerceAtLeast(0L)
+                    } else {
+                        0L
+                    }
                 val isDir = mimeType == DocumentsContract.Document.MIME_TYPE_DIR
 
                 // Before the name is composed into a path, not after: see
@@ -1006,7 +1010,7 @@ internal fun SafSyncEngine.deviceStamp(docUri: Uri): Pair<Long, Long>? = try {
             cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
         val sizeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
         val modified = if (modifiedIndex >= 0 && !cursor.isNull(modifiedIndex)) {
-            cursor.getLong(modifiedIndex)
+            cursor.getLong(modifiedIndex).coerceAtLeast(0L)
         } else {
             0L
         }

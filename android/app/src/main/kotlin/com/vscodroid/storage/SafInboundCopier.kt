@@ -479,11 +479,13 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                     // Not for a line whose every try failed before the provider was handed a stream:
                     // nothing of this app's is on the device then, and a prefix there is what another
                     // app left, by cutting the end of the text.
-                    val ownPartialWrite = localPath.absolutePath in partlyWritten &&
-                        !anotherMirrorWritesDocument(doc.uri, mirrorDir) &&
-                        deviceIsTruncatedMirror(doc.uri, localPath, mirrorDir, doc.size)
-                    val deviceCopy =
-                        if (ownPartialWrite) null else setAsideDeviceCopy(doc, localPath, mirrorDir)
+                    val isPartlyWritten = localPath.absolutePath in partlyWritten
+                    val deviceCopy = when {
+                        anotherMirrorWritesDocument(doc.uri, mirrorDir) -> DeviceCopyOutcome.IN_FLIGHT
+                        isPartlyWritten && deviceIsTruncatedMirror(doc.uri, localPath, mirrorDir, doc.size) -> null
+                        !isPartlyWritten && previousRecord?.let { deviceChangedSinceRecord(it, doc) } == false -> null
+                        else -> setAsideDeviceCopy(doc, localPath, mirrorDir)
+                    }
                     if (deviceCopy == DeviceCopyOutcome.IN_FLIGHT) {
                         keptLocal++
                         val wait = heldBefore[localPath.absolutePath]
@@ -548,8 +550,13 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                         tag,
                         when (deviceCopy) {
                             null ->
-                                "Kept the mirror of ${doc.relativePath}: its device copy " +
-                                    "was an upload this app did not finish"
+                                if (isPartlyWritten) {
+                                    "Kept the mirror of ${doc.relativePath}: its device copy " +
+                                        "was an upload this app did not finish"
+                                } else {
+                                    "Kept the mirror of ${doc.relativePath}: its device copy " +
+                                        "still matches the previous sync"
+                                }
                             // The line a maintainer reads to explain a `.device-` file in
                             // a user's folder, so it is said only where one was really
                             // left behind. It used to be said for the identical-bytes case
@@ -631,7 +638,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 // mirror is already this document and can be vouched for, while
                 // strictly newer means it holds an edit that has not been written
                 // back and cannot.
-                if (localPath.lastModified() == doc.lastModified) {
+                if (doc.lastModified > 0L && localPath.lastModified() == doc.lastModified) {
                     recordIdentity(recorded, doc.relativePath, localPath, mirrorDir)
                 } else if (doc.lastModified == 0L &&
                     deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { _, attributes ->
@@ -857,7 +864,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                             "mirror, so nothing here can say which is newer. Both " +
                             "sides are left as they are.",
                     )
-                    undecided += doc.relativePath
+                    if (localPath.absolutePath !in heldBefore) undecided += doc.relativePath
                 }
                 Logger.d(tag, "Kept local copy: ${doc.relativePath}")
                 filesDone++

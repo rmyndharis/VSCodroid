@@ -852,8 +852,14 @@ internal fun SafSyncEngine.writeLocalToSafHoldingDocument(
             try {
                 val digest = MessageDigest.getInstance("SHA-256")
                 val (copied, observed) = openOutboundSource(localFile, mirrorRoot).use { source ->
-                    roomShortfall(documentRoom(safDocUri), localFile.length())?.let {
-                        throw IOException("the device folder is $it bytes short of room for ${localFile.name}")
+                    val shortfall = roomShortfall(documentRoom(safDocUri), source.attributes.size())
+                    if (shortfall != null) {
+                        Logger.w(
+                            tag,
+                            "Deferring write-back of ${localFile.name}: device folder is $shortfall bytes short of room",
+                        )
+                        deferWriteBack(localFile, safDocUri, priorWait = priorWait)
+                        return false
                     }
                     // A refused or unreadable source must not truncate the document.
                     providerAttempted = true
