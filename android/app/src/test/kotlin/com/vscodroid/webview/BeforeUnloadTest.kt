@@ -110,6 +110,63 @@ class BeforeUnloadTest {
     }
 
     @Test
+    fun `crash recovery cancels first to allow backup flush and falls back to platform dialog when veto persists`() {
+        var remainingFlushWaits = 2
+        var prompts = 0
+        val client = VSCodroidWebChromeClient(
+            navigationIsOurs = { false },
+            reloadWaits = {
+                if (remainingFlushWaits > 0) {
+                    remainingFlushWaits--
+                    true
+                } else {
+                    false
+                }
+            },
+            onBeforeUnloadPrompt = { prompts++ },
+        ) { true }
+
+        repeat(2) {
+            val result = mockk<JsResult>(relaxed = true)
+            assertTrue(client.onJsBeforeUnload(null, "http://127.0.0.1:13337/", "", result))
+            verify(exactly = 1) { result.cancel() }
+            verify(exactly = 0) { result.confirm() }
+        }
+        assertTrue(prompts == 0, "platform prompt callback fired while backup flush was still waiting")
+
+        val finalResult = mockk<JsResult>(relaxed = true)
+        assertFalse(
+            client.onJsBeforeUnload(null, "http://127.0.0.1:13337/", "", finalResult),
+            "persistent veto (such as hotExit=off) after the flush window must fall back to the platform dialog",
+        )
+        verify(exactly = 0) { finalResult.confirm() }
+        verify(exactly = 0) { finalResult.cancel() }
+        assertTrue(prompts == 1, "platform prompt callback must run when falling back to the platform dialog")
+    }
+
+    @Test
+    fun `prompt callback is skipped when app confirms or reload waits`() {
+        var prompts = 0
+        val result = mockk<JsResult>(relaxed = true)
+
+        assertTrue(
+            VSCodroidWebChromeClient(
+                navigationIsOurs = { true },
+                reloadWaits = { false },
+                onBeforeUnloadPrompt = { prompts++ },
+            ) { true }.onJsBeforeUnload(null, "http://127.0.0.1:13337/", "", result),
+        )
+        assertTrue(
+            VSCodroidWebChromeClient(
+                navigationIsOurs = { false },
+                reloadWaits = { true },
+                onBeforeUnloadPrompt = { prompts++ },
+            ) { true }.onJsBeforeUnload(null, "http://127.0.0.1:13337/", "", result),
+        )
+        assertTrue(prompts == 0)
+    }
+
+    @Test
     fun `a missing result is not a crash`() {
         assertTrue(
             client(ours = true).onJsBeforeUnload(null, "http://127.0.0.1:13337/", "", null),

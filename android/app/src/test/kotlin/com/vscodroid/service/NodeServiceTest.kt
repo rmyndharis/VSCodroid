@@ -941,11 +941,11 @@ class NoticeGateKeyTest {
         val lines = codeLines()
         val reported = lines.filter { (_, l) -> l.contains("reportFailure(") }
         assertEquals(
-            3, reported.size,
-            "expected the declaration plus both failure outcomes, a spawn that " +
-                "failed and a process that died before answering. A failure that " +
-                "speaks on every attempt is the defect, and so is " +
-                "one that never speaks:\n" + report(reported),
+            4, reported.size,
+            "expected the declaration plus all three failure outcomes, a spawn that " +
+                "failed, a process that died before answering, and a live server that " +
+                "exceeded the late-readiness cap. A failure that speaks on every attempt " +
+                "is the defect, and so is one that never speaks:\n" + report(reported),
         )
     }
 }

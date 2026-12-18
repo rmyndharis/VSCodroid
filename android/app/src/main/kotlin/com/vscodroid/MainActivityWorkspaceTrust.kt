@@ -286,6 +286,8 @@ private suspend fun MainActivity.editorTypedWithin(ms: Long): Boolean = suspendC
     }
 }
 
+internal suspend fun MainActivity.isEditorTypingRecent(ms: Long): Boolean = editorTypedWithin(ms)
+
 /** How long arrivals in the projects directory settle before the open page is checked. */
 internal const val PROJECTS_SETTLE_MS = 300L
 

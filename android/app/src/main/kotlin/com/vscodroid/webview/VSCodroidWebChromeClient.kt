@@ -25,6 +25,8 @@ internal fun consoleSourceIsEditor(sourceId: String?, port: Int): Boolean {
  *   of that origin is written at a shipping level, see [onConsoleMessage].
  * @param reloadWaits whether the navigation being vetoed is a reload the app started on its own that waits
  *   for the work instead, see [onJsBeforeUnload]. Asked only when [navigationIsOurs] is false.
+ * @param onBeforeUnloadPrompt invoked right before returning false so the platform confirmation dialog
+ *   protects unsaved edits when neither [navigationIsOurs] nor [reloadWaits] handles the veto.
  * @param openFileChooser starts the device file picker and reports whether it
  *   actually got dispatched. `allowMultiple` carries what the page asked for.
  */
@@ -32,6 +34,7 @@ class VSCodroidWebChromeClient(
     private val navigationIsOurs: () -> Boolean,
     private val editorPort: () -> Int = { 0 },
     private val reloadWaits: () -> Boolean = { false },
+    private val onBeforeUnloadPrompt: () -> Unit = { },
     private val openFileChooser: (allowMultiple: Boolean) -> Boolean,
 ) : WebChromeClient() {
 
@@ -111,11 +114,12 @@ class VSCodroidWebChromeClient(
             return true
         }
         if (reloadWaits()) {
-            Logger.i(tag, "The editor has unsaved work; the reload for a folder that arrived waits for it")
+            Logger.i(tag, "The editor has unsaved work; the app reload waits for it")
             result?.cancel()
             return true
         }
         Logger.i(tag, "The editor has unsaved work and something asked to leave the page")
+        onBeforeUnloadPrompt()
         return false
     }
 

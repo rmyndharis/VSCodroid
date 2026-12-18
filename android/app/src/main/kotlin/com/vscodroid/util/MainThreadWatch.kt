@@ -42,32 +42,23 @@ import com.vscodroid.BuildConfig
  * would put a dialog over the workbench during the very interaction being
  * investigated.
  *
- * What a cold launch actually produces, measured on an API 33 emulator rather
- * than predicted, so that a new line stands out against it. Thirteen violations,
- * every one a disk READ and not one a write:
+ * What a cold launch historically produced on an API 33 emulator, and what remains
+ * expected so any new main-thread disk I/O stands out against it:
  *
- *  - Eleven of the thirteen resolve `context.filesDir`, once per call to an
- *    `Environment.get*Dir`. `getFilesDir` stats the directory on every call, so
- *    each of `getLogsDir`, `getServerDir`, `getExtensionsDir`, `getProjectsDir`,
- *    `getSafMirrorsDir`, `getUserDataDir` and `getHomeDir` reports one.
- *  - Twelve of the thirteen originate in `NodeService`, not in the activity: two
- *    from `onCreate` and ten from the `launchServer` coroutine, which runs on
- *    `Dispatchers.Main` because this service confines its own state to that
- *    thread. `publishedResourceRoots` and `initBridge` do appear, but inside that
- *    coroutine's stack rather than on a path of their own, and third rather than
- *    first as an earlier version of this comment claimed.
- *  - The thirteenth is `MainActivity.folderFromUrl` from `onPageFinished`.
- *  - Read from the code and not yet re-measured: `ProcessManager.markReadyAnnounced`,
- *    reached from `NodeService.announceReady` on that same coroutine, resolves
- *    `filesDir` and then stats and reads `files/server/editor-server.pid` on every
- *    announcement. It arrived after the count above was taken, so the count is the
- *    launch that was measured rather than the launch this build produces.
+ *  - `NodeService` (`onCreate`, `launchServer` on `Dispatchers.Main`, and
+ *    `ProcessManager.markReadyAnnounced` from `announceReady`) calls
+ *    `Environment.get*Dir` (each call stats `context.filesDir`) and updates
+ *    `files/server/editor-server.pid`.
+ *  - `MainActivity.folderFromUrl` no longer performs disk I/O: query extraction is
+ *    pure string parsing, and `MainActivity` validates existence/directory status
+ *    on `Dispatchers.IO` in `loadVSCode`, `onPageLoaded`, `loadTrustedWorkspace`,
+ *    and `recreateWebView`.
  *
- * Judged rather than left open, so nobody re-litigates it: none of the eleven is
- * worth removing. Memoising `filesDir` would take them all, and about 150 test
- * files stub `context.filesDir` with a temp directory of their own, in one JVM,
- * so a process-wide cache would hand the first test's tree to every test after
- * it. A stat per call is the cheaper of the two risks by a wide margin.
+ * Judged rather than left open, so nobody re-litigates `Environment.get*Dir`:
+ * memoising `context.filesDir` across the process would hide those stats, and
+ * about 150 test files stub `context.filesDir` with a temp directory of their
+ * own in one JVM, so a process-wide cache would hand the first test's tree to
+ * every test after it. A stat per call is the cheaper of the two risks.
  *
  * Sites that did NOT fire on that launch, and which an earlier version of this
  * list named: `ProcessManager.readTokenFile`, `SafStorageManager.getPersistedFolders`
@@ -81,20 +72,15 @@ import com.vscodroid.BuildConfig
  * a read of the file on the main thread and it is a violation on every launch,
  * not an unexercised site.
  *
- * A folder load resolves the folder it records on the main thread, and that is a
- * decision too, measured on an API 36 emulator opening a device folder from Open
- * Recent. `MainActivity.rememberWorkspaceFolder` asks `WorkspaceTrust.isTrusted`
- * (the backstop for a late callback of the bare page a trust question holds) and
- * then `SafStorageManager.claimWorkspacePaths`, and `navigateToFolder` asks
- * `isTrusted` before it seeds the folder. Each follows the folder's links, which the
- * claim already did there before the trust record existed; taking them off this
- * thread means making every folder load asynchronous. For a path that is not
- * trusted, an untitled workspace's file among them, `isTrusted` also asks
- * `WorkspaceTrust.isUntitledWorkspaceFile`, which resolves the directory those
- * files are kept in and stats the file. The question's dialog and
- * the answer's record resolve nothing here: they work from the keys the gate
- * resolved on the interceptor's thread, and the projects directory's key is
- * resolved off this thread before its first use (`WorkspaceTrust.projectsKey`).
+ * Folder loads (`MainActivity.loadVSCode`, `onPageLoaded`, `loadTrustedWorkspace`,
+ * and `navigateToFolder`) also run off the main thread before updating state:
+ * `MainActivity.prepareWorkspaceOnIo` resolves `WorkspaceTrust.prepareOnIo`
+ * (including `keyOf` and `isUntitledWorkspaceFile`), claims SAF paths via
+ * `SafStorageManager.claimWorkspacePaths`, and checks `.code-workspace` file
+ * status on `Dispatchers.IO`. `rememberWorkspaceFolder` and `navigateToFolder`
+ * then consume those prepared results on the main thread with zero disk I/O.
+ * The question's dialog and the answer's record likewise work from keys
+ * resolved off the main thread.
  *
  * Anything not on that list is worth reading. What this cannot see is stated
  * rather than left to be discovered: a ThreadPolicy is per-thread, so nothing

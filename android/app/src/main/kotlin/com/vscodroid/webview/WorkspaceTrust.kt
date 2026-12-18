@@ -11,6 +11,7 @@ import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Which folders the person has let the app open as the workspace.
@@ -55,6 +56,21 @@ internal class WorkspaceTrust(
     private val walkLimits: WalkLimits = WalkLimits(),
 ) {
     private val lock = Any()
+    private data class PreparedPathTrust(
+        val key: String,
+        val untitledWorkspaceFile: Boolean,
+    )
+
+    @Volatile
+    private var preparedPaths: ConcurrentHashMap<String, PreparedPathTrust>? = null
+
+    @Volatile
+    private var mirrorsSpellingsCache: Pair<String, String>? = null
+
+    private fun preparedPathsMap(): ConcurrentHashMap<String, PreparedPathTrust> =
+        preparedPaths ?: synchronized(lock) {
+            preparedPaths ?: ConcurrentHashMap<String, PreparedPathTrust>().also { preparedPaths = it }
+        }
 
     /**
      * The identity of [path] for this record, the same whichever way it is spelled.
@@ -82,8 +98,12 @@ internal class WorkspaceTrust(
             // Under the copies' directory as it is written and as it canonicalises: they differ where
             // the data directory is behind a link, and a path still in its named form (a link that
             // leads nowhere is returned as it stands) is read against whichever it was spelled with.
-            val written = ownSpelling(File(mirrorsRoot()).toPath().normalize().toString())
-            val canonical = ownSpelling(File(mirrorsRoot()).canonicalPath)
+            val (written, canonical) = mirrorsSpellingsCache ?: run {
+                val root = File(mirrorsRoot())
+                val resolved = ownSpelling(root.toPath().normalize().toString()) to ownSpelling(root.canonicalPath)
+                mirrorsSpellingsCache = resolved
+                resolved
+            }
             SafStorageManager.mirrorSpelling(SafStorageManager.mirrorSpelling(real, canonical), written)
         } catch (_: Exception) {
             // A path the platform cannot spell (a NUL, a loop): its own text, which only ever asks
@@ -93,13 +113,37 @@ internal class WorkspaceTrust(
     }
 
     /**
+     * Resolves and caches the canonical trust key and untitled-workspace status for [path]
+     * off the main thread so subsequent [isTrusted] checks on the UI thread incur zero disk I/O.
+     */
+    internal fun prepareOnIo(path: String) {
+        try {
+            projectsKey()
+            val key = keyOf(path)
+            val untitled = isUntitledWorkspaceFile(key)
+            val map = preparedPathsMap()
+            if (map.size >= MAX_PREPARED_PATHS) map.clear()
+            map[path] = PreparedPathTrust(key, untitled)
+        } catch (_: Exception) {
+        }
+    }
+
+    internal fun hasPrepared(path: String): Boolean =
+        projectsKeyCache != null && preparedPaths?.containsKey(path) == true
+
+    /**
      * Whether [path] itself needs no question: it is trusted, or it is an untitled workspace's file
      * ([isUntitledWorkspaceFile]). The folders a workspace file opens, and what opens with a folder
      * ([untrustedWith]), are the gate's to check. Never throws: a failure to tell asks.
      */
     fun isTrusted(path: String): Boolean = try {
-        val key = keyOf(path)
-        isTrustedKey(key) || isUntitledWorkspaceFile(key)
+        val prepared = preparedPaths?.get(path)
+        if (prepared != null && projectsKeyCache != null) {
+            isTrustedKey(prepared.key) || prepared.untitledWorkspaceFile
+        } else {
+            val key = keyOf(path)
+            isTrustedKey(key) || isUntitledWorkspaceFile(key)
+        }
     } catch (_: Exception) {
         false
     }
@@ -435,6 +479,7 @@ internal class WorkspaceTrust(
 
         private const val KEY_TRUSTED = "workspace_trusted_paths"
         private const val KEY_SEEDED = "workspace_trust_seeded"
+        private const val MAX_PREPARED_PATHS = 64
 
         fun forApp(context: Context): WorkspaceTrust {
             val app = context.applicationContext ?: context

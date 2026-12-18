@@ -34,6 +34,7 @@ import com.vscodroid.util.AppNotices
 import com.vscodroid.util.BlockingNoticeHost
 import java.io.File
 import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import androidx.activity.OnBackPressedCallback
 import com.vscodroid.util.drawBehindSystemBars
@@ -110,10 +111,16 @@ import org.json.JSONException
 import org.json.JSONObject
 import kotlin.concurrent.thread
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import android.annotation.SuppressLint
@@ -483,6 +490,24 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
      * page with no dialog and the reload is tried again ([reloadWaits]); one answer per mark, as [appNavigation].
      */
     @JvmField internal val projectsReload = AppNavigationMark(APP_NAVIGATION_WINDOW_MS)
+
+    // Recovery / live-replacement beforeunload coordination. Kept nullable or defaulting to false
+    // so test mocks created without constructor initialization stay safe.
+    private var _recoveryReloadWaits: AppNavigationMark? = null
+    private var suppressNavigationMark = false
+    private var recoveryUnmarkedLoadPending = false
+    private var liveWorkbenchReplacePermitted = false
+    private var liveWorkbenchDeferCommit = false
+    private var pendingGaveUpLiveWorkbench = false
+    private var pendingGaveUpWorkbenchLoaded = false
+    private var pendingRecoveryAttempt: CompletableDeferred<RecoveryLoadOutcome>? = null
+    private var pendingLiveReplacementCommit: (() -> Unit)? = null
+    private var pendingLiveReplacementRestore: (() -> Unit)? = null
+    private var liveRecoveryJob: Job? = null
+    private var liveRecoveryPreviousPort = 0
+    private var preparedNavigationPath: String? = null
+    private var preClaimedWorkspaceResults: ConcurrentHashMap<String, Boolean>? = null
+    private var preparedWorkspaceFiles: ConcurrentHashMap<String, Boolean>? = null
 
     /**
      * Where the last open workspace and the key row's hidden state are
@@ -1491,6 +1516,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // file in their folder wearing the name of the one they wanted, holding
         // part of it, and indistinguishable from a finished save until opened.
         // Silent and idempotent by design, which is what a teardown needs.
+        cancelLiveRecovery()
         downloads.onPageGone()
         // Before unbinding, and this order is the point. The service is started
         // as well as bound, so it outlives this activity by design; the four
@@ -2548,6 +2574,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
 
     private fun setupServiceCallbacks() {
         nodeService?.onServerReady = { port, sameServer ->
+            // Capture the previous port before recording the new port so
+            // isLiveWorkbench detects a loaded workbench across port changes.
+            val previousPort = serverPort
             // Recorded whatever the page says, so the reload the crash page
             // offers has a port to load when the user does ask.
             serverPort = port
@@ -2570,8 +2599,17 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                     // waits for readiness instead: see
                     // VSCodroidWebViewClient.interceptCdnRequest.
                     Logger.i(tag, "Adopted the server the page is connected to; not reloading")
+                } else if (!sameServer && isLiveWorkbench(previousPort)) {
+                    // Server restarted after a crash while a live workbench is on screen.
+                    // Wait for IndexedDB backup flush without answering beforeunload for the user.
+                    recoverLiveWorkbench(port, previousPort)
                 } else {
-                    loadVSCode(port)
+                    liveRecoveryPreviousPort = previousPort
+                    try {
+                        loadVSCode(port)
+                    } finally {
+                        liveRecoveryPreviousPort = 0
+                    }
                 }
             }
         }
@@ -2601,8 +2639,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // response and the thing that completes the stop.
         nodeService?.onServerStopped = {
             runOnUiThread {
-                Logger.i(tag, "Server stopped from the notification; closing the editor")
-                finishAndRemoveTask()
+                finishAfterServerStopped()
             }
         }
 
@@ -2733,6 +2770,8 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // braces: the tail below is read off this thread, so the page is loaded a
         // dispatch later than this call, and nothing arriving in between should
         // be told a workbench is up.
+        val wasWorkbenchLoaded = workbenchLoaded
+        val wasLiveWorkbench = wasWorkbenchLoaded || isWorkbenchUrl(webView?.url, serverPort)
         workbenchLoaded = false
         val targetView = webView ?: return
         val request = ++recoveryPageEpoch
@@ -2763,6 +2802,8 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             // gateway answers it with an empty 503, and this page is then the only thing said.
             if (request != recoveryPageEpoch || webView !== targetView ||
                 (generation != AuthTabWindow.pageGeneration() && nodeService?.isServerReady() == true)) return@launch
+            pendingGaveUpWorkbenchLoaded = wasWorkbenchLoaded
+            pendingGaveUpLiveWorkbench = wasLiveWorkbench
             showErrorPage(getString(R.string.error_server_gave_up), RETRY_URL, detail.joinToString("\n"))
         }
     }
@@ -2815,30 +2856,63 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
      * documentation records from when it had a private copy per client.
      */
     private fun showErrorPage(message: String, control: String, detail: String = "") {
+        val hadLoadedWorkbench = workbenchLoaded || pendingGaveUpWorkbenchLoaded
+        val liveWorkbench = hadLoadedWorkbench || pendingGaveUpLiveWorkbench || isWorkbenchUrl(webView?.url, serverPort)
+        pendingGaveUpWorkbenchLoaded = false
+        pendingGaveUpLiveWorkbench = false
+        if (liveWorkbench && !liveWorkbenchReplacePermitted) {
+            replaceLiveWorkbench(
+                wasWorkbenchLoaded = hadLoadedWorkbench,
+                onRestore = { if (hadLoadedWorkbench) workbenchLoaded = true },
+                perform = { deferCommit ->
+                    liveWorkbenchReplacePermitted = true
+                    liveWorkbenchDeferCommit = deferCommit
+                    try {
+                        showErrorPage(message, control, detail)
+                    } finally {
+                        liveWorkbenchReplacePermitted = false
+                        liveWorkbenchDeferCommit = false
+                    }
+                },
+            )
+            return
+        }
+        val deferCommit = liveWorkbench && liveWorkbenchDeferCommit
         // The page about to be shown is not the workbench, so nothing arriving
         // afterwards should be told it is. recreateWebView clears this for the
         // same reason when it throws the loaded page away.
         workbenchLoaded = false
-        endTextEditorHold()
-        // Answered from the control rather than by each caller, so the two pages
-        // cannot drift apart on it: the one whose control is the reload is the
-        // one that refuses an unasked reload, and the gave-up page, whose control
-        // restarts the server, needs the readiness that follows to load.
-        rendererCrashLoopShown = control == RELOAD_URL
-        // Not under the away-from-home notice: one still waiting for the
-        // previous-crash dialog is dropped, and one on screen is taken down,
-        // guarded because dismissing a dialog whose window has gone throws, and
-        // on that alone because a screen that is only finishing still has it.
-        crashDialog?.setOnDismissListener(null)
-        awayFromHomePendingShow = null
-        awayFromHomeNotice?.setOnDismissListener(null)
-        if (!isDestroyed) awayFromHomeNotice?.dismiss()
-        // Not answered, so the editor load that follows this page says it again.
-        returnUnansweredAwayFromHome()
-        AppNotices.drop(this)
-        // The page the question belonged to is gone, and what is on screen now is the one control
-        // that matters.
-        dropWorkspaceQuestion()
+        val commitErrorPageState: () -> Unit = {
+            endTextEditorHold()
+            // Answered from the control rather than by each caller, so the two pages
+            // cannot drift apart on it: the one whose control is the reload is the
+            // one that refuses an unasked reload, and the gave-up page, whose control
+            // restarts the server, needs the readiness that follows to load.
+            rendererCrashLoopShown = control == RELOAD_URL
+            // Not under the away-from-home notice: one still waiting for the
+            // previous-crash dialog is dropped, and one on screen is taken down,
+            // guarded because dismissing a dialog whose window has gone throws, and
+            // on that alone because a screen that is only finishing still has it.
+            crashDialog?.setOnDismissListener(null)
+            awayFromHomePendingShow = null
+            awayFromHomeNotice?.setOnDismissListener(null)
+            if (!isDestroyed) awayFromHomeNotice?.dismiss()
+            // Not answered, so the editor load that follows this page says it again.
+            returnUnansweredAwayFromHome()
+            AppNotices.drop(this)
+            // The page the question belonged to is gone, and what is on screen now is the one control
+            // that matters.
+            dropWorkspaceQuestion()
+            // The page below is dark whatever the editor's theme, and the window
+            // around it, which a light one had made light, goes with it.
+            paintWindowNow(getColor(R.color.colorBackground))
+        }
+        if (deferCommit) {
+            pendingLiveReplacementRestore = { if (hadLoadedWorkbench) workbenchLoaded = true }
+            pendingLiveReplacementCommit = commitErrorPageState
+        } else {
+            commitErrorPageState()
+        }
         val retry = getString(R.string.error_server_retry)
         // The diagnostics half of the page, and the two parts of it travel
         // together on purpose: the log tail says what happened and the button
@@ -2871,21 +2945,12 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                <p><a href="$COPY_DIAGNOSTICS_URL" style="display:inline-block;margin-top:.6em;
                padding:.5em 1.2em;background:#333;color:#ccc;text-decoration:none;
                border-radius:4px;font-size:.9em">${escapeHtml(getString(R.string.crash_copy_report))}</a></p>"""
-        // This app deciding to replace a dead editor, which is exactly the
-        // distinction navigationIsOurs draws. Unmarked, the workbench's unload
-        // veto puts the platform's leave-page modal in front of this load, and
-        // its Cancel branch aborts the navigation, taking away the RETRY_URL
-        // button that is the only control able to start the server again.
-        //
-        // Not "a backup the dead server cannot accept", which this said until it
-        // was read against the shipped bundle: the workbench registers an
-        // IndexedDB provider for `vscode-userdata` in the page, so a backup is
-        // written here and needs no server at all. The veto the dead server does
-        // cause is the other one, a save still in flight.
-        markAppNavigation()
-        // The page below is dark whatever the editor's theme, and the window
-        // around it, which a light one had made light, goes with it.
-        paintWindowNow(getColor(R.color.colorBackground))
+        // Mark explicit non-workbench replacements only; replacing a live workbench
+        // routes through reloadWaits so IndexedDB backups flush and unsaved edits
+        // retain the platform confirmation dialog when hotExit is disabled.
+        if (!liveWorkbench) {
+            markAppNavigation()
+        }
         recoveryPageEpoch++
         webView?.loadDataWithBaseURL(
             null,
@@ -2912,6 +2977,26 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
      */
     @JvmName("retryServerStart")
     internal fun retryServerStart() {
+        val hadLoadedWorkbench = workbenchLoaded
+        val liveWorkbench = isLiveWorkbench()
+        if (liveWorkbench && !liveWorkbenchReplacePermitted) {
+            replaceLiveWorkbench(
+                wasWorkbenchLoaded = hadLoadedWorkbench,
+                onRestore = { if (hadLoadedWorkbench) workbenchLoaded = true },
+                perform = { deferCommit ->
+                    liveWorkbenchReplacePermitted = true
+                    liveWorkbenchDeferCommit = deferCommit
+                    try {
+                        retryServerStart()
+                    } finally {
+                        liveWorkbenchReplacePermitted = false
+                        liveWorkbenchDeferCommit = false
+                    }
+                },
+            )
+            return
+        }
+        val deferCommit = liveWorkbench && liveWorkbenchDeferCommit
         // The page about to replace the workbench is a `data:` loading page, and
         // it can consume nothing: an auth callback relayed into it writes
         // `vscode-web.url-callbacks` into that document's own localStorage and
@@ -2921,13 +3006,40 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // [showErrorPage] and [recreateWebView] clear it for the same reason; this
         // site loads over the workbench exactly as they do and was left out.
         workbenchLoaded = false
-        // The loading page replaces the bare page of a folder that was waiting for its answer, and the
-        // question with it. A yes that is given to such a question while the server is down comes
-        // here itself, after the folder is remembered, and is not in the way: it is answered already.
-        dropWorkspaceQuestion()
-        // The loading page promises the editor once the server answers, and the
-        // readiness that follows has to be allowed to keep that promise.
-        rendererCrashLoopShown = false
+        val commitLoadingPageState: () -> Unit = {
+            // The loading page replaces the bare page of a folder that was waiting for its answer, and the
+            // question with it. A yes that is given to such a question while the server is down comes
+            // here itself, after the folder is remembered, and is not in the way: it is answered already.
+            dropWorkspaceQuestion()
+            // The loading page promises the editor once the server answers, and the
+            // readiness that follows has to be allowed to keep that promise.
+            rendererCrashLoopShown = false
+            // The loading page's colour, as setupWebView gives it: this can replace an
+            // error page, which painted the window its own.
+            paintWindowNow(lastPageColor(this))
+        }
+        val startServer: () -> Unit = {
+            // Guarded for the reason [startAndBindService] is, and put back rather
+            // than only logged. The loading page is already on screen by the time this
+            // throws, so a swallowed refusal leaves the editor saying "starting" for
+            // ever with no control that can change it, which is the state the
+            // gave-up page exists to replace.
+            try {
+                startForegroundService(Intent(this, NodeService::class.java))
+            } catch (e: Exception) {
+                Logger.e(tag, "The server could not be started again: ${e.message}")
+                showServerGaveUp()
+            }
+        }
+        if (deferCommit) {
+            pendingLiveReplacementRestore = { if (hadLoadedWorkbench) workbenchLoaded = true }
+            pendingLiveReplacementCommit = {
+                commitLoadingPageState()
+                startServer()
+            }
+        } else {
+            commitLoadingPageState()
+        }
         // The same distinction [showErrorPage] marks for, and this site was left
         // out of it. This is the app replacing an editor whose server is gone, not
         // the page navigating itself, and unmarked the workbench's unload veto
@@ -2950,10 +3062,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // second after the keystroke. Confirming spends that second, and what
         // refusing costs is the page carrying the folder and the only control that
         // can start the server again.
-        markAppNavigation()
-        // The loading page's colour, as setupWebView gives it: this can replace an
-        // error page, which painted the window its own.
-        paintWindowNow(lastPageColor(this))
+        if (!liveWorkbench) {
+            markAppNavigation()
+        }
         recoveryPageEpoch++
         webView?.loadData(dataUrlSafe(loadingPage()), "text/html", "utf-8")
         // Guarded for the reason [startAndBindService] is, and put back rather
@@ -2961,15 +3072,13 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // throws, so a swallowed refusal leaves the editor saying "starting" for
         // ever with no control that can change it, which is exactly the state the
         // gave-up page exists to replace.
-        try {
-            startForegroundService(Intent(this, NodeService::class.java))
-        } catch (e: Exception) {
-            Logger.e(tag, "The server could not be started again: ${e.message}")
-            showServerGaveUp()
+        if (!deferCommit) {
+            startServer()
         }
     }
 
     private fun loadVSCode(port: Int, folderPath: String? = null, fromUrl: String? = null) {
+        val markNavigation = !consumeRecoveryUnmarkedLoad()
         // Every route here is the user asking for the editor or the editor going
         // up over a page that never refused it, so the refusal is over. The one
         // caller that is neither checks the flag before calling; see onServerReady.
@@ -3000,9 +3109,14 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // Rebuilt with the live token rather than reloaded verbatim: each spawn
         // has a token of its own, and the cookie a verbatim reload relied on
         // named the server that set it.
-        if (emptyWindowUrl(fromUrl ?: webView?.url, port) != null) {
+        val emptySourceUrl = fromUrl ?: webView?.url
+        if (emptyWindowUrl(emptySourceUrl, port) != null ||
+            (liveRecoveryPreviousPort > 0 && emptyWindowUrl(emptySourceUrl, liveRecoveryPreviousPort) != null)
+        ) {
             Logger.i(tag, "Restoring the closed-folder window rather than a folder")
-            navigateToFolder(port, null)
+            withNavigationMarking(markNavigation) {
+                navigateToFolder(port, null)
+            }
             return
         }
         // onServerReady routes a restart through here without a folder. Falling back
@@ -3023,53 +3137,20 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         //
         // The first two answers cost nothing and are given here, on the thread
         // that asked, so the ordinary navigation is as immediate as it ever was.
+        val sourceUrl = fromUrl ?: webView?.url
         val known = folderPath ?: folderFromUrl(webView?.url)
-        if (known != null) {
-            navigateToFolder(port, known)
-            return
-        }
         val targetView = webView ?: return
         val request = ++recoveryPageEpoch
         val generation = AuthTabWindow.pageGeneration()
         lifecycleScope.launch {
-            // Off the main thread for the reason adoptWorkbenchFolder hops, and
-            // this is the same lookup: deciding whether a remembered mirror is
-            // still granted asks the system server for every persisted grant and
-            // prunes the recent list against the answer, and the default is a
-            // directory this may have to create. Both are here on the cold-start
-            // path, on the thread drawing the screen, in the moment before the
-            // workbench is put up.
-            //
-            // The connection token is not taken here. This is the branch every
-            // cold start takes: `onServerReady` calls this with no folder and the
-            // WebView is still holding the `data:` placeholder, so `known` is
-            // null. The hop can outlast a server restart, which replaces the
-            // token, and a value read before the suspension is the previous
-            // server's by the navigation: it landed over the page the new
-            // server's own announcement had loaded, was answered "Forbidden.",
-            // and nothing announces readiness again. [navigateToFolder] reads it
-            // when it navigates, which is a field read: `ProcessManager` reads
-            // the token file in its readiness probe, on Dispatchers.IO, before
-            // `onServerReady` can call this, so no navigation reads the disk.
             val resolved = withContext(Dispatchers.IO) {
-                // The close is asked about before the remembered folder, and both
-                // are behind the URL: a folder still on screen outranks either.
-                // Without the first test the record still named the folder the
-                // user had closed, so a relaunch put them back into it, and the
-                // fix that made a close survive an editor crash only covered the
-                // paths that still had the URL in hand.
-                //
-                // Inside the IO hop because the remembered path is stat'd and the
-                // fallback creates the projects directory, which is disk work;
-                // `MainThreadWatch` is what notices when it is not. The preferences
-                // file itself is already loaded by now: `setupExtraKeyRow` reads it
-                // in `onCreate`.
-                val found = if (workspaceWasClosed()) null else rememberedWorkspaceFolder()
+                val found = validateKnownWorkspace(folderPath, known, sourceUrl)
+                    ?: if (workspaceWasClosed()) null else rememberedWorkspaceFolder()
                     ?: FirstRunSetup(this@MainActivity).ensureProjectsDir()
-                // Resolved here, after the directory exists: navigateToFolder below asks whether the folder
-                // is trusted on the main thread, before any request has reached the gate that otherwise
-                // resolves this key first.
+                // Resolved here, after the directory exists, alongside trust/claim/file prep so
+                // navigateToFolder and rememberWorkspaceFolder perform no disk I/O on the main thread.
                 workspaceTrust.projectsKey()
+                prepareWorkspaceOnIo(found)
                 found
             }
             // Asked again rather than carried across the hop. The URL outranks
@@ -3080,8 +3161,54 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             val currentUrl = targetView.url
             if (request != recoveryPageEpoch || webView !== targetView || nodeService?.isServerReady() != true ||
                 (generation != AuthTabWindow.pageGeneration() && isWorkbenchUrl(currentUrl, port))) return@launch
-            val target = workspaceTargetAfterLookup(currentUrl, port, folderFromUrl(currentUrl), resolved)
-            navigateToFolder(port, target)
+            val urlCandidate = folderFromUrl(currentUrl)
+            val candidateTarget = workspaceTargetAfterLookup(currentUrl, port, urlCandidate, resolved)
+            val target = if (candidateTarget != null && candidateTarget != resolved) {
+                val validated = withContext(Dispatchers.IO) {
+                    validatedFolderFromUrl(currentUrl)?.also { prepareWorkspaceOnIo(it) }
+                }
+                if (request != recoveryPageEpoch || webView !== targetView || nodeService?.isServerReady() != true ||
+                    (generation != AuthTabWindow.pageGeneration() && isWorkbenchUrl(currentUrl, port))) return@launch
+                validated ?: resolved
+            } else {
+                candidateTarget
+            }
+            withNavigationMarking(markNavigation) {
+                navigateToFolder(port, target)
+            }
+        }
+    }
+
+    private fun finishAfterServerStopped() {
+        if (isFinishing || isDestroyed || destroyed) return
+        val wv = webView
+        if (!workbenchLoaded || wv == null) {
+            Logger.i(tag, "Server stopped from the notification; closing the editor")
+            finishAndRemoveTask()
+            return
+        }
+        lifecycleScope.launch {
+            val sinceKeyMs = withTimeoutOrNull(STOP_PROBE_TIMEOUT_MS) {
+                editorKeystrokeAgeMs(wv)
+            }
+            val waitMs = stopBackupSettleWaitMs(sinceKeyMs)
+            if (waitMs > 0L) {
+                Logger.i(tag, "Server stopped after recent editor keystroke; waiting ${waitMs}ms for backup flush")
+                delay(waitMs)
+            }
+            if (!isFinishing && !isDestroyed && !destroyed) {
+                Logger.i(tag, "Server stopped from the notification; closing the editor")
+                finishAndRemoveTask()
+            }
+        }
+    }
+
+    private suspend fun editorKeystrokeAgeMs(wv: WebView): Double? = suspendCancellableCoroutine { asked ->
+        wv.evaluateJavascript(
+            "(function() { var at = window.__vscodroidEditorKeyAt; " +
+                "return typeof at === 'number' ? performance.now() - at : -1; })()",
+        ) { answer ->
+            if (asked.isActive) asked.resume(answer?.toDoubleOrNull())
         }
     }
 
@@ -3185,26 +3312,72 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         url?.let { it.toUri() }?.takeIf { it.isHierarchical }?.encodedQuery
 
     /**
-     * The folder encoded in a workbench URL, if it still exists on disk.
-     *
-     * VS Code opens a folder by navigating this same WebView without going
-     * through Kotlin, so the URL is the only record of the open workspace that
-     * stays truthful. A folder that has since disappeared (a cleared SAF
-     * mirror, unmounted storage) is dropped so the caller falls back to the
-     * default rather than pinning the WebView to a dead path.
-     *
-     * The hierarchical check is load-bearing, not defensive. Before the workbench
-     * is loaded the WebView still holds the `data:` placeholder from
-     * [setupWebView], and querying it throws
-     * `UnsupportedOperationException` on an opaque URI. This runs on the main
-     * thread from `onServiceConnected`, so on every cold start the app died at the
-     * moment the server came up.
+     * The folder or workspace path encoded in a workbench URL, without performing disk I/O.
+     * Callers validate existence on [Dispatchers.IO] via [validatedFolderFromUrl].
      */
-    private fun folderFromUrl(url: String?): String? = workbenchTarget(
+    private fun folderFromUrl(url: String?): String? {
+        return workbenchTarget(
+            query = workspaceQueryFromUrl(url),
+            isDirectory = { true },
+            isFile = { true },
+        )
+    }
+
+    private fun validatedFolderFromUrl(url: String?): String? = workbenchTarget(
         query = workspaceQueryFromUrl(url),
         isDirectory = { path -> File(path).isDirectory },
         isFile = { path -> File(path).isFile },
     )
+
+    private fun validateKnownWorkspace(folderPath: String?, known: String?, sourceUrl: String?): String? = when {
+        folderPath != null -> {
+            if (sourceUrl != null && folderFromUrl(sourceUrl) == folderPath) {
+                validatedFolderFromUrl(sourceUrl)
+            } else {
+                folderPath.takeIf { File(it).exists() }
+            }
+        }
+        known != null -> validatedFolderFromUrl(sourceUrl)
+        else -> null
+    }
+
+    private fun preClaimedMap(): ConcurrentHashMap<String, Boolean> =
+        preClaimedWorkspaceResults ?: ConcurrentHashMap<String, Boolean>().also {
+            preClaimedWorkspaceResults = it
+        }
+
+    private fun preparedFilesMap(): ConcurrentHashMap<String, Boolean> =
+        preparedWorkspaceFiles ?: ConcurrentHashMap<String, Boolean>().also {
+            preparedWorkspaceFiles = it
+        }
+
+    private fun isPreparedWorkspaceFile(path: String): Boolean =
+        preparedWorkspaceFiles?.get(path) ?: File(path).isFile
+
+    private fun isWorkspacePrepared(path: String): Boolean =
+        workspaceTrust.hasPrepared(path) &&
+            (!path.endsWith(WORKSPACE_FILE_SUFFIX) || preparedWorkspaceFiles?.containsKey(path) == true)
+
+    internal fun prepareWorkspaceOnIo(folderPath: String?) {
+        if (folderPath == null) return
+        workspaceTrust.prepareOnIo(folderPath)
+        if (folderPath.endsWith(WORKSPACE_FILE_SUFFIX)) {
+            val files = preparedFilesMap()
+            if (files.size >= 64) files.clear()
+            files[folderPath] = File(folderPath).isFile
+        }
+        if (workspaceTrust.isTrusted(folderPath)) {
+            val claimed = safManager.claimWorkspacePaths(listOf(folderPath))
+            val claims = preClaimedMap()
+            if (claims.size >= 32) claims.clear()
+            claims[folderPath] = claimed
+        }
+    }
+
+    private fun canCommitLoadedPage(targetView: WebView?, url: String?, generation: Long): Boolean =
+        url != null && !destroyed && !isFinishing && !isDestroyed && webView === targetView &&
+            (targetView?.url == null || targetView.url == url) &&
+            generation == AuthTabWindow.pageGeneration()
 
     /**
      * Initializes the WebView bridge, security manager, and clients.
@@ -3397,6 +3570,18 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             onCrash = { recreateWebView() },
             onNavigationStarted = { url ->
                 appNavigation.clear()
+                _recoveryReloadWaits?.clear()
+                pendingRecoveryAttempt?.complete(RecoveryLoadOutcome.COMMITTED)
+                pendingRecoveryAttempt = null
+                val commit = pendingLiveReplacementCommit
+                pendingLiveReplacementCommit = null
+                pendingLiveReplacementRestore = null
+                if (!isWorkbenchUrl(url, serverPort)) {
+                    workbenchLoaded = false
+                    if (url == "about:blank" || url?.startsWith("data:text/html") == true) {
+                        commit?.invoke()
+                    }
+                }
                 // A workbench navigation that runs while the activity is stopped
                 // replaces the page whose idle time `onStop` was counting. Move the
                 // timestamp forward rather than clearing it so the new page is not
@@ -3464,9 +3649,23 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 }
             },
             onPageLoaded = { url ->
-                val opened = folderFromUrl(url)
-                if (opened != null) {
-                    if (rememberWorkspaceFolder(opened)) adoptWorkbenchFolder(opened)
+                val rawOpened = folderFromUrl(url)
+                if (!rawOpened.isNullOrEmpty()) {
+                    val generation = AuthTabWindow.pageGeneration()
+                    val targetView = webView
+                    lifecycleScope.launch {
+                        val opened = withContext(Dispatchers.IO) {
+                            validatedFolderFromUrl(url)?.also { prepareWorkspaceOnIo(it) }
+                        }
+                        if (!canCommitLoadedPage(targetView, url, generation)) return@launch
+                        if (opened != null) {
+                            if (rememberWorkspaceFolder(opened)) adoptWorkbenchFolder(opened)
+                        } else if (isWorkbenchUrl(url, serverPort)) {
+                            // The selected path failed validation, but this load replaced the old page.
+                            openWorkspaceFolder = null
+                            openWorkspaceRoot = null
+                        }
+                    }
                 } else if (emptyWindowUrl(url, serverPort) != null) {
                     // Closing the folder is a navigation the workbench performs on
                     // itself, so this callback is the only place Kotlin can learn
@@ -3531,6 +3730,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             navigationIsOurs = ::navigationIsOurs,
             editorPort = { serverPort },
             reloadWaits = ::reloadWaits,
+            onBeforeUnloadPrompt = ::onBeforeUnloadPrompt,
         ) { allowMultiple ->
             // "*/*" rather than the input's accept types: the Upload command's
             // input declares none, and a filter derived from one could only ever
@@ -3619,21 +3819,21 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             Logger.w(tag, "Not recording a folder that has not been trusted")
             return false
         }
-        if (folderPath != null && !safManager.claimWorkspacePaths(listOf(folderPath))) {
+        val claimed = if (folderPath == null) {
+            true
+        } else {
+            preClaimedWorkspaceResults?.remove(folderPath) ?: safManager.claimWorkspacePaths(listOf(folderPath))
+        }
+        if (folderPath != null && !claimed) {
             AppNotices.showNotice(this, R.string.saf_folder_unavailable, Toast.LENGTH_LONG)
             return false
         }
         openWorkspaceFolder = folderPath
-        // The one `stat` this costs, and the only place it is paid. Above the
-        // early return, because the return only means the preference is already
-        // written; the fields still have to describe the folder being navigated
-        // to, and after a process restart they start out null.
-        //
         // Null, never the empty string: `canonicalOrNull("")` resolves to the
         // process working directory, and this field is published as a resource
         // root, so an empty string here would serve the app's own working
         // directory to the page.
-        openWorkspaceRoot = folderPath?.let { workspaceDirectoryInForce(it) }
+        openWorkspaceRoot = folderPath?.let { workspaceDirectoryInForce(it, isFile = ::isPreparedWorkspaceFile) }
         if (!persist) return true
         // Written only on a change: this runs on every main-frame load, and the
         // server redirects, so a folder switch alone reaches it twice.
@@ -3686,8 +3886,191 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
     private fun navigationIsOurs(): Boolean =
         appNavigation.consume(SystemClock.elapsedRealtime())
 
-    private fun reloadWaits(): Boolean =
-        projectsReload.consume(SystemClock.elapsedRealtime())
+    private fun reloadWaits(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (projectsReload.consume(now)) return true
+        if (_recoveryReloadWaits?.consume(now) == true) {
+            pendingLiveReplacementRestore?.invoke()
+            pendingLiveReplacementCommit = null
+            pendingLiveReplacementRestore = null
+            pendingRecoveryAttempt?.complete(RecoveryLoadOutcome.DEFERRED)
+            pendingRecoveryAttempt = null
+            return true
+        }
+        return false
+    }
+
+    private fun onBeforeUnloadPrompt() {
+        pendingLiveReplacementRestore?.invoke()
+        pendingLiveReplacementRestore = null
+        pendingRecoveryAttempt?.complete(RecoveryLoadOutcome.PROMPTED)
+        pendingRecoveryAttempt = null
+    }
+
+    private enum class RecoveryLoadOutcome {
+        COMMITTED,
+        DEFERRED,
+        PROMPTED,
+        ABORTED,
+    }
+
+    private fun recoveryReloadMark(): AppNavigationMark =
+        _recoveryReloadWaits ?: AppNavigationMark(APP_NAVIGATION_WINDOW_MS).also { _recoveryReloadWaits = it }
+
+    private fun isLiveWorkbench(port: Int = serverPort): Boolean =
+        workbenchLoaded || isWorkbenchUrl(webView?.url, port)
+
+    private inline fun <T> withNavigationMarking(mark: Boolean, block: () -> T): T {
+        val previous = suppressNavigationMark
+        suppressNavigationMark = !mark
+        return try {
+            block()
+        } finally {
+            suppressNavigationMark = previous
+        }
+    }
+
+    private fun consumeRecoveryUnmarkedLoad(): Boolean {
+        val pending = recoveryUnmarkedLoadPending
+        recoveryUnmarkedLoadPending = false
+        return pending
+    }
+
+    private fun canContinueLiveRecovery(port: Int, previousPort: Int): Boolean =
+        !destroyed && !isFinishing && !isDestroyed && !rendererCrashLoopShown &&
+            serverPort == port && nodeService?.isServerReady() == true &&
+            (isLiveWorkbench(previousPort) || isLiveWorkbench(port))
+
+    private fun cancelLiveRecovery() {
+        liveRecoveryJob?.cancel()
+        liveRecoveryJob = null
+        pendingRecoveryAttempt?.cancel()
+        pendingRecoveryAttempt = null
+        pendingLiveReplacementCommit = null
+        pendingLiveReplacementRestore = null
+        _recoveryReloadWaits?.clear()
+    }
+
+    private suspend fun attemptRecoveryLoad(
+        allowWait: Boolean,
+        launchLoad: () -> Unit,
+    ): RecoveryLoadOutcome {
+        pendingRecoveryAttempt?.cancel()
+        val attempt = CompletableDeferred<RecoveryLoadOutcome>()
+        pendingRecoveryAttempt = attempt
+        val mark = recoveryReloadMark()
+        if (allowWait) {
+            mark.mark(SystemClock.elapsedRealtime())
+        } else {
+            mark.clear()
+        }
+        return try {
+            launchLoad()
+            val result = withTimeoutOrNull(RECOVERY_DISPATCH_TIMEOUT_MS) { attempt.await() }
+            if (result == null) {
+                pendingLiveReplacementRestore?.invoke()
+                pendingLiveReplacementCommit = null
+                pendingLiveReplacementRestore = null
+                if (allowWait) RecoveryLoadOutcome.DEFERRED else RecoveryLoadOutcome.ABORTED
+            } else {
+                result
+            }
+        } finally {
+            if (pendingRecoveryAttempt === attempt) pendingRecoveryAttempt = null
+            mark.clear()
+        }
+    }
+
+    private fun recoverLiveWorkbench(port: Int, previousPort: Int) {
+        liveRecoveryJob?.cancel()
+        liveRecoveryJob = lifecycleScope.launch {
+            var idleWaits = 0
+            while (idleWaits < RECOVERY_MAX_FLUSH_ATTEMPTS && isEditorTypingRecent(RECOVERY_IDLE_MS)) {
+                idleWaits++
+                delay(RECOVERY_RETRY_MS)
+                if (!canContinueLiveRecovery(port, previousPort)) return@launch
+            }
+            for (attempt in 1..RECOVERY_MAX_FLUSH_ATTEMPTS) {
+                if (!canContinueLiveRecovery(port, previousPort)) return@launch
+                when (
+                    attemptRecoveryLoad(allowWait = true) {
+                        recoveryUnmarkedLoadPending = true
+                        liveRecoveryPreviousPort = previousPort
+                        try {
+                            loadVSCode(port)
+                        } finally {
+                            liveRecoveryPreviousPort = 0
+                            recoveryUnmarkedLoadPending = false
+                        }
+                    }
+                ) {
+                    RecoveryLoadOutcome.COMMITTED,
+                    RecoveryLoadOutcome.PROMPTED,
+                    RecoveryLoadOutcome.ABORTED -> return@launch
+                    RecoveryLoadOutcome.DEFERRED -> delay(RECOVERY_RETRY_MS)
+                }
+            }
+            if (!canContinueLiveRecovery(port, previousPort)) return@launch
+            attemptRecoveryLoad(allowWait = false) {
+                recoveryUnmarkedLoadPending = true
+                liveRecoveryPreviousPort = previousPort
+                try {
+                    loadVSCode(port)
+                } finally {
+                    liveRecoveryPreviousPort = 0
+                    recoveryUnmarkedLoadPending = false
+                }
+            }
+        }
+    }
+
+    private fun replaceLiveWorkbench(
+        wasWorkbenchLoaded: Boolean,
+        onRestore: () -> Unit,
+        perform: (deferCommit: Boolean) -> Unit,
+    ) {
+        liveRecoveryJob?.cancel()
+        liveRecoveryJob = lifecycleScope.launch {
+            var idleWaits = 0
+            while (idleWaits < RECOVERY_MAX_FLUSH_ATTEMPTS && isEditorTypingRecent(RECOVERY_IDLE_MS)) {
+                idleWaits++
+                delay(RECOVERY_RETRY_MS)
+                if (destroyed || isFinishing || isDestroyed) {
+                    onRestore()
+                    return@launch
+                }
+                if (!wasWorkbenchLoaded && !isLiveWorkbench()) {
+                    perform(false)
+                    return@launch
+                }
+            }
+            for (attempt in 1..RECOVERY_MAX_FLUSH_ATTEMPTS) {
+                if (destroyed || isFinishing || isDestroyed) {
+                    onRestore()
+                    return@launch
+                }
+                if (!wasWorkbenchLoaded && !isLiveWorkbench()) {
+                    perform(false)
+                    return@launch
+                }
+                when (attemptRecoveryLoad(allowWait = true) { perform(true) }) {
+                    RecoveryLoadOutcome.COMMITTED,
+                    RecoveryLoadOutcome.PROMPTED,
+                    RecoveryLoadOutcome.ABORTED -> return@launch
+                    RecoveryLoadOutcome.DEFERRED -> delay(RECOVERY_RETRY_MS)
+                }
+            }
+            if (destroyed || isFinishing || isDestroyed) {
+                onRestore()
+                return@launch
+            }
+            if (!wasWorkbenchLoaded && !isLiveWorkbench()) {
+                perform(false)
+                return@launch
+            }
+            attemptRecoveryLoad(allowWait = false) { perform(true) }
+        }
+    }
 
     /**
      * The remembered workspace, when reopening it is still the right thing.
@@ -3732,6 +4115,27 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         token: String? = nodeService?.getConnectionToken(),
     ) {
         val wv = webView ?: return
+        val alreadyAttempted = folderPath != null && preparedNavigationPath == folderPath
+        if (alreadyAttempted) preparedNavigationPath = null
+        if (folderPath != null && !alreadyAttempted && !isWorkspacePrepared(folderPath)) {
+            val markNavigation = !suppressNavigationMark
+            val request = recoveryPageEpoch
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) { prepareWorkspaceOnIo(folderPath) }
+                if (destroyed || isFinishing || isDestroyed || webView !== wv ||
+                    request != recoveryPageEpoch
+                ) return@launch
+                preparedNavigationPath = folderPath
+                try {
+                    withNavigationMarking(markNavigation) {
+                        navigateToFolder(port, folderPath, token)
+                    }
+                } finally {
+                    if (preparedNavigationPath == folderPath) preparedNavigationPath = null
+                }
+            }
+            return
+        }
         // The bridge can be gone by the time a folder is opened, and this is the
         // only load that does not come through [loadVSCode], which asks for it.
         // [recreateWebView] clears the flag and installs the bootstrap client, and
@@ -3774,7 +4178,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // it into the vscode-tkn cookie and redirects with the folder intact;
         // everything after that authenticates itself: the cookie for pages, the
         // query for resource requests, an auth message for the WebSocket.
-        val url = workbenchUrl(port, folderPath, token)
+        val url = workbenchUrl(port, folderPath, token, isFile = ::isPreparedWorkspaceFile)
 
         // Say so when it is missing. Navigating without the token still happens
         // -- a page the user can retry beats no page at all -- but the server
@@ -3799,7 +4203,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // parameter and nothing else. It stays out of this statement entirely so
         // no future edit can read it as "this URL is safe to print".
         Logger.i(tag, "Loading VS Code at ${urlLogLabel(url)}")
-        markAppNavigation()
+        if (!suppressNavigationMark) {
+            markAppNavigation()
+        }
         recoveryPageEpoch++
         if (backgroundedAt != 0L) {
             backgroundedAt = SystemClock.elapsedRealtime()
@@ -3823,23 +4229,37 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
      */
     private fun loadTrustedWorkspace(url: String) {
         val wv = webView ?: return
-        // `opened`, not `folder`: the log guard follows a name derived from `url` through every file of
-        // this screen, and `folder` is also handed to `uploadIncompleteNotice`, which would taint `message`.
-        val opened = folderFromUrl(url)
-        rendererCrashLoopShown = false
-        if (nodeService?.isServerReady() != true) {
-            Logger.i(tag, "The server is not serving; opening the folder once it is")
-            if (opened != null && !rememberWorkspaceFolder(opened)) return
-            if (serverPort > 0) retryServerStart()
-            return
+        val rawOpened = folderFromUrl(url)
+        val request = recoveryPageEpoch
+        lifecycleScope.launch {
+            val resolved = if (rawOpened.isNullOrEmpty()) {
+                null
+            } else {
+                withContext(Dispatchers.IO) {
+                    validatedFolderFromUrl(url)?.also { prepareWorkspaceOnIo(it) }
+                }
+            }
+            if (destroyed || isFinishing || isDestroyed || webView !== wv ||
+                request != recoveryPageEpoch
+            ) return@launch
+            fun finishLoad(opened: String?) {
+                rendererCrashLoopShown = false
+                if (nodeService?.isServerReady() != true) {
+                    Logger.i(tag, "The server is not serving; opening the folder once it is")
+                    if (opened != null && !rememberWorkspaceFolder(opened)) return
+                    if (serverPort > 0) retryServerStart()
+                    return
+                }
+                if (opened != null && !rememberWorkspaceFolder(opened, persist = false)) return
+                markAppNavigation()
+                recoveryPageEpoch++
+                if (backgroundedAt != 0L) {
+                    backgroundedAt = SystemClock.elapsedRealtime()
+                }
+                wv.loadUrl(withLiveToken(url, nodeService?.getConnectionToken()))
+            }
+            finishLoad(resolved)
         }
-        if (opened != null && !rememberWorkspaceFolder(opened, persist = false)) return
-        markAppNavigation()
-        recoveryPageEpoch++
-        if (backgroundedAt != 0L) {
-            backgroundedAt = SystemClock.elapsedRealtime()
-        }
-        wv.loadUrl(withLiveToken(url, nodeService?.getConnectionToken()))
     }
 
     /**
@@ -3875,6 +4295,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
 
     private fun recreateWebView() {
         Logger.w(tag, "Recreating WebView after crash")
+        cancelLiveRecovery()
         val wv = webView ?: return
         // Counted before anything is torn down, so a crash arriving while the
         // budget is already spent is recorded rather than lost.
@@ -4069,6 +4490,19 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
          * work, and that costs the work.
          */
         private const val APP_NAVIGATION_WINDOW_MS = 10_000L
+        private const val RECOVERY_IDLE_MS = 1_500L
+        private const val RECOVERY_RETRY_MS = 1_500L
+        private const val RECOVERY_DISPATCH_TIMEOUT_MS = 2_000L
+        private const val RECOVERY_MAX_FLUSH_ATTEMPTS = 2
+        internal const val STOP_BACKUP_SETTLE_MS = 1_500L
+        private const val STOP_PROBE_TIMEOUT_MS = 500L
+
+        internal fun stopBackupSettleWaitMs(sinceKeyMs: Double?): Long {
+            if (sinceKeyMs == null || sinceKeyMs < 0.0 || sinceKeyMs >= STOP_BACKUP_SETTLE_MS) {
+                return 0L
+            }
+            return (STOP_BACKUP_SETTLE_MS - sinceKeyMs.toLong()).coerceIn(1L, STOP_BACKUP_SETTLE_MS)
+        }
 
         /** The preferences file `PortFinder` and `SplashActivity` already use. */
         private const val WORKSPACE_PREFS = "vscodroid"
