@@ -39,7 +39,6 @@ import java.nio.file.OpenOption
 import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardOpenOption
-import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileAttributeView
 import java.nio.file.attribute.FileTime
@@ -763,22 +762,77 @@ class ServiceLifecycleHardeningTest {
         assertTrue(child.isFile)
     }
 
+    @Test
+    fun `rotateConnectionToken fallback re-checks leaf type if regular file becomes an empty directory`() {
+        mockkObject(Environment)
+        val tokenFile = File(tempDir, "data/token").apply {
+            parentFile!!.mkdirs()
+            writeText("stale-token-before-swap")
+        }
+        every { Environment.getConnectionTokenPath(any()) } returns tokenFile.path
+
+        val stats = FallbackStats()
+        mockkStatic(Files::class)
+        every { Files.newDirectoryStream(any<Path>()) } answers {
+            val dir = firstArg<Path>()
+            val real = callOriginal() as SecureDirectoryStream<Path>
+            if (dir == tempDir.toPath()) {
+                ChmodFailingSecureDirectoryStream(
+                    real,
+                    stats,
+                    onChmod = {
+                        assertTrue(tokenFile.delete())
+                        assertTrue(tokenFile.mkdir())
+                    },
+                )
+            } else {
+                real
+            }
+        }
+
+        val gateway = EditorGateway().also { gateways += it }
+        val manager = ProcessManager(context, gateway).also { managers += it }
+        val rotate = ProcessManager::class.java.getDeclaredMethod("rotateConnectionToken").apply {
+            isAccessible = true
+        }
+        val readToken = ProcessManager::class.java.getDeclaredMethod("readTokenFile").apply {
+            isAccessible = true
+        }
+
+        assertEquals(true, rotate.invoke(manager))
+        assertTrue(Files.isRegularFile(tokenFile.toPath(), LinkOption.NOFOLLOW_LINKS))
+        assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(tokenFile.toPath()))
+        val rotated = readToken.invoke(manager) as? String
+        assertTrue(rotated != null && runCatching { UUID.fromString(rotated) }.isSuccess)
+        assertEquals(1, stats.chmodAttempts)
+        assertEquals(0, stats.deleteCalls)
+        assertEquals(1, stats.deleteDirectoryCalls)
+        assertEquals(1, stats.createNewCalls)
+    }
+
     private class FallbackStats {
         var chmodAttempts = 0
         var deleteCalls = 0
+        var deleteDirectoryCalls = 0
         var createNewCalls = 0
     }
 
     private class ChmodFailingSecureDirectoryStream(
         private val delegate: SecureDirectoryStream<Path>,
         private val stats: FallbackStats,
+        private val onChmod: (() -> Unit)? = null,
     ) : SecureDirectoryStream<Path> by delegate {
         override fun newDirectoryStream(path: Path, vararg options: LinkOption): SecureDirectoryStream<Path> =
-            ChmodFailingSecureDirectoryStream(delegate.newDirectoryStream(path, *options), stats)
+            ChmodFailingSecureDirectoryStream(delegate.newDirectoryStream(path, *options), stats, onChmod)
 
         override fun deleteFile(path: Path) {
             stats.deleteCalls++
             delegate.deleteFile(path)
+        }
+
+        override fun deleteDirectory(path: Path) {
+            stats.deleteDirectoryCalls++
+            delegate.deleteDirectory(path)
         }
 
         override fun newByteChannel(
@@ -814,6 +868,7 @@ class ServiceLifecycleHardeningTest {
                     override fun setGroup(group: GroupPrincipal) = view.setGroup(group)
                     override fun setPermissions(perms: Set<PosixFilePermission>) {
                         stats.chmodAttempts++
+                        onChmod?.invoke()
                         throw IOException("chmod refused")
                     }
                 } as V

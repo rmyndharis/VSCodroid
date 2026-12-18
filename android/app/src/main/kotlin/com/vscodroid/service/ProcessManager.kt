@@ -750,13 +750,24 @@ class ProcessManager internal constructor(
             }
             if (!rotatedInPlace || readTokenFile() == null) {
                 try {
-                    try {
-                        if (leafAttrs?.isDirectory == true) {
-                            current.deleteDirectory(anchored.leaf)
-                        } else {
-                            current.deleteFile(anchored.leaf)
-                        }
+                    val currentLeafAttrs = try {
+                        current.getFileAttributeView(
+                            anchored.leaf,
+                            BasicFileAttributeView::class.java,
+                            LinkOption.NOFOLLOW_LINKS,
+                        )?.readAttributes()
                     } catch (_: NoSuchFileException) {
+                        null
+                    }
+                    if (currentLeafAttrs != null) {
+                        try {
+                            if (currentLeafAttrs.isDirectory) {
+                                current.deleteDirectory(anchored.leaf)
+                            } else {
+                                current.deleteFile(anchored.leaf)
+                            }
+                        } catch (_: NoSuchFileException) {
+                        }
                     }
                     val ownerOnly = PosixFilePermissions.asFileAttribute(TOKEN_FILE_PERMISSIONS)
                     current.newByteChannel(
