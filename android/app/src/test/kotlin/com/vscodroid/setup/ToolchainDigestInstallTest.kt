@@ -358,6 +358,7 @@ class ToolchainDigestInstallTest {
         context = mockk(relaxed = true)
         every { context.filesDir } returns filesDir
         every { context.cacheDir } returns File(filesDir, "cache")
+        every { context.noBackupFilesDir } returns File(filesDir, "no_backup")
         every { context.packageManager } returns packageManager
         every { context.packageName } returns "com.vscodroid"
 
@@ -561,7 +562,7 @@ class ToolchainDigestInstallTest {
         try {
             assertTrue(reached.await(30, TimeUnit.SECONDS), "$phase was not reached: $events; $reasons")
             assertTrue(ToolchainManager.packsDownloading().containsKey("toolchain_test"))
-            val root = File(context.cacheDir, "toolchain-download")
+            val root = File(context.noBackupFilesDir ?: context.filesDir, "toolchain-download")
             val active = root.listFiles()!!.single()
             val old = System.currentTimeMillis() - 2 * ABANDONED_DOWNLOAD_AGE_MS
             assertTrue(active.setLastModified(old))
@@ -592,7 +593,7 @@ class ToolchainDigestInstallTest {
 
     @Test
     fun `launch cleanup keeps staging while an install claim has no HTTP transfer`() {
-        val root = File(context.cacheDir, "toolchain-download/toolchain_test-earlier").apply { mkdirs() }
+        val root = File(context.noBackupFilesDir ?: context.filesDir, "toolchain-download/toolchain_test-earlier").apply { mkdirs() }
         assertTrue(root.setLastModified(System.currentTimeMillis() - 2 * ABANDONED_DOWNLOAD_AGE_MS))
         val installing = ToolchainManager(context)
         val claim = ToolchainManager::class.java.getDeclaredMethod("claimPack", String::class.java, Boolean::class.javaPrimitiveType)

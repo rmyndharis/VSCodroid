@@ -681,7 +681,15 @@ if (process.platform === 'android') {
       back = front;
       while (back === front) back = 20000 + Math.floor(Math.random() * 40000);
     }
-    return { front: front, back: back, args: args.map(function (arg) { return arg === ports[0] ? '--hub-port=' + back : arg; }) };
+    var relayToken = require('crypto').randomBytes(24).toString('hex');
+    var csrfToken = token || (env === undefined && typeof process.env[TOKEN_ENV] === 'string' ? process.env[TOKEN_ENV] : '');
+    return {
+      front: front,
+      back: back,
+      token: relayToken,
+      csrfToken: csrfToken,
+      args: args.map(function (arg) { return arg === ports[0] ? '--hub-port=' + back : arg; }),
+    };
   }
 
   /**
@@ -743,12 +751,71 @@ if (process.platform === 'android') {
   var TUNNEL_IDLE_MS = 10 * 60 * 1000;
 
   /** Answers on `front` and relays to the engine on `back`, 502 while it is not accepting; closes when `child` ends. */
-  function relayHub(front, back, child) {
+  function relayHub(front, back, child, relayToken, csrfToken) {
+    var crypto = require('crypto');
     var http = require('http');
     var net = require('net');
     var pipeline = require('stream').pipeline;
     var sockets = new Set();
     var backOrigin = 'http://127.0.0.1:' + back;
+    function tokenMatches(candidate, expected) {
+      if (typeof candidate !== 'string' || typeof expected !== 'string' || !expected) return false;
+      var a = Buffer.from(candidate, 'utf8');
+      var b = Buffer.from(expected, 'utf8');
+      if (a.length !== b.length) return false;
+      return crypto.timingSafeEqual(a, b);
+    }
+    function cookieMatches(cookieHeader, name, expected) {
+      if (typeof cookieHeader !== 'string' || !cookieHeader) return false;
+      var parts = cookieHeader.split(';');
+      for (var i = 0; i < parts.length; i++) {
+        var eq = parts[i].indexOf('=');
+        if (eq <= 0) continue;
+        var k = parts[i].slice(0, eq).trim();
+        if (k === name && tokenMatches(parts[i].slice(eq + 1).trim(), expected)) return true;
+      }
+      return false;
+    }
+    function authenticateRequest(req) {
+      var rawUrl = typeof req.url === 'string' ? req.url : '/';
+      var upstreamUrl = rawUrl;
+      var fromQuery = false;
+      var qIdx = rawUrl.indexOf('?');
+      if (qIdx >= 0) {
+        var rawPath = rawUrl.slice(0, qIdx);
+        var rawQuery = rawUrl.slice(qIdx + 1);
+        var params = new URLSearchParams(rawQuery);
+        if (params.has('vscodroid_tkn')) {
+          var qTok = params.get('vscodroid_tkn');
+          if (tokenMatches(qTok, relayToken)) fromQuery = true;
+          params.delete('vscodroid_tkn');
+          var rest = params.toString();
+          upstreamUrl = rest ? rawPath + '?' + rest : rawPath;
+        }
+      }
+      var relayHeader = req.headers['x-vscodroid-relay-token'];
+      if (typeof relayHeader === 'string' && tokenMatches(relayHeader.trim(), relayToken)) {
+        return { ok: true, upstreamUrl: upstreamUrl, fromQuery: fromQuery };
+      }
+      var authHeader = req.headers.authorization;
+      if (typeof authHeader === 'string') {
+        var bearer = /^\s*Bearer\s+(\S+)\s*$/i.exec(authHeader);
+        if (bearer && tokenMatches(bearer[1], relayToken)) {
+          return { ok: true, upstreamUrl: upstreamUrl, fromQuery: fromQuery };
+        }
+      }
+      if (cookieMatches(req.headers.cookie, 'vscodroid-relay-tkn', relayToken)) {
+        return { ok: true, upstreamUrl: upstreamUrl, fromQuery: fromQuery };
+      }
+      if (fromQuery) {
+        return { ok: true, upstreamUrl: upstreamUrl, fromQuery: true };
+      }
+      var csrfHeader = req.headers['x-codeium-csrf-token'];
+      if (csrfToken && typeof csrfHeader === 'string' && tokenMatches(csrfHeader.trim(), csrfToken)) {
+        return { ok: true, upstreamUrl: upstreamUrl, fromQuery: false };
+      }
+      return { ok: false, upstreamUrl: upstreamUrl, fromQuery: false };
+    }
     // The relay's own answer for an engine that gave none. The connection goes with it: a request body
     // the engine never read may still be on its way, and a connection kept alive would wait behind it.
     function refuse(res) {
@@ -757,7 +824,13 @@ if (process.platform === 'android') {
     }
     var server = http.createServer({ headersTimeout: HEADERS_MS, requestTimeout: REQUEST_MS }, function (req, res) {
       if (!ownHost(req.headers.host, front)) {
-        res.writeHead(403);
+        res.writeHead(403, 'Forbidden', { Connection: 'close' });
+        res.end();
+        return;
+      }
+      var auth = authenticateRequest(req);
+      if (req.method !== 'OPTIONS' && !auth.ok) {
+        res.writeHead(403, 'Forbidden', { Connection: 'close' });
         res.end();
         return;
       }
@@ -769,7 +842,7 @@ if (process.platform === 'android') {
       }
       var headers = {};
       Object.keys(req.headers).forEach(function (name) {
-        if (!HOP_BY_HOP.test(name)) headers[name] = req.headers[name];
+        if (!HOP_BY_HOP.test(name) && name !== 'x-vscodroid-relay-token') headers[name] = req.headers[name];
       });
       headers.host = '127.0.0.1:' + back;
       var originalOrigin = null;
@@ -783,7 +856,7 @@ if (process.platform === 'android') {
       if (refererCount === 1 && typeof headers.referer === 'string') {
         headers.referer = rewriteOwnReferer(headers.referer, front, back);
       }
-      var up = http.request({ host: '127.0.0.1', port: back, method: req.method, path: req.url, headers: headers, agent: false }, function (answer) {
+      var up = http.request({ host: '127.0.0.1', port: back, method: req.method, path: auth.upstreamUrl, headers: headers, agent: false }, function (answer) {
         var sent = [];
         var remappedAcao = false;
         var hasVaryOrigin = false;
@@ -814,6 +887,9 @@ if (process.platform === 'android') {
           } else {
             sent.push('Vary', 'Origin');
           }
+        }
+        if (auth.fromQuery) {
+          sent.push('Set-Cookie', 'vscodroid-relay-tkn=' + relayToken + '; HttpOnly; SameSite=Lax; Path=/');
         }
         try {
           res.writeHead(answer.statusCode, answer.statusMessage, sent);
@@ -848,7 +924,8 @@ if (process.platform === 'android') {
     });
     // The page the engine serves opens a WebSocket back to it.
     server.on('upgrade', function (req, socket, head) {
-      if (!ownHost(req.headers.host, front)) {
+      var auth = authenticateRequest(req);
+      if (!ownHost(req.headers.host, front) || !auth.ok) {
         // Node takes its own error listener off an upgrade socket, and a client that resets the connection
         // would raise an error nobody listens for.
         socket.on('error', function () {});
@@ -862,10 +939,11 @@ if (process.platform === 'android') {
           if (/^origin$/i.test(req.rawHeaders[j])) originCount++;
           else if (/^referer$/i.test(req.rawHeaders[j])) refererCount++;
         }
-        var lines = [req.method + ' ' + req.url + ' HTTP/1.1'];
+        var lines = [req.method + ' ' + auth.upstreamUrl + ' HTTP/1.1'];
         for (var i = 0; i < req.rawHeaders.length; i += 2) {
           var rawName = req.rawHeaders[i];
           var rawValue = req.rawHeaders[i + 1];
+          if (/^x-vscodroid-relay-token$/i.test(rawName)) continue;
           if (/^host$/i.test(rawName)) {
             rawValue = '127.0.0.1:' + back;
           } else if (originCount === 1 && /^origin$/i.test(rawName)) {
@@ -935,14 +1013,15 @@ if (process.platform === 'android') {
     } catch (e) { /* no note, or that pid is gone */ }
   }
 
-  function keepHubNote(child, port) {
+  function keepHubNote(child, port, token) {
     if (!HUB_NOTE) return;
     try {
       // Into a regular file only, opened without waiting: an open for writing of a FIFO waits for a reader.
-      var fd = fs.openSync(HUB_NOTE, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NONBLOCK, 0o666);
+      var fd = fs.openSync(HUB_NOTE, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NONBLOCK, 0o600);
       try {
         if (!fs.fstatSync(fd).isFile()) return;
-        fs.writeSync(fd, JSON.stringify({ pid: child.pid, port: port }));
+        fs.fchmodSync(fd, 0o600);
+        fs.writeSync(fd, JSON.stringify({ pid: child.pid, port: port, token: token }));
       } finally {
         fs.closeSync(fd);
       }
@@ -1130,8 +1209,8 @@ if (process.platform === 'android') {
     var started = realSpawn.apply(this, gate.call);
     if (hub && started && started.pid !== undefined) {
       try {
-        relayHub(hub.front, hub.back, started);
-        keepHubNote(started, hub.back);
+        relayHub(hub.front, hub.back, started, hub.token, hub.csrfToken);
+        keepHubNote(started, hub.back, hub.token);
       } catch (e) {
         console.error('[vscodroid] hub relay on ' + hub.front + ': ' + e.message);
         try { started.kill(); } catch (killed) { /* already gone */ }

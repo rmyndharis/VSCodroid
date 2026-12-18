@@ -74,6 +74,21 @@ object StorageManager {
         val filesTotals = walkSizes(filesDir, filesBuckets)
         val cacheBuckets = CLEARABLE_CACHE_DIRS.associateWith { listOf("cache") }
         val cacheTotals = walkSizes(cacheDir, cacheBuckets)
+        val stagingBase = validNoBackupDir(context) ?: filesDir
+        val stagingDir = File(stagingBase, "toolchain-download")
+        val stagingUnderFiles = runCatching {
+            val filesCanonicalPrefix = filesDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+            stagingDir.canonicalPath.startsWith(filesCanonicalPrefix)
+        }.getOrElse {
+            stagingDir.absolutePath.startsWith(filesPrefix)
+        }
+        val stagingUnderCache = runCatching {
+            val cacheCanonicalPrefix = cacheDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+            stagingDir.canonicalPath.startsWith(cacheCanonicalPrefix)
+        }.getOrElse {
+            stagingDir.absolutePath.startsWith(cacheDir.absolutePath.trimEnd(File.separatorChar) + File.separator)
+        }
+        val stagingBytes = if (stagingUnderCache) 0L else dirSize(stagingDir)
         val projectsBytes = when {
             outsideFilesDir -> dirSize(projectsDir)
             projectsRel.isNullOrEmpty() -> filesTotals.total
@@ -88,10 +103,13 @@ object StorageManager {
             put("tools", filesTotals.buckets["tools"] ?: 0L)
             put("saf_mirrors", filesTotals.buckets["saf_mirrors"] ?: 0L)
             put("projects", projectsBytes)
-            put("cache", cacheTotals.buckets["cache"] ?: 0L)
+            put("cache", (cacheTotals.buckets["cache"] ?: 0L) + stagingBytes)
             put(
                 "total",
-                filesTotals.total + cacheTotals.total + if (outsideFilesDir) projectsBytes else 0L,
+                filesTotals.total +
+                    cacheTotals.total +
+                    (if (outsideFilesDir) projectsBytes else 0L) +
+                    (if (stagingUnderFiles || stagingUnderCache) 0L else stagingBytes),
             )
             // Which of the keys above the clear action can reach. Sent rather
             // than duplicated on the JavaScript side: the two live in different
@@ -261,17 +279,30 @@ object StorageManager {
      * waits until an unused directory is a day old. This is the user asking, so
      * it takes everything it safely can.
      */
+    internal fun validNoBackupDir(context: Context): File? =
+        runCatching { context.noBackupFilesDir }.getOrNull()
+            ?.takeIf { !runCatching { it.path }.getOrNull().isNullOrEmpty() }
+
     private fun clearAbandonedToolchainDownloads(context: Context): Long {
-        val root = File(context.cacheDir, "toolchain-download")
-        val entries = root.listFiles() ?: return 0
+        val roots = listOfNotNull(validNoBackupDir(context) ?: context.filesDir, context.cacheDir)
+            .filter { !runCatching { it.path }.getOrNull().isNullOrEmpty() }
+            .distinctBy { base -> runCatching { base.canonicalPath }.getOrElse { base.absolutePath } }
+            .mapNotNull { base ->
+                val root = File(base, "toolchain-download")
+                val entries = root.listFiles() ?: return@mapNotNull null
+                (base.parentFile ?: context.filesDir.parentFile) to entries
+            }
+        if (roots.isEmpty()) return 0L
         val inFlight = ToolchainManager.packsDownloading().keys
         var freed = 0L
-        for (entry in entries) {
-            if (inFlight.any { entry.name.startsWith("$it-") }) {
-                Logger.i(TAG, "Keeping ${entry.name}: a download is still using it")
-                continue
+        for ((appRoot, entries) in roots) {
+            for (entry in entries) {
+                if (inFlight.any { entry.name.startsWith("$it-") }) {
+                    Logger.i(TAG, "Keeping ${entry.name}: a download is still using it")
+                    continue
+                }
+                freed += deleteRecursive(entry, appRoot)
             }
-            freed += deleteRecursive(entry, context.filesDir.parentFile)
         }
         return freed
     }

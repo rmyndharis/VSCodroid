@@ -35,12 +35,13 @@ import java.util.zip.ZipInputStream
  * surfaces as a digest mismatch, the alarm that exists for tampering, raised by
  * a race with ourselves.
  *
- * A process killed mid-download leaves one directory behind, which Android
- * reclaims under storage pressure. The shared path leaked the same way and was
- * merely overwritten by the next attempt rather than reclaimed.
+ * A process killed mid-download leaves one directory behind, which launch-time
+ * cleanup and storage clearing reclaim. Staging lives under `noBackupFilesDir`
+ * (falling back to `filesDir`) so active transfers are not evicted by Android's
+ * low-storage cache cleaner.
  */
-internal fun toolchainTempDir(cacheDir: File, packName: String): File =
-    File(cacheDir, "toolchain-download/$packName-${System.nanoTime()}")
+internal fun toolchainTempDir(stagingBase: File, packName: String): File =
+    File(stagingBase, "toolchain-download/$packName-${System.nanoTime()}")
 
 /**
  * How far along a Play delivery is, as a percentage.
@@ -458,6 +459,11 @@ internal fun isCompleteTransfer(declaredBytes: Long, receivedBytes: Long): Boole
 internal const val MAX_EXTRACT_BYTES = 2L * 1024 * 1024 * 1024 // 2 GiB
 internal const val MAX_EXTRACT_ENTRIES = 50_000
 
+private fun isUnsafeZipEntryName(name: String): Boolean {
+    if (name.startsWith("/") || name.startsWith("\\")) return true
+    return name.length >= 2 && name[0].isLetter() && name[1] == ':'
+}
+
 /**
  * Extracts [zipFile] into [destDir] with zip-slip confinement, cancellation checks per entry and
  * per read chunk, and explicit upper bounds on total extracted bytes and entry count.
@@ -487,12 +493,16 @@ internal fun extractToolchainZip(
                 if (entryCount > maxEntries) {
                     throw SecurityException("Zip entry limit exceeded ($maxEntries)")
                 }
-                val outFile = File(destDir, entry.name)
+                val entryName = entry.name
+                if (isUnsafeZipEntryName(entryName)) {
+                    throw SecurityException("Zip slip detected: $entryName")
+                }
+                val outFile = File(destDir, entryName)
                 val canonicalOut = outFile.canonicalPath
 
                 if (entry.isDirectory) {
                     if (!canonicalOut.startsWith(canonicalDest + File.separator) && canonicalOut != canonicalDest) {
-                        throw SecurityException("Zip slip detected: ${entry.name}")
+                        throw SecurityException("Zip slip detected: $entryName")
                     }
                     if (canonicalOut != canonicalDest) {
                         outFile.mkdirs()
@@ -500,11 +510,11 @@ internal fun extractToolchainZip(
                     }
                 } else {
                     if (!canonicalOut.startsWith(canonicalDest + File.separator)) {
-                        throw SecurityException("Zip slip detected: ${entry.name}")
+                        throw SecurityException("Zip slip detected: $entryName")
                     }
                     outFile.parentFile?.mkdirs()
                     if (Files.isSymbolicLink(outFile.toPath())) {
-                        throw SecurityException("Refusing to write zip entry through symlink: ${entry.name}")
+                        throw SecurityException("Refusing to write zip entry through symlink: $entryName")
                     }
                     created.addLast(outFile)
                     FileOutputStream(outFile).use { out ->

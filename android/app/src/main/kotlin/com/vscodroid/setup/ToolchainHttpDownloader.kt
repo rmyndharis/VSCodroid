@@ -134,8 +134,10 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
         manager.reportState(packName, AssetPackStatus.PENDING, 0, download.transferId)
 
         manager.ioExecutor.execute {
-            val downloadRoot = File(manager.context.cacheDir, "toolchain-download")
-            val tempDir = toolchainTempDir(manager.context.cacheDir, packName)
+            val stagingBase = StorageManager.validNoBackupDir(manager.context) ?: manager.context.filesDir
+            val stagingAppRoot = stagingBase.parentFile ?: manager.context.filesDir.parentFile
+            val downloadRoot = File(stagingBase, "toolchain-download")
+            val tempDir = toolchainTempDir(stagingBase, packName)
             val zipFile = File(tempDir, "$packName.zip")
             val extractDir = File(tempDir, packName)
             var stagingCreated = false
@@ -163,12 +165,12 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                     return@execute
                 }
 
-                if (!ensureUnredirectedDir(manager.context.cacheDir, downloadRoot) ||
-                    !ensureUnredirectedDir(manager.context.cacheDir, tempDir)
+                if (!ensureUnredirectedDir(stagingBase, downloadRoot) ||
+                    !ensureUnredirectedDir(stagingBase, tempDir)
                 ) {
                     Logger.e(
                         manager.tag,
-                        "Could not prepare cache/toolchain-download for $packName; path is redirected or not a directory",
+                        "Could not prepare ${stagingBase.name}/toolchain-download for $packName; path is redirected or not a directory",
                     )
                     manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
                     return@execute
@@ -222,18 +224,18 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                 // Extract: report as TRANSFERRING (file copy phase)
                 download.percent = 90
                 manager.reportState(packName, AssetPackStatus.TRANSFERRING, 90, download.transferId)
-                if (!ensureUnredirectedDir(manager.context.cacheDir, downloadRoot) ||
-                    !hasUnredirectedParent(manager.context.cacheDir, extractDir)
+                if (!ensureUnredirectedDir(stagingBase, downloadRoot) ||
+                    !hasUnredirectedParent(stagingBase, extractDir)
                 ) {
                     manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
                     return@execute
                 }
-                StorageManager.deleteRecursive(extractDir, manager.context.filesDir.parentFile)
+                StorageManager.deleteRecursive(extractDir, stagingAppRoot)
                 if (pathExistsNoFollow(extractDir)) {
                     manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
                     return@execute
                 }
-                if (!ensureUnredirectedDir(manager.context.cacheDir, extractDir)) {
+                if (!ensureUnredirectedDir(stagingBase, extractDir)) {
                     manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
                     return@execute
                 }
@@ -295,8 +297,8 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                 manager.failState(packName, ToolchainFailure.INTERNAL, download.transferId)
             } finally {
                 val heldThePack = synchronized(download) { ToolchainManager.httpDownloads.remove(packName, download) }
-                if (stagingCreated && hasUnredirectedParent(manager.context.cacheDir, tempDir)) {
-                    StorageManager.deleteRecursive(tempDir, manager.context.filesDir.parentFile)
+                if (stagingCreated && hasUnredirectedParent(stagingBase, tempDir)) {
+                    StorageManager.deleteRecursive(tempDir, stagingAppRoot)
                 }
                 if (heldThePack && download.cancelled) {
                     manager.reportState(packName, AssetPackStatus.CANCELED, 0, download.transferId)
@@ -747,19 +749,27 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
 
     /**
      * Deletes staging directories left behind by a download that never reached its `finally`.
+     * Inspects the active `noBackupFilesDir ?: filesDir` staging root as well as legacy `cacheDir`.
      */
     fun sweepAbandonedDownloadsSync() {
-        val root = File(manager.context.cacheDir, "toolchain-download")
-        if (!ensureUnredirectedExistingDir(manager.context.cacheDir, root)) return
-        val entries = root.listFiles() ?: return
+        val stagingBase = StorageManager.validNoBackupDir(manager.context) ?: manager.context.filesDir
+        val bases = listOfNotNull(stagingBase, manager.context.cacheDir)
+            .filter { !runCatching { it.path }.getOrNull().isNullOrEmpty() }
+            .distinctBy { base -> runCatching { base.canonicalPath }.getOrElse { base.absolutePath } }
         val inFlight = ToolchainManager.packsDownloading().keys + ToolchainManager.installsInFlight
         val now = System.currentTimeMillis()
         var removed = 0
-        for (entry in entries) {
-            if (inFlight.any { entry.name.startsWith("$it-") }) continue
-            if (!isAbandonedDownload(entry.lastModified(), now)) continue
-            StorageManager.deleteRecursive(entry, manager.context.filesDir.parentFile)
-            if (!entry.exists() && !Files.isSymbolicLink(entry.toPath())) removed++
+        for (base in bases) {
+            val root = File(base, "toolchain-download")
+            if (!ensureUnredirectedExistingDir(base, root)) continue
+            val entries = root.listFiles() ?: continue
+            val appRoot = base.parentFile ?: manager.context.filesDir.parentFile
+            for (entry in entries) {
+                if (inFlight.any { entry.name.startsWith("$it-") }) continue
+                if (!isAbandonedDownload(entry.lastModified(), now)) continue
+                StorageManager.deleteRecursive(entry, appRoot)
+                if (!entry.exists() && !Files.isSymbolicLink(entry.toPath())) removed++
+            }
         }
         if (removed > 0) {
             Logger.i(manager.tag, "Removed $removed abandoned toolchain download directories")

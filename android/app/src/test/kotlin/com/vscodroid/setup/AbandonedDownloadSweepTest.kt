@@ -60,8 +60,9 @@ class AbandonedDownloadSweepTest {
         context = mockk(relaxed = true)
         every { context.filesDir } returns filesDir
         every { context.cacheDir } returns File(filesDir, "cache")
+        every { context.noBackupFilesDir } returns File(filesDir, "no_backup")
         File(filesDir, "home/.vscodroid").mkdirs()
-        staging = File(filesDir, "cache/toolchain-download")
+        staging = File(filesDir, "no_backup/toolchain-download")
     }
 
     @AfterEach
@@ -116,5 +117,27 @@ class AbandonedDownloadSweepTest {
             fresh.isDirectory && File(fresh, "toolchain_java.zip").isFile,
             "a staging directory a download could still be writing into was deleted",
         )
+    }
+
+    @Test
+    fun `legacy cacheDir staging and null noBackupFilesDir fallback staging are both swept`() {
+        val legacyOld = File(filesDir, "cache/toolchain-download/toolchain_java-1").apply {
+            mkdirs()
+            File(this, "toolchain_java.zip").writeText("legacy")
+            assertTrue(setLastModified(System.currentTimeMillis() - 3 * ABANDONED_DOWNLOAD_AGE_MS))
+        }
+        val fallbackOld = File(filesDir, "toolchain-download/toolchain_ruby-1").apply {
+            mkdirs()
+            File(this, "toolchain_ruby.zip").writeText("fallback")
+            assertTrue(setLastModified(System.currentTimeMillis() - 3 * ABANDONED_DOWNLOAD_AGE_MS))
+        }
+        every { context.noBackupFilesDir } returns null
+
+        val manager = ToolchainManager(context)
+        manager.repairInstalledToolchains()
+        awaitLaunchPass(manager)
+
+        assertFalse(legacyOld.exists(), "legacy cacheDir/toolchain-download was not reclaimed")
+        assertFalse(fallbackOld.exists(), "filesDir/toolchain-download fallback was not reclaimed")
     }
 }

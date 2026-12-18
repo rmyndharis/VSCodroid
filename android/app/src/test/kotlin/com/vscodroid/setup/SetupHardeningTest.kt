@@ -53,6 +53,7 @@ class SetupHardeningTest {
 
     private lateinit var filesDir: File
     private lateinit var cacheDir: File
+    private lateinit var noBackupDir: File
     private lateinit var context: Context
     private lateinit var assets: AssetManager
     private lateinit var prefs: InMemoryPreferences
@@ -61,6 +62,7 @@ class SetupHardeningTest {
     fun setUp() {
         filesDir = File(tempDir, "app/files").apply { mkdirs() }
         cacheDir = File(tempDir, "app/cache").apply { mkdirs() }
+        noBackupDir = File(tempDir, "app/no_backup").apply { mkdirs() }
         prefs = InMemoryPreferences()
 
         mockkObject(Logger)
@@ -102,6 +104,7 @@ class SetupHardeningTest {
         context = mockk(relaxed = true)
         every { context.filesDir } returns filesDir
         every { context.cacheDir } returns cacheDir
+        every { context.noBackupFilesDir } returns noBackupDir
         every { context.assets } returns assets
         every { context.getSharedPreferences(any(), any()) } returns prefs
         every { context.getString(any()) } returns "Extracting extensions"
@@ -1477,22 +1480,26 @@ class SetupHardeningTest {
             "installedServerVersion must refuse redirected server/vscode-reh symlink",
         )
 
-        // Redirected cache/toolchain-download must be unlinked without deleting aged directories inside outside.
+        // Redirected noBackup/toolchain-download and legacy cache/toolchain-download must be unlinked
+        // without deleting aged directories inside outside.
         val agedOutside = File(outside, "toolchain_java-1").apply { mkdirs() }
         File(agedOutside, "keep.txt").writeText("keep")
         assertTrue(agedOutside.setLastModified(System.currentTimeMillis() - 3 * ABANDONED_DOWNLOAD_AGE_MS))
 
-        val downloadRoot = File(cacheDir, "toolchain-download")
+        val downloadRoot = File(noBackupDir, "toolchain-download")
+        val legacyDownloadRoot = File(cacheDir, "toolchain-download")
         Files.createSymbolicLink(downloadRoot.toPath(), outside.toPath())
+        Files.createSymbolicLink(legacyDownloadRoot.toPath(), outside.toPath())
 
         val manager = ToolchainManager(context)
         val downloader = ToolchainHttpDownloader(manager)
         downloader.sweepAbandonedDownloadsSync()
 
         assertFalse(Files.isSymbolicLink(downloadRoot.toPath()), "sweepAbandonedDownloadsSync must unlink redirected download root")
+        assertFalse(Files.isSymbolicLink(legacyDownloadRoot.toPath()), "sweepAbandonedDownloadsSync must unlink redirected legacy download root")
         assertTrue(File(agedOutside, "keep.txt").isFile, "sweepAbandonedDownloadsSync must not delete inside outside target")
 
-        // Non-directory cache/toolchain-download must cause downloadViaHttp to fail cleanly with STORAGE.
+        // Non-directory noBackup/toolchain-download must cause downloadViaHttp to fail cleanly with STORAGE.
         downloadRoot.writeText("not-a-dir")
         val failed = CountDownLatch(1)
         var failure: ToolchainFailure? = null

@@ -137,6 +137,9 @@ class SplashActivity : AppCompatActivity() {
      */
     private var heldThroughRepairs = false
 
+    /** Set when an ordinary launch detected missing/damaged install files and invokes [runSetupWithRetry]. */
+    private var repairInstallPending = false
+
     // Progress UI refs (only valid after setContentView to progress layout)
     private val progressRows = mutableMapOf<String, ProgressRow>()
 
@@ -266,33 +269,40 @@ class SplashActivity : AppCompatActivity() {
             repair("the SAF mirror reclaim") { SafStorageManager(this).reclaimRevokedMirrors() }
 
             if (!setup.isFirstRun()) {
-                // The interpreter ships in the APK and every install replaces it,
-                // while its runtime and stdlib are extracted only when [isFirstRun]
-                // sees a changed versionName, versionCode, or lastUpdateTime. If the
-                // runtime in filesDir ever falls out of step with the packaged
-                // interpreter, "not first run" still has work to do.
-                // The check is two directory listings; the work it gates is 23 MB, so
-                // it runs off the main thread and holds this activity open while it
-                // does: lifecycleScope is cancelled the moment we finish for
-                // MainActivity.
-                val needsPython = setup.pythonRuntimeNeedsWork()
-                if (needsPython || ToolchainManager.isDerivedFilesRefreshNeeded()) {
-                    if (needsPython) {
-                        Logger.i(tag, "Bundled Python changed since the last extraction; reconciling")
-                        showSplashLayout()
-                        findViewById<TextView>(R.id.statusText).text = getString(R.string.status_updating_python)
+                lifecycleScope.launch {
+                    val needsRepair = withContext(Dispatchers.IO) { setup.needsInstallRepair() }
+                    if (isFinishing || isDestroyed) return@launch
+                    if (needsRepair) {
+                        startInstallRepair(setup)
+                        return@launch
                     }
-                    lifecycleScope.launch {
+                    // The interpreter ships in the APK and every install replaces it,
+                    // while its runtime and stdlib are extracted only when [isFirstRun]
+                    // sees a changed versionName, versionCode, or lastUpdateTime. If the
+                    // runtime in filesDir ever falls out of step with the packaged
+                    // interpreter, "not first run" still has work to do.
+                    // The check is two directory listings; the work it gates is 23 MB, so
+                    // it runs off the main thread and holds this activity open while it
+                    // does: lifecycleScope is cancelled the moment we finish for
+                    // MainActivity.
+                    val needsPython = withContext(Dispatchers.IO) { setup.pythonRuntimeNeedsWork() }
+                    if (isFinishing || isDestroyed) return@launch
+                    if (needsPython || ToolchainManager.isDerivedFilesRefreshNeeded()) {
+                        if (needsPython) {
+                            Logger.i(tag, "Bundled Python changed since the last extraction; reconciling")
+                            showSplashLayout()
+                            findViewById<TextView>(R.id.statusText).text = getString(R.string.status_updating_python)
+                        }
                         withContext(Dispatchers.IO) {
                             if (needsPython) setup.reconcilePythonRuntime()
                             ToolchainManager(applicationContext).flushDerivedFilesIfNeeded()
                         }
                         continueAfterSetup()
+                        return@launch
                     }
-                    return
+                    Logger.i(tag, "Not first run, setup is already behind this launch")
+                    continueAfterSetup()
                 }
-                Logger.i(tag, "Not first run, setup is already behind this launch")
-                continueAfterSetup()
                 return
             }
 
@@ -525,6 +535,26 @@ class SplashActivity : AppCompatActivity() {
         }
     }
 
+    private fun startInstallRepair(setup: FirstRunSetup) {
+        Logger.w(tag, "Install tree needs verification or repair; running setup repair")
+        repairInstallPending = true
+        showSplashLayout()
+        val statusText = findViewById<TextView>(R.id.statusText)
+        val progressBar = findViewById<ProgressBar>(R.id.progressBar)
+        progressBar.isIndeterminate = true
+        statusText.text = getString(R.string.status_updating_app)
+        val sink: (String, Int) -> Unit = { message, percent ->
+            statusText.post {
+                applySetupProgress(statusText, progressBar, message, percent)
+            }
+        }
+        progressSink = sink
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            FirstRunSetup.attachProgress(sink)
+        }
+        runSetupWithRetry(setup, statusText, progressBar)
+    }
+
     private fun runSetupWithRetry(
         setup: FirstRunSetup,
         statusText: TextView,
@@ -563,13 +593,14 @@ class SplashActivity : AppCompatActivity() {
             // finally releases nothing.
             var held = false
             val result = try {
-                setup.runSetup { held = holdProcessForSetup() }
+                setup.runSetup(forceRepair = repairInstallPending) { held = holdProcessForSetup() }
             } finally {
                 if (held) releaseSetupHold()
                 if (heldEarlier) releaseSetupHold()
             }
             when (result) {
                 FirstRunSetup.SetupResult.SUCCESS -> {
+                    repairInstallPending = false
                     withContext(Dispatchers.IO) {
                         ToolchainManager(applicationContext).flushDerivedFilesIfNeeded()
                     }

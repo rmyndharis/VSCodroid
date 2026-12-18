@@ -14,6 +14,7 @@ import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.Paths
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
@@ -232,7 +233,11 @@ internal class VerifiedParentDir(
     val dev: Long = 0L,
     val ino: Long = 0L,
     val hasPosixIdentity: Boolean = false,
+    val lockKeyPrefix: String = lockKey(dirPath.toFile()),
 )
+
+internal fun knownLockKeyFor(verifiedParent: VerifiedParentDir, file: File): String =
+    Paths.get(verifiedParent.lockKeyPrefix, file.name).normalize().toString()
 
 private val POSIX_OS_AVAILABLE: Boolean = try {
     Os.lstat("/")
@@ -245,7 +250,8 @@ private fun isRegularFileMode(stMode: Int): Boolean = (stMode and 0xF000) == 0x8
 
 private fun isDirectoryMode(stMode: Int): Boolean = (stMode and 0xF000) == 0x4000
 
-internal fun verifyParentDirSnapshot(dir: File, canonicalPath: String): VerifiedParentDir? {
+internal fun verifyParentDirSnapshot(dir: File, canonicalPath: String = lockKey(dir)): VerifiedParentDir? {
+    val parentLockKey = lockKey(dir)
     if (POSIX_OS_AVAILABLE) {
         val st = try {
             Os.lstat(dir.absolutePath)
@@ -262,12 +268,13 @@ internal fun verifyParentDirSnapshot(dir: File, canonicalPath: String): Verified
             dev = st.st_dev,
             ino = st.st_ino,
             hasPosixIdentity = true,
+            lockKeyPrefix = parentLockKey,
         )
     }
     val dirPath = dir.toPath()
     val attrs = readNoFollowAttributes(dirPath) ?: return null
     if (attrs.isSymbolicLink || !attrs.isDirectory) return null
-    return VerifiedParentDir(dirPath, canonicalPath, attrs.fileKey())
+    return VerifiedParentDir(dirPath, canonicalPath, attrs.fileKey(), lockKeyPrefix = parentLockKey)
 }
 
 /**
@@ -334,7 +341,7 @@ private fun fileMatchesDigestPosix(
         }
         if (!parentIsUnredirected(file)) return false
     }
-    val knownLockKey = if (verifiedParent != null) filePath else null
+    val knownLockKey = if (verifiedParent != null) knownLockKeyFor(verifiedParent, file) else null
 
     return holdingWriteLock(file, throughLink = false, knownLockKey = knownLockKey) {
         if (verifiedParent == null && !parentIsUnredirected(file)) return@holdingWriteLock false
@@ -421,7 +428,7 @@ private fun fileMatchesDigestNio(
         if (!parentIsUnredirected(file)) return false
     }
     val knownLockKey = if (verifiedParent != null) {
-        "${verifiedParent.canonicalPath}${File.separator}${file.name}"
+        knownLockKeyFor(verifiedParent, file)
     } else {
         null
     }

@@ -1176,6 +1176,36 @@ class ToolchainLifecycleHardeningTest {
             File(destTrunc, "usr/first.txt").exists(),
             "IOException during zip extraction left earlier extracted files behind",
         )
+
+        // Zip-slip entries (traversal and rooted/drive-prefixed paths) must throw SecurityException
+        // and write nothing inside or outside destDir.
+        for ((index, entryName) in listOf("../x", "a/../../x", "/abs/path", "\\abs\\path", "C:drive.txt").withIndex()) {
+            val destSlip = File(filesDir, "extract-slip-$index").apply { mkdirs() }
+            val preExistingAbs = File(destSlip, "abs/path").apply {
+                parentFile?.mkdirs()
+                writeText("untouched-inside")
+            }
+            val outsideSentinel = File(filesDir, "x")
+            assertFalse(outsideSentinel.exists(), "pre-condition: sentinel $outsideSentinel already exists")
+            val slipZip = File(filesDir, "slip-$index.zip")
+            ZipOutputStream(slipZip.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry(entryName))
+                zip.write("evil".toByteArray())
+                zip.closeEntry()
+            }
+            val err = assertThrows(
+                SecurityException::class.java,
+                { extractToolchainZip(slipZip, destSlip, appRoot = filesDir) },
+                "zip-slip entry '$entryName' must throw SecurityException",
+            )
+            assertTrue(
+                err.message?.contains("Zip slip", ignoreCase = true) == true,
+                "expected Zip slip message for '$entryName', got: ${err.message}",
+            )
+            assertFalse(outsideSentinel.exists(), "zip-slip entry '$entryName' wrote outside destDir")
+            assertFalse(destSlip.exists(), "failed zip-slip extraction left staging dir behind for '$entryName'")
+            assertFalse(preExistingAbs.exists())
+        }
     }
 
     @Test
