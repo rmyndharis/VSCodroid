@@ -171,8 +171,8 @@ test source.
 
 The suite is in `android/app/src/androidTest/`. It needs an `arm64-v8a` device
 or emulator, because the app ships that ABI alone. Before a release, full
-159/159 instrumented runs are recorded in `DEVICE_RUN_RECORD` across both
-`minSdk = 29` and `targetSdk = 36` on `arm64-v8a` and verified by
+instrumented runs are recorded in `DEVICE_RUN_RECORD` across both `minSdk = 29`
+and `targetSdk = 36` on `arm64-v8a` and verified by
 `scripts/check-device-run-record.py` (which refuses missing levels, count drift,
 or stale source/script/wheelhouse inputs).
 `android/app/src/androidTest/README.md` states the authoritative total and

@@ -170,8 +170,12 @@ def resolve_tree_id(root, target):
 def dirty_status(root, entries, extra_paths):
     """Return porcelain status for tracked trees, blobs, globs, and extra paths."""
     paths = [target for _, target in entries] + list(extra_paths)
+    specs = [
+        f":(glob){p}" if any(ch in p for ch in "*?[") else p
+        for p in paths
+    ]
     # Every untracked file by name, whatever status.showUntrackedFiles says on this machine.
-    return paths, git(root, "status", "--porcelain", "--untracked-files=all", "--", *paths)
+    return paths, git(root, "status", "--porcelain", "--untracked-files=all", "--", *specs)
 
 
 def version_of(root):

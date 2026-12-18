@@ -989,8 +989,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           for secret_name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            eval "secret_val=\${$secret_name:-}"
-            if [ -z "$secret_val" ]; then
+            if [ -z "${!secret_name:-}" ]; then
               echo "::error::$secret_name is unset or empty in the 'release' environment;" \
                    "all four keystore secrets must be configured in the 'release' environment."
               exit 1
@@ -1084,24 +1083,6 @@ jobs:
       # step, opening the same 333 MiB zip a second time to reach the same
       # verdict; the assertion is what makes the duplicate unnecessary rather
       # than merely redundant.
-      - name: Verify release keystore secrets before bundleRelease
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ ! -s android/keystore.jks ]; then
-            echo "::error::android/keystore.jks is missing or empty; expected decoded KEYSTORE_BASE64 from the 'release' environment."
-            exit 1
-          fi
-          for secret_name in KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
-            eval "secret_val=\${$secret_name:-}"
-            if [ -z "$secret_val" ]; then
-              echo "::error::$secret_name is unset or empty in the 'release' environment; cannot sign AAB."
-              exit 1
-            fi
-          done
-
       - name: Build signed AAB
         working-directory: android
         env:

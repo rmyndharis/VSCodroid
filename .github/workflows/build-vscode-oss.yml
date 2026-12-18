@@ -149,8 +149,9 @@ jobs:
             if [ "$immutable_asset" = "sha256:$digest" ]; then
               immutable_exists=true
             elif [ -n "$immutable_asset" ]; then
-              echo "::error::Immutable release $immutable_tag already carries $ASSET with digest $immutable_asset (expected sha256:$digest)."
-              exit 1
+              # A fresh rebuild on the same commit can differ byte-for-byte; keep the earlier
+              # immutable archive intact and archive this build under a run-scoped immutable tag.
+              immutable_tag="${immutable_tag}-r${GITHUB_RUN_ID}"
             fi
           fi
 
@@ -163,9 +164,42 @@ jobs:
             echo "immutable_exists=$immutable_exists"
           } >> "$GITHUB_OUTPUT"
 
-      # Every build permanently archives its exact tarball under an immutable
-      # commit-scoped release/tag (`server-<version>-<short_sha>`) with commit
-      # SHA and SHA-256 digest in its notes, never force-moving tags.
+      # Protect the shared `server-<version>` tag and asset against silent
+      # overwrite when pointing to another commit or carrying another digest,
+      # unless workflow_dispatch explicitly requested `allow_republish: true`.
+      # Runs before publishing any archive release so a refused dispatch leaves
+      # no orphan tags or releases behind.
+      - name: Guard server-<version> against silent overwrite
+        env:
+          TAG: server-${{ needs.build.outputs.version }}
+          PREVIOUS: ${{ steps.before.outputs.previous }}
+          PREVIOUS_SHA: ${{ steps.before.outputs.previous_sha }}
+          DIGEST: ${{ steps.before.outputs.digest }}
+          ALLOW_REPUBLISH: ${{ inputs.allow_republish }}
+        run: |
+          if [ "$PREVIOUS" = none ] && [ "$PREVIOUS_SHA" = none ]; then
+            echo "$TAG does not exist yet; proceeding with initial publish."
+            exit 0
+          fi
+          before_digest=none
+          if [ "$PREVIOUS" != none ]; then
+            read -r _ before_digest <<< "$PREVIOUS"
+            before_digest=${before_digest#sha256:}
+          fi
+          if [ "$PREVIOUS_SHA" = "$GITHUB_SHA" ] && [ "$before_digest" = "$DIGEST" ]; then
+            echo "$TAG already points to $GITHUB_SHA with matching digest $DIGEST."
+            exit 0
+          fi
+          if [ "$ALLOW_REPUBLISH" != "true" ]; then
+            echo "::error::Refusing to overwrite $TAG without allow_republish=true. Existing tag commit: $PREVIOUS_SHA, existing digest: $before_digest; this build: $GITHUB_SHA, digest: $DIGEST. Re-run with allow_republish=true to publish."
+            exit 1
+          fi
+          echo "allow_republish=true set; updating $TAG from ($PREVIOUS_SHA, $before_digest) to ($GITHUB_SHA, $DIGEST)."
+
+      # Every published build permanently archives its exact tarball under an
+      # immutable commit-scoped release/tag (`server-<version>-<short_sha>`, or
+      # `-r<run_id>` on a fresh rebuild of the same commit) with commit SHA and
+      # SHA-256 digest in its notes, never force-moving tags.
       - name: Publish immutable commit-scoped server archive
         if: steps.before.outputs.immutable_exists != 'true'
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
@@ -187,37 +221,6 @@ jobs:
           prerelease: true
           fail_on_unmatched_files: true
           files: ${{ runner.temp }}/codeoss/vscode-reh-web-linux-arm64-${{ needs.build.outputs.version }}.tar.gz
-
-      # Protect the shared `server-<version>` tag and asset against silent
-      # overwrite when pointing to another commit or carrying another digest,
-      # unless workflow_dispatch explicitly requested `allow_republish: true`.
-      - name: Guard server-<version> against silent overwrite
-        env:
-          TAG: server-${{ needs.build.outputs.version }}
-          PREVIOUS: ${{ steps.before.outputs.previous }}
-          PREVIOUS_SHA: ${{ steps.before.outputs.previous_sha }}
-          DIGEST: ${{ steps.before.outputs.digest }}
-          IMMUTABLE_TAG: ${{ steps.before.outputs.immutable_tag }}
-          ALLOW_REPUBLISH: ${{ inputs.allow_republish }}
-        run: |
-          if [ "$PREVIOUS" = none ] && [ "$PREVIOUS_SHA" = none ]; then
-            echo "$TAG does not exist yet; proceeding with initial publish."
-            exit 0
-          fi
-          before_digest=none
-          if [ "$PREVIOUS" != none ]; then
-            read -r _ before_digest <<< "$PREVIOUS"
-            before_digest=${before_digest#sha256:}
-          fi
-          if [ "$PREVIOUS_SHA" = "$GITHUB_SHA" ] && [ "$before_digest" = "$DIGEST" ]; then
-            echo "$TAG already points to $GITHUB_SHA with matching digest $DIGEST."
-            exit 0
-          fi
-          if [ "$ALLOW_REPUBLISH" != "true" ]; then
-            echo "::error::Refusing to overwrite $TAG without allow_republish=true. Existing tag commit: $PREVIOUS_SHA, existing digest: $before_digest; this build: $GITHUB_SHA, digest: $DIGEST. The build was archived under immutable release $IMMUTABLE_TAG."
-            exit 1
-          fi
-          echo "allow_republish=true set; updating $TAG from ($PREVIOUS_SHA, $before_digest) to ($GITHUB_SHA, $DIGEST)."
 
       # The artifact above expires; this does not. release.yml and local builds
       # fetch from here, so the tree a release ships is the one the build job
