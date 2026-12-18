@@ -170,12 +170,14 @@ test source.
 ### 3.2 Instrumented Tests
 
 The suite is in `android/app/src/androidTest/`. It needs an `arm64-v8a` device
-or emulator, because the app ships that ABI alone. No total is written here: no
-run covers the whole set and none of it is scheduled, and a count kept in this
-file fell behind the sources with nothing to say so.
-`android/app/src/androidTest/README.md` states the total and carries the
-complete table of classes, and `scripts/check-instrumented-inventory.py` holds
-both to the sources (`grep -cE '^\s*@Test'` over the directory). The table below
+or emulator, because the app ships that ABI alone. Before a release, full
+159/159 instrumented runs are recorded in `DEVICE_RUN_RECORD` across both
+`minSdk = 29` and `targetSdk = 36` on `arm64-v8a` and verified by
+`scripts/check-device-run-record.py` (which refuses missing levels, count drift,
+or stale source/script/wheelhouse inputs).
+`android/app/src/androidTest/README.md` states the authoritative total and
+carries the complete table of classes, and `scripts/check-instrumented-inventory.py`
+holds both to the sources (`grep -cE '^\s*@Test'` over the directory). The table below
 is a summary that gate does not read.
 
 | Test | Description | Setup |
@@ -217,8 +219,10 @@ ProcessManager or FirstRunSetup, and before tagging a release. Read the XML unde
 run that dies before reaching the tests writes no results and exits the same way
 a genuine failure does. `scripts/device-test.sh --instrumented` does that reading
 and updates one section of `DEVICE_RUN_RECORD` per clean, complete run on a
-committed tree. A release requires both `minSdk` and `targetSdk` on arm64 with
-the same app tree, test tree and pinned server. Lint exercises the checker
+committed tree, including `scripts/*.c`, `scripts/download-extensions.sh`,
+`scripts/download-npm.sh`, and `wheelhouse.json`. A release requires both `minSdk`
+and `targetSdk` on arm64 with the same app tree, test tree, build inputs, and
+pinned server, plus a `[minified]` entry under `--tag`. Lint exercises the checker
 with `python3 scripts/check-device-run-record.py --self-test`.
 
 CI compiles them and stops there, in the `Unit Tests` job of `build.yml`

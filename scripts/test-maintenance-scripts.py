@@ -384,7 +384,7 @@ class MaintenanceScriptsTest(unittest.TestCase):
         ] + [("com.vscodroid.setup.ToolchainRegistryTest$CatalogTest",
               "no recorded size is under the tree its pack ships()")]
 
-        def check(cases, allowed=False, skipped=None):
+        def check(cases, allowed=False, skipped=None, min_tests=1):
             suite = ET.Element("testsuite", tests=str(len(cases)), skipped=str(
                 sum(skip for _, _, skip in cases) if skipped is None else skipped))
             for cls, name, skip in cases:
@@ -392,8 +392,19 @@ class MaintenanceScriptsTest(unittest.TestCase):
                 if skip:
                     ET.SubElement(case, "skipped", message="input is absent")
             ET.ElementTree(suite).write(report, encoding="utf-8")
-            return run([sys.executable, "-I", str(checker), str(results)] +
-                       (["--allow-pack-skips"] if allowed else []), self.root)
+            cmd = [sys.executable, "-I", str(checker), str(results)]
+            if min_tests is not None:
+                cmd.extend(["--min-tests", str(min_tests)])
+            if allowed:
+                cmd.append("--allow-pack-skips")
+            return run(cmd, self.root)
+
+        with self.subTest(kind="default minimum floor rejects 1 testcase"):
+            single = check([("Example", "runs()", False)], allowed=False, min_tests=None)
+            self.assertEqual(1, single["status"], single)
+            self.assertIn("minimum required is", single["stdout"])
+        with self.subTest(kind="invalid min-tests floor"):
+            self.assertEqual(1, check([("Example", "runs()", False)], min_tests=0)["status"])
 
         for allowed in (False, True):
             with self.subTest(kind="executed", allowed=allowed):
@@ -3413,12 +3424,17 @@ esac
         write(root / "android/app/src/main/Main.kt", "class Main\n")
         write(root / "android/app/src/androidTest/kotlin/ATest.kt",
               "class ATest {\n    @Test fun one() {}\n    @Test fun two() {}\n}\n")
+        write(root / "scripts/shim.c", "int main(void) { return 0; }\n")
+        write(root / "scripts/download-extensions.sh", "#!/bin/bash\nexit 0\n", executable=True)
+        write(root / "scripts/download-npm.sh", "#!/bin/bash\nexit 0\n", executable=True)
+        write(root / "wheelhouse.json", '{"wheels": []}\n')
         write(root / "android/gradlew",
               '#!/bin/bash\nif [ -n "${FIXTURE_XML:-}" ]; then\n'
               '  mkdir -p app/build/outputs/androidTest-results/connected/debug\n'
               '  cp "$FIXTURE_XML" app/build/outputs/androidTest-results/connected/debug/TEST-fixture.xml\nfi\n'
               'exit "${FIXTURE_STATUS:-0}"\n', True)
-        for args in (["init", "-q"], ["add", "--", ".gitignore", "VSCODE_VERSION", "SERVER_SHA256", "scripts", "android"],
+        for args in (["init", "-q"], ["add", "--", ".gitignore", "VSCODE_VERSION", "SERVER_SHA256",
+                                     "scripts", "wheelhouse.json", "android"],
                      [*self.GIT_IDENTITY, "commit", "-q", "-m", "fixture"]):
             subprocess.run(["git", *args], cwd=root, env={**os.environ, **self.GIT_ISOLATED}, check=True,
                            capture_output=True)
@@ -3513,6 +3529,28 @@ esac
         refreshed = (root / "DEVICE_RUN_RECORD").read_text()
         self.assertNotIn("api 29\n", refreshed)
         self.assertIn("API 29", check(root)["stdout"])
+
+        # Changes to scripts/*.c, download-extensions.sh, download-npm.sh, or wheelhouse.json invalidate DEVICE_RUN_RECORD.
+        for rel_path, new_text, expected_label in (
+            ("scripts/shim.c", "int main(void) { return 1; }\n", "scripts/*.c"),
+            ("scripts/download-extensions.sh", "#!/bin/bash\nexit 1\n", "scripts/download-extensions.sh"),
+            ("scripts/download-npm.sh", "#!/bin/bash\nexit 1\n", "scripts/download-npm.sh"),
+            ("wheelhouse.json", '{"wheels": ["x"]}\n', "wheelhouse.json"),
+        ):
+            changed_root = self.instrumented_checkout(f"changed-{Path(rel_path).stem}")
+            self.assertEqual(0, self.instrumented_run(changed_root, clean, api=29)["status"])
+            self.assertEqual(0, self.instrumented_run(changed_root, clean, api=36)["status"])
+            self.assertEqual(0, check(changed_root)["status"])
+            write(changed_root / rel_path, new_text, executable=rel_path.endswith(".sh"))
+            dirty_res = self.instrumented_run(changed_root, clean, api=36)
+            self.assertEqual(0, dirty_res["status"], dirty_res)
+            self.assertIn("uncommitted change", dirty_res["stdout"], dirty_res)
+            for args in (["add", "--", rel_path], [*self.GIT_IDENTITY, "commit", "-q", "-m", f"update {rel_path}"]):
+                subprocess.run(["git", *args], cwd=changed_root, env={**os.environ, **self.GIT_ISOLATED},
+                               check=True, capture_output=True)
+            invalidated = check(changed_root)
+            self.assertEqual(1, invalidated["status"], (rel_path, invalidated))
+            self.assertIn(f"{expected_label} is not the tree the run saw", invalidated["stdout"], (rel_path, invalidated))
 
         # A good run on a tree with something uncommitted stays a good run and records nothing.
         root = self.instrumented_checkout("dirty")

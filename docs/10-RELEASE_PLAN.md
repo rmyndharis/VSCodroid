@@ -205,17 +205,21 @@ repeat, `versionCode` is an identity Play enforces and may not.
 
 ### 4.3 CI Signing
 
-```bash
-# Store signing config as GitHub secrets. These four are repository secrets, which
-# a workflow on any branch can read. The `release` environment (Settings >
-# Environments), which only main and v* tags may use, holds
-# TOOLCHAIN_SIGNING_KEY_PEM; moving these four there too closes that gap:
-# KEYSTORE_BASE64: Base64-encoded .jks file
-# KEYSTORE_PASSWORD
-# KEY_ALIAS
-# KEY_PASSWORD
+All five release secrets (`TOOLCHAIN_SIGNING_KEY_PEM`, `KEYSTORE_BASE64`,
+`KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`) live in the GitHub
+`release` environment (`Settings > Environments > release`), which restricts
+access to `main` and `v*` tags and requires reviewer approval before jobs run.
 
-# In CI (release.yml), failing the job if the secret decodes to nothing:
+```bash
+# All five secrets are read from the `release` environment in release.yml:
+# - TOOLCHAIN_SIGNING_KEY_PEM: Ed25519 key for signing toolchains.sha256
+# - KEYSTORE_BASE64: Base64-encoded .jks upload/release keystore
+# - KEYSTORE_PASSWORD
+# - KEY_ALIAS
+# - KEY_PASSWORD
+
+# In CI (release.yml), Decode keystore validates all four keystore secrets in
+# the `release` environment and fails if any is unset or decodes to nothing:
 printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/keystore.jks
 
 # The secrets reach Gradle as the VSCODROID_* variables signingProp() in
@@ -228,6 +232,12 @@ cd android
 ./gradlew assembleRelease   # "Build signed APK"
 ./gradlew bundleRelease     # "Build signed AAB", several steps later
 ```
+
+**Migrating keystore secrets to the `release` environment (GitHub UI)**:
+1. Open the repository on GitHub and navigate to **Settings > Environments > release > Environment secrets**.
+2. Add (or verify) all five secrets inside the `release` environment: `TOOLCHAIN_SIGNING_KEY_PEM`, `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`.
+3. Confirm the `release` environment deployment protection rules restrict deployments to `main` and `v*` tags with required reviewers enabled.
+4. Open **Settings > Secrets and variables > Actions > Repository secrets** and delete any repository-level copies of `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` so non-`release` workflows and branches cannot read them.
 
 ---
 
@@ -410,6 +420,9 @@ If rollout is halted:
 
 Notes:
 - Play Store does not support forced app downgrade for users who already updated.
+- Play Store enforces a 500 MB decimal cap on the base module and 1.5 GB per
+  asset pack (`checkBundleSize` / `scripts/check-bundle-size.py`), plus
+  `targetSdk = 36` / `minSdk = 29` (`scripts/check-local-network-permission.py`).
 - Users already on faulty build receive fix via expedited hotfix rollout.
 ```
 
@@ -420,7 +433,10 @@ Notes:
 2. Branch from main, fix, and test on device
 3. Land it on main, so there is one line of history and nothing to cherry-pick afterwards
 4. Bump versionName and versionCode together, and add the CHANGELOG entry
-5. Run the minified build as 6.5 describes (the server pin and the device run record included), then tag the patch version at that commit (e.g., v1.0.1); release.yml triggers on `v*` and signs the AAB
+5. Run the minified build as 6.5 describes (including `check-device-run-record.py --tag`,
+   `check-unit-test-skips.py`, the 14 `packagingGates`, `verify-r8-keeps.py`, and the
+   server pin), then tag the patch version at that commit (e.g., v1.0.1);
+   release.yml triggers on `v*` and signs the AAB
 6. Upload to Play Store with expedited review request
 7. 100% rollout immediately (critical fix)
 ```
@@ -457,11 +473,14 @@ naming the version a user installed.
    - Server: the run below starts by comparing every input of the server build
      with the commit the `server-<version>` tag points at, and fails with the
      files that differ when main has moved one since the last publish
-     (`check-server-published.py`). Dispatch "Build Code - OSS server" on main,
-     wait for it, and commit the line its job summary prints as `SERVER_SHA256`
-     (the summary sets the asset it replaced beside the new one, and the run also
-     compares that line with the published asset's digest), then dispatch the run
-     again. A change to the Kotlin alone does not need that
+     (`check-server-published.py`). Dispatch "Build Code - OSS server" on main
+     (every build is also archived under an immutable `server-<version>-<short_sha>`
+     release, and overwriting an existing `server-<version>` requires
+     `allow_republish: true`), wait for it, and commit the line its job summary
+     prints as `SERVER_SHA256` (the summary sets the asset it replaced beside
+     the new one, and the run also compares that line with the published asset's
+     digest), then dispatch the run again. A change to the Kotlin alone does not
+     need that
    - Fetch and package the pinned server after committing the code. Run
      `bash scripts/device-test.sh --instrumented --device <serial>` on disposable
      arm64 AVDs at both `minSdk` and `targetSdk`, one at a time. Verify
@@ -469,8 +488,9 @@ naming the version a user installed.
      `DEVICE_RUN_RECORD` and `DEVICE_RUN_PACKAGES` together and alone. Repeat
      both runs if `android/app/src/main`, `android/app/src/androidTest`,
      `android/app/build.gradle.kts`, `android/gradle/libs.versions.toml`,
-     resolved packages (`DEVICE_RUN_PACKAGES` / resolved package TSVs), or the
-     pinned server changes.
+     `scripts/*.c`, `scripts/download-extensions.sh`, `scripts/download-npm.sh`,
+     `wheelhouse.json`, resolved packages (`DEVICE_RUN_PACKAGES` / resolved
+     package TSVs), or the pinned server changes.
    - Build: `gh workflow run release.yml --ref main` (the dry run). Once that
      dry run is green, download its signed `release-artifacts` upload:
      `gh run download <run-id> -n release-artifacts -D /tmp/vscodroid-rc`
@@ -523,17 +543,22 @@ naming the version a user installed.
       screenshot for you to inspect, and writes `[minified]` to
       `DEVICE_RUN_RECORD` only after you type `yes`. Commit `DEVICE_RUN_RECORD`
       alone before tagging (committing it leaves the app sources, Gradle files,
-      and proguard-rules.pro unchanged from the commit the dry run built)
+      `proguard-rules.pro`, `scripts/*.c`, `scripts/download-extensions.sh`,
+      `scripts/download-npm.sh`, and `wheelhouse.json` unchanged from the commit
+      the dry run built)
    A failure the debug build does not show is a keep rule missing from
    android/app/proguard-rules.pro; read its trace against the artifact's
    mapping.txt. Record the device, API level, run id, headSha and pass or fail
    per item in a comment on the pull request step 3 landed
 5. Tag vX.Y.Z at the commit carrying the committed `DEVICE_RUN_RECORD` from
-   step 4 (whose app sources, Gradle files, and proguard-rules.pro match the
-   commit the dry run built, `gh run view <run-id> --json headSha`), and push
-   it. release.yml requires the `[minified]` entry in `DEVICE_RUN_RECORD` on
-   the tag, signs the AAB and the APK, attaches the toolchain ZIPs and the
-   build manifest, and publishes the release
+   step 4 (whose app sources, Gradle files, `proguard-rules.pro`,
+   `scripts/*.c`, `scripts/download-extensions.sh`, `scripts/download-npm.sh`,
+   and `wheelhouse.json` match the commit the dry run built,
+   `gh run view <run-id> --json headSha`), and push it. release.yml requires the
+   `[minified]` entry in `DEVICE_RUN_RECORD` on the tag (`check-device-run-record.py --tag`),
+   along with `check-unit-test-skips.py`, the 14 `packagingGates`, `verify-r8-keeps.py`,
+   and `checkBundleSize`, signs the AAB and the APK, attaches the toolchain ZIPs
+   and the build manifest, and publishes the release
 6. Upload the AAB to Play and start the staged rollout in 6.2. Google Play
    approved the All files access (`MANAGE_EXTERNAL_STORAGE`) declaration for
    v1.13.0 (recorded 2026-12-14); if a future release changes how All files

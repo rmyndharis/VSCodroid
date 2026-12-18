@@ -2096,7 +2096,7 @@ gradle.taskGraph.whenReady {
     // the name cannot.
     //
     // The `lint` figure is what says release.yml's lint step is cheap: it costs
-    // no second asset merge and re-runs none of the twelve gates below, which
+    // no second asset merge and re-runs none of the fourteen gates below, which
     // matters because that job's budget already covers the server fetch, every
     // download, the addons, the unit tests, assembleRelease and bundleRelease.
     val merging = here.filter { it.javaClass.name.contains("MergeSourceSetFolders") }
@@ -2143,7 +2143,7 @@ gradle.taskGraph.whenReady {
         )
     }
 
-    // The last question, and the one none of the twelve gates can answer: is
+    // The last question, and the one none of the fourteen gates can answer: is
     // there an editor in this build at all.
     //
     // Four of them would notice an absent server tree, and all four are armed by
@@ -2237,7 +2237,7 @@ val checkPermissionClaims = tasks.register<Exec>("checkPermissionClaims") {
 val permissionClaimsProducer = "processReleaseMainManifest"
 
 // Both gates are attached by an EXACT task name, which is the wiring the
-// assertion further up deliberately does not trust anywhere else: the twelve
+// assertion further up deliberately does not trust anywhere else: the fourteen
 // packaging gates are matched by name SHAPE and then checked against the live
 // graph, because a name that stops matching detaches in silence and takes an
 // unchecked asset tree into an APK with it.
