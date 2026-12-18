@@ -113,18 +113,24 @@ writes the record. Each run must meet all of these conditions.
   number of `@Test` in these sources, and no more than the two tests that skip by
   design skipped (named in the table below), any skipped test the results name
   being one of them;
-- the device was arm64, and nothing under `android/app/src/main` or
-  `android/app/src/androidTest` was uncommitted (staged, unstaged or untracked),
-  because the APK that ran is built from the working tree and the record has to
-  name the commit it certifies;
+- the device was arm64, nothing under `android/app/src/main`,
+  `android/app/src/androidTest`, `android/app/build.gradle.kts`, or
+  `android/gradle/libs.versions.toml` was uncommitted (staged, unstaged or
+  untracked), because the APK that ran is built from the working tree and the
+  record has to name the commit it certifies, and the resolved base package TSVs
+  were present so `DEVICE_RUN_PACKAGES` records them;
 - the server in `server/` is the one `SERVER_SHA256` pins, which is the one the
   release ships, and the packaged `assets/vscode-reh` was copied from it.
 
-Each section names the app and test tree IDs, server and package digests, counts,
-API level, ABI, device and date. One digest covers all sections. Tree IDs survive
-a squash merge if the contents stay the same. Editing this README changes the test
+Each section names the certified app, test, Gradle build, and version-catalog
+object IDs (`android/app/src/main`, `android/app/src/androidTest`,
+`android/app/build.gradle.kts`, and `android/gradle/libs.versions.toml`),
+server and resolved-package (`DEVICE_RUN_PACKAGES`) digests, counts, API level,
+ABI, device and date. One digest covers all sections. Object IDs survive a
+squash merge if the contents stay the same. Editing this README changes the test
 tree. A new run replaces its own level and keeps the other level only if it still
-matches. Older single-run records require two fresh runs.
+matches (including all four certified inputs, the pinned server, and resolved
+packages). Older single-run records require two fresh runs.
 
 After committing the code, fetch and package the pinned server. Use a disposable
 arm64 AVD at each required level. On each, run

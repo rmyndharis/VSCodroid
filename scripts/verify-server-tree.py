@@ -266,31 +266,34 @@ class _WebviewCspParser(HTMLParser):
             self._buf.append(data)
 
 
-def _parse_webview_pre_csp(html: str, label: str):
-    """Return `(inline_scripts, script_src_tokens, expected_hashes, declared_hashes)` for `label`."""
+def _parse_webview_pre_csp(html: str):
+    """Return `(inline_scripts, directives, expected_hashes)` across all CSP meta policies."""
     parser = _WebviewCspParser()
     parser.feed(html)
     parser.close()
 
-    script_src_tokens = None
+    directives: list[tuple[str, list[str], bool]] = []
     for policy in parser.csp_contents:
+        seen_in_policy: dict[str, list[str]] = {}
         for directive in policy.split(";"):
             parts = directive.strip().split()
-            if parts and parts[0].lower() == "script-src":
-                script_src_tokens = parts[1:]
-                break
-        if script_src_tokens is not None:
-            break
+            if not parts:
+                continue
+            name = parts[0].lower()
+            if name in ("script-src", "script-src-elem") and name not in seen_in_policy:
+                seen_in_policy[name] = parts[1:]
+        effective_name = (
+            "script-src-elem" if "script-src-elem" in seen_in_policy
+            else ("script-src" if "script-src" in seen_in_policy else None)
+        )
+        for name, tokens in seen_in_policy.items():
+            directives.append((name, tokens, name == effective_name))
 
     expected_hashes = [
         f"'sha256-{base64.b64encode(hashlib.sha256(body.encode('utf-8')).digest()).decode('ascii')}'"
         for body in parser.inline_scripts
     ]
-    declared_hashes = (
-        [tok for tok in script_src_tokens if tok.startswith("'sha256-") and tok.endswith("'")]
-        if script_src_tokens is not None else []
-    )
-    return parser.inline_scripts, script_src_tokens, expected_hashes, declared_hashes
+    return parser.inline_scripts, directives, expected_hashes
 
 
 def check_webview_pre_csp(tree):
@@ -303,23 +306,36 @@ def check_webview_pre_csp(tree):
         check(False, f"{rel} is readable", str(e))
         return
 
-    _, script_src_tokens, expected_hashes, declared_hashes = _parse_webview_pre_csp(html, rel)
-    if script_src_tokens is None:
+    _, directives, expected_hashes = _parse_webview_pre_csp(html)
+    if not directives:
         check(False, "webview pre/index.html CSP script-src omits 'unsafe-inline'",
-              "no <meta http-equiv=\"Content-Security-Policy\"> script-src directive found")
+              "no <meta http-equiv=\"Content-Security-Policy\"> script-src or script-src-elem directive found")
         check(False, "webview pre/index.html CSP script-src SHA-256 matches inline script",
-              "no <meta http-equiv=\"Content-Security-Policy\"> script-src directive found")
+              "no <meta http-equiv=\"Content-Security-Policy\"> script-src or script-src-elem directive found")
         return
 
-    lower_tokens = [tok.lower() for tok in script_src_tokens]
-    check("'unsafe-inline'" not in lower_tokens,
+    unsafe_directives = [
+        name for name, tokens, _ in directives
+        if "'unsafe-inline'" in [tok.lower() for tok in tokens]
+    ]
+    check(not unsafe_directives,
           "webview pre/index.html CSP script-src omits 'unsafe-inline'",
-          "script-src permits 'unsafe-inline'; pin the inline script by exact SHA-256 in patch 0005")
+          f"{', '.join(dict.fromkeys(unsafe_directives))} permits 'unsafe-inline'; "
+          "pin the inline script by exact SHA-256 in patch 0005")
 
-    ok_hashes = bool(expected_hashes) and set(expected_hashes) == set(declared_hashes)
+    ok_hashes = bool(expected_hashes)
+    found_hashes: list[str] = []
+    for name, tokens, is_effective in directives:
+        declared = [tok for tok in tokens if tok.startswith("'sha256-") and tok.endswith("'")]
+        if is_effective or declared:
+            found_hashes.extend(declared)
+        if is_effective and set(declared) != set(expected_hashes):
+            ok_hashes = False
+        elif not is_effective and declared and set(declared) != set(expected_hashes):
+            ok_hashes = False
     check(ok_hashes,
           "webview pre/index.html CSP script-src SHA-256 matches inline script",
-          f"expected {expected_hashes or ['<no inline script>']}, found {declared_hashes or ['<none>']}")
+          f"expected {expected_hashes or ['<no inline script>']}, found {found_hashes or ['<none>']}")
 
 
 def update_webview_csp(index_path: pathlib.Path) -> int:
@@ -330,21 +346,25 @@ def update_webview_csp(index_path: pathlib.Path) -> int:
         print(f"  ERROR: {index_path}: {e}", file=sys.stderr)
         return 1
 
-    inline_scripts, script_src_tokens, expected_hashes, declared_hashes = _parse_webview_pre_csp(
-        html, str(index_path)
-    )
+    inline_scripts, directives, expected_hashes = _parse_webview_pre_csp(html)
     if len(inline_scripts) != 1:
         print(
             f"  ERROR: {index_path} must hold 1 inline <script>, found {len(inline_scripts)}",
             file=sys.stderr,
         )
         return 1
-    if script_src_tokens is None:
+    if not directives:
         print(f"  ERROR: {index_path} has no CSP script-src directive", file=sys.stderr)
         return 1
-    if "'unsafe-inline'" in [tok.lower() for tok in script_src_tokens]:
+    if any("'unsafe-inline'" in [tok.lower() for tok in tokens] for _, tokens, _ in directives):
         print(f"  ERROR: {index_path} script-src permits 'unsafe-inline'", file=sys.stderr)
         return 1
+    declared_hashes = list(dict.fromkeys(
+        tok
+        for _, tokens, _ in directives
+        for tok in tokens
+        if tok.startswith("'sha256-") and tok.endswith("'")
+    ))
     if len(declared_hashes) != 1:
         print(
             f"  ERROR: {index_path} script-src must hold 1 'sha256-...' token, found {declared_hashes}",
@@ -379,9 +399,237 @@ RULE_NESTING_AT_RULES = frozenset({
 })
 
 
-def _extract_mobile_selectors(appended: str) -> list[str]:
-    """Collect rule selector text from appended CSS while ignoring declarations, comments, strings, and url()."""
-    body = re.sub(r"^.*?\*/", "", appended, count=1, flags=re.S)
+CLASS_TOKEN_RE = re.compile(r"\.(?:--|-?[A-Za-z_])[\w-]*")
+
+_JS_REGEX_PREV_KEYWORDS = frozenset({
+    "return", "typeof", "void", "delete", "throw", "case",
+    "in", "instanceof", "new", "else", "yield", "await", "of", "do",
+})
+_JS_REGEX_PREV_CHARS = frozenset("([{,;:=!?&|^~+*%<>")
+
+
+def _skip_css_url(css: str, i: int) -> int:
+    """Advance past a `url(...)` value starting at `i` (right at `url(`)."""
+    n = len(css)
+    i += 4
+    depth = 1
+    while i < n and depth > 0:
+        c = css[i]
+        if c in ("'", '"'):
+            q = c
+            i += 1
+            while i < n:
+                if css[i] == "\\":
+                    i += 2
+                    continue
+                if css[i] == q:
+                    i += 1
+                    break
+                i += 1
+        elif css.startswith("/*", i):
+            end = css.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+        elif c == "\\":
+            i += 2
+        elif c == "(":
+            depth += 1
+            i += 1
+        elif c == ")":
+            depth -= 1
+            i += 1
+        else:
+            i += 1
+    return i
+
+
+def _strip_css_comments_strings_urls(css: str) -> str:
+    """Return CSS with comments, string literals, and `url(...)` replaced by spaces."""
+    out: list[str] = []
+    i = 0
+    n = len(css)
+    while i < n:
+        ch = css[i]
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                if css[i] == "\\":
+                    i += 2
+                    continue
+                if css[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            out.append(" ")
+            continue
+        if css.startswith("/*", i):
+            end = css.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            out.append(" ")
+            continue
+        if (
+            css[i:i + 4].lower() == "url("
+            and (i == 0 or not (css[i - 1].isalnum() or css[i - 1] in ("_", "-")))
+        ):
+            i = _skip_css_url(css, i)
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_js_string_segments(js: str) -> list[str]:
+    """Extract string literals and template-literal static chunks from JS while skipping comments."""
+    segments: list[str] = []
+    n = len(js)
+
+    def scan_code(start: int, stop_on_brace: bool) -> int:
+        i = start
+        brace_depth = 0
+        last_sig = ""
+        last_two = ""
+        last_ident = ""
+
+        def can_start_regex() -> bool:
+            if last_sig == "":
+                return True
+            if last_two in ("++", "--"):
+                return False
+            if last_sig in _JS_REGEX_PREV_CHARS or last_sig == "/":
+                return True
+            return last_ident in _JS_REGEX_PREV_KEYWORDS
+
+        def update_sig(token_ch: str, ident: str = "") -> None:
+            nonlocal last_sig, last_two, last_ident
+            last_two = (last_sig + token_ch)[-2:]
+            last_sig = token_ch
+            last_ident = ident
+
+        while i < n:
+            ch = js[i]
+            if ch.isspace():
+                i += 1
+                continue
+            if js.startswith("//", i):
+                nl = js.find("\n", i + 2)
+                i = n if nl < 0 else nl + 1
+                continue
+            if js.startswith("/*", i):
+                end = js.find("*/", i + 2)
+                i = n if end < 0 else end + 2
+                continue
+            if ch in ("'", '"'):
+                quote = ch
+                i += 1
+                buf: list[str] = []
+                while i < n:
+                    if js[i] == "\\":
+                        buf.append(js[i:i + 2])
+                        i += 2
+                        continue
+                    if js[i] == quote:
+                        i += 1
+                        break
+                    buf.append(js[i])
+                    i += 1
+                segments.append("".join(buf))
+                update_sig(quote)
+                continue
+            if ch == "`":
+                i = scan_template(i + 1)
+                update_sig("`")
+                continue
+            if ch == "/" and can_start_regex():
+                j = i + 1
+                in_class = False
+                closed = False
+                while j < n:
+                    rc = js[j]
+                    if rc == "\\":
+                        j += 2
+                        continue
+                    if rc in ("\n", "\r"):
+                        break
+                    if rc == "[":
+                        in_class = True
+                    elif rc == "]" and in_class:
+                        in_class = False
+                    elif rc == "/" and not in_class:
+                        j += 1
+                        closed = True
+                        break
+                    j += 1
+                if closed:
+                    while j < n and js[j].isalpha():
+                        j += 1
+                    i = j
+                    update_sig(")")
+                    continue
+            if stop_on_brace:
+                if ch == "{":
+                    brace_depth += 1
+                    i += 1
+                    update_sig("{")
+                    continue
+                if ch == "}":
+                    if brace_depth == 0:
+                        return i + 1
+                    brace_depth -= 1
+                    i += 1
+                    update_sig("}")
+                    continue
+            if ch.isalpha() or ch in ("_", "$"):
+                j = i + 1
+                while j < n and (js[j].isalnum() or js[j] in ("_", "$")):
+                    j += 1
+                ident = js[i:j]
+                i = j
+                update_sig("a", ident)
+                continue
+            if ch.isdigit():
+                j = i + 1
+                while j < n and (js[j].isalnum() or js[j] in (".", "_")):
+                    j += 1
+                i = j
+                update_sig("0")
+                continue
+            update_sig(ch)
+            i += 1
+        return i
+
+    def scan_template(start: int) -> int:
+        i = start
+        buf: list[str] = []
+        while i < n:
+            ch = js[i]
+            if ch == "\\":
+                buf.append(js[i:i + 2])
+                i += 2
+                continue
+            if ch == "`":
+                if buf:
+                    segments.append("".join(buf))
+                return i + 1
+            if js.startswith("${", i):
+                if buf:
+                    segments.append("".join(buf))
+                    buf.clear()
+                i = scan_code(i + 2, stop_on_brace=True)
+                continue
+            buf.append(ch)
+            i += 1
+        if buf:
+            segments.append("".join(buf))
+        return i
+
+    scan_code(0, stop_on_brace=False)
+    return segments
+
+
+def _extract_mobile_selectors(appended: str, *, strip_leading_comment: bool = True) -> list[str]:
+    """Collect rule selector text from CSS while supporting CSS Nesting and ignoring declarations, comments, strings, and url()."""
+    body = re.sub(r"^.*?\*/", "", appended, count=1, flags=re.S) if strip_leading_comment else appended
     selector_chunks: list[str] = []
     prelude: list[str] = []
     brace_stack: list[str] = []
@@ -389,7 +637,7 @@ def _extract_mobile_selectors(appended: str) -> list[str]:
     n = len(body)
 
     def in_selector_context() -> bool:
-        return not brace_stack or brace_stack[-1] == "at-rule"
+        return not brace_stack or brace_stack[-1] in ("at-rule", "rule")
 
     while i < n:
         ch = body[i]
@@ -417,34 +665,7 @@ def _extract_mobile_selectors(appended: str) -> list[str]:
             body[i:i + 4].lower() == "url("
             and (i == 0 or not (body[i - 1].isalnum() or body[i - 1] in ("_", "-")))
         ):
-            i += 4
-            depth = 1
-            while i < n and depth > 0:
-                c = body[i]
-                if c in ("'", '"'):
-                    q = c
-                    i += 1
-                    while i < n:
-                        if body[i] == "\\":
-                            i += 2
-                            continue
-                        if body[i] == q:
-                            i += 1
-                            break
-                        i += 1
-                elif body.startswith("/*", i):
-                    end = body.find("*/", i + 2)
-                    i = n if end < 0 else end + 2
-                elif c == "\\":
-                    i += 2
-                elif c == "(":
-                    depth += 1
-                    i += 1
-                elif c == ")":
-                    depth -= 1
-                    i += 1
-                else:
-                    i += 1
+            i = _skip_css_url(body, i)
             if in_selector_context():
                 prelude.append(" ")
             continue
@@ -456,9 +677,9 @@ def _extract_mobile_selectors(appended: str) -> list[str]:
                     at_name = at_match.group(0).lower() if at_match else ""
                     brace_stack.append("at-rule" if at_name in RULE_NESTING_AT_RULES else "decl")
                 else:
-                    if header:
+                    if header and not re.match(r"^--[\w-]*\s*:", header):
                         selector_chunks.append(header)
-                    brace_stack.append("decl")
+                    brace_stack.append("rule")
             else:
                 brace_stack.append("decl")
             prelude.clear()
@@ -487,17 +708,19 @@ def mobile_css_problems(css: str, workbench_js: str = "") -> list[str]:
     if marker not in css:
         return []
     upstream, appended = css.split(marker, 1)
-    selectors = " ".join(_extract_mobile_selectors(appended))
-    tokens = list(dict.fromkeys(re.findall(r"\.[A-Za-z][\w-]*", selectors)))
+    selectors = " ".join(_extract_mobile_selectors(appended, strip_leading_comment=True))
+    tokens = list(dict.fromkeys(CLASS_TOKEN_RE.findall(selectors)))
     if not tokens:
         return ["mobile CSS contains no selector classes to verify"]
+    upstream_clean = _strip_css_comments_strings_urls(upstream)
+    js_segments = _extract_js_string_segments(workbench_js) if workbench_js else []
     problems = []
     for token in tokens:
         escaped = re.escape(token)
-        in_upstream = bool(re.search(escaped + r"(?![\w-])", upstream))
-        in_js = bool(
-            workbench_js
-            and re.search(r"(?<![A-Za-z0-9_$\)\]\?])" + escaped + r"(?![\w-])", workbench_js)
+        in_upstream = bool(re.search(r"(?<!\.)" + escaped + r"(?![\w-])", upstream_clean))
+        in_js = any(
+            re.search(r"(?<!\.)" + escaped + r"(?![\w-])", seg)
+            for seg in js_segments
         )
         if not in_upstream and not in_js:
             problems.append(f"mobile CSS targets {token}, absent from upstream workbench styles")
@@ -1340,6 +1563,34 @@ def self_test() -> int:
                     "ok      webview pre/index.html CSP script-src SHA-256 matches inline script",
                 ),
             ),
+            (
+                "script-src-elem unsafe-inline",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'sha256-{good_hash}'; script-src-elem 'unsafe-inline';\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "FAIL    webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "FAIL    webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
+            (
+                "script-src-elem wrong hash",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'sha256-{good_hash}';\"></head>"
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src-elem 'sha256-{bad_hash}';\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "ok      webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "FAIL    webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
+            (
+                "script-src-elem valid hash",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self'; script-src-elem 'sha256-{good_hash}' 'self';\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "ok      webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "ok      webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
         )
         for case_name, html, wants in csp_cases:
             pre_index.write_text(html, encoding="utf-8")
@@ -1352,10 +1603,10 @@ def self_test() -> int:
                 if want not in text:
                     print(f"  FAIL   self-test: webview pre/index.html CSP case {case_name!r} missing {want!r}:\n{text}")
                     return 1
-            if case_name == "valid hash" and failed:
+            if case_name in ("valid hash", "script-src-elem valid hash") and failed:
                 print(f"  FAIL   self-test: webview pre/index.html valid hash case failed:\n{text}")
                 return 1
-            if case_name != "valid hash" and not failed:
+            if case_name not in ("valid hash", "script-src-elem valid hash") and not failed:
                 print(f"  FAIL   self-test: webview pre/index.html {case_name!r} case unexpectedly passed:\n{text}")
                 return 1
     failed = False
@@ -1457,6 +1708,27 @@ def self_test() -> int:
         return 1
     if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.menu { color: red; }\n", 'el.className = ".menu";'):
         print("  FAIL   self-test: mobile_css_problems rejected valid class string in workbench_js")
+        return 1
+    if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.submenu-indicator { color: red; }\n", 'E("span.submenu-indicator"+t)'):
+        print("  FAIL   self-test: mobile_css_problems rejected tag-prefixed class string in workbench_js")
+        return 1
+    if not mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.comment-only { color: red; }\n", '// ".comment-only"\n/* ".comment-only" */\nconst t = `a ${obj.comment-only}`;'):
+        print("  FAIL   self-test: mobile_css_problems accepted JS comment or template interpolation")
+        return 1
+    if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.tpl-cls { color: red; }\n", 'const t = `div.tpl-cls ${extra}`;'):
+        print("  FAIL   self-test: mobile_css_problems rejected template literal static class chunk")
+        return 1
+    if not mobile_css_problems("/* .fake-up */\n.a { content: \".fake-up\"; background: url(.fake-up); }\n/* VSCodroid: Mobile-friendly */\n.fake-up { color: red; }\n"):
+        print("  FAIL   self-test: mobile_css_problems accepted comment/string/url in upstream CSS")
+        return 1
+    if not mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.monaco-menu { &.nested-missing { color: red; } @media (min-width: 1px) { .nested-media-missing { color: blue; } } }\n"):
+        print("  FAIL   self-test: mobile_css_problems missed CSS Nesting selectors inside rule block")
+        return 1
+    if not mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.--custom-cls .-neg-cls { color: red; }\n"):
+        print("  FAIL   self-test: mobile_css_problems missed leading-hyphen class tokens")
+        return 1
+    if mobile_css_problems(".--custom-cls .-neg-cls { color: inherit; }\n/* VSCodroid: Mobile-friendly */\n.--custom-cls .-neg-cls { color: red; }\n"):
+        print("  FAIL   self-test: mobile_css_problems rejected valid leading-hyphen class tokens")
         return 1
     print("  ok     self-test: mobile_css_problems enforces boundaries, nesting, strings, url(), and non-empty selectors")
 

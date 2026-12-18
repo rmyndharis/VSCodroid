@@ -36,7 +36,8 @@ next tag cannot read; and the key that tag restores under is the one build.yml
 writes on the default branch, where this never runs, so the file would not be
 there to restore. A release therefore reads every package cold. Forty-odd small
 requests in one burst is the ordinary shape of a release, and a rate limit
-inside it ends the run in a printed skip rather than a failure.
+inside it ends the run in a printed skip by default, or in a failure when
+`--require-answer` is passed.
 
 A report, not a gate, with one exception.
 
@@ -55,10 +56,12 @@ upstream could not be read either: a package whose build.sh is not where it
 should be is a printed note, and a host that will not serve the file at all, no
 network or a rate limit, skips by default (exit 0) and fails when
 `--require-answer` is passed (as on release tag pushes).
-Failing closed on an unsigned HTTPS fetch would turn an outage at
-raw.githubusercontent.com into a licence problem, and that fetch is advisory
-here precisely because it is unsigned; every payload this project ships is still
-anchored to Termux's own signature by verify-termux-index.sh.
+Failing closed by default on an unsigned HTTPS fetch would turn an outage at
+raw.githubusercontent.com into a licence problem outside releases, and that fetch
+is advisory when `--require-answer` is omitted precisely because it is unsigned;
+on release tag pushes `--require-answer` fails closed so a release is not cut
+without comparing upstream licences, while every payload this project ships is
+still anchored to Termux's own signature by verify-termux-index.sh.
 
 Which is why the run has to say loudly when it read almost nothing. A skip names
 itself, but a report that compared four packages of forty-four reads exactly
@@ -378,7 +381,8 @@ def main(argv=None) -> int:
             print(
                 f"FAIL -- could not read TERMUX_PKG_LICENSE from "
                 f"raw.githubusercontent.com ({exc}); a tag is not released on "
-                "licences nobody compared. Re-run the job."
+                "licences nobody compared. Re-run the job.",
+                file=sys.stderr,
             )
             return 1
         print("skip -- could not read TERMUX_PKG_LICENSE from "

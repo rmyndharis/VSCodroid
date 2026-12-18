@@ -463,7 +463,9 @@ with no section naming the version a user installed.
      arm64 AVDs at both `minSdk` and `targetSdk`, one at a time. Verify
      `python3 scripts/check-device-run-record.py` passes. Commit the complete
      `DEVICE_RUN_RECORD` and `DEVICE_RUN_PACKAGES` together and alone. Repeat
-     both runs if `android/app/src/main`, `android/app/src/androidTest` or the
+     both runs if `android/app/src/main`, `android/app/src/androidTest`,
+     `android/app/build.gradle.kts`, `android/gradle/libs.versions.toml`,
+     resolved packages (`DEVICE_RUN_PACKAGES` / resolved package TSVs), or the
      pinned server changes.
    - Build: `gh workflow run release.yml --ref main` (the dry run). Once that
      dry run is green, download its signed `release-artifacts` upload:

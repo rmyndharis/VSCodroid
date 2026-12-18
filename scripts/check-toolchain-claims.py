@@ -291,7 +291,7 @@ def doc_units(text):
                 in_table = True
             buf.append(line)
             continue
-        if not stripped:
+        if not in_fence and not stripped:
             yield from flush()
             continue
         if in_table:
