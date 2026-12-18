@@ -1622,16 +1622,21 @@ private fun SafSyncEngine.matchesDeliveredCoarseClockCopy(
         openOutboundPath(localPath, mirrorDir).use { destination ->
             val before = destination.attributes()
             if (!matchesRecordedCopy(destination, doc.relativePath, previousRow)) return@use false
-            requireCurrentParent(destination, localPath, mirrorDir)
+            val afterRead = destination.attributes()
+            if (!sameInboundAttributes(before, afterRead) ||
+                !parentIsCurrent(destination, localPath, mirrorDir)
+            ) return@use false
             runCatching { destination.modified(doc.lastModified) }
             val attributes = destination.attributes()
+            if (!attributes.isRegularFile ||
+                attributes.size() != before.size() ||
+                !parentIsCurrent(destination, localPath, mirrorDir)
+            ) return@use false
             val line = identityLine(doc.relativePath, attributes.lastModifiedTime().toMillis(), attributes.size())
             recorded += line
-            if (attributes.size() == before.size()) {
-                digests[line] = digest
-                deviceSeen[localPath.absolutePath] =
-                    DeviceState(doc.lastModified to doc.size, digest, attributes.size())
-            }
+            digests[line] = digest
+            deviceSeen[localPath.absolutePath] =
+                DeviceState(doc.lastModified to doc.size, digest, attributes.size())
             true
         }
     } catch (_: Exception) {

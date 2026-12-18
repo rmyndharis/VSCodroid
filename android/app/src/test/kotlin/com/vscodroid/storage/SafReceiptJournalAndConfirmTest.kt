@@ -156,7 +156,8 @@ class SafReceiptJournalAndConfirmTest : SafInitialSyncTestBase() {
         mirrorRecord.writeText(SafSyncEngine.RECORD_HEADER + "\n")
         val receipts = File(mirrorDir.path + RECEIPTS_RECORD_SUFFIX)
         val identity = SafSyncEngine(context).identityLine("main.kt", file)
-        receipts.writeText(SafSyncEngine.recordLine(identity, sha256("fun main() {}")) + "\n")
+        val base = recordBaseToken(mirrorRecord)!!
+        receipts.writeText("$RECEIPTS_BASE_PREFIX$base\n" + SafSyncEngine.recordLine(identity, sha256("fun main() {}")) + "\n")
 
         assertTrue(manager.holdsOnlyVouchedCopies(mirrorDir.name))
         assertEquals(R.string.saf_mirror_clean_copy, forcedRemovalMessageRes(manager.holdsOnlyVouchedCopies(mirrorDir.name)))
@@ -165,5 +166,70 @@ class SafReceiptJournalAndConfirmTest : SafInitialSyncTestBase() {
         assertFalse(manager.holdsOnlyVouchedCopies(mirrorDir.name))
         assertEquals(R.string.saf_mirror_not_a_copy, forcedRemovalMessageRes(manager.holdsOnlyVouchedCopies(mirrorDir.name)))
         assertFalse(manager.holdsOnlyVouchedCopies("not-a-hash"))
+    }
+
+    @Test
+    fun `stale receipts surviving a crash after synced rename are ignored and replaced on next append`() {
+        deviceTree(mapOf("root" to listOf(Child("notes.txt", contents = "v1"))))
+        val engine = sync()
+
+        val notes = mirrorFile("notes.txt").apply {
+            writeText("v2")
+            assertTrue(setLastModified(DEVICE_TIME + 60_000))
+        }
+        engine.recordDeliveredCopyImpl(notes, mirror, notes.lastModified(), notes.length(), sha256("v2"))
+        val staleReceiptsBytes = receiptsFile.readBytes()
+        assertTrue(String(staleReceiptsBytes).startsWith(RECEIPTS_BASE_PREFIX))
+
+        // Simulate a full .synced rewrite followed by a process kill before .receipts could be deleted:
+        // write a new .synced via writeSyncedRecordImpl, then put the pre-rewrite .receipts bytes back.
+        val v3Time = DEVICE_TIME + 120_000
+        notes.apply {
+            writeText("v3-newer")
+            assertTrue(setLastModified(v3Time))
+        }
+        val v3Row = SafSyncEngine.recordLine(engine.identityLine("notes.txt", notes), sha256("v3-newer"))
+        assertTrue(engine.writeSyncedRecordImpl(record, listOf(v3Row)))
+        receiptsFile.writeBytes(staleReceiptsBytes)
+
+        // Reading must ignore the stale pre-rename .receipts rather than reverting notes.txt back to v2.
+        val read = engine.readSyncedRecord(record)!!
+        assertEquals(listOf(SafSyncEngine.RECORD_HEADER, v3Row), read)
+        assertTrue(engine.holdsOnlyVouchedCopies(mirror))
+
+        // Appending a new receipt must replace the stale journal cleanly under the new .synced base token.
+        val extra = mirrorFile("extra.txt").apply {
+            writeText("extra")
+            assertTrue(setLastModified(DEVICE_TIME + 180_000))
+        }
+        engine.recordDeliveredCopyImpl(extra, mirror, extra.lastModified(), extra.length(), sha256("extra"))
+        val afterAppend = engine.readSyncedRecord(record)!!
+        assertTrue(afterAppend.contains(v3Row), "v3 row was lost after replacing stale receipts")
+        assertTrue(afterAppend.any { it.startsWith("extra.txt\t") }, "new receipt was not written")
+        assertTrue(engine.holdsOnlyVouchedCopies(mirror))
+    }
+
+    @Test
+    fun `recordDeliveredCopy compacts receipts into synced once threshold is reached`() {
+        deviceTree(mapOf("root" to listOf(Child("notes.txt", contents = "v1"))))
+        val engine = sync()
+
+        val notes = mirrorFile("notes.txt").apply {
+            writeText("v2")
+            assertTrue(setLastModified(DEVICE_TIME + 60_000))
+        }
+        engine.recordDeliveredCopyImpl(notes, mirror, notes.lastModified(), notes.length(), sha256("v2"), compactThresholdBytes = 1024L)
+        assertTrue(receiptsFile.isFile, "small receipt should stay in .receipts")
+
+        // Trigger compaction with a tight threshold below current .receipts length.
+        notes.apply {
+            writeText("v3")
+            assertTrue(setLastModified(DEVICE_TIME + 90_000))
+        }
+        engine.recordDeliveredCopyImpl(notes, mirror, notes.lastModified(), notes.length(), sha256("v3"), compactThresholdBytes = 1L)
+
+        assertFalse(receiptsFile.exists(), "receipts journal should compact and clear once threshold is exceeded")
+        assertTrue(record.readText().contains("notes.txt\t${notes.lastModified()}\t${notes.length()}\t"))
+        assertTrue(engine.holdsOnlyVouchedCopies(mirror))
     }
 }

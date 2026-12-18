@@ -42,6 +42,8 @@ import com.vscodroid.storage.SafSyncEngine.Companion.shouldWriteBack
 // Synced record, receipt persistence, and deletion reconciliation helpers for [SafSyncEngine].
 
 internal const val RECEIPTS_RECORD_SUFFIX = ".receipts"
+internal const val RECEIPTS_BASE_PREFIX = "#base "
+internal const val RECEIPTS_COMPACT_BYTES = 64 * 1024L
 
 private val syncedRecordLocks = Array(64) { Any() }
 
@@ -51,12 +53,49 @@ private fun recordLockFor(record: File): Any =
 internal fun SafSyncEngine.receiptsJournal(record: File): File =
     File(record.path.removeSuffix(SYNCED_RECORD_SUFFIX) + RECEIPTS_RECORD_SUFFIX)
 
-private fun parseCompleteReceiptRows(bytes: ByteArray): Map<String, String> {
+/**
+ * O(1) generation token tying a `.receipts` journal to the exact `.synced` file it extends.
+ *
+ * `writeSyncedRecordImpl` creates its temporary file beside the existing `.synced` before
+ * `renameTo`, so POSIX guarantees the replacement carries a distinct `fileKey()` (device + inode).
+ * Pairing `fileKey()` with byte size keeps the token invariant across `setLastModified(earlier)`
+ * while rejecting any stale `.receipts` file left behind by a crash between `tmp.renameTo(record)`
+ * and `receipts.delete()`.
+ */
+internal fun recordBaseToken(record: File): String? = try {
+    val attrs = Files.readAttributes(
+        record.toPath(),
+        BasicFileAttributes::class.java,
+        LinkOption.NOFOLLOW_LINKS,
+    )
+    if (!attrs.isRegularFile) {
+        null
+    } else {
+        val key = attrs.fileKey()?.toString()
+        if (!key.isNullOrEmpty()) "$key|${attrs.size()}" else "${attrs.lastModifiedTime().toMillis()}|${attrs.size()}"
+    }
+} catch (_: Exception) {
+    null
+}
+
+private fun readFirstLine(file: File): String? = try {
+    if (!file.isFile || file.length() <= 0L) null
+    else file.bufferedReader(Charsets.UTF_8).use { it.readLine() }
+} catch (_: Exception) {
+    null
+}
+
+private fun parseCompleteReceiptRows(bytes: ByteArray, expectedBase: String?): Map<String, String> {
+    if (expectedBase.isNullOrEmpty()) return emptyMap()
     val text = String(bytes, Charsets.UTF_8)
+    val firstNewline = text.indexOf('\n')
+    if (firstNewline < 0) return emptyMap()
+    val header = text.substring(0, firstNewline)
+    if (header != RECEIPTS_BASE_PREFIX + expectedBase) return emptyMap()
     val lastNewline = text.lastIndexOf('\n')
-    if (lastNewline < 0) return emptyMap()
+    if (lastNewline <= firstNewline) return emptyMap()
     val byPath = LinkedHashMap<String, String>()
-    for (line in text.substring(0, lastNewline).split('\n')) {
+    for (line in text.substring(firstNewline + 1, lastNewline).split('\n')) {
         if (line.isEmpty()) continue
         val fields = line.split('\t')
         if (fields.size != 4 || fields[0].isEmpty()) continue
@@ -1049,7 +1088,14 @@ internal fun SafSyncEngine.sortedMark(record: File) =
  * the next open found the device holding bytes nothing vouched for and kept this app's own save beside
  * the file as another app's edit.
  */
-internal fun SafSyncEngine.recordDeliveredCopyImpl(localFile: File, mirrorRoot: File, lastModified: Long, length: Long, sha256: ByteArray) {
+internal fun SafSyncEngine.recordDeliveredCopyImpl(
+    localFile: File,
+    mirrorRoot: File,
+    lastModified: Long,
+    length: Long,
+    sha256: ByteArray,
+    compactThresholdBytes: Long = RECEIPTS_COMPACT_BYTES,
+) {
     val root = mirrorRoot.absolutePath
     if (!mirrorGenerations.containsKey(root) || !localFile.absolutePath.startsWith(root + File.separator)) return
     fetchedPaths.add(localFile.absolutePath)
@@ -1074,21 +1120,44 @@ internal fun SafSyncEngine.recordDeliveredCopyImpl(localFile: File, mirrorRoot: 
             return
         }
         if (firstLine != RECORD_HEADER) return
+        val baseToken = recordBaseToken(record) ?: run {
+            deliveredDuringSync[localFile.absolutePath] = receipt
+            return
+        }
+        val expectedHeader = RECEIPTS_BASE_PREFIX + baseToken
         // This receipt is newer than any still waiting for the same file.
         deliveredDuringSync.remove(localFile.absolutePath)
         val waiting = deliveredDuringSync.entries
             .filter { (file, _) -> file.startsWith(root + File.separator) }
             .map { it.key to it.value }
         val receipts = receiptsJournal(record)
+        val existingHeader = readFirstLine(receipts)
+        val headerMatches = existingHeader == expectedHeader
+        if (headerMatches && receipts.length() >= compactThresholdBytes) {
+            val currentLines = readSyncedRecord(record)?.takeIf { it.firstOrNull() == RECORD_HEADER }
+            if (currentLines != null) {
+                val merged = withReceipts(currentLines.drop(1), waiting.map { it.second } + receipt)
+                if (writeSyncedRecordImpl(record, merged)) {
+                    waiting.forEach { (file, pending) -> deliveredDuringSync.remove(file, pending) }
+                    markedPaths = waiting.map { it.first } + localFile.absolutePath
+                    return@synchronized
+                }
+            }
+        }
         try {
-            trimIncompleteReceiptTail(receipts)
+            if (headerMatches) {
+                trimIncompleteReceiptTail(receipts)
+            }
             val payload = buildString {
+                if (!headerMatches) {
+                    append(expectedHeader).append('\n')
+                }
                 for ((_, pending) in waiting) {
                     append(pending).append('\n')
                 }
                 append(receipt).append('\n')
             }.toByteArray(Charsets.UTF_8)
-            FileOutputStream(receipts, true).use { out ->
+            FileOutputStream(receipts, headerMatches).use { out ->
                 out.write(payload)
                 out.flush()
             }
@@ -1352,8 +1421,9 @@ internal fun SafSyncEngine.readSyncedRecord(record: File): List<String>? =
         if (!receipts.isFile) {
             return@synchronized lines
         }
+        val baseToken = recordBaseToken(record)
         val receiptRows = try {
-            parseCompleteReceiptRows(receipts.readBytes())
+            parseCompleteReceiptRows(receipts.readBytes(), baseToken)
         } catch (e: Exception) {
             Logger.w(tag, "Could not read delivery receipts: ${e.message}")
             return@synchronized null
