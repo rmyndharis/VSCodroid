@@ -157,6 +157,7 @@ class SafCacheTreeTest {
                     else -> 3
                 }
             }
+            every { getColumnIndex(DocumentsContract.Document.COLUMN_SIZE) } returns 3
             every { getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED) } returns 4
             every { isNull(any<Int>()) } returns false
             every { getString(0) } answers { entries[row].docId }

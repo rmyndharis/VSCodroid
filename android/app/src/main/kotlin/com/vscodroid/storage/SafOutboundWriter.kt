@@ -852,7 +852,8 @@ internal fun SafSyncEngine.writeLocalToSafHoldingDocument(
             try {
                 val digest = MessageDigest.getInstance("SHA-256")
                 val (copied, observed) = openOutboundSource(localFile, mirrorRoot).use { source ->
-                    val shortfall = roomShortfall(documentRoom(safDocUri), source.attributes.size())
+                    val room = documentRoom(safDocUri)
+                    val shortfall = roomShortfall(room, maxOf(source.attributes.size(), source.channelSize()))
                     if (shortfall != null) {
                         Logger.w(
                             tag,
@@ -1001,7 +1002,7 @@ internal fun SafSyncEngine.openOutboundSource(localFile: File, mirrorRoot: File)
         // A channel can open for an entry that cannot be read. Test that before wt.
         val first = readable.read()
         if (first >= 0) readable.unread(first)
-        return OutboundSource(readable, attributes, path)
+        return OutboundSource(readable, attributes, path, channel)
     } catch (failure: Exception) {
         try {
             closeOutboundResources(input, path.directories)

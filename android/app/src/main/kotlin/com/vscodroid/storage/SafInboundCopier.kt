@@ -480,10 +480,14 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                     // nothing of this app's is on the device then, and a prefix there is what another
                     // app left, by cutting the end of the text.
                     val isPartlyWritten = localPath.absolutePath in partlyWritten
+                    var matchedPreviousRecord = false
                     val deviceCopy = when {
                         anotherMirrorWritesDocument(doc.uri, mirrorDir) -> DeviceCopyOutcome.IN_FLIGHT
                         isPartlyWritten && deviceIsTruncatedMirror(doc.uri, localPath, mirrorDir, doc.size) -> null
-                        !isPartlyWritten && previousRecord?.let { deviceChangedSinceRecord(it, doc) } == false -> null
+                        deviceMatchesPreviousRecord(previousRecord, doc, localPath) -> {
+                            matchedPreviousRecord = true
+                            null
+                        }
                         else -> setAsideDeviceCopy(doc, localPath, mirrorDir)
                     }
                     if (deviceCopy == DeviceCopyOutcome.IN_FLIGHT) {
@@ -543,19 +547,18 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                         continue
                     }
                     unfinishedUploads.remove(localPath.absolutePath)
-                    consumeStaleUploadRecordImpl(localPath.absolutePath)
                     keptLocal++
                     if (deviceCopy == DeviceCopyOutcome.PRESERVED) setAside++
                     Logger.i(
                         tag,
                         when (deviceCopy) {
                             null ->
-                                if (isPartlyWritten) {
-                                    "Kept the mirror of ${doc.relativePath}: its device copy " +
-                                        "was an upload this app did not finish"
-                                } else {
+                                if (matchedPreviousRecord) {
                                     "Kept the mirror of ${doc.relativePath}: its device copy " +
                                         "still matches the previous sync"
+                                } else {
+                                    "Kept the mirror of ${doc.relativePath}: its device copy " +
+                                        "was an upload this app did not finish"
                                 }
                             // The line a maintainer reads to explain a `.device-` file in
                             // a user's folder, so it is said only where one was really
@@ -571,7 +574,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                                     "same bytes, so nothing was set aside"
                         },
                     )
-                    writeLocalToSafImpl(localPath, doc.uri, mirrorDir, mutation)
+                    if (!writeLocalToSafImpl(localPath, doc.uri, mirrorDir, mutation) && isLink(localPath)) {
+                        consumeStaleUploadRecordImpl(localPath.absolutePath)
+                    }
                     filesDone++
                     onProgress(filesDone, totalFiles)
                     continue
@@ -615,7 +620,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
             // once for a document and only where a decision below turns on it: [deviceReplacedUneditedCopy] asks it,
             // and so does the arm that writes a newer copy back.
             val deviceChanged = lazy(LazyThreadSafetyMode.NONE) {
-                previousRecord?.let { deviceChangedSinceRecord(it, doc) } != false
+                !deviceMatchesPreviousRecord(previousRecord, doc, localPath)
             }
             if (!shouldOverwriteMirror(
                     localExists, localPath.lastModified(), localPath.length(),
@@ -1541,6 +1546,24 @@ internal fun SafSyncEngine.deviceChangedSinceRecord(recorded: Map<String, ByteAr
     // with its own, so the two never agree after one.
     if (doc.size <= 0 && recordedModified != doc.lastModified) return true
     return !digest.contentEquals(deviceSha256(doc.uri, recordedSize))
+}
+
+private fun SafSyncEngine.deviceMatchesPreviousRecord(
+    previousRecord: Map<String, ByteArray?>?,
+    doc: DocumentInfo,
+    localPath: File,
+): Boolean {
+    val record = previousRecord ?: return false
+    if (deviceChangedSinceRecord(record, doc)) return false
+    val prefix = escapeRecordPath(doc.relativePath) + '\t'
+    val line = record.keys.firstOrNull { it.startsWith(prefix) }
+    val digest = line?.let { record[it] }
+    val recordedSize = line?.split('\t')?.getOrNull(2)?.toLongOrNull() ?: doc.size
+    if (digest != null) {
+        deviceSeen[localPath.absolutePath] =
+            DeviceState(doc.lastModified to doc.size, digest, recordedSize)
+    }
+    return true
 }
 
 

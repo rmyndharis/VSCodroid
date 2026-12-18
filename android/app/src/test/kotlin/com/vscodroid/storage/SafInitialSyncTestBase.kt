@@ -176,6 +176,7 @@ abstract class SafInitialSyncTestBase {
                     else -> 3
                 }
             }
+            every { getColumnIndex(DocumentsContract.Document.COLUMN_SIZE) } returns 3
             every { getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED) } returns 4
             every { getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE) } returns 2
             every { isNull(any<Int>()) } returns false

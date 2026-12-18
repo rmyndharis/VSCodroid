@@ -72,6 +72,7 @@ class SafWalkTreeSkipTest {
             every { getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME) } returns 1
             every { getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE) } returns 2
             every { getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE) } returns 3
+            every { getColumnIndex(DocumentsContract.Document.COLUMN_SIZE) } returns 3
             every { getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED) } returns -1
             every { moveToNext() } answers { ++index < rows.size }
             every { getString(0) } answers { "doc-${rows[index].first}" }
