@@ -488,22 +488,18 @@ def _extract_js_string_segments(js: str) -> list[str]:
         i = start
         brace_depth = 0
         last_sig = ""
-        last_two = ""
         last_ident = ""
 
         def can_start_regex() -> bool:
             if last_sig == "":
                 return True
-            if last_two in ("++", "--"):
-                return False
             if last_sig in _JS_REGEX_PREV_CHARS or last_sig == "/":
                 return True
             return last_ident in _JS_REGEX_PREV_KEYWORDS
 
-        def update_sig(token_ch: str, ident: str = "") -> None:
-            nonlocal last_sig, last_two, last_ident
-            last_two = (last_sig + token_ch)[-2:]
-            last_sig = token_ch
+        def update_sig(token: str, ident: str = "") -> None:
+            nonlocal last_sig, last_ident
+            last_sig = token
             last_ident = ident
 
         while i < n:
@@ -594,6 +590,10 @@ def _extract_js_string_segments(js: str) -> list[str]:
                 i = j
                 update_sig("0")
                 continue
+            if js[i:i + 2] in ("++", "--"):
+                update_sig(js[i:i + 2])
+                i += 2
+                continue
             update_sig(ch)
             i += 1
         return i
@@ -676,11 +676,10 @@ def _extract_mobile_selectors(appended: str, *, strip_leading_comment: bool = Tr
                     at_match = re.match(r"^@[A-Za-z-]+", header)
                     at_name = at_match.group(0).lower() if at_match else ""
                     brace_stack.append("at-rule" if at_name in RULE_NESTING_AT_RULES else "decl")
-                elif re.match(r"^--[\w-]*\s*:", header):
+                elif re.match(r"^--[\w-]*\s*:", header) or not header:
                     brace_stack.append("decl")
                 else:
-                    if header:
-                        selector_chunks.append(header)
+                    selector_chunks.append(header)
                     brace_stack.append("rule")
             else:
                 brace_stack.append("decl")
@@ -1738,8 +1737,17 @@ def self_test() -> int:
     if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.after-dec-div { color: red; }\n", 'const x = a-- / 2; const s = ".after-dec-div"; const y = 1 / 2;'):
         print("  FAIL   self-test: mobile_css_problems misread division after '--' as a JS regex literal")
         return 1
+    if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.after-spaced-minus { color: red; }\n", 'const x = a - - /"/; const s = ".after-spaced-minus";'):
+        print("  FAIL   self-test: mobile_css_problems desynced on JS regex literal after spaced '- -'")
+        return 1
+    if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.after-dec-minus { color: red; }\n", 'const x = a---/"/; const s = ".after-dec-minus";'):
+        print("  FAIL   self-test: mobile_css_problems desynced on JS regex literal after '---'")
+        return 1
     if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.monaco-menu { --custom-block: { .fake-prop-cls { color: red; } }; }\n"):
         print("  FAIL   self-test: mobile_css_problems extracted fake selectors from a CSS custom-property block")
+        return 1
+    if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.monaco-menu { --custom-block: { a } { .fake-after-block { color: red; } }; }\n"):
+        print("  FAIL   self-test: mobile_css_problems extracted fake selectors from a second custom-property block")
         return 1
     print("  ok     self-test: mobile_css_problems enforces boundaries, nesting, strings, url(), and non-empty selectors")
 
