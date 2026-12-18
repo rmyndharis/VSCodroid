@@ -52,6 +52,8 @@ import java.net.URLDecoder
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Paths
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -1201,6 +1203,15 @@ class VSCodroidWebViewClient(
     // Kotlin class with a primary constructor.
 
     private val tag = "WebViewClient"
+    private val observedStaticPrefixes = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    internal fun observedStaticPrefixes(): Set<String> = observedStaticPrefixes.toSet()
+
+    internal fun recordStaticPrefix(prefix: String) {
+        if (isValidServerPathPrefix(prefix) && observedStaticPrefixes.size < MAX_TRACKED_PREFIXES) {
+            observedStaticPrefixes.add(prefix)
+        }
+    }
 
     data class AuthPage(val view: WebView, val generation: Long, val origin: String)
     private var authPage: AuthPage? = null
@@ -1335,9 +1346,13 @@ class VSCodroidWebViewClient(
         // `shouldInterceptRequest` for the request: this is only called for GET and for what the platform
         // chooses to offer, and the request is what reaches the network. A frame under the static
         // path is the extension host's and loads.
-        if (!request.isForMainFrame && localhost && !isStaticPath(url.encodedPath)) {
-            Logger.d(tag, "Refused to load a server path outside the static route in a frame")
-            return true
+        if (!request.isForMainFrame && localhost) {
+            val encodedPath = url.encodedPath
+            if (!isStaticPath(encodedPath)) {
+                Logger.d(tag, "Refused to load a server path outside the static route in a frame")
+                return true
+            }
+            staticPathPrefix(encodedPath)?.let(::recordStaticPrefix)
         }
         if (localhost || (!request.isForMainFrame && isCdnRedirect(url))) {
             return false
@@ -1513,9 +1528,14 @@ class VSCodroidWebViewClient(
             // navigate to `/vscode-remote-resource?path=<workspace file>`; what stopped that was only the
             // cookie's SameSite=Lax, which holds for a navigation another site started and for nothing else.
             // Not logged with the path, which is the page's to choose.
-            if (!request.isForMainFrame && isDocumentRequest(headers) && !isStaticPath(request.url.encodedPath)) {
-                Logger.d(tag, "Refused a frame document on the editor origin outside the static path")
-                return emptyResponse(403, "Forbidden")
+            if (!request.isForMainFrame) {
+                val encodedPath = request.url.encodedPath
+                if (isStaticPath(encodedPath)) {
+                    staticPathPrefix(encodedPath)?.let(::recordStaticPrefix)
+                } else if (isDocumentRequest(headers)) {
+                    Logger.d(tag, "Refused a frame document on the editor origin outside the static path")
+                    return emptyResponse(403, "Forbidden")
+                }
             }
             val origin = headerValue(headers, "Origin")
             val fetchSite = headerValue(headers, "Sec-Fetch-Site")
@@ -1528,6 +1548,15 @@ class VSCodroidWebViewClient(
                     return emptyResponse(403, "Forbidden")
                 }
                 SecretKeyRequest.NOT_ONE -> Unit
+            }
+            // Main-frame navigations on the editor's origin may only target `/` (the workbench).
+            // History traversals (`history.back()`, `history.forward()`, `history.replaceState` + back)
+            // and non-GET requests can reach `shouldInterceptRequest` without invoking
+            // `shouldOverrideUrlLoading`, so refusing `!isWorkbenchPath` here closes that bypass
+            // before `WorkspaceGate` or the local server is reached.
+            if (request.isForMainFrame && !isWorkbenchPath(request.url.path)) {
+                Logger.d(tag, "Refused a main-frame request on the editor origin outside the workbench path")
+                return emptyResponse(403, "Forbidden")
             }
             // A folder the person has not trusted is answered with a bare page and a question, not
             // with the workbench. Main frame and GET only: a subframe or a fetch is not a load of the
@@ -1544,6 +1573,12 @@ class VSCodroidWebViewClient(
             return interfaceBundleResponse(requested)
         }
         interceptCrossPortLoopback(request, port)?.let { return it }
+        val cdnHost = request.url.host
+        if (cdnHost != null && cdnHost.endsWith(".vscode-cdn.net") &&
+            cdnHost != "main.vscode-cdn.net" && !cdnHost.endsWith(".$RESOURCE_AUTHORITY")
+        ) {
+            cdnPathPrefix(request.url.path)?.let(::recordStaticPrefix)
+        }
         val rules = resourceRules.current()
         return interceptCdnRequest(
             request, port, tokenWhileBound(port, connectionToken), rules.roots,
@@ -1925,6 +1960,35 @@ class VSCodroidWebViewClient(
 
         /** The tokens the server keeps from its token file, which is what it writes itself. */
         private val CONNECTION_TOKEN_SHAPE = Regex("[0-9A-Za-z_-]+")
+
+        private const val MAX_TRACKED_PREFIXES = 16
+        private val SERVER_PATH_PREFIX_SHAPE = Regex("[A-Za-z0-9._-]{1,80}")
+
+        internal fun isValidServerPathPrefix(prefix: String): Boolean =
+            prefix.isNotEmpty() && prefix != "." && prefix != ".." && SERVER_PATH_PREFIX_SHAPE.matches(prefix)
+
+        internal fun staticPathPrefix(encodedPath: String?): String? {
+            if (!isStaticPath(encodedPath)) return null
+            val prefix = encodedPath?.removePrefix("/")?.substringBefore('/') ?: return null
+            return prefix.takeIf(::isValidServerPathPrefix)
+        }
+
+        internal fun cdnPathPrefix(path: String?): String? {
+            val segments = path?.removePrefix("/")?.split("/", limit = 3) ?: return null
+            if (segments.size < 2) return null
+            val quality = segments[0]
+            val commit = segments[1]
+            if (quality.isEmpty() || commit.isEmpty()) return null
+            return "$quality-$commit".takeIf(::isValidServerPathPrefix)
+        }
+
+        /**
+         * Cookie value that expires any path-scoped `vscode-tkn` cookie at [path], preventing a
+         * stale `/<quality>-<commit>` cookie from shadowing the `Path=/` cookie after server
+         * restarts and token rotation.
+         */
+        internal fun expiredConnectionTokenCookie(path: String): String =
+            "$CONNECTION_TOKEN_COOKIE=; Max-Age=0; SameSite=Lax; path=$path"
 
         /**
          * The cookie that authenticates the editor's own page, from the token the app holds, or null
@@ -3054,6 +3118,9 @@ class VSCodroidWebViewClient(
                     ?.mapValues { it.value.joinToString(", ") }
                     ?.toMutableMap()
                     ?: mutableMapOf()
+                // Strip any upstream Set-Cookie so proxied static responses cannot plant a
+                // path-scoped vscode-tkn cookie under /<quality>-<commit>.
+                headers.keys.removeAll { it.equals("Set-Cookie", ignoreCase = true) }
 
                 // A fallback for a static asset the local server answers without
                 // a Cache-Control of its own. The route this arm proxies,

@@ -182,10 +182,12 @@ class FrameDocumentGateTest {
     }
 
     @Test
-    fun `the main frame's own document is not this arm's to refuse`() {
-        // `shouldOverrideUrlLoading` refuses a main-frame load of another path; here it reaches the server.
+    fun `only the workbench path is left to the server for the main frame`() {
         assertNull(intercepted(request("/", navigation, mainFrame = true)))
-        assertNull(intercepted(request(remoteResource, navigation, mainFrame = true)))
+        val nonWorkbench = intercepted(request(remoteResource, navigation, mainFrame = true))
+        assertNotNull(nonWorkbench, "non-workbench main-frame navigation must not reach the server")
+        assertEquals("FORBIDDEN", nonWorkbench!!.reasonPhrase)
+        assertTrue(logged.none { it.contains(remoteResource) }, "the page's path was logged: $logged")
     }
 
     @Test
