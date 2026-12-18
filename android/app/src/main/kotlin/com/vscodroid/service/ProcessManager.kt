@@ -29,6 +29,7 @@ import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributeView
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
@@ -607,33 +608,95 @@ class ProcessManager internal constructor(
         return AnchoredTokenPath(anchorRoot, parents, relative.fileName)
     }
 
+    private fun isAnchoredParentUnchanged(
+        parent: SecureDirectoryStream<Path>,
+        parentPath: Path,
+    ): Boolean {
+        val anchoredKey = parent.getFileAttributeView(BasicFileAttributeView::class.java)
+            ?.readAttributes()
+            ?.fileKey()
+            ?: return false
+        val pathAttrs = Files.readAttributes(
+            parentPath,
+            BasicFileAttributes::class.java,
+            LinkOption.NOFOLLOW_LINKS,
+        )
+        return pathAttrs.isDirectory && pathAttrs.fileKey() == anchoredKey
+    }
+
+    private fun hasSingleHardLink(
+        parent: SecureDirectoryStream<Path>,
+        parentPath: Path,
+        leaf: Path,
+        anchoredLeafAttrs: BasicFileAttributes,
+    ): Boolean {
+        return try {
+            val expectedKey = anchoredLeafAttrs.fileKey() ?: return false
+            if (!isAnchoredParentUnchanged(parent, parentPath)) return false
+            val unixAttrs = Files.readAttributes(
+                parentPath.resolve(leaf),
+                "unix:nlink,fileKey",
+                LinkOption.NOFOLLOW_LINKS,
+            )
+            val nlink = (unixAttrs["nlink"] as? Number)?.toInt()
+            nlink == 1 && unixAttrs["fileKey"] == expectedKey
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: UnsupportedOperationException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
     private fun openOrCreateAnchoredSubdirectory(
         parent: SecureDirectoryStream<Path>,
         parentPath: Path,
         segment: Path,
     ): SecureDirectoryStream<Path> {
-        return try {
-            parent.newDirectoryStream(segment, LinkOption.NOFOLLOW_LINKS)
-        } catch (missing: NoSuchFileException) {
-            val existing = try {
-                parent.getFileAttributeView(
-                    segment,
-                    BasicFileAttributeView::class.java,
-                    LinkOption.NOFOLLOW_LINKS,
-                )?.readAttributes()
+        fun readSegmentAttrs(): BasicFileAttributes? {
+            val view = parent.getFileAttributeView(
+                segment,
+                BasicFileAttributeView::class.java,
+                LinkOption.NOFOLLOW_LINKS,
+            ) ?: throw IOException("File attribute view unavailable for token path segment: $segment")
+            return try {
+                view.readAttributes()
             } catch (_: NoSuchFileException) {
                 null
             }
-            if (existing != null) {
-                throw IOException("Refusing non-directory token path segment: $segment", missing)
+        }
+
+        val existing = readSegmentAttrs()
+        if (existing != null) {
+            if (!existing.isDirectory) {
+                throw IOException("Refusing non-directory token path segment: $segment")
             }
             try {
-                Files.createDirectory(parentPath.resolve(segment))
-            } catch (_: FileAlreadyExistsException) {
-                // Concurrent creation; the NOFOLLOW_LINKS open below verifies it is a real directory.
+                return parent.newDirectoryStream(segment, LinkOption.NOFOLLOW_LINKS)
+            } catch (_: NoSuchFileException) {
+                // Removed between stat and open; fall through to create it.
             }
-            parent.newDirectoryStream(segment, LinkOption.NOFOLLOW_LINKS)
         }
+
+        // Neither SecureDirectoryStream nor android.system.Os exposes mkdirat, so verify the
+        // path still refers to the anchored parent directory before creating the segment.
+        if (!isAnchoredParentUnchanged(parent, parentPath)) {
+            throw IOException("Refusing directory creation under changed parent: $parentPath")
+        }
+
+        try {
+            Files.createDirectory(parentPath.resolve(segment))
+        } catch (_: FileAlreadyExistsException) {
+            // Concurrent creation; re-check below that the segment is a real directory.
+        }
+        val created = readSegmentAttrs()
+        if (created == null || !created.isDirectory) {
+            throw IOException("Refusing non-directory token path segment: $segment")
+        }
+        return parent.newDirectoryStream(segment, LinkOption.NOFOLLOW_LINKS)
     }
 
     // Read only by [probeReadiness] and [rotateConnectionToken] / [startServer] off the main
@@ -646,6 +709,12 @@ class ProcessManager internal constructor(
             val rootOpened = Files.newDirectoryStream(anchored.root).also { streams.add(it) }
             var current = rootOpened as? SecureDirectoryStream<Path> ?: return null
             for (segment in anchored.parents) {
+                val segmentAttrs = current.getFileAttributeView(
+                    segment,
+                    BasicFileAttributeView::class.java,
+                    LinkOption.NOFOLLOW_LINKS,
+                )?.readAttributes() ?: return null
+                if (!segmentAttrs.isDirectory) return null
                 current = current.newDirectoryStream(segment, LinkOption.NOFOLLOW_LINKS)
                 streams.add(current)
             }
@@ -691,16 +760,18 @@ class ProcessManager internal constructor(
      * and its cookie may have sent it the old token by then. A new one per spawn
      * makes what they sent worthless to the server that comes back.
      *
-     * Rewritten in place when a regular file already exists so no new inode or
-     * block is needed on a tight partition. The app writes the token in every
-     * case and the server never mints one: if the path is missing, a link, or
-     * could not be rewritten or read back, whatever sits there is removed and a
-     * fresh UUID file is created with mode 0600. A link is never written
-     * through, since truncating or rewriting through it would modify its target.
+     * Rewritten in place when a single-link regular file already exists so no new
+     * inode or block is needed on a tight partition. The app writes the token in
+     * every case and the server never mints one: if the path is missing, a symbolic
+     * or hard link, or could not be rewritten or read back, whatever sits there is
+     * removed and a fresh UUID file is created with mode 0600. A link is never
+     * written through, since truncating or rewriting through it would modify its
+     * target.
      */
     private fun rotateConnectionToken(): Boolean {
         val anchored = resolveAnchoredTokenPath() ?: return false
-        val fresh = UUID.randomUUID().toString().toByteArray(Charsets.US_ASCII)
+        val freshToken = UUID.randomUUID().toString()
+        val fresh = freshToken.toByteArray(Charsets.US_ASCII)
         val streams = mutableListOf<DirectoryStream<Path>>()
         return try {
             val rootOpened = Files.newDirectoryStream(anchored.root).also { streams.add(it) }
@@ -721,7 +792,10 @@ class ProcessManager internal constructor(
             } catch (_: NoSuchFileException) {
                 null
             }
-            if (leafAttrs != null && leafAttrs.isRegularFile) {
+            if (leafAttrs != null &&
+                leafAttrs.isRegularFile &&
+                hasSingleHardLink(current, currentPath, anchored.leaf, leafAttrs)
+            ) {
                 try {
                     val posixView = current.getFileAttributeView(
                         anchored.leaf,
@@ -739,7 +813,16 @@ class ProcessManager internal constructor(
                         }
                         channel.truncate(fresh.size.toLong())
                     }
-                    rotatedInPlace = true
+                    val postAttrs = posixView.readAttributes()
+                    if (postAttrs.isRegularFile &&
+                        postAttrs.fileKey() != null &&
+                        postAttrs.fileKey() == leafAttrs.fileKey() &&
+                        postAttrs.permissions() == TOKEN_FILE_PERMISSIONS
+                    ) {
+                        rotatedInPlace = true
+                    } else {
+                        Logger.w(tag, "Connection token attributes changed during in-place rewrite; replacing")
+                    }
                 } catch (e: IOException) {
                     Logger.w(tag, "Could not rewrite the connection token: ${e.message}")
                 } catch (e: SecurityException) {
@@ -748,7 +831,8 @@ class ProcessManager internal constructor(
                     Logger.w(tag, "Could not rewrite the connection token: ${e.message}")
                 }
             }
-            if (!rotatedInPlace || readTokenFile() == null) {
+            val verifiedInPlace = rotatedInPlace && readTokenFile() == freshToken
+            if (!verifiedInPlace) {
                 try {
                     val currentLeafAttrs = try {
                         current.getFileAttributeView(
@@ -795,7 +879,7 @@ class ProcessManager internal constructor(
                     return false
                 }
             }
-            readTokenFile() != null
+            if (verifiedInPlace) true else readTokenFile() == freshToken
         } catch (e: IOException) {
             Logger.w(tag, "Could not prepare the connection token directory: ${e.message}")
             false
@@ -1656,59 +1740,6 @@ class ProcessManager internal constructor(
     }
 
     /**
-     * Stops the server, waiting briefly for it to go before killing it.
-     *
-     * [isShuttingDown] is set first, and that is what keeps [startWatchdog]
-     * quiet: the exit that follows is expected, so no crash callback fires and
-     * nothing restarts the server behind this call. It was the one thing a
-     * second, older copy of this documentation said that this one did not.
-     *
-     * The wait is short because it is paid on whichever thread calls this. The
-     * Stop action on the notification runs it on a thread of its own
-     * (`NodeService.shutdown`), so the screen keeps answering while it waits.
-     * `Service.onDestroy` runs it on the main thread. There it is usually the
-     * second stop of a server the first already ended, and costs a log line; when
-     * the system destroys the service without a Stop it is the whole stop, and
-     * input dispatched behind it waits, against a timeout of five seconds.
-     *
-     * Off the main thread, what keeps [killBootstrap] and the reap below
-     * reachable is the notification card. `NodeService.shutdown` keeps the
-     * service in the foreground until this has returned, and only then takes the
-     * card down and stops the service (`stopEnded`), so the system does not cache
-     * and freeze the process, or kill it, with the stop half done and Node
-     * reparented to init. One stop runs without that protection: Stop on the card
-     * the terminal state leaves (`stopServingRecoverably`), which is detached, and
-     * a Stop never promotes the service (`startCommand`). Little is left to end
-     * there, because the last server has already died: at most an editor server
-     * its bootstrap left behind, which the reap finds by the run identity this
-     * instance still holds. A Stop that had to start a new process for the
-     * service, the old one reclaimed, holds no such identity and ends nothing; an
-     * editor that outlived the reclaimed process is met by its note at the next
-     * start, which adopts or reaps it.
-     *
-     * A second is enough because it is not the real mechanism: server.js
-     * forwards SIGTERM to the editor server it forked (its own SIGTERM handler),
-     * so a healthy shutdown finishes in milliseconds. The budget exists for a
-     * server that has stopped responding to signals, and for that case the
-     * forcible kill below is the answer rather than a longer wait.
-     *
-     * And the forcible kill reaches the bootstrap ONLY, which is what the reap
-     * below it is for. [killBootstrap] ends it with a SIGKILL, which is not forwarded,
-     * and `fork()` sets no PDEATHSIG, so an editor server nothing else signalled
-     * outlives the stop still holding the port. Nothing clears the note naming it
-     * either, because `assets/server.js` deletes that from the child's exit
-     * handler: the state the stop leaves is exactly the orphan the adoption branch
-     * of [startServer] exists for.
-     *
-     * A backstop, not the usual path, and reading it as the mechanism overstates
-     * what it does. The SIGTERM above is answered by `assets/server.js`, whose
-     * handler forwards it to the child and SIGKILLs that child
-     * CHILD_KILL_AFTER_SIGTERM_MS later, well inside the budget here, so an
-     * ordinary stop has already ended the editor server before the wait returns.
-     * A bootstrap already dead before Stop also needs the backstop: its wait can
-     * succeed while its editor child is still alive.
-     */
-    /**
      * Withdraws gateway routing and in-memory server ownership immediately so incoming
      * connections receive HTTP 503 instead of a 0-byte EOF, while keeping the public origin
      * bound so an in-place retry keeps the workbench's IndexedDB origin. Returns a blocking
@@ -1769,6 +1800,59 @@ class ProcessManager internal constructor(
         }
     }
 
+    /**
+     * Stops the server, waiting briefly for it to go before killing it.
+     *
+     * [isShuttingDown] is set first, and that is what keeps [startWatchdog]
+     * quiet: the exit that follows is expected, so no crash callback fires and
+     * nothing restarts the server behind this call. It was the one thing a
+     * second, older copy of this documentation said that this one did not.
+     *
+     * The wait is short because it is paid on whichever thread calls this. The
+     * Stop action on the notification runs it on a thread of its own
+     * (`NodeService.shutdown`), so the screen keeps answering while it waits.
+     * `Service.onDestroy` runs it on the main thread. There it is usually the
+     * second stop of a server the first already ended, and costs a log line; when
+     * the system destroys the service without a Stop it is the whole stop, and
+     * input dispatched behind it waits, against a timeout of five seconds.
+     *
+     * Off the main thread, what keeps [killBootstrap] and the reap below
+     * reachable is the notification card. `NodeService.shutdown` keeps the
+     * service in the foreground until this has returned, and only then takes the
+     * card down and stops the service (`stopEnded`), so the system does not cache
+     * and freeze the process, or kill it, with the stop half done and Node
+     * reparented to init. One stop runs without that protection: Stop on the card
+     * the terminal state leaves (`stopServingRecoverably`), which is detached, and
+     * a Stop never promotes the service (`startCommand`). Little is left to end
+     * there, because the last server has already died: at most an editor server
+     * its bootstrap left behind, which the reap finds by the run identity this
+     * instance still holds. A Stop that had to start a new process for the
+     * service, the old one reclaimed, holds no such identity and ends nothing; an
+     * editor that outlived the reclaimed process is met by its note at the next
+     * start, which adopts or reaps it.
+     *
+     * A second is enough because it is not the real mechanism: server.js
+     * forwards SIGTERM to the editor server it forked (its own SIGTERM handler),
+     * so a healthy shutdown finishes in milliseconds. The budget exists for a
+     * server that has stopped responding to signals, and for that case the
+     * forcible kill below is the answer rather than a longer wait.
+     *
+     * And the forcible kill reaches the bootstrap ONLY, which is what the reap
+     * below it is for. [killBootstrap] ends it with a SIGKILL, which is not forwarded,
+     * and `fork()` sets no PDEATHSIG, so an editor server nothing else signalled
+     * outlives the stop still holding the port. Nothing clears the note naming it
+     * either, because `assets/server.js` deletes that from the child's exit
+     * handler: the state the stop leaves is exactly the orphan the adoption branch
+     * of [startServer] exists for.
+     *
+     * A backstop, not the usual path, and reading it as the mechanism overstates
+     * what it does. The SIGTERM above is answered by `assets/server.js`, whose
+     * handler forwards it to the child and SIGKILLs that child
+     * CHILD_KILL_AFTER_SIGTERM_MS later, well inside the budget here, so an
+     * ordinary stop has already ended the editor server before the wait returns.
+     * A bootstrap already dead before Stop also needs the backstop: its wait can
+     * succeed while its editor child is still alive.
+     */
     fun stopServer() {
         val stoppingProcess: Process?
         val stoppingRunId: String?

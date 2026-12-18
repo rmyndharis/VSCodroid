@@ -104,10 +104,18 @@ also writes the record a release is held to, described next.
 ## The record a release is held to
 
 Immediately after checkout, `release.yml` runs `scripts/check-device-run-record.py`
-on tags and dispatched dry runs. It requires a separate section in
-`DEVICE_RUN_RECORD` for each level set by `minSdk` and `targetSdk` in
-`android/app/build.gradle.kts`. Only `scripts/device-test.sh --instrumented`
-writes the record. Each run must meet all of these conditions.
+on dispatched dry runs and `scripts/check-device-run-record.py --tag` on tag
+pushes. It requires a separate `[run]` section in `DEVICE_RUN_RECORD` for each
+level set by `minSdk` and `targetSdk` in `android/app/build.gradle.kts`, and on
+tag pushes `--tag` also requires a `[minified]` section certifying a signed
+release APK run bound to `android/app/src/main`, `android/app/build.gradle.kts`,
+`android/gradle/libs.versions.toml`, `android/app/proguard-rules.pro`,
+`SERVER_SHA256`, and `DEVICE_RUN_PACKAGES`. After downloads, `release.yml` also
+runs `scripts/check-device-run-record.py --packages` to confirm the resolved
+base Termux and musl package TSVs match `DEVICE_RUN_PACKAGES`. Only
+`scripts/device-test.sh --instrumented` writes `[run]` sections (and
+`DEVICE_RUN_PACKAGES`), and only `scripts/device-test.sh --minified --apk <file>`
+writes `[minified]`. Each instrumented run must meet all of these conditions.
 
 - Gradle exited 0, no test failed or errored, the number of tests equals the
   number of `@Test` in these sources, and no more than the two tests that skip by
@@ -137,7 +145,12 @@ arm64 AVD at each required level. On each, run
 `bash scripts/device-test.sh --instrumented --device <serial>`, one at a time in
 either order. Check `python3 scripts/check-device-run-record.py` and commit
 `DEVICE_RUN_RECORD` and `DEVICE_RUN_PACKAGES` together and alone. Dispatch
-`release.yml` as a dry run before tagging.
+`release.yml` as a dry run on `main`; once green, download the signed release
+APK from its `release-artifacts` upload, run
+`bash scripts/device-test.sh --minified --apk <file> --device <serial>` on a
+disposable arm64 AVD to write `[minified]` into `DEVICE_RUN_RECORD`, verify
+`python3 scripts/check-device-run-record.py --tag`, commit `DEVICE_RUN_RECORD`
+alone, and tag that commit.
 See "Cutting a release" in `CONTRIBUTING.md`.
 
 The storage-pressure extraction case is skipped by default. The runner explicitly disables it. To run that case separately, provide `-Pandroid.testInstrumentationRunnerArguments.isolatedStoragePressureRoot=/absolute/path` to Gradle, selecting only `com.vscodroid.setup.ExtractionOnDeviceTest#aFetchedExtensionWhoseUnpackRanOutOfSpaceIsRetriedNotSkipped` with the standard `android.testInstrumentationRunnerArguments.class` property. The path must be app-writable and belong to a disposable filesystem separate from app data, with total capacity at most 128 MiB. A directory on the shared data partition is refused. Prepare and remove that filesystem outside this test; use a disposable emulator, never a personal device. The test neither mounts filesystems nor authorizes filling shared storage.

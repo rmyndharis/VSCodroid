@@ -594,6 +594,10 @@ def _main() -> int:
         return 1
 
     shapers = set(re.findall(r'\$SCRIPT_DIR/([\w.-]+\.(?:py|js))', executable_lines(build_sh)))
+    if not shapers:
+        print("  FAIL   no scripts matched $SCRIPT_DIR/... in scripts/build-vscode-oss.sh; "
+              "the pattern stopped matching, so this rule was about to pass by reading nothing")
+        return 1
     keyed = {
         m.group(1)
         for inp in assets_inputs
@@ -607,7 +611,7 @@ def _main() -> int:
                "On a cache hit the cached tree is used as it is, so the key is the only"
                " thing that can notice a change to a script that shapes it.")
         failed = True
-    elif shapers:
+    else:
         print(f"  ok     all {len(shapers)} scripts that shape the server tree are in "
               "the assets cache key")
 

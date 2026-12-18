@@ -120,6 +120,7 @@ class RecentFolderNameTest {
     private fun providerAnswers(name: String?) {
         every { resolver.query(any(), any(), any(), any(), any()) } returns mockk<Cursor>(relaxed = true) {
             every { moveToFirst() } returns true
+            every { getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME) } returns 0
             every { getString(0) } returns name
         }
     }

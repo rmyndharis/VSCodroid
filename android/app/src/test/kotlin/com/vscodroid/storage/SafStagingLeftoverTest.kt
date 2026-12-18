@@ -105,9 +105,19 @@ class SafStagingLeftoverTest : SafInitialSyncTestBase() {
         mirrorFile("notes.md").delete()
         Files.createSymbolicLink(mirrorFile("notes.md").toPath(), target.toPath())
         mirrorFile("notes.md.vscodroid-partial").writeText("hello w")
+        // Keep the document unfetched so `notes.md` remains a symbolic link when
+        // `removeRedundantPartials` runs after Phase 2.
+        deviceTree(
+            mapOf(
+                "root" to listOf(
+                    Child("notes.md", contents = "hello world", size = SafSyncEngine.MAX_FILE_SIZE + 1),
+                ),
+            ),
+        )
 
         sync()
 
+        assertTrue(Files.isSymbolicLink(mirrorFile("notes.md").toPath()), "precondition: notes.md stayed a link")
         assertTrue(mirrorFile("notes.md.vscodroid-partial").exists(), "a link is not the file it points at")
     }
 

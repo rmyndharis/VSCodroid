@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restarting the server from the Toolchains screen keeps the editor's unsaved changes when the usual port was busy at start.
 - The editor no longer opens on a bare "Forbidden" page when its access token could not be written; the start fails and says why.
 - An extension that starts a program by name or by a relative path now reaches programs kept in the app's storage.
+- Switching off `vscodroid.antigravity.runEngine` now also holds back engine launches started through a relative path, `PATH`, or a symlinked working directory.
 
 ## [1.14.0] - 2026-12-16
 

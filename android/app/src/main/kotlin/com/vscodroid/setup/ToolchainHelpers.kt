@@ -417,13 +417,17 @@ private val SHELL_RESERVED_WORDS = setOf(
 private const val SHELL_UNSAFE = "()<>=[\$\\\"'`;|&"
 
 /** Whether [file] begins with the four bytes every ELF object starts with. */
-internal fun isElfFile(file: File): Boolean = try {
-    file.inputStream().use { input ->
-        val header = ByteArray(4)
-        input.read(header) == 4 && isElfHeader(header)
-    }
-} catch (e: Exception) {
+internal fun isElfFile(file: File): Boolean = if (!file.isFile) {
     false
+} else {
+    try {
+        file.inputStream().use { input ->
+            val header = ByteArray(4)
+            input.read(header) == 4 && isElfHeader(header)
+        }
+    } catch (e: Exception) {
+        false
+    }
 }
 
 /**

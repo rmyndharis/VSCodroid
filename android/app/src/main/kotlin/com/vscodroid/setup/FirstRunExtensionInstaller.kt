@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.Locale
 import com.vscodroid.setup.FirstRunSetup.Companion.EXTENSIONS_PROGRESS_START
 import com.vscodroid.setup.FirstRunSetup.Companion.EXTENSIONS_PROGRESS_END
@@ -485,12 +486,18 @@ internal fun FirstRunSetup.vsixInstalledDirs(manifestFile: File): UserInstalledE
  */
 internal fun FirstRunSetup.otherProfilesExtensionDirs(): Set<String>? {
     val profilesDir = File(Environment.getUserDataDir(context), "data/User/profiles")
-    if (Files.notExists(profilesDir.toPath())) return emptySet()
+    if (!hasUnredirectedParent(context.filesDir, profilesDir) || Files.isSymbolicLink(profilesDir.toPath())) {
+        return null
+    }
+    if (Files.notExists(profilesDir.toPath(), LinkOption.NOFOLLOW_LINKS)) return emptySet()
     val profiles = profilesDir.listFiles() ?: return null
     val dirs = mutableSetOf<String>()
     for (profile in profiles) {
+        if (Files.isSymbolicLink(profile.toPath())) return null
+        if (!profile.isDirectory) continue
         val manifest = File(profile, "extensions.json")
-        if (Files.notExists(manifest.toPath())) continue
+        if (Files.isSymbolicLink(manifest.toPath())) return null
+        if (Files.notExists(manifest.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
         val entries = manifestEntryDirs(manifest) ?: return null
         if (entries.any { it.second.isEmpty() }) return null
         dirs += entries.map { it.second }
@@ -518,11 +525,16 @@ internal fun FirstRunSetup.repointOwnExtensionsInProfiles(
     present: List<String>,
 ) {
     val profilesDir = File(Environment.getUserDataDir(context), "data/User/profiles")
+    if (!hasUnredirectedParent(context.filesDir, profilesDir) ||
+        Files.isSymbolicLink(profilesDir.toPath()) ||
+        !profilesDir.isDirectory
+    ) return
     val profiles = profilesDir.listFiles() ?: return
     val onDisk = bundled.filter { it in present }
     for (profile in profiles) {
+        if (Files.isSymbolicLink(profile.toPath()) || !profile.isDirectory) continue
         val manifest = File(profile, "extensions.json")
-        if (!manifest.isFile) continue
+        if (Files.isSymbolicLink(manifest.toPath()) || !manifest.isFile) continue
         try {
             val rewritten = repointOwnExtensionEntries(
                 manifest.readText(), superseded, onDisk, extensionsDir.absolutePath,
@@ -613,7 +625,7 @@ internal fun FirstRunSetup.generateExtensionsManifestImpl(extensionsDir: File, b
 internal fun FirstRunSetup.manifestEntryFor(extensionsDir: File, dirName: String): JSONObject? {
     val extDir = File(extensionsDir, dirName)
     val pkgFile = File(extDir, "package.json")
-    if (!pkgFile.exists()) {
+    if (Files.isSymbolicLink(pkgFile.toPath()) || !pkgFile.isFile) {
         Logger.d(tag, "No package.json in $dirName, skipping manifest entry")
         return null
     }
@@ -690,6 +702,10 @@ internal fun FirstRunSetup.reconcileExtensionsManifestImpl(
     bundledIds: List<String>,
     supersededDirs: List<String>,
 ) {
+    if (Files.isSymbolicLink(manifestFile.toPath()) || !manifestFile.isFile) {
+        Logger.w(tag, "Skipping extensions.json reconciliation: path is not a regular file")
+        return
+    }
     try {
         val entries = JSONArray(manifestFile.readText())
         val kept = JSONArray()

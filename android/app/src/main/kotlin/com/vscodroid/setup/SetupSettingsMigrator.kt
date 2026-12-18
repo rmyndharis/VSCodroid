@@ -30,7 +30,7 @@ internal fun FirstRunSetup.updateSettingsNativeLibPathsImpl() {
 
 /** The body of [updateSettingsNativeLibPaths], run under the lock on [settingsFile]. */
 internal fun FirstRunSetup.refreshSettings(settingsFile: File) {
-    if (!settingsFile.exists()) return
+    if (!settingsFile.isFile) return
 
     // Two passes over one document, written once. They are separate
     // functions because they answer to different things: the first repairs
@@ -164,7 +164,7 @@ internal fun FirstRunSetup.migrateSettingsToMachinePathImpl() {
     val legacy = legacySettingsFile()
     val current = File(Environment.getMachineSettingsPath(context))
     holdingWriteLock(current) {
-        if (current.exists() || !legacy.exists()) return@holdingWriteLock
+        if (current.exists() || !legacy.isFile) return@holdingWriteLock
 
         current.parentFile?.mkdirs()
         // Through a temporary file, because the guard above turns any partial
@@ -251,7 +251,7 @@ internal fun FirstRunSetup.withdrawRestoredEngineConsentImpl() {
     // From the read to the write under the lock [updateSettingsNativeLibPaths] holds, so a
     // refresh from a second launch cannot write back what it read before this.
     holdingWriteLock(settingsFile) {
-        if (!settingsFile.exists()) return@holdingWriteLock
+        if (!settingsFile.isFile) return@holdingWriteLock
         val updated = withEngineConsentWithdrawn(settingsFile.readText()) ?: return@holdingWriteLock
         if (!writeAtomically(settingsFile, throughLink = true) { it.write(updated.toByteArray()) }) {
             throw IOException("could not write $settingsFile")

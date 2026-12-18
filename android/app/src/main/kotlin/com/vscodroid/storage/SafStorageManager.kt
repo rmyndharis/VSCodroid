@@ -1269,7 +1269,12 @@ class SafStorageManager(context: Context) {
                 null, null, null
             )
             cursor?.use {
-                if (it.moveToFirst()) it.getString(0) else null
+                val idx = it.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                if (idx >= 0 && it.moveToFirst()) {
+                    it.getString(idx)?.takeIf { name -> name.isNotBlank() }
+                } else {
+                    null
+                }
             }
         } catch (e: Exception) {
             Logger.d(tag, "Failed to resolve display name: ${e.message}")

@@ -70,7 +70,11 @@ function applyPatchToFixture(fixtureText, patchText, anchor, fixtureName = 'fixt
       : filePath.split('/').pop() === targetPath;
   };
   let line;
+  let oldRemaining = 0;
+  let newRemaining = 0;
   let inTargetFile = true;
+  let hunkApplied = false;
+  let appliedHunks = 0;
   for (const entry of patchText.split('\n')) {
     if (entry.startsWith('diff --git ')) {
       const diffMatch = entry.match(/^diff --git a\/(.+?) b\/(.+)$/);
@@ -81,29 +85,82 @@ function applyPatchToFixture(fixtureText, patchText, anchor, fixtureName = 'fixt
         inTargetFile = false;
       }
       line = undefined;
+      oldRemaining = 0;
+      newRemaining = 0;
+      hunkApplied = false;
       continue;
     }
-    const hunk = entry.match(/^@@ -(\d+)(?:,(\d+))?/);
+    const hunk = entry.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
     if (hunk) {
-      if (!inTargetFile) { line = undefined; continue; }
+      if (!inTargetFile) {
+        line = undefined;
+        oldRemaining = 0;
+        newRemaining = 0;
+        hunkApplied = false;
+        continue;
+      }
       const oldStart = Number(hunk[1]);
       const oldCount = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      const newCount = hunk[4] === undefined ? 1 : Number(hunk[4]);
       line = oldCount === 0 ? oldStart + 1 : oldStart;
+      oldRemaining = oldCount;
+      newRemaining = newCount;
+      hunkApplied = false;
       continue;
     }
-    if (!inTargetFile || line === undefined || ![' ', '+', '-'].includes(entry[0])) continue;
+    if (!inTargetFile || line === undefined || (oldRemaining === 0 && newRemaining === 0)) continue;
+    if (entry.startsWith('\\ ')) continue;
+    const prefix = entry[0];
+    if (prefix === ' ') {
+      if (oldRemaining <= 0 || newRemaining <= 0) {
+        line = undefined;
+        oldRemaining = 0;
+        newRemaining = 0;
+        continue;
+      }
+      oldRemaining--;
+      newRemaining--;
+    } else if (prefix === '-') {
+      if (oldRemaining <= 0) {
+        line = undefined;
+        oldRemaining = 0;
+        newRemaining = 0;
+        continue;
+      }
+      oldRemaining--;
+    } else if (prefix === '+') {
+      if (newRemaining <= 0) {
+        line = undefined;
+        oldRemaining = 0;
+        newRemaining = 0;
+        continue;
+      }
+      newRemaining--;
+    } else {
+      continue;
+    }
     const index = line - firstLine;
     if (index >= 0 && index < original.length) {
-      if (entry[0] === '+') added.set(index, [...(added.get(index) ?? []), entry.slice(1)]);
+      if (!hunkApplied) {
+        hunkApplied = true;
+        appliedHunks++;
+      }
+      if (prefix === '+') added.set(index, [...(added.get(index) ?? []), entry.slice(1)]);
       else {
         assert.equal(original[index], entry.slice(1), `${fixtureName} context at source line ${line}`);
-        if (entry[0] === '-') removed.add(index);
+        if (prefix === '-') removed.add(index);
       }
-    } else if (index === original.length && entry[0] === '+') {
+    } else if (index === original.length && prefix === '+') {
+      if (!hunkApplied) {
+        hunkApplied = true;
+        appliedHunks++;
+      }
       added.set(index, [...(added.get(index) ?? []), entry.slice(1)]);
     }
-    if (entry[0] !== '+') line++;
+    if (prefix !== '+') line++;
+    if (oldRemaining === 0 && newRemaining === 0) line = undefined;
   }
+  assert.ok(appliedHunks > 0, `No hunk applied to ${fixtureName}`);
   return [
     ...original.flatMap((entry, index) => [...(added.get(index) ?? []), ...(removed.has(index) ? [] : [entry])]),
     ...(added.get(original.length) ?? []),
@@ -772,6 +829,39 @@ function patchedFixtureChecks() {
     applyPatchToFixture(fixtureText, u0InsertPatch, 'alpha()'),
     ['alpha()', 'afterAlpha()', 'beta()', 'unchanged()', 'afterUnchanged()'].join('\n'),
     '-U0 pure-insertion hunks (@@ -N,0 +M,K @@) must insert after source line N',
+  );
+
+  const signedPatch = [
+    'diff --git a/first.ts b/first.ts',
+    '--- a/first.ts',
+    '+++ b/first.ts',
+    '@@ -10,2 +10,2 @@',
+    '-alpha()',
+    '+alphaSigned()',
+    ' beta()',
+    '-- ',
+    '2.43.0',
+    '--- a/second.ts',
+    '+++ b/second.ts',
+  ].join('\n');
+  assert.equal(
+    applyPatchToFixture(fixtureText, signedPatch, 'alpha()'),
+    ['alphaSigned()', 'beta()', 'unchanged()'].join('\n'),
+    'hunk counts must terminate intake before trailing signatures or headers',
+  );
+
+  const unrelatedPatch = [
+    'diff --git a/other.ts b/other.ts',
+    '--- a/other.ts',
+    '+++ b/other.ts',
+    '@@ -50,1 +50,1 @@',
+    '-elsewhere()',
+    '+changed()',
+  ].join('\n');
+  assert.throws(
+    () => applyPatchToFixture(namedFixtureText, unrelatedPatch, 'alpha()', 'namedFixture'),
+    /No hunk applied/,
+    'a patch with no hunk touching the fixture must fail',
   );
 }
 

@@ -3,8 +3,12 @@ package com.vscodroid.setup
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.res.AssetManager
+import android.os.StatFs
 import android.system.Os
 import android.system.StructStat
+import com.google.android.gms.tasks.OnCompleteListener
+import com.google.android.gms.tasks.Task
+import com.google.android.play.core.assetpacks.AssetPackManager
 import com.google.android.play.core.assetpacks.AssetPackManagerFactory
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
@@ -13,6 +17,7 @@ import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
+import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
@@ -26,6 +31,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.io.TempDir
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -36,6 +42,9 @@ import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.security.PublicKey
 import java.security.cert.Certificate
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 
 class SetupHardeningTest {
 
@@ -110,6 +119,12 @@ class SetupHardeningTest {
             .getDeclaredMethod("createDirectories")
             .apply { isAccessible = true }
             .invoke(FirstRunSetup(context))
+    }
+
+    private fun createFifo(target: File) {
+        target.parentFile?.mkdirs()
+        val proc = ProcessBuilder("mkfifo", target.absolutePath).start()
+        assertTrue(proc.waitFor(5, TimeUnit.SECONDS) && proc.exitValue() == 0, "mkfifo failed for $target")
     }
 
     @Test
@@ -768,9 +783,9 @@ class SetupHardeningTest {
         regenEnv.invoke(derived)
         assertTrue(outsideEnv.isFile && outsideEnv.readText() == "outside-env")
         assertTrue(outsideState.isFile)
-        assertFalse(
-            !Files.isSymbolicLink(userDataDir.toPath()) && manager.envFile.exists(),
-            "regenerateEnvFileLocked must not materialize env from outside/toolchains.json",
+        assertTrue(
+            Files.isSymbolicLink(userDataDir.toPath()),
+            "regenerateEnvFileLocked must keep redirected home/.vscodroid untouched when readableStateFile returns null",
         )
 
         // 2. settleBlankRecordSync must not mutate or back up blank outside/toolchains.json through a symlink.
@@ -929,5 +944,614 @@ class SetupHardeningTest {
             "symlinked askpass.sh must not be renamed into askpass.sh.script",
         )
         assertTrue(outsideGitHelper.isFile)
+    }
+
+    @Test
+    fun `startRemovePack guards redirected packReleaseMarkerDir before deleting marker`() {
+        val pack = "toolchain_sample_release"
+        val outside = File(tempDir, "outside-release").apply { mkdirs() }
+        val outsideMarker = File(outside, pack).apply { writeText("keep-outside") }
+
+        val task = mockk<Task<Void>>(relaxed = true)
+        every { task.isSuccessful } returns true
+        every { task.addOnSuccessListener(any()) } returns task
+        every { task.addOnFailureListener(any()) } returns task
+        every { task.addOnCompleteListener(any<Executor>(), any<OnCompleteListener<Void>>()) } answers {
+            val executor = firstArg<Executor>()
+            val listener = secondArg<OnCompleteListener<Void>>()
+            executor.execute { listener.onComplete(task) }
+            task
+        }
+        val packManager = mockk<AssetPackManager>(relaxed = true)
+        every { packManager.removePack(pack) } returns task
+        mockkStatic(AssetPackManagerFactory::class)
+        every { AssetPackManagerFactory.getInstance(any()) } returns packManager
+
+        val manager = ToolchainManager(context)
+        manager.packReleaseMarkerDir.parentFile?.mkdirs()
+        Files.createSymbolicLink(manager.packReleaseMarkerDir.toPath(), outside.toPath())
+
+        val generation = synchronized(ToolchainManager.packOperationLock) {
+            ToolchainManager.nextPackReleaseGeneration.incrementAndGet().also {
+                ToolchainManager.packReleaseGenerations[pack] = it
+            }
+        }
+        try {
+            manager.startRemovePackInternal(pack, generation)
+        } finally {
+            synchronized(ToolchainManager.packOperationLock) {
+                ToolchainManager.packReleaseGenerations.remove(pack)
+                ToolchainManager.packRemovalsInFlight.remove(pack)
+            }
+        }
+
+        assertFalse(
+            Files.isSymbolicLink(manager.packReleaseMarkerDir.toPath()),
+            "startRemovePack must unlink redirected packReleaseMarkerDir",
+        )
+        assertTrue(outsideMarker.isFile, "startRemovePack must not delete files inside redirected target")
+        assertEquals("keep-outside", outsideMarker.readText())
+    }
+
+    @Test
+    @Timeout(5)
+    fun `readableState refuses leaf symlink, directory, and FIFO without blocking`() {
+        mockkStatic(AssetPackManagerFactory::class)
+        every { AssetPackManagerFactory.getInstance(any()) } returns mockk(relaxed = true)
+
+        val outside = File(tempDir, "outside-state").apply { mkdirs() }
+        val outsideJson = File(outside, "toolchains.json").apply { writeText("""[{"name":"ruby"}]""") }
+        val manager = ToolchainManager(context)
+        manager.stateFile.parentFile?.mkdirs()
+
+        // Leaf symlink to valid JSON must be rejected.
+        Files.createSymbolicLink(manager.stateFile.toPath(), outsideJson.toPath())
+        assertNull(manager.readableStateFile(), "readableState must reject a leaf symlink")
+        Files.delete(manager.stateFile.toPath())
+
+        // Directory at stateFile must be rejected.
+        assertTrue(manager.stateFile.mkdirs())
+        assertNull(manager.readableStateFile(), "readableState must reject a directory")
+        assertTrue(manager.stateFile.delete())
+
+        // FIFO at stateFile must return null without blocking.
+        createFifo(manager.stateFile)
+        assertNull(manager.readableStateFile(), "readableState must reject a FIFO without blocking")
+    }
+
+    @Test
+    @Timeout(5)
+    fun `installMarker guards protect deleteInstallMarker, installIsPending, and reclaimInterruptedInstallsSync`() {
+        mockkStatic(AssetPackManagerFactory::class)
+        every { AssetPackManagerFactory.getInstance(any()) } returns mockk(relaxed = true)
+
+        val outside = File(tempDir, "outside-markers").apply { mkdirs() }
+        val outsideMarker = File(outside, "toolchain_ruby.json").apply {
+            writeText("""{"name":"ruby","installId":"outside-id"}""")
+        }
+        val manager = ToolchainManager(context)
+        val uninstaller = ToolchainUninstaller(manager)
+        manager.stateFile.parentFile?.mkdirs()
+        manager.stateFile.writeText("""[{"name":"ruby","installId":"outside-id"}]""")
+
+        // Redirected installMarkerDir: getIncompleteToolchains ignores outside markers, deleteInstallMarker unlinks dir.
+        Files.createSymbolicLink(manager.installMarkerDir.toPath(), outside.toPath())
+        assertTrue(
+            manager.getIncompleteToolchains().isEmpty(),
+            "installIsPending must ignore markers under redirected toolchain-installing",
+        )
+        assertFalse(manager.deleteInstallMarker("toolchain_ruby"))
+        assertFalse(Files.isSymbolicLink(manager.installMarkerDir.toPath()))
+        assertTrue(outsideMarker.isFile, "deleteInstallMarker must not delete outside files")
+
+        // Real installMarkerDir with leaf symlink pointing to matching installId must not follow symlink.
+        assertTrue(manager.installMarkerDir.mkdirs())
+        val symlinkMarker = manager.installMarkerFile("toolchain_ruby")
+        Files.createSymbolicLink(symlinkMarker.toPath(), outsideMarker.toPath())
+        assertEquals(
+            listOf("toolchain_ruby"),
+            manager.getIncompleteToolchains(),
+            "leaf symlink marker must not be trusted as matching committed installId",
+        )
+        assertTrue(manager.deleteInstallMarker("toolchain_ruby"))
+        assertFalse(pathExistsNoFollow(symlinkMarker))
+        assertTrue(outsideMarker.isFile, "deleteInstallMarker must unlink leaf symlink without deleting target")
+
+        // FIFO at installMarkerFile must neither hang installIsPending nor reclaimInterruptedInstallsSync.
+        val fifoMarker = manager.installMarkerFile("toolchain_java")
+        createFifo(fifoMarker)
+        assertEquals(listOf("toolchain_java"), manager.getIncompleteToolchains())
+        uninstaller.reclaimInterruptedInstallsSync()
+        assertFalse(pathExistsNoFollow(fifoMarker), "reclaimInterruptedInstallsSync must remove FIFO marker without blocking")
+    }
+
+    @Test
+    fun `profile helpers fail closed on dangling or symlinked profiles and never mutate outside manifests`() {
+        val outside = File(tempDir, "outside-profiles").apply { mkdirs() }
+        val outsideWork = File(outside, "work").apply { mkdirs() }
+        val oldExt = "vscodroid.test-1.0.0"
+        val newExt = "vscodroid.test-2.0.0"
+        val extensionsDir = File(filesDir, "home/.vscodroid/extensions").apply { mkdirs() }
+        val originalManifest = JSONArray().put(
+            JSONObject().apply {
+                put("identifier", JSONObject().put("id", "vscodroid.test"))
+                put("version", "1.0.0")
+                put("relativeLocation", oldExt)
+                put("location", JSONObject().put("path", File(extensionsDir, oldExt).absolutePath))
+            },
+        ).toString()
+        val outsideManifest = File(outsideWork, "extensions.json").apply { writeText(originalManifest) }
+        val setup = FirstRunSetup(context)
+        val profilesDir = File(filesDir, "home/.vscodroid/data/User/profiles")
+        profilesDir.parentFile?.mkdirs()
+
+        // 1. Dangling symlink at profilesDir must fail closed (null, not emptySet).
+        Files.createSymbolicLink(profilesDir.toPath(), File(tempDir, "missing-profiles").toPath())
+        assertNull(setup.otherProfilesExtensionDirs(), "dangling profilesDir symlink must fail closed")
+        Files.delete(profilesDir.toPath())
+
+        // 2. Symlinked profilesDir -> outside must fail closed and not rewrite outside manifest.
+        Files.createSymbolicLink(profilesDir.toPath(), outside.toPath())
+        assertNull(setup.otherProfilesExtensionDirs(), "symlinked profilesDir must fail closed")
+        setup.repointOwnExtensionsInProfiles(extensionsDir, listOf(newExt), listOf(oldExt), listOf(newExt))
+        assertEquals(originalManifest, outsideManifest.readText(), "repoint must not rewrite manifest under symlinked profilesDir")
+        Files.delete(profilesDir.toPath())
+
+        // 3. Symlinked profile dir under real profilesDir must fail closed and not rewrite outside manifest.
+        assertTrue(profilesDir.mkdirs())
+        val linkedProfile = File(profilesDir, "work")
+        Files.createSymbolicLink(linkedProfile.toPath(), outsideWork.toPath())
+        assertNull(setup.otherProfilesExtensionDirs(), "symlinked profile directory must fail closed")
+        setup.repointOwnExtensionsInProfiles(extensionsDir, listOf(newExt), listOf(oldExt), listOf(newExt))
+        assertEquals(originalManifest, outsideManifest.readText(), "repoint must skip symlinked profile directory")
+        Files.delete(linkedProfile.toPath())
+
+        // 4. Symlinked or dangling extensions.json inside a real profile must fail closed and not rewrite target.
+        assertTrue(linkedProfile.mkdirs())
+        val linkedManifest = File(linkedProfile, "extensions.json")
+        Files.createSymbolicLink(linkedManifest.toPath(), outsideManifest.toPath())
+        assertNull(setup.otherProfilesExtensionDirs(), "symlinked profile extensions.json must fail closed")
+        setup.repointOwnExtensionsInProfiles(extensionsDir, listOf(newExt), listOf(oldExt), listOf(newExt))
+        assertEquals(originalManifest, outsideManifest.readText(), "repoint must skip symlinked profile extensions.json")
+        Files.delete(linkedManifest.toPath())
+
+        Files.createSymbolicLink(linkedManifest.toPath(), File(tempDir, "missing-manifest.json").toPath())
+        assertNull(setup.otherProfilesExtensionDirs(), "dangling profile extensions.json symlink must fail closed")
+    }
+
+    @Test
+    fun `setupGitCoreImpl validates gitcore-symlinks entries as single path segments`() {
+        val nativeLibDir = File(tempDir, "native-gitcore").apply { mkdirs() }
+        File(nativeLibDir, "libgit.so").writeText("elf")
+        File(nativeLibDir, "libgit-remote-curl.so").writeText("elf")
+        every { context.applicationInfo } returns ApplicationInfo().apply {
+            this.nativeLibraryDir = nativeLibDir.absolutePath
+        }
+
+        val gitCore = File(filesDir, "usr/lib/git-core").apply { mkdirs() }
+        val absTarget = File(tempDir, "abs-link")
+        File(gitCore, "gitcore-symlinks").writeText(
+            listOf(
+                "git-add",
+                "  git-commit  ",
+                "../escape-link",
+                absTarget.absolutePath,
+                "nested/sub-link",
+                ".",
+                "..",
+                "bad\\backslash",
+            ).joinToString("\n", postfix = "\n"),
+        )
+
+        FirstRunSetup(context).setupGitCore()
+
+        assertTrue(Files.isSymbolicLink(File(gitCore, "git-add").toPath()))
+        assertTrue(Files.isSymbolicLink(File(gitCore, "git-commit").toPath()))
+        assertFalse(pathExistsNoFollow(File(filesDir, "usr/lib/escape-link")))
+        assertFalse(pathExistsNoFollow(absTarget))
+        assertFalse(pathExistsNoFollow(File(gitCore, "nested/sub-link")))
+        assertFalse(pathExistsNoFollow(File(gitCore, "bad\\backslash")))
+    }
+
+    @Test
+    @Timeout(5)
+    fun `createStorageSymlinksImpl and createNpmWrappersImpl guard redirected home and non-regular npmrc`() {
+        val outside = File(tempDir, "outside-home").apply { mkdirs() }
+        val outsideProjectsLink = File(outside, "projects")
+        val oldTarget = File(tempDir, "old-projects").apply { mkdirs() }
+        Files.createSymbolicLink(outsideProjectsLink.toPath(), oldTarget.toPath())
+        val outsideNpmrc = File(outside, ".npmrc").apply { writeText("registry=https://outside.test/\n") }
+
+        val externalProjects = File(tempDir, "external/projects").apply { mkdirs() }
+        assertTrue(externalProjects.isDirectory)
+
+        val homeDir = File(filesDir, "home")
+        Files.createSymbolicLink(homeDir.toPath(), outside.toPath())
+
+        val setup = FirstRunSetup(context)
+        setup.createStorageSymlinksImpl()
+
+        assertFalse(Files.isSymbolicLink(homeDir.toPath()), "createStorageSymlinksImpl must unlink redirected home")
+        assertEquals(
+            oldTarget.toPath(),
+            Files.readSymbolicLink(outsideProjectsLink.toPath()),
+            "createStorageSymlinksImpl must not repoint symlinks inside redirected home",
+        )
+
+        // Redirected home in non-linked .npmrc branch must be unlinked without mutating outside/.npmrc.
+        File(filesDir, "usr/lib/node_modules/npm/bin").mkdirs()
+        File(filesDir, "usr/lib/node_modules/npm/bin/npm-cli.js").writeText("// npm")
+        Files.createSymbolicLink(homeDir.toPath(), outside.toPath())
+
+        setup.createNpmWrappersImpl()
+
+        assertFalse(Files.isSymbolicLink(homeDir.toPath()), "createNpmWrappersImpl must unlink redirected home")
+        assertTrue(File(homeDir, ".npmrc").isFile)
+        assertEquals("registry=https://outside.test/\n", outsideNpmrc.readText())
+
+        // Non-regular home/.npmrc (directory, then FIFO) must bail cleanly without throwing or blocking.
+        val ownNpmrc = File(homeDir, ".npmrc")
+        assertTrue(ownNpmrc.delete())
+        assertTrue(ownNpmrc.mkdirs())
+        setup.createNpmWrappersImpl()
+        assertTrue(ownNpmrc.isDirectory, "directory at home/.npmrc must be left untouched without throwing")
+        assertTrue(ownNpmrc.delete())
+
+        createFifo(ownNpmrc)
+        setup.createNpmWrappersImpl()
+        assertTrue(pathExistsNoFollow(ownNpmrc) && !ownNpmrc.isFile, "FIFO at home/.npmrc must not block or be opened")
+    }
+
+    @Test
+    @Timeout(5)
+    fun `launch-repair and setup file readers do not block on FIFOs or crash on directories`() {
+        val setup = FirstRunSetup(context)
+        val homeDir = File(filesDir, "home").apply { mkdirs() }
+
+        // 1. setupGitCaBundleImpl marker FIFO
+        val tlsDir = File(filesDir, "usr/etc/tls").apply { mkdirs() }
+        val bundle = File(tlsDir, "cert.pem").apply { writeText("existing-cert") }
+        val caMarker = File(tlsDir, ".user-ca-fingerprint")
+        createFifo(caMarker)
+        setup.systemCaCertificateDirs = emptyList()
+        setup.deviceTrustedCertificates = {
+            listOf(
+                object : Certificate("X.509") {
+                    override fun getEncoded(): ByteArray = "ca".toByteArray()
+                    override fun verify(key: PublicKey) = Unit
+                    override fun verify(key: PublicKey, sigProvider: String?) = Unit
+                    override fun getPublicKey(): PublicKey = throw UnsupportedOperationException()
+                    override fun toString(): String = "TestCert"
+                },
+            )
+        }
+        setup.setupGitCaBundle()
+        assertTrue(bundle.isFile && caMarker.isFile, "CA bundle rebuild must replace FIFO marker without blocking")
+
+        // 2. setupGitCoreImpl gitconfig FIFO and directory
+        val gitconfig = File(filesDir, "usr/etc/gitconfig")
+        createFifo(gitconfig)
+        setup.setupGitCore()
+        assertTrue(gitconfig.isFile, "setupGitCore must replace FIFO gitconfig without blocking")
+        assertTrue(gitconfig.delete() && gitconfig.mkdirs())
+        setup.setupGitCore()
+        assertTrue(gitconfig.isDirectory, "setupGitCore must not crash when gitconfig is a directory")
+
+        // 3. .bashrc FIFO across createNpmWrappersImpl, ensureToolchainEnvSourcingImpl, ensurePromptFixImpl, ensureStartupDirGuardImpl
+        File(filesDir, "usr/lib/node_modules/npm/bin").mkdirs()
+        File(filesDir, "usr/lib/node_modules/npm/bin/npm-cli.js").writeText("// npm")
+        val bashrc = File(homeDir, ".bashrc")
+        createFifo(bashrc)
+        setup.createNpmWrappersImpl()
+        setup.ensureToolchainEnvSourcingImpl()
+        setup.ensurePromptFixImpl()
+        setup.ensureStartupDirGuardImpl()
+        assertTrue(pathExistsNoFollow(bashrc) && !bashrc.isFile)
+
+        // 4. dropDeviceLinesFromLinkedNpmrc pointing to a FIFO
+        val fifoNpmTarget = File(tempDir, "fifo-npmrc")
+        createFifo(fifoNpmTarget)
+        val linkedNpmrc = File(homeDir, ".npmrc-fifo-link")
+        Files.createSymbolicLink(linkedNpmrc.toPath(), fifoNpmTarget.toPath())
+        setup.dropDeviceLinesFromLinkedNpmrc(linkedNpmrc)
+        assertTrue(Files.isSymbolicLink(linkedNpmrc.toPath()))
+
+        // 5. ensurePipConfigImpl with FIFO and directory at home/.pip/pip.conf
+        every { assets.list("usr/lib") } returns arrayOf("libpython3.14.so", "libcrypto.so.3")
+        val pipConf = File(homeDir, ".pip/pip.conf")
+        createFifo(pipConf)
+        setup.ensurePipConfigImpl()
+        assertTrue(pathExistsNoFollow(pipConf) && !pipConf.isFile, "FIFO pip.conf must be skipped without blocking")
+        assertTrue(pipConf.delete() && pipConf.mkdirs())
+        setup.ensurePipConfigImpl()
+        assertTrue(pipConf.isDirectory, "directory pip.conf must be skipped without overwriting")
+
+        // 6. SetupSettingsMigrator FIFO guards (refreshSettings, migrateSettingsToMachinePathImpl, withdrawRestoredEngineConsentImpl)
+        val machineSettings = File(Environment.getMachineSettingsPath(context))
+        createFifo(machineSettings)
+        setup.refreshSettings(machineSettings)
+        setup.withdrawRestoredEngineConsentImpl()
+        assertTrue(machineSettings.delete())
+
+        val legacySettings = setup.legacySettingsFile()
+        createFifo(legacySettings)
+        setup.migrateSettingsToMachinePathImpl()
+        assertFalse(machineSettings.exists(), "FIFO legacy settings.json must not be migrated or block")
+
+        // 7. FirstRunExtensionInstaller FIFO and symlink guards (manifestEntryFor, reconcileExtensionsManifestImpl)
+        val extDir = File(filesDir, "home/.vscodroid/extensions").apply { mkdirs() }
+        val sampleExt = File(extDir, "vscodroid.fifo-1.0.0").apply { mkdirs() }
+        val pkgFifo = File(sampleExt, "package.json")
+        createFifo(pkgFifo)
+        assertNull(setup.manifestEntryFor(extDir, sampleExt.name), "FIFO package.json must return null without blocking")
+        assertTrue(pkgFifo.delete())
+
+        val outsidePkg = File(tempDir, "outside-pkg.json").apply {
+            writeText("""{"publisher":"vscodroid","name":"fifo","version":"1.0.0"}""")
+        }
+        Files.createSymbolicLink(pkgFifo.toPath(), outsidePkg.toPath())
+        assertNull(setup.manifestEntryFor(extDir, sampleExt.name), "symlinked package.json must return null")
+
+        val manifestFifo = File(extDir, "extensions.json")
+        createFifo(manifestFifo)
+        setup.reconcileExtensionsManifestImpl(manifestFifo, extDir, emptyArray(), emptyList(), emptyList())
+        assertTrue(pathExistsNoFollow(manifestFifo) && !manifestFifo.isFile)
+        assertTrue(manifestFifo.delete())
+
+        val outsideManifest = File(tempDir, "outside-extensions.json").apply { writeText("[]") }
+        Files.createSymbolicLink(manifestFifo.toPath(), outsideManifest.toPath())
+        setup.reconcileExtensionsManifestImpl(manifestFifo, extDir, emptyArray(), emptyList(), emptyList())
+        assertTrue(Files.isSymbolicLink(manifestFifo.toPath()), "symlinked extensions.json must not be reconciled")
+    }
+
+    @Test
+    fun `ToolchainDerivedFiles validates paths, interpreters, exec-table delimiters, and trampoline command names`() {
+        mockkStatic(AssetPackManagerFactory::class)
+        every { AssetPackManagerFactory.getInstance(any()) } returns mockk(relaxed = true)
+
+        val manager = ToolchainManager(context)
+        val derived = ToolchainDerivedFiles(manager)
+        val elfHeader = byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()) + ByteArray(64)
+
+        fun writeElf(rel: String) = File(filesDir, rel).apply {
+            parentFile?.mkdirs()
+            writeBytes(elfHeader)
+        }
+
+        writeElf("usr/bin/ruby")
+        writeElf("usr/bin/goodbin")
+        val gemScript = File(filesDir, "usr/bin/gem").apply {
+            parentFile?.mkdirs()
+            writeText("#!/usr/bin/env ruby\n")
+        }
+        assertTrue(gemScript.isFile)
+
+        // 1. Unsafe interpreter, scriptPath, binary relPath, scriptName, env delimiters, and GEM_HOME delimiters are rejected.
+        val state = JSONArray().apply {
+            put(
+                JSONObject().apply {
+                    put("name", "ruby")
+                    put("installRoot", "usr/lib/ruby")
+                    put(
+                        "binaries",
+                        JSONArray().apply {
+                            put("usr/bin/ruby")
+                            put("usr/bin/goodbin")
+                            put("usr/bin/bad\"$(id)")
+                            put("../outside/evil")
+                            put("usr/bin/bad\tbin")
+                            put("usr/bin/bad\rbin")
+                        },
+                    )
+                    put(
+                        "env",
+                        JSONObject().apply {
+                            put("GOOD_VAR", "\$FILESDIR/usr/lib/ruby")
+                            put("TAB_VAL", "a\tb")
+                            put("CR_VAL", "a\rb")
+                            put("GEM_HOME", "\$HOME/.gem\tbad")
+                        },
+                    )
+                    put(
+                        "scriptWrappers",
+                        JSONObject().apply {
+                            put("interpreter", "ruby")
+                            put(
+                                "scripts",
+                                JSONObject().apply {
+                                    put("gem", "usr/bin/gem")
+                                    put("../escape-script", "usr/bin/gem")
+                                    put("bad\rscript", "usr/bin/gem")
+                                    put("badpath", "usr/bin/x\";id#")
+                                    put("relpath", "../outside/script")
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+            put(
+                JSONObject().apply {
+                    put("name", "badinterp")
+                    put("binaries", JSONArray().put("usr/bin/ruby"))
+                    put("env", JSONObject())
+                    put(
+                        "scriptWrappers",
+                        JSONObject().apply {
+                            put("interpreter", "ruby; id")
+                            put("scripts", JSONObject().put("helper", "usr/bin/gem"))
+                        },
+                    )
+                },
+            )
+        }
+        assertTrue(manager.writeStateFile(state))
+        manager.regenerateDerivedFiles()
+
+        val envText = manager.envFile.readText()
+        assertTrue(envText.contains("function goodbin "), "valid binary wrapper must be emitted:\n$envText")
+        assertTrue(envText.contains("function gem { ruby "), "valid script wrapper must be emitted:\n$envText")
+        assertFalse(envText.contains("\$(id)"), "unsafe binary path must not reach toolchain-env.sh:\n$envText")
+        assertFalse(envText.contains("outside/evil"), "non-usr binary path must not reach toolchain-env.sh:\n$envText")
+        assertFalse(envText.contains("x\";id#"), "unsafe scriptPath must not reach toolchain-env.sh:\n$envText")
+        assertFalse(envText.contains("ruby; id"), "unsafe interpreter must not reach toolchain-env.sh:\n$envText")
+        assertFalse(envText.contains("function helper "), "script under unsafe interpreter must be skipped:\n$envText")
+
+        val tableLines = manager.execTable.readLines()
+        assertTrue(tableLines.any { it.startsWith("\tGOOD_VAR\t") }, "valid env row must be emitted")
+        assertTrue(tableLines.none { it.contains("TAB_VAL") || it.contains("CR_VAL") }, "env values with tab or CR must be rejected")
+        assertTrue(tableLines.any { it.startsWith("goodbin\t") }, "valid binary row must be emitted")
+        assertTrue(tableLines.any { it.startsWith("gem\t") }, "valid script row must be emitted")
+        assertTrue(tableLines.none { it.contains("escape-script") || it.contains("bad\r") || it.contains("bad\t") })
+        assertFalse(pathExistsNoFollow(File(filesDir, "usr/libexec/escape-script")))
+
+        // 2. Unreadable state carry-over refuses non-single-segment command names.
+        manager.execTable.writeText(
+            listOf("../carry-escape", "${filesDir.absolutePath}/usr/bin/ruby").joinToString("\t") + "\n" +
+                "ruby\t${filesDir.absolutePath}/usr/bin/ruby\n",
+        )
+        manager.stateFile.writeText("[{broken")
+        manager.regenerateDerivedFiles()
+        assertTrue(manager.execTable.readLines().none { it.startsWith("../carry-escape\t") })
+        assertFalse(pathExistsNoFollow(File(filesDir, "usr/libexec/carry-escape")))
+
+        // 3. refreshTrampolineLinksLocked rejects unsafe command names directly.
+        val refresh = ToolchainDerivedFiles::class.java
+            .getDeclaredMethod("refreshTrampolineLinksLocked", Set::class.java)
+            .apply { isAccessible = true }
+        refresh.invoke(derived, setOf("../escape-direct", "sub/cmd", ".", "..", "goodbin"))
+        assertTrue(Files.isSymbolicLink(File(manager.tcBinDir, "goodbin").toPath()))
+        assertFalse(pathExistsNoFollow(File(filesDir, "usr/libexec/escape-direct")))
+        assertFalse(pathExistsNoFollow(File(manager.tcBinDir, "sub/cmd")))
+    }
+
+    @Test
+    fun `setupSshDefaultsImpl guards redirected home ssh before chmod`() {
+        val outside = File(tempDir, "outside-ssh").apply { mkdirs() }
+        val homeDir = File(filesDir, "home").apply { mkdirs() }
+        val sshDir = File(homeDir, ".ssh")
+        Files.createSymbolicLink(sshDir.toPath(), outside.toPath())
+
+        val chmodCalls = mutableListOf<Pair<String, Int>>()
+        every { Os.chmod(any(), any()) } answers {
+            val targetPath = firstArg<String>()
+            assertFalse(
+                Files.isSymbolicLink(File(targetPath).toPath()),
+                "Os.chmod must never be invoked on a symbolic link: $targetPath",
+            )
+            chmodCalls.add(targetPath to secondArg<Int>())
+            Unit
+        }
+
+        FirstRunSetup(context).setupSshDefaultsImpl()
+
+        assertFalse(Files.isSymbolicLink(sshDir.toPath()), "redirected home/.ssh must be unlinked")
+        assertTrue(sshDir.isDirectory)
+        assertTrue(File(sshDir, "config").isFile)
+        assertFalse(File(outside, "config").exists(), "ssh config must not be written into outside target")
+        assertTrue(chmodCalls.none { it.first == outside.absolutePath })
+
+        // Regular file at home/.ssh must bail before Os.chmod.
+        chmodCalls.clear()
+        sshDir.deleteRecursively()
+        sshDir.writeText("not-a-dir")
+        FirstRunSetup(context).setupSshDefaultsImpl()
+        assertTrue(chmodCalls.isEmpty(), "Os.chmod must not run when home/.ssh is not a directory")
+    }
+
+    @Test
+    @Timeout(5)
+    fun `installedServerVersion and ToolchainHttpDownloader guard redirected server and cache download dirs`() {
+        mockkStatic(AssetPackManagerFactory::class)
+        every { AssetPackManagerFactory.getInstance(any()) } returns mockk(relaxed = true)
+        mockkConstructor(StatFs::class)
+        every { anyConstructed<StatFs>().availableBytes } returns 8L * 1024 * 1024 * 1024
+
+        val outside = File(tempDir, "outside-cache-redirect").apply { mkdirs() }
+        File(outside, "package.json").writeText("""{"version":"1.99.0"}""")
+        File(filesDir, "server").mkdirs()
+        Files.createSymbolicLink(File(filesDir, "server/vscode-reh").toPath(), outside.toPath())
+
+        assertNull(
+            installedServerVersion(filesDir),
+            "installedServerVersion must refuse redirected server/vscode-reh symlink",
+        )
+
+        // Redirected cache/toolchain-download must be unlinked without deleting aged directories inside outside.
+        val agedOutside = File(outside, "toolchain_java-1").apply { mkdirs() }
+        File(agedOutside, "keep.txt").writeText("keep")
+        assertTrue(agedOutside.setLastModified(System.currentTimeMillis() - 3 * ABANDONED_DOWNLOAD_AGE_MS))
+
+        val downloadRoot = File(cacheDir, "toolchain-download")
+        Files.createSymbolicLink(downloadRoot.toPath(), outside.toPath())
+
+        val manager = ToolchainManager(context)
+        val downloader = ToolchainHttpDownloader(manager)
+        downloader.sweepAbandonedDownloadsSync()
+
+        assertFalse(Files.isSymbolicLink(downloadRoot.toPath()), "sweepAbandonedDownloadsSync must unlink redirected download root")
+        assertTrue(File(agedOutside, "keep.txt").isFile, "sweepAbandonedDownloadsSync must not delete inside outside target")
+
+        // Non-directory cache/toolchain-download must cause downloadViaHttp to fail cleanly with STORAGE.
+        downloadRoot.writeText("not-a-dir")
+        val failed = CountDownLatch(1)
+        var failure: ToolchainFailure? = null
+        manager.onStateChange = { _, _, _, why, _ ->
+            if (why != null) {
+                failure = why
+                failed.countDown()
+            }
+        }
+        downloader.downloadViaHttp("toolchain_sample_download", "https://github.com/example/x.zip", 1024L, 1024L)
+        assertTrue(failed.await(5, TimeUnit.SECONDS), "downloadViaHttp did not report failure")
+        assertEquals(ToolchainFailure.STORAGE, failure)
+        assertEquals("not-a-dir", downloadRoot.readText())
+    }
+
+    @Test
+    fun `removeSupersededTree ignores non-single-segment symlink names and cleans valid dangling bin links`() {
+        mockkStatic(AssetPackManagerFactory::class)
+        every { AssetPackManagerFactory.getInstance(any()) } returns mockk(relaxed = true)
+
+        val oldRoot = File(filesDir, "usr/opt/old-tool").apply { mkdirs() }
+        File(oldRoot, "bin").mkdirs()
+        val newRoot = File(filesDir, "usr/opt/new-tool").apply { mkdirs() }
+        val binDir = File(filesDir, "usr/bin").apply { mkdirs() }
+        val nestedDir = File(binDir, "nested").apply { mkdirs() }
+
+        val validDangling = File(binDir, "oldcmd")
+        Files.createSymbolicLink(validDangling.toPath(), File(oldRoot, "bin/oldcmd").toPath())
+        val nestedDangling = File(nestedDir, "keep-me")
+        Files.createSymbolicLink(nestedDangling.toPath(), File(oldRoot, "bin/keep-me").toPath())
+
+        val manager = ToolchainManager(context)
+        val uninstaller = ToolchainUninstaller(manager)
+        val replaced = JSONObject().apply {
+            put("name", "sample")
+            put("installRoot", "usr/opt/old-tool")
+            put(
+                "symlinks",
+                JSONObject().apply {
+                    put("oldcmd", "usr/opt/old-tool/bin/oldcmd")
+                    put("nested/keep-me", "usr/opt/old-tool/bin/keep-me")
+                    put("../outside-link", "usr/opt/old-tool/bin/outside")
+                },
+            )
+        }
+        val current = JSONObject().apply {
+            put("name", "sample")
+            put("installRoot", "usr/opt/new-tool")
+            put("symlinks", JSONObject())
+        }
+
+        uninstaller.removeSupersededTree(replaced, current)
+
+        assertFalse(oldRoot.exists(), "old installRoot must be deleted")
+        assertTrue(newRoot.isDirectory)
+        assertFalse(pathExistsNoFollow(validDangling), "valid dangling usr/bin symlink must be removed")
+        assertTrue(
+            pathExistsNoFollow(nestedDangling),
+            "non-single-segment symlink key must be rejected by removeSupersededTree",
+        )
     }
 }

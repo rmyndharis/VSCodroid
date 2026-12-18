@@ -47,7 +47,7 @@ flowchart TD
 ```mermaid
 flowchart TD
   REPO["GitHub Repository"] --> B1["Pull request to main, and every push to main<br/>build.yml: debug APK, unit tests, instrumented suite compiled<br/>lint.yml: Android lint and the repository self-checks"]
-  REPO --> B2["A pull request touching one of seven build-configuration paths, or a push to main touching those or the app sources<br/>r8.yml: R8, the resource shrinker and lintVitalRelease"]
+  REPO --> B2["A pull request or push to main touching any of 12 build-configuration, keep-rule, or app-source paths<br/>r8.yml: R8, the resource shrinker, lintVitalRelease, and scripts/verify-r8-keeps.py"]
   REPO --> B3["Tag v*<br/>release.yml: published server checked against this commit, then signed AAB and APK, toolchain ZIPs, GitHub Release"]
   REPO --> B4["Push to main touching docs/site, the user guide, the privacy policy or the changelog, a finished release.yml run, Monday 04:17 UTC, or by hand<br/>pages.yml: publishes the usage site"]
   REPO --> B5["r8.yml: Monday 03:00 UTC, pushes to main, pull requests, or by hand<br/>patch-drift.yml: Monday 04:00 UTC, or by hand"]
@@ -93,12 +93,13 @@ resource shrinker.
 
 ```yaml
 # .github/workflows/r8.yml  ("Shrinker")
-# Monday 03:00 UTC, workflow_dispatch, pull requests touching one of seven
-# build-configuration paths, and pushes to main touching those or the Kotlin,
-# resources and manifest the shrinkers run over.
+# Monday 03:00 UTC, workflow_dispatch, and pull requests or pushes to main
+# touching any of 12 build-configuration, keep-rule, or app-source paths
+# (Kotlin, resources, and manifest).
 jobs:
-  shrinker:
-    # ./gradlew :app:optimizeReleaseResources :app:lintVitalRelease
+  minify:
+    # ./gradlew :app:optimizeReleaseResources :app:lintVitalRelease -Pvscodroid.stubAssets=true
+    # python3 scripts/verify-r8-keeps.py (--self-test and mapping verification)
     # Needs neither the keystore nor the asset tree.
     runs-on: ubuntu-latest
 ```
@@ -136,14 +137,16 @@ Gradle's own dependency and build caches are restored and saved by an `actions/c
 each Gradle job of `build.yml`, `lint.yml` and `r8.yml`, keyed on the Gradle scripts, the version
 catalogue and the wrapper. It saves only after a successful job, which `gradle/actions/setup-gradle`
 does not: that action saves a failed job's cache too and never replaces an entry, which is how an
-empty entry once stood in for the real one. `release.yml` only restores it.
+empty entry once stood in for the real one. `release.yml` starts from an empty Gradle home without
+restoring a cache, so everything Gradle runs in the signing job is downloaded in that job and held
+to `distributionSha256Sum` and `gradle/verification-metadata.xml`.
 
 ### 2.4 Scheduled Compatibility Jobs
 
 | Workflow | Schedule | Purpose | Failure Action |
 |----------|----------|---------|----------------|
-| `patch-drift.yml` | Monday 04:00 UTC, or dispatched with a tag | Tries the series in order. The summary names the first failure, counts later misses separately and lists new drift against `scripts/patch-drift-expected.txt`. A lost synchronous update in EditContext always fails the job | Rebase the first failure, run again and clear the expected list when updating the pin |
-| `r8.yml` | Monday 03:00 UTC, pushes to main, pull requests, or dispatched. A pull request is filtered to the files that configure the shrinkers; a push to main also covers the app sources they run over, so a change to Kotlin alone reaches a minified build when it lands rather than at the cron | Runs R8, the resource shrinker and `lintVitalRelease`, so a dependency whose missing consumer rules make R8 fail is caught before a tag; a member R8 removes silently is not, which is what 6.5 step 4 runs the minified build for | Fix the keep rules, or the shrinker configuration, before tagging |
+| `patch-drift.yml` | Monday 04:00 UTC, or dispatched with a tag | Tries the series in order. The summary names the first failure, counts later misses separately and lists new drift against `scripts/patch-drift-expected.txt`. A lost synchronous update in EditContext or a failed premise in `patches/premises.tsv` (`scripts/check-patch-premises.py`) always fails the job | Rebase the first failure, run again and clear the expected list when updating the pin |
+| `r8.yml` | Monday 03:00 UTC, workflow dispatch, and pull requests or pushes to `main` touching any of 12 build-configuration, keep-rule, or app-source paths (Kotlin, resources, and manifest) | Runs job `minify` (`:app:optimizeReleaseResources`, `:app:lintVitalRelease`, and `scripts/verify-r8-keeps.py`), catching shrinker failures and stripped keep targets (manifest components, `@JavascriptInterface` methods, `VSCodroidApp`, and app `Throwable` subclasses) before tagging; full runtime behavior of the minified build is still verified in 6.5 step 4 | Fix the keep rules, or the shrinker configuration, before tagging |
 
 ---
 
@@ -425,10 +428,11 @@ Notes:
 ### 6.5 Release Checklist
 
 The hotfix process above is this list compressed. The first step is the one
-nothing else performs: the published release notes are generated from commits
-(`generate_release_notes: true` in `release.yml`), so nothing reads `CHANGELOG.md`
-and a tag taken with the heading still reading Unreleased leaves the repository
-with no section naming the version a user installed.
+nothing else performs: `release.yml` checks whether the tag's GitHub Release
+already carries release notes and sets `generate_release_notes` only when it
+does not, so nothing on the release path reads `CHANGELOG.md` and a tag taken
+with the heading still reading Unreleased leaves the repository with no section
+naming the version a user installed.
 
 ```
 1. Rename the CHANGELOG's `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD`,
