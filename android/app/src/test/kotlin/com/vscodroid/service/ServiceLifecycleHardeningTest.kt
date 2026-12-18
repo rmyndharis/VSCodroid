@@ -38,6 +38,7 @@ import java.nio.file.LinkOption
 import java.nio.file.OpenOption
 import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileAttributeView
@@ -357,13 +358,17 @@ class ServiceLifecycleHardeningTest {
         }
         Files.setPosixFilePermissions(tokenFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
         val originalInode = Files.getAttribute(tokenFile.toPath(), "unix:ino")
+        // Pin the original inode across unlink so ext4/tmpfs cannot recycle originalInode for CREATE_NEW.
+        val pinnedOriginal = File(tempDir, "data/token-original-link")
+        Files.createLink(pinnedOriginal.toPath(), tokenFile.toPath())
         every { Environment.getConnectionTokenPath(any()) } returns tokenFile.path
 
+        val stats = FallbackStats()
         mockkStatic(Files::class)
         every { Files.newDirectoryStream(any<Path>()) } answers {
             val dir = firstArg<Path>()
             val real = callOriginal() as SecureDirectoryStream<Path>
-            if (dir == tempDir.toPath()) ChmodFailingSecureDirectoryStream(real) else real
+            if (dir == tempDir.toPath()) ChmodFailingSecureDirectoryStream(real, stats) else real
         }
 
         val gateway = EditorGateway().also { gateways += it }
@@ -389,6 +394,24 @@ class ServiceLifecycleHardeningTest {
             Files.getAttribute(tokenFile.toPath(), "unix:ino"),
             "chmod failure must fall back to delete + CREATE_NEW rather than writing through the old inode",
         )
+        assertEquals(
+            originalInode,
+            Files.getAttribute(pinnedOriginal.toPath(), "unix:ino"),
+            "pinned sibling hard link must retain the original inode",
+        )
+        assertEquals(
+            "stale-token-before-chmod-failure",
+            pinnedOriginal.readText(),
+            "chmod failure fallback must not write through the original inode",
+        )
+        assertEquals(
+            PosixFilePermissions.fromString("rw-r--r--"),
+            Files.getPosixFilePermissions(pinnedOriginal.toPath()),
+            "original inode permissions must remain untouched after chmod failure",
+        )
+        assertEquals(1, stats.chmodAttempts, "in-place rotation must attempt chmod once before falling back")
+        assertEquals(1, stats.deleteCalls, "chmod failure fallback must unlink the existing token file once")
+        assertEquals(1, stats.createNewCalls, "chmod failure fallback must create the replacement with CREATE_NEW once")
     }
 
     @Test
@@ -471,7 +494,7 @@ class ServiceLifecycleHardeningTest {
         assertEquals("valid_Token-123", readToken.invoke(manager))
 
         tokenFile.writeText("valid_Token-123\r")
-        assertEquals("valid_Token-123", readToken.invoke(manager))
+        assertNull(readToken.invoke(manager), "bare trailing CR must be rejected to match server-main.js")
     }
 
     @Test
@@ -709,17 +732,65 @@ class ServiceLifecycleHardeningTest {
         assertEquals("keep-me-unchanged", victimTarget.readText(), "symlink target must not be modified")
     }
 
+    @Test
+    fun `rotateConnectionToken replaces an empty directory with 0600 file and refuses non-empty directory`() {
+        mockkObject(Environment)
+        val tokenFile = File(tempDir, "data/token").apply { mkdirs() }
+        every { Environment.getConnectionTokenPath(any()) } returns tokenFile.path
+
+        val gateway = EditorGateway().also { gateways += it }
+        val manager = ProcessManager(context, gateway).also { managers += it }
+        val rotate = ProcessManager::class.java.getDeclaredMethod("rotateConnectionToken").apply {
+            isAccessible = true
+        }
+        val readToken = ProcessManager::class.java.getDeclaredMethod("readTokenFile").apply {
+            isAccessible = true
+        }
+
+        assertTrue(Files.isDirectory(tokenFile.toPath(), LinkOption.NOFOLLOW_LINKS))
+        assertEquals(true, rotate.invoke(manager))
+        assertTrue(Files.isRegularFile(tokenFile.toPath(), LinkOption.NOFOLLOW_LINKS))
+        assertFalse(Files.isDirectory(tokenFile.toPath(), LinkOption.NOFOLLOW_LINKS))
+        assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(tokenFile.toPath()))
+        val rotated = readToken.invoke(manager) as? String
+        assertTrue(rotated != null && runCatching { UUID.fromString(rotated) }.isSuccess)
+
+        // Non-empty directory at token path must fail cleanly without deleting its contents.
+        assertTrue(tokenFile.delete())
+        assertTrue(tokenFile.mkdir())
+        val child = File(tokenFile, "keep.txt").apply { writeText("keep") }
+        assertEquals(false, rotate.invoke(manager))
+        assertTrue(child.isFile)
+    }
+
+    private class FallbackStats {
+        var chmodAttempts = 0
+        var deleteCalls = 0
+        var createNewCalls = 0
+    }
+
     private class ChmodFailingSecureDirectoryStream(
         private val delegate: SecureDirectoryStream<Path>,
+        private val stats: FallbackStats,
     ) : SecureDirectoryStream<Path> by delegate {
         override fun newDirectoryStream(path: Path, vararg options: LinkOption): SecureDirectoryStream<Path> =
-            ChmodFailingSecureDirectoryStream(delegate.newDirectoryStream(path, *options))
+            ChmodFailingSecureDirectoryStream(delegate.newDirectoryStream(path, *options), stats)
+
+        override fun deleteFile(path: Path) {
+            stats.deleteCalls++
+            delegate.deleteFile(path)
+        }
 
         override fun newByteChannel(
             path: Path,
             options: Set<OpenOption>,
             vararg attrs: FileAttribute<*>,
-        ): SeekableByteChannel = delegate.newByteChannel(path, options, *attrs)
+        ): SeekableByteChannel {
+            if (StandardOpenOption.CREATE_NEW in options) {
+                stats.createNewCalls++
+            }
+            return delegate.newByteChannel(path, options, *attrs)
+        }
 
         @Suppress("UNCHECKED_CAST")
         override fun <V : FileAttributeView> getFileAttributeView(
@@ -742,6 +813,7 @@ class ServiceLifecycleHardeningTest {
                     override fun getOwner(): UserPrincipal = view.getOwner()
                     override fun setGroup(group: GroupPrincipal) = view.setGroup(group)
                     override fun setPermissions(perms: Set<PosixFilePermission>) {
+                        stats.chmodAttempts++
                         throw IOException("chmod refused")
                     }
                 } as V

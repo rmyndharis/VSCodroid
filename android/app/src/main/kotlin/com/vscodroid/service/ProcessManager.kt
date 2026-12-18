@@ -670,8 +670,7 @@ class ProcessManager internal constructor(
                 buffer.flip()
                 buffer.get(bytes)
                 String(bytes, Charsets.UTF_8)
-                    .removeSuffix("\n")
-                    .removeSuffix("\r")
+                    .let { if (it.endsWith("\r\n")) it.dropLast(2) else it.removeSuffix("\n") }
                     .takeIf { CONNECTION_TOKEN_PATTERN.matches(it) }
             }
         } catch (_: NoSuchFileException) {
@@ -752,7 +751,11 @@ class ProcessManager internal constructor(
             if (!rotatedInPlace || readTokenFile() == null) {
                 try {
                     try {
-                        current.deleteFile(anchored.leaf)
+                        if (leafAttrs?.isDirectory == true) {
+                            current.deleteDirectory(anchored.leaf)
+                        } else {
+                            current.deleteFile(anchored.leaf)
+                        }
                     } catch (_: NoSuchFileException) {
                     }
                     val ownerOnly = PosixFilePermissions.asFileAttribute(TOKEN_FILE_PERMISSIONS)
@@ -774,6 +777,9 @@ class ProcessManager internal constructor(
                     Logger.w(tag, "Could not write the connection token: ${e.message}")
                     return false
                 } catch (e: SecurityException) {
+                    Logger.w(tag, "Could not write the connection token: ${e.message}")
+                    return false
+                } catch (e: UnsupportedOperationException) {
                     Logger.w(tag, "Could not write the connection token: ${e.message}")
                     return false
                 }
