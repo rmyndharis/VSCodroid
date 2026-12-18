@@ -1,9 +1,13 @@
 # VSCodroid device run record. Written by scripts/device-test.sh --instrumented. Do not edit.
 [run]
-main-tree 07266eab26b51fcf2d39ee57d67af1de43c3c419
+main-tree ccc6b017b6d239a26959bad9a9839ce130e89217
 androidtest-tree 93b6c08c3b9d5d8f8d13faedcc2345d975dd8fa5
-app-build 42200df4bce6033a586583e27853915874221de1
+app-build 5a9f429634f7ef8d6d15d6a5fe573030bfba6c8a
 versions c1e9f76ab491d369140f74ab74dd84d2ee968d9d
+scripts-c 9cc88ea7812fef3f42eef19bd5d299b0161d68018f4ea1165cd86a8038bdebea
+download-extensions 3b11f71039fa9f6aa7c316e0ebb36242babc7355
+download-npm abc1b77327b8edd486bf64db14d4ea8bf0fe19c3
+wheelhouse 68ccc8bd783ecffb5c2be59568a065e841911416
 server-name vscode-reh-web-linux-arm64-1.150.0.tar.gz
 server-sha256 60f01c41a1936dbe997ec8ba0c8c487df9566f49e8729c0b8ed76c71909f3c44
 packages-sha256 f7942c416f41966c8bedeed918e6ba04892b48ef40b897e6dc58e48eec3cb049
@@ -14,13 +18,17 @@ skipped 2
 api 29
 abi arm64-v8a
 device google/sdk_gphone64_arm64/emulator64_arm64:10/QSR1.211112.011/13135432:userdebug/dev-keys
-date 2026-12-18T13:33:42Z
-commit f98800167ed8
+date 2026-12-18T19:08:37Z
+commit 542f0fd58887
 [run]
-main-tree 07266eab26b51fcf2d39ee57d67af1de43c3c419
+main-tree ccc6b017b6d239a26959bad9a9839ce130e89217
 androidtest-tree 93b6c08c3b9d5d8f8d13faedcc2345d975dd8fa5
-app-build 42200df4bce6033a586583e27853915874221de1
+app-build 5a9f429634f7ef8d6d15d6a5fe573030bfba6c8a
 versions c1e9f76ab491d369140f74ab74dd84d2ee968d9d
+scripts-c 9cc88ea7812fef3f42eef19bd5d299b0161d68018f4ea1165cd86a8038bdebea
+download-extensions 3b11f71039fa9f6aa7c316e0ebb36242babc7355
+download-npm abc1b77327b8edd486bf64db14d4ea8bf0fe19c3
+wheelhouse 68ccc8bd783ecffb5c2be59568a065e841911416
 server-name vscode-reh-web-linux-arm64-1.150.0.tar.gz
 server-sha256 60f01c41a1936dbe997ec8ba0c8c487df9566f49e8729c0b8ed76c71909f3c44
 packages-sha256 f7942c416f41966c8bedeed918e6ba04892b48ef40b897e6dc58e48eec3cb049
@@ -31,6 +39,6 @@ skipped 2
 api 36
 abi arm64-v8a
 device google/sdk_gphone64_arm64/emu64a:16/BE4B.251210.005/14574095:user/release-keys
-date 2026-12-18T13:37:38Z
-commit f98800167ed8
-digest 21988b301b8389282d887f2cb6d1d3777d8a7f450a508a69389fab96addd1d3a
+date 2026-12-18T19:00:20Z
+commit 542f0fd58887
+digest 06c679ab9ed53bd970ff690a6bfef5b9445575b2f0d91d308f31a575570435b3
