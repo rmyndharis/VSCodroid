@@ -1143,6 +1143,25 @@ class MaintenanceScriptsTest(unittest.TestCase):
         self.assertNotEqual(0, unkeyed.returncode, unkeyed.stdout + unkeyed.stderr)
         self.assertIn("check-editcontext-ime.js", unkeyed.stdout)
 
+    def test_build_step_check_requires_codeoss_inputs_in_assets_key(self):
+        fixture, _ = self.step_checks_fixture("build-steps-codeoss-key")
+        checker = fixture / "scripts/check-build-steps.py"
+
+        def check():
+            return subprocess.run([sys.executable, str(checker)], cwd=fixture,
+                                  capture_output=True, text=True, timeout=30)
+
+        healthy = check()
+        self.assertEqual(0, healthy.returncode, healthy.stdout + healthy.stderr)
+        build = fixture / ".github/workflows/build.yml"
+        text = build.read_text()
+        target = "'docker/codeoss-build.Dockerfile', "
+        self.assertIn(target, text)
+        build.write_text(text.replace(target, "", 1))
+        missing = check()
+        self.assertNotEqual(0, missing.returncode, missing.stdout + missing.stderr)
+        self.assertIn("docker/codeoss-build.Dockerfile", missing.stdout)
+
     def test_build_step_check_refuses_a_guide_naming_another_npm_major(self):
         fixture = self.root / "build-steps-npm"
         shutil.copytree(SOURCE / "scripts", fixture / "scripts")
@@ -2507,6 +2526,32 @@ termux_download_packages fixture
         bad_args = run([sys.executable, "-I", str(script)], self.root)
         self.assertEqual(2, bad_args["status"], bad_args)
 
+        for label, bad_row in (
+            ("parent-traversal", "src/../outside.ts\t1\t0003\talpha(\n"),
+            ("absolute-path", "/etc/passwd\t1\t0004\troot\n"),
+        ):
+            bad_tsv = self.root / f"{label}.tsv"
+            write(bad_tsv, bad_row)
+            res = run([sys.executable, "-I", str(script), str(src), str(bad_tsv)], self.root)
+            self.assertEqual(2, res["status"], (label, res))
+
+        missing_target_tsv = self.root / "missing-target.tsv"
+        write(missing_target_tsv, "src/does-not-exist.ts\t1\t0005\talpha(\n")
+        missing_target = run([sys.executable, "-I", str(script), str(src), str(missing_target_tsv)], self.root)
+        self.assertEqual(1, missing_target["status"], missing_target)
+        self.assertIn("FAILED", missing_target["stdout"] + missing_target["stderr"])
+
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
+            unreadable = src / "src/dir/locked"
+            unreadable.mkdir(parents=True, exist_ok=True)
+            write(unreadable / "secret.ts", "gamma();\n")
+            unreadable.chmod(0o000)
+            try:
+                walk_err = run([sys.executable, "-I", str(script), str(src), str(tsv)], self.root)
+                self.assertEqual(2, walk_err["status"], walk_err)
+            finally:
+                unreadable.chmod(0o755)
+
     # -- update-gradle-verification.sh -----------------------------------
 
     def test_gradle_verification_names_the_aapt2_of_every_operating_system_ci_and_developers_use(self):
@@ -3227,8 +3272,17 @@ esac
             if "/" not in member:
                 write(root / "server/vscode-reh" / member, text)
         (root / "server" / name).write_bytes(tarball)
-        write(root / "toolchains/termux-packages/resolved-base.tsv",
-              f"bash pool/main/b/bash/bash_5.3.20_aarch64.deb {'1' * 64}\n")
+        for rel, row in (
+            ("toolchains/termux-packages/resolved-termux-tools.tsv",
+             f"bash pool/main/b/bash/bash_5.3.20_aarch64.deb {'1' * 64}\n"),
+            ("toolchains/termux-packages/resolved-python.tsv",
+             f"python pool/main/p/python/python_3.12_aarch64.deb {'2' * 64}\n"),
+            ("toolchains/termux-packages/resolved-node.tsv",
+             f"nodejs-lts pool/main/n/nodejs-lts/nodejs-lts_24_aarch64.deb {'3' * 64}\n"),
+            ("toolchains/musl/resolved-musl.tsv",
+             f"musl pool/main/m/musl/musl_1.2_aarch64.deb {'4' * 64}\n"),
+        ):
+            write(root / rel, row)
         bin_dir = root / "bin"
         bin_dir.mkdir()
         (bin_dir / "python3").symlink_to(sys.executable)
@@ -3397,6 +3451,37 @@ esac
         self.assertEqual(1, len(id_hits))
         self.assertIn("toolchain_copilot", id_hits[0][2])
 
+        two_picker_one_non_picker = root / "docs/two-picker-one-non.md"
+        write(two_picker_one_non_picker, "Packs: Ruby, Java 25 and Codex.\n")
+        two_hits = mod.pack_list_findings(packs, docs=[two_picker_one_non_picker], root=root)
+        self.assertEqual(1, len(two_hits), two_hits)
+        self.assertIn("toolchain_cpp", two_hits[0][2])
+        self.assertIn("toolchain_copilot", two_hits[0][2])
+
+        two_picker_ids = root / "docs/two-picker-ids.md"
+        write(two_picker_ids, 'packs = [":toolchain_ruby", ":toolchain_java", ":toolchain_copilot"]\n')
+        two_id_hits = mod.pack_list_findings(packs, docs=[two_picker_ids], root=root)
+        self.assertEqual(1, len(two_id_hits), two_id_hits)
+        self.assertIn("toolchain_cpp", two_id_hits[0][2])
+        self.assertIn("toolchain_codex", two_id_hits[0][2])
+
+        multiline_table = root / "docs/table.md"
+        write(multiline_table, "\n".join([
+            "| Pack | Notes |",
+            "|---|---|",
+            "| Ruby | language |",
+            "| Java 25 | language |",
+            "| C/C++ | language |",
+            "| Codex | agent |",
+        ]) + "\n")
+        table_hits = mod.pack_list_findings(packs, docs=[multiline_table], root=root)
+        self.assertEqual(1, len(table_hits), table_hits)
+        self.assertIn("toolchain_copilot", table_hits[0][2])
+
+        with self.assertRaises(SystemExit) as missing_settings:
+            mod.active_packs(root / "nonexistent/settings.gradle.kts")
+        self.assertIn("is absent", str(missing_settings.exception))
+
     # -- verify-server-tree.py -------------------------------------------
 
     def test_mobile_css_targets_exist_upstream(self):
@@ -3443,6 +3528,150 @@ esac
             status = mod.main(tree)
         self.assertEqual(1, status)
         self.assertIn(".monaco-menu", out.getvalue())
+
+        # Identifier boundaries on upstream CSS and workbench JS, nested at-rules vs @font-face, and 0-token failure.
+        self.assertTrue(
+            mod.mobile_css_problems(
+                ".monaco-menu-item { color: inherit; }\n"
+                "/* VSCodroid: Mobile-friendly */\n"
+                ".monaco-menu { display: block; }\n"
+            ),
+            ".monaco-menu-item must not satisfy .monaco-menu",
+        )
+        self.assertTrue(
+            mod.mobile_css_problems(
+                upstream_with_all + appended + ".monaco-menu .submenu-indicator { font-size: 16px; }\n",
+                "const x = '.submenu-indicator-extra'; const y = obj.submenu-indicator;",
+            ),
+            "prefix/property JS references must not satisfy .submenu-indicator",
+        )
+        nested_css = (
+            ".monaco-menu { color: inherit; } .action-item { display: flex; }\n"
+            "/* VSCodroid: Mobile-friendly */\n"
+            "@font-face { font-family: 'x'; src: url(.font-url); }\n"
+            "@media (min-width: 1px) { .monaco-menu { content: '} .in-string {'; } .nested-missing { color: red; } }\n"
+        )
+        nested_hits = mod.mobile_css_problems(nested_css)
+        self.assertEqual(1, len(nested_hits), nested_hits)
+        self.assertIn(".nested-missing", nested_hits[0])
+
+        supports_css = (
+            ".monaco-menu { color: inherit; } .supported-cls { color: blue; }\n"
+            "/* VSCodroid: Mobile-friendly */\n"
+            "@supports (display: grid) { .supported-cls { display: grid; } }\n"
+        )
+        self.assertEqual([], mod.mobile_css_problems(supports_css))
+
+        zero_tokens = "/* VSCodroid: Mobile-friendly */\n/* nothing here */\n"
+        self.assertTrue(mod.mobile_css_problems(zero_tokens), "0 selector tokens after marker must fail")
+
+        # --update-webview-csp CLI updates inline script SHA-256 hash cleanly.
+        index_html = self.root / "webview-pre/index.html"
+        write(
+            index_html,
+            "<!doctype html><html><head>"
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'sha256-stalehash';\">"
+            "</head><body><script>console.log('vscodroid');</script></body></html>\n",
+        )
+        upd = run([sys.executable, "-I", str(SOURCE / "scripts/verify-server-tree.py"),
+                   "--update-webview-csp", str(index_html)], self.root)
+        self.assertEqual(0, upd["status"], upd)
+        updated_html = index_html.read_text(encoding="utf-8")
+        self.assertNotIn("sha256-stalehash", updated_html)
+        expected_hash = base64.b64encode(hashlib.sha256(b"console.log('vscodroid');").digest()).decode("ascii")
+        self.assertIn(f"'sha256-{expected_hash}'", updated_html)
+
+    def test_device_run_record_base_tsvs_and_minified_bindings(self):
+        spec = importlib.util.spec_from_file_location(
+            "check_device_run_record",
+            SOURCE / "scripts/check-device-run-record.py",
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        clean = ('<testsuites tests="2" failures="0" errors="0" skipped="0"><testsuite name="com.example.ATest" '
+                 'tests="2" failures="0" errors="0" skipped="0"><testcase name="one" classname="com.example.ATest"/>'
+                 '<testcase name="two" classname="com.example.ATest"/></testsuite></testsuites>')
+
+        root = self.instrumented_checkout("minified-hardening")
+        write(root / "android/app/proguard-rules.pro", "-keep class com.vscodroid.** { *; }\n")
+        # Extra optional pack TSVs must not affect resolved_packages().
+        write(root / "toolchains/termux-packages/resolved-cpp.tsv",
+              f"clang pool/main/c/clang/clang_19_aarch64.deb {'9' * 64}\n")
+        for args in (["add", "--", "android/app/proguard-rules.pro"],
+                     [*self.GIT_IDENTITY, "commit", "-q", "-m", "keep rules"]):
+            subprocess.run(["git", *args], cwd=root, env={**os.environ, **self.GIT_ISOLATED}, check=True,
+                           capture_output=True)
+
+        base_rows = mod.resolved_packages(root)
+        self.assertEqual(4, len(base_rows))
+        self.assertFalse(any("resolved-cpp.tsv" in row for row in base_rows))
+
+        # Missing or empty base TSV must raise ValueError and fail --packages.
+        musl_tsv = root / "toolchains/musl/resolved-musl.tsv"
+        musl_saved = musl_tsv.read_text()
+        musl_tsv.write_text("# empty\n\n")
+        with self.assertRaises(ValueError):
+            mod.resolved_packages(root)
+        musl_tsv.unlink()
+        with self.assertRaises(ValueError):
+            mod.resolved_packages(root)
+        musl_tsv.write_text(musl_saved)
+
+        # Record only API 29 first -> write_minified reports missing [run] API 36.
+        self.assertEqual(0, self.instrumented_run(root, clean, api=29)["status"])
+        apk = root / "app-release.apk"
+        apk.write_bytes(b"apk-bytes\n")
+        status, msg = mod.write_minified(root, str(apk), 36, "arm64-v8a", "fixture/device")
+        self.assertEqual(0, status, msg)
+        self.assertIn("API 36", msg)
+        self.assertNotIn("Commit DEVICE_RUN_RECORD alone", msg)
+
+        # Corrupt existing DEVICE_RUN_RECORD must fail write_minified without erasing it.
+        corrupt_root = self.instrumented_checkout("minified-corrupt")
+        write(corrupt_root / "android/app/proguard-rules.pro", "-keep class com.vscodroid.** { *; }\n")
+        for args in (["add", "--", "android/app/proguard-rules.pro"],
+                     [*self.GIT_IDENTITY, "commit", "-q", "-m", "keep rules"]):
+            subprocess.run(["git", *args], cwd=corrupt_root, env={**os.environ, **self.GIT_ISOLATED}, check=True,
+                           capture_output=True)
+        self.assertEqual(0, self.instrumented_run(corrupt_root, clean, api=29)["status"])
+        corrupt_text = "[run]\nbroken = true\n"
+        (corrupt_root / "DEVICE_RUN_RECORD").write_text(corrupt_text)
+        corrupt_apk = corrupt_root / "app-release.apk"
+        corrupt_apk.write_bytes(b"apk-bytes\n")
+        bad_status, _ = mod.write_minified(corrupt_root, str(corrupt_apk), 36, "arm64-v8a", "fixture/device")
+        self.assertEqual(1, bad_status)
+        self.assertEqual(corrupt_text, (corrupt_root / "DEVICE_RUN_RECORD").read_text())
+
+        # Record both API 29 and API 36, write [minified], then test --tag enforcement.
+        self.assertEqual(0, self.instrumented_run(root, clean, api=36)["status"])
+        status, msg = mod.write_minified(root, str(apk), 36, "arm64-v8a", "fixture/device")
+        self.assertEqual(0, status, msg)
+        ok_problems, _ = mod.check(root, tag=True)
+        self.assertEqual([], ok_problems, ok_problems)
+
+        # Out-of-range API fails write_minified.
+        out_of_range, _ = mod.write_minified(root, str(apk), 28, "arm64-v8a", "fixture/device")
+        self.assertEqual(1, out_of_range)
+
+        # Mutate [minified] server-sha256, packages-sha256, apk-sha256, and api -> each fails --tag.
+        rec_path = root / "DEVICE_RUN_RECORD"
+        orig_record = rec_path.read_text()
+        runs, orig_minified, orig_probs = mod.read_record_full(rec_path)
+        self.assertEqual([], orig_probs)
+        for field, bad_value, expected_msg in (
+            ("server-sha256", "f" * 64, "server"),
+            ("packages-sha256", "e" * 64, "DEVICE_RUN_PACKAGES"),
+            ("apk-sha256", "not-hex", "apk-sha256"),
+            ("api", 28, "API"),
+        ):
+            mutated = dict(orig_minified)
+            mutated[field] = bad_value
+            rec_path.write_text(mod.render(runs, mutated), encoding="utf-8")
+            probs, _ = mod.check(root, tag=True)
+            self.assertTrue(probs, f"{field} mutation unexpectedly passed --tag")
+            self.assertTrue(any(expected_msg in p for p in probs), (field, probs))
+        rec_path.write_text(orig_record, encoding="utf-8")
 
 
 if __name__ == "__main__":

@@ -55,15 +55,15 @@ function fixture() {
   };
 }
 
-function patchedFixture(fixtureFile, patchFile, anchor) {
-  const fixtureText = fs.readFileSync(path.join(__dirname, 'fixtures', fixtureFile), 'utf8');
+function applyPatchToFixture(fixtureText, patchText, anchor, fixtureName = 'fixture') {
   const firstLine = Number(fixtureText.match(/First source line: (\d+)/)[1]);
   const anchorIndex = fixtureText.indexOf(anchor);
-  assert.ok(anchorIndex >= 0, `Missing anchor ${anchor} in ${fixtureFile}`);
+  assert.ok(anchorIndex >= 0, `Missing anchor ${anchor} in ${fixtureName}`);
   const original = fixtureText.slice(anchorIndex).trimEnd().split('\n');
   const added = new Map(), removed = new Set();
   let line;
-  for (const entry of fs.readFileSync(path.join(root, 'patches', patchFile), 'utf8').split('\n')) {
+  for (const entry of patchText.split('\n')) {
+    if (entry.startsWith('diff --git ')) { line = undefined; continue; }
     const hunk = entry.match(/^@@ -(\d+)/);
     if (hunk) { line = Number(hunk[1]); continue; }
     if (line === undefined || ![' ', '+', '-'].includes(entry[0])) continue;
@@ -71,13 +71,24 @@ function patchedFixture(fixtureFile, patchFile, anchor) {
     if (index >= 0 && index < original.length) {
       if (entry[0] === '+') added.set(index, [...(added.get(index) ?? []), entry.slice(1)]);
       else {
-        assert.equal(original[index], entry.slice(1), `${fixtureFile} context at source line ${line}`);
+        assert.equal(original[index], entry.slice(1), `${fixtureName} context at source line ${line}`);
         if (entry[0] === '-') removed.add(index);
       }
+    } else if (index === original.length && entry[0] === '+') {
+      added.set(index, [...(added.get(index) ?? []), entry.slice(1)]);
     }
     if (entry[0] !== '+') line++;
   }
-  return original.flatMap((entry, index) => [...(added.get(index) ?? []), ...(removed.has(index) ? [] : [entry])]).join('\n');
+  return [
+    ...original.flatMap((entry, index) => [...(added.get(index) ?? []), ...(removed.has(index) ? [] : [entry])]),
+    ...(added.get(original.length) ?? []),
+  ].join('\n');
+}
+
+function patchedFixture(fixtureFile, patchFile, anchor) {
+  const fixtureText = fs.readFileSync(path.join(__dirname, 'fixtures', fixtureFile), 'utf8');
+  const patchText = fs.readFileSync(path.join(root, 'patches', patchFile), 'utf8');
+  return applyPatchToFixture(fixtureText, patchText, anchor, fixtureFile);
 }
 
 function activity() {
@@ -650,7 +661,54 @@ function swatchTap() {
   assert.match(text, /getContainerDomNode\(\), TouchEventType\.Tap,[\s\S]+\}, true\)\);/, 'listen on the container, in the capture phase');
 }
 
-const sections = { activity, 'activity-lifecycle': activityLifecycle, 'activity-overflow': activityOverflow, modal, bars, panel, sash, 'status-toggle': statusToggle, 'panel-save': panelSave, 'panel-round-trip': panelRoundTrip, 'parts-layout-state': partsLayoutState, 'panel-minimum-width': panelMinimumWidth, 'terminal-ranges': terminalRanges, 'gesture-target': gestureTarget, 'swatch-tap': swatchTap };
+function patchedFixtureChecks() {
+  const fixtureText = [
+    '// First source line: 10',
+    'alpha()',
+    'beta()',
+    'unchanged()',
+  ].join('\n');
+  const multiFilePatch = [
+    'diff --git a/first.ts b/first.ts',
+    'index 1111111..2222222 100644',
+    '--- a/first.ts',
+    '+++ b/first.ts',
+    '@@ -10,2 +10,2 @@',
+    '-alpha()',
+    '+alphaUpdated()',
+    ' beta()',
+    'diff --git a/second.ts b/second.ts',
+    'index 3333333..4444444 100644',
+    '--- a/second.ts',
+    '+++ b/second.ts',
+    '@@ -99,1 +99,1 @@',
+    '-other()',
+    '+replaced()',
+  ].join('\n');
+  assert.equal(
+    applyPatchToFixture(fixtureText, multiFilePatch, 'alpha()'),
+    ['alphaUpdated()', 'beta()', 'unchanged()'].join('\n'),
+    'diff --git header must reset line tracking before subsequent ---/+++ headers',
+  );
+
+  const tailInsertPatch = [
+    'diff --git a/first.ts b/first.ts',
+    '--- a/first.ts',
+    '+++ b/first.ts',
+    '@@ -10,3 +10,4 @@',
+    ' alpha()',
+    ' beta()',
+    ' unchanged()',
+    '+tail()',
+  ].join('\n');
+  assert.equal(
+    applyPatchToFixture(fixtureText, tailInsertPatch, 'alpha()'),
+    ['alpha()', 'beta()', 'unchanged()', 'tail()'].join('\n'),
+    'insertions after the final line of a fixture must be appended',
+  );
+}
+
+const sections = { activity, 'activity-lifecycle': activityLifecycle, 'activity-overflow': activityOverflow, modal, bars, panel, sash, 'status-toggle': statusToggle, 'panel-save': panelSave, 'panel-round-trip': panelRoundTrip, 'parts-layout-state': partsLayoutState, 'panel-minimum-width': panelMinimumWidth, 'terminal-ranges': terminalRanges, 'gesture-target': gestureTarget, 'swatch-tap': swatchTap, 'patched-fixture': patchedFixtureChecks };
 for (const name of process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(sections)) {
   assert.ok(sections[name], `Unknown section ${name}`);
   sections[name]();

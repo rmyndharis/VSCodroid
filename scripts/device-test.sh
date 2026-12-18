@@ -21,8 +21,9 @@
 #                    (./gradlew connectedDebugAndroidTest) and exit. Needs a
 #                    booted arm64 emulator or device. After a clean and whole run
 #                    on a tree with nothing uncommitted, against the pinned server,
-#                    it updates DEVICE_RUN_RECORD. Commit the file alone after
-#                    running at both minSdk and targetSdk.
+#                    it updates DEVICE_RUN_RECORD and DEVICE_RUN_PACKAGES.
+#                    Commit both files together and alone after running at both
+#                    minSdk and targetSdk.
 #   --minified       Install and launch a signed release APK on a booted arm64
 #                    device or emulator (`--minified --apk <file> [--device <serial>]`),
 #                    verify MainActivity and a screenshot after `node --version`
@@ -913,7 +914,7 @@ if $MINIFIED; then
     fi
 
     ACTIVITIES_OUT=$($ADB shell dumpsys activity activities 2>/dev/null | tr -d '\r')
-    if ! printf '%s\n' "$ACTIVITIES_OUT" | grep -Eq '(mResumedActivity|topResumedActivity|ResumedActivity).*com\.vscodroid/(\.MainActivity|com\.vscodroid\.MainActivity)'; then
+    if ! printf '%s\n' "$ACTIVITIES_OUT" | grep -Eq '(^|[[:space:]])(mResumedActivity|topResumedActivity|ResumedActivity)[[:space:]:=].*com\.vscodroid/(\.MainActivity|com\.vscodroid\.MainActivity)([[:space:]]|$)'; then
         printf "  FAIL  MainActivity is not the resumed activity for com.vscodroid; no record written.\n" >&2
         exit 1
     fi

@@ -1012,8 +1012,10 @@ jobs:
       # table. Everything else is reported, including a package upstream has no
       # build.sh for, because Termux repackaging is ordinary upstream activity
       # and a gate that failed on it would be switched off. A host that will not
-      # answer at all, an outage or a rate limit, ends in a printed skip rather
-      # than a failure; a run that could read hardly any of the map fails, since
+      # answer at all (a raw.githubusercontent.com outage or rate limit) ends in
+      # a printed skip on workflow_dispatch, while --require-answer on tag pushes
+      # (github.event_name == 'push') fails the run; a run that could read hardly
+      # any of the map fails either way, since
       # that is the package names having moved and not the network. Its answers
       # are cached on disk but stay out of the download cache above on purpose:
       # a cache belongs to the ref that wrote it, so no tag can restore another

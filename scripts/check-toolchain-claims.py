@@ -248,31 +248,35 @@ def retired_ids():
 
 def active_packs(settings_path=SETTINGS):
     """Toolchain asset packs included in `android/settings.gradle.kts`."""
+    label = settings_path.relative_to(ROOT) if settings_path.is_relative_to(ROOT) else settings_path
     if not settings_path.is_file():
-        sys.exit(f"FAIL {settings_path.relative_to(ROOT)} is absent")
+        sys.exit(f"FAIL {label} is absent")
     text = settings_path.read_text(encoding="utf-8")
     text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
     text = re.sub(r"//[^\n]*", "", text)
     packs = re.findall(r'include\(\s*":(toolchain_[a-z0-9_]+)"\s*\)', text)
     if not packs:
         sys.exit(
-            f"FAIL no toolchain_* pack found in {settings_path.relative_to(ROOT)}; "
+            f"FAIL no toolchain_* pack found in {label}; "
             "cannot verify pack lists"
         )
     return list(dict.fromkeys(packs))
 
 
 def doc_units(text):
-    """Yield `(start_line, block_text, in_code_fence)` for paragraphs and table rows."""
+    """Yield `(start_line, block_text, in_code_fence)` for paragraphs, tables, and code fences."""
     lines = text.splitlines()
     buf = []
     buf_start = 1
     in_fence = False
+    in_table = False
 
     def flush():
+        nonlocal in_table
         if buf:
             yield (buf_start, "\n".join(buf), in_fence)
             buf.clear()
+        in_table = False
 
     for idx, line in enumerate(lines, 1):
         stripped = line.strip()
@@ -281,16 +285,24 @@ def doc_units(text):
             in_fence = not in_fence
             continue
         if not in_fence and stripped.startswith("|"):
-            yield from flush()
-            yield (idx, line, False)
+            if not in_table:
+                yield from flush()
+                buf_start = idx
+                in_table = True
+            buf.append(line)
             continue
         if not stripped:
             yield from flush()
             continue
+        if in_table:
+            yield from flush()
         if not buf:
             buf_start = idx
         buf.append(line)
     yield from flush()
+
+
+PICKER_PACKS = ("toolchain_ruby", "toolchain_java", "toolchain_cpp")
 
 
 def pack_list_findings(packs, docs=PACK_LIST_DOCS, root=ROOT):
@@ -302,23 +314,29 @@ def pack_list_findings(packs, docs=PACK_LIST_DOCS, root=ROOT):
             "entry in PACK_SPELLINGS"
         )
     pack_patterns = {p: re.compile(PACK_SPELLINGS[p]) for p in packs}
-    picker_and_extra = ("toolchain_ruby", "toolchain_java", "toolchain_cpp", "toolchain_codex")
+    picker_packs = [p for p in PICKER_PACKS if p in packs]
+    non_picker_packs = [p for p in packs if p not in PICKER_PACKS]
     findings = []
     for path in docs:
+        rel = path.relative_to(root) if path.is_relative_to(root) else path
         if not path.exists():
-            sys.exit(f"FAIL {path.relative_to(root)} is listed here but absent")
+            sys.exit(f"FAIL {rel} is listed here but absent")
         text = path.read_text(encoding="utf-8")
-        rel = path.relative_to(root)
         for line_no, block, in_fence in doc_units(text):
-            if re.search(r"\btoolchain_ruby\b", block) and re.search(r"\btoolchain_codex\b", block):
+            picker_id_hits = sum(1 for p in picker_packs if re.search(rf"\b{re.escape(p)}\b", block))
+            extra_id_hits = sum(1 for p in non_picker_packs if re.search(rf"\b{re.escape(p)}\b", block))
+            if picker_id_hits >= 2 and extra_id_hits >= 1:
                 absent = [p for p in packs if not re.search(rf"\b{re.escape(p)}\b", block)]
                 if absent:
                     findings.append((rel, line_no, ", ".join(absent), block.splitlines()[0].strip()[:96]))
                 continue
-            if not in_fence and all(p in pack_patterns and pack_patterns[p].search(block) for p in picker_and_extra):
-                absent = [p for p in packs if not pack_patterns[p].search(block)]
-                if absent:
-                    findings.append((rel, line_no, ", ".join(absent), block.splitlines()[0].strip()[:96]))
+            if not in_fence:
+                picker_prose_hits = sum(1 for p in picker_packs if pack_patterns[p].search(block))
+                extra_prose_hits = sum(1 for p in non_picker_packs if pack_patterns[p].search(block))
+                if picker_prose_hits >= 2 and extra_prose_hits >= 1:
+                    absent = [p for p in packs if not pack_patterns[p].search(block)]
+                    if absent:
+                        findings.append((rel, line_no, ", ".join(absent), block.splitlines()[0].strip()[:96]))
     return findings
 
 

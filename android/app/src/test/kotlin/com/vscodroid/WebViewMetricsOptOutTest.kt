@@ -23,12 +23,16 @@ class WebViewMetricsOptOutTest {
         val application = applications.item(0) as Element
 
         val metaNodes = application.getElementsByTagName("meta-data")
-        val optOut = (0 until metaNodes.length)
+        val matches = (0 until metaNodes.length)
             .map { metaNodes.item(it) as Element }
             .filter { it.parentNode === application }
-            .firstOrNull { it.getAttribute("android:name") == "android.webkit.WebView.MetricsOptOut" }
+            .filter { it.getAttribute("android:name") == "android.webkit.WebView.MetricsOptOut" }
 
-        assertTrue(optOut != null, "missing <meta-data android:name=\"android.webkit.WebView.MetricsOptOut\"/> under <application>")
-        assertEquals("true", optOut!!.getAttribute("android:value"))
+        assertEquals(
+            1,
+            matches.size,
+            "expected exactly one <meta-data android:name=\"android.webkit.WebView.MetricsOptOut\"/> under <application>, found ${matches.size}",
+        )
+        assertEquals("true", matches.single().getAttribute("android:value"))
     }
 }

@@ -175,7 +175,9 @@ for patch in "$PATCHES"/*.patch; do
     if [[ $known != *" $name "* ]]; then
         new_drift+=("$name")
     fi
-    touched_files=$(git -C "$SRC" apply --numstat "$patch" | cut -f3-) || fail "could not inspect files touched by $name"
+    numstat_files=$(git -C "$SRC" apply --numstat "$patch" | cut -f3-) || fail "could not inspect files touched by $name"
+    rename_copy_files=$(sed -n 's/^rename from //p; s/^copy from //p' "$patch") || fail "could not inspect renamed or copied files in $name"
+    touched_files=$(printf '%s\n%s\n' "$numstat_files" "$rename_copy_files")
     depends_on_failure=false
     while IFS= read -r path; do
         [ -n "$path" ] || continue
