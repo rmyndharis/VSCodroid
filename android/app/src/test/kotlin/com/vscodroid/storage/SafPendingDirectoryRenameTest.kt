@@ -618,7 +618,8 @@ class SafPendingDirectoryRenameTest {
         val afterDrain = contents("new/new.txt")
         val writesAtDrain = written.size
         val lostAtDrain = lost.toList()
-        val receivedAtDrain = File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX).readLines()
+        val receivedAtDrain = engine.readSyncedRecord(File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX))
+            .orEmpty()
             .any { it.startsWith("new/new.txt\t") }
         open()
         assertAll(
@@ -1015,8 +1016,12 @@ class SafPendingDirectoryRenameTest {
         assertEquals(directory, target?.bytes == null)
         val relative = if (directory) "slot/new.txt" else "slot"
         assertEquals("replacement bytes", contents(relative), "the replacement must have completed its real upload")
-        assertTrue(File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX).readLines()
-            .any { it.startsWith("$relative\t") }, "a completed replacement must have a receipt")
+        assertTrue(
+            engine.readSyncedRecord(File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX))
+                .orEmpty()
+                .any { it.startsWith("$relative\t") },
+            "a completed replacement must have a receipt",
+        )
         assertTrue(engine.uploadsInFlight().isEmpty(), "completed uploads must retire their journal lines")
     }
 

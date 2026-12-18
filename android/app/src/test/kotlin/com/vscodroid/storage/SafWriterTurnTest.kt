@@ -267,7 +267,8 @@ class SafWriterTurnTest {
         assertEquals(1, peak.get(), "two writes held documents open at once")
         assertEquals(listOf("a.txt", "b.txt"), opened)
         assertEquals(
-            setOf("a.txt", "b.txt"), record.readLines().drop(1).map { it.substringBefore('\t') }.toSet(),
+            setOf("a.txt", "b.txt"),
+            engine.readSyncedRecord(record)!!.drop(1).map { it.substringBefore('\t') }.toSet(),
             "one serialized save replaced the other save's receipt",
         )
         assertTrue(engine.holdsOnlyVouchedCopies(mirror), "completed saves left the mirror unvouched")

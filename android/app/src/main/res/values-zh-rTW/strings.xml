@@ -355,6 +355,8 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">此本機副本可能包含尚未傳輸至裝置資料夾的檔案。繼續之前，請將需要的檔案另存至其他位置，並停止使用此副本的工作。移除操作無法復原。</string>
+    <!-- Confirmation when every local file matches the device folder. -->
+    <string name="saf_mirror_clean_copy">此本機副本中的所有檔案皆與裝置資料夾一致。移除它可釋放儲存空間，不會遺失任何已同步的檔案。</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->

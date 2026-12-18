@@ -497,7 +497,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                         var matchedPreviousRecord = false
                         val deviceCopy = when {
                             anotherMirrorWritesDocument(doc.uri, mirrorDir) -> DeviceCopyOutcome.IN_FLIGHT
-                            deviceMatchesPreviousRecord(previousRecord, doc, localPath) -> {
+                            deviceMatchesPreviousRecord(previousRecord, doc, localPath) { previousLineFor } -> {
                                 matchedPreviousRecord = true
                                 null
                             }
@@ -640,7 +640,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
             // once for a document and only where a decision below turns on it: [deviceReplacedUneditedCopy] asks it,
             // and so does the arm that writes a newer copy back.
             val deviceChanged = lazy(LazyThreadSafetyMode.NONE) {
-                !deviceMatchesPreviousRecord(previousRecord, doc, localPath)
+                !deviceMatchesPreviousRecord(previousRecord, doc, localPath) { previousLineFor }
             }
             if (!shouldOverwriteMirror(
                     localExists, localPath.lastModified(), localPath.length(),
@@ -799,6 +799,13 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                                     "the edit and retries when that write finishes",
                             )
                             announceLost(localPath)
+                        } else if (deviceCopy == null &&
+                            matchesDeliveredCoarseClockCopy(
+                                doc, localPath, mirrorDir, previousRecord, previousLineFor, recorded, digests,
+                            )
+                        ) {
+                            // Delivered save whose device timestamp was rounded down by a coarse clock:
+                            // both sides already match the previous record, so restamp and record without rewriting.
                         } else if (deviceCopy == DeviceCopyOutcome.UNAVAILABLE &&
                             usableSpaceOf(mirrorDir) < OPEN_SPACE_FLOOR_BYTES &&
                             deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { destination, _ ->
@@ -1554,12 +1561,18 @@ internal fun SafSyncEngine.clearKindConflict(
  * No record gives no evidence for an overwrite either. The caller preserves the
  * device copy first, while a completed upload can record the stable bytes it delivered.
  */
-private fun SafSyncEngine.matchedPreviousRecord(
+internal fun SafSyncEngine.matchedPreviousRecord(
     recorded: Map<String, ByteArray?>,
     doc: DocumentInfo,
+    lineByPath: Map<String, String>? = null,
 ): Pair<ByteArray, Long>? {
-    val prefix = escapeRecordPath(doc.relativePath) + '\t'
-    val line = recorded.keys.firstOrNull { it.startsWith(prefix) } ?: return null
+    val escaped = escapeRecordPath(doc.relativePath)
+    val line = if (lineByPath != null) {
+        lineByPath[escaped]
+    } else {
+        val prefix = "$escaped\t"
+        recorded.keys.firstOrNull { it.startsWith(prefix) }
+    } ?: return null
     val parts = line.split('\t')
     val recordedModified = parts.getOrNull(1)?.toLongOrNull() ?: return null
     val recordedSize = parts.getOrNull(2)?.toLongOrNull() ?: return null
@@ -1573,19 +1586,57 @@ private fun SafSyncEngine.matchedPreviousRecord(
     return digest to recordedSize
 }
 
-internal fun SafSyncEngine.deviceChangedSinceRecord(recorded: Map<String, ByteArray?>, doc: DocumentInfo): Boolean =
-    matchedPreviousRecord(recorded, doc) == null
+@JvmOverloads
+internal fun SafSyncEngine.deviceChangedSinceRecord(
+    recorded: Map<String, ByteArray?>,
+    doc: DocumentInfo,
+    lineByPath: Map<String, String>? = null,
+): Boolean = matchedPreviousRecord(recorded, doc, lineByPath) == null
 
 private fun SafSyncEngine.deviceMatchesPreviousRecord(
     previousRecord: Map<String, ByteArray?>?,
     doc: DocumentInfo,
     localPath: File,
+    lineByPath: () -> Map<String, String>? = { null },
 ): Boolean {
     val record = previousRecord ?: return false
-    val (digest, recordedSize) = matchedPreviousRecord(record, doc) ?: return false
+    val (digest, recordedSize) = matchedPreviousRecord(record, doc, lineByPath()) ?: return false
     deviceSeen[localPath.absolutePath] =
         DeviceState(doc.lastModified to doc.size, digest, recordedSize)
     return true
+}
+
+private fun SafSyncEngine.matchesDeliveredCoarseClockCopy(
+    doc: DocumentInfo,
+    localPath: File,
+    mirrorDir: File,
+    previousRecord: Map<String, ByteArray?>?,
+    previousLineFor: Map<String, String>?,
+    recorded: MutableList<String>,
+    digests: MutableMap<String, ByteArray>,
+): Boolean {
+    val identity = previousLineFor?.get(escapeRecordPath(doc.relativePath)) ?: return false
+    val digest = previousRecord?.get(identity) ?: return false
+    val previousRow = recordLine(identity, digest)
+    return try {
+        openOutboundPath(localPath, mirrorDir).use { destination ->
+            val before = destination.attributes()
+            if (!matchesRecordedCopy(destination, doc.relativePath, previousRow)) return@use false
+            requireCurrentParent(destination, localPath, mirrorDir)
+            runCatching { destination.modified(doc.lastModified) }
+            val attributes = destination.attributes()
+            val line = identityLine(doc.relativePath, attributes.lastModifiedTime().toMillis(), attributes.size())
+            recorded += line
+            if (attributes.size() == before.size()) {
+                digests[line] = digest
+                deviceSeen[localPath.absolutePath] =
+                    DeviceState(doc.lastModified to doc.size, digest, attributes.size())
+            }
+            true
+        }
+    } catch (_: Exception) {
+        false
+    }
 }
 
 

@@ -241,10 +241,12 @@ class SafInboundIntegrityTest : SafInitialSyncTestBase() {
             assertTrue(local.setLastModified(modified))
             assertEquals(modified, local.lastModified())
         } else if (proof == "missing" || proof == "invalid") {
-            record.writeText(record.readLines().joinToString("\n") { line ->
+            val current = SafSyncEngine(context).readSyncedRecord(record) ?: record.readLines()
+            record.writeText(current.joinToString("\n") { line ->
                 if (!line.startsWith("notes.txt\t")) line
                 else line.split('\t').take(3).joinToString("\t") + if (proof == "invalid") "\tnot-a-digest" else ""
             })
+            File(mirror.path + RECEIPTS_RECORD_SUFFIX).delete()
         }
     }
 

@@ -142,7 +142,7 @@ class BridgeRelayReachTest {
     fun `a forced removal asks the user before anything is deleted`() {
         val remove = code("internal fun MainActivity.removeDeviceFolderCopy(")
 
-        val asked = remove.indexOf("confirmForcedRemoval()")
+        val asked = remove.indexOf("confirmForcedRemoval(")
         val deleted = remove.indexOf("safManager.reclaimMirror(")
 
         assertTrue(asked >= 0) {
@@ -170,7 +170,7 @@ class BridgeRelayReachTest {
         // that folder's local copy: <this>", so the only answer that does not
         // report a cancel as a failure of the app's is no answer at all, which for
         // this method is its success value.
-        val decline = Regex("""if \(force && !confirmForcedRemoval\(\)\) return ([^\n]*)""")
+        val decline = Regex("""if \(force && !confirmForcedRemoval\([^)]*\)\) return ([^\n]*)""")
             .find(remove)
         assertTrue(decline != null) {
             "the answer is not obeyed: a confirmation whose result is dropped names the " +

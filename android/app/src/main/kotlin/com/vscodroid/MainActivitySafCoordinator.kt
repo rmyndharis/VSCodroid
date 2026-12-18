@@ -362,7 +362,7 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
                         namedPath = namedPath?.path,
                         byName = copyIsNew || safManager.wasShownByName(mirrorDir),
                         openNow = openWorkspaceFolder,
-                    )
+                    ).also { prepareWorkspaceOnIo(it) }
                 }
                 // Readiness rather than the port, for the reason recreateWebView
                 // gives: a device-folder sync can run for minutes, and a server
@@ -626,7 +626,7 @@ internal fun MainActivity.removeDeviceFolderCopy(hash: String, force: Boolean): 
     // was freed on that road: the byte figure is announced from the success
     // branch below and from nowhere else, and the extension answers an ok by
     // reopening the folder list, where the copy the user kept is still on it.
-    if (force && !confirmForcedRemoval()) return ""
+    if (force && !confirmForcedRemoval(hash)) return ""
 
     val freed = safManager.reclaimMirror(hash, force)
     return when (freed) {
@@ -694,7 +694,10 @@ internal fun MainActivity.removalLatches(): MutableSet<CountDownLatch> =
         }
     }
 
-internal fun MainActivity.confirmForcedRemoval(): Boolean {
+internal fun forcedRemovalMessageRes(vouchedOnly: Boolean): Int =
+    if (vouchedOnly) R.string.saf_mirror_clean_copy else R.string.saf_mirror_not_a_copy
+
+internal fun MainActivity.confirmForcedRemoval(hash: String): Boolean {
     // The one thread this cannot be asked from, refused rather than obeyed.
     // Waiting for a dialog on the thread that has to draw it is a deadlock
     // until the bound expires, which the platform calls an ANR; answering no
@@ -706,6 +709,8 @@ internal fun MainActivity.confirmForcedRemoval(): Boolean {
         Logger.e(tag, "A forced removal asked for confirmation on the UI thread; refusing")
         return false
     }
+    if (destroyed) return false
+    val messageRes = forcedRemovalMessageRes(safManager.holdsOnlyVouchedCopies(hash))
     val answered = CountDownLatch(1)
     val confirmed = AtomicBoolean(false)
     // The handle the timeout below needs. Written on the UI thread and read on
@@ -727,7 +732,7 @@ internal fun MainActivity.confirmForcedRemoval(): Boolean {
             shown.set(
                 trackDialog(
                     AlertDialog.Builder(this)
-                        .setMessage(getString(R.string.saf_mirror_not_a_copy))
+                        .setMessage(getString(messageRes))
                         .setPositiveButton(R.string.saf_mirror_remove) { _, _ ->
                             confirmed.set(true)
                             answered.countDown()

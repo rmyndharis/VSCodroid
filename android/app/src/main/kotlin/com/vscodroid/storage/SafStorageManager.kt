@@ -623,18 +623,18 @@ class SafStorageManager(context: Context) {
             }
 
             val partial = MIRROR_RECORD_PARTIAL.matches(name)
-            // The record's sorted mark goes as its scratch file does, when neither a copy nor a grant is left. It
-            // holds nothing, so it is not counted.
+            // The record's sorted mark and receipt journal go as its scratch file does, when neither a copy nor a grant is left.
             val mark = MIRROR_RECORD_MARK.matches(name)
+            val receipts = MIRROR_RECORD_RECEIPTS.matches(name)
             val record = MIRROR_ENTRY.matches(name) &&
                 name.endsWith(SafSyncEngine.SYNCED_RECORD_SUFFIX)
-            if (!partial && !mark && !record) return@forEach
+            if (!partial && !mark && !receipts && !record) return@forEach
             // A directory with a record's name is not a record this app writes.
             if (entry.isDirectory && !Files.isSymbolicLink(entry.toPath())) return@forEach
             val hash = name.substringBefore('.')
-            // A mark is decided with its record, in the one pass that reads the grants for the pair, so the order the
-            // directory lists them in changes nothing; a mark whose record has gone is decided on its own.
-            if (mark && Files.exists(File(root, hash + SafSyncEngine.SYNCED_RECORD_SUFFIX).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            // A mark or receipt journal is decided with its record, in the one pass that reads the grants for the pair,
+            // so the order the directory lists them in changes nothing; one whose record has gone is decided on its own.
+            if ((mark || receipts) && Files.exists(File(root, hash + SafSyncEngine.SYNCED_RECORD_SUFFIX).toPath(), LinkOption.NOFOLLOW_LINKS)) {
                 return@forEach
             }
             val discarded = synchronized(grantLifecycleLock) {
@@ -647,14 +647,17 @@ class SafStorageManager(context: Context) {
                 } else if (partial) {
                     if (entry.delete()) removed++
                     null
-                } else if (mark) {
+                } else if (mark || receipts) {
                     entry.delete()
                     null
                 } else {
                     syncEngine.clearDeletesUnder(File(root, hash))
                     syncEngine.dropWatchMarks(File(root, hash))
-                    // The mark goes once the record is out of the way, so a record that could not be set aside keeps it.
-                    setAside(root, name)?.also { File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX).delete() }
+                    // The mark and receipts go once the record is out of the way, so a record that could not be set aside keeps them.
+                    setAside(root, name)?.also {
+                        File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX).delete()
+                        File(root, hash + RECEIPTS_RECORD_SUFFIX).delete()
+                    }
                 }
             }
             if (discarded != null && finishOff(discarded, entry)) removed++
@@ -909,6 +912,17 @@ class SafStorageManager(context: Context) {
     }
 
     /**
+     * Whether every file under the mirror for [hash] matches a vouched entry in its synced record.
+     * Walks the directory and reads the record, so this must not run on the main thread.
+     */
+    fun holdsOnlyVouchedCopies(hash: String): Boolean {
+        val root = File(com.vscodroid.util.Environment.getSafMirrorsDir(context))
+        val dir = File(root, hash)
+        if (!isMirrorDirectoryName(hash) || !dir.isDirectory) return false
+        return syncEngine.holdsOnlyVouchedCopies(dir)
+    }
+
+    /**
      * Sets aside a local copy after explicit consent to delete potentially unique files.
      *
      * [force] records that consent. A snapshot cannot make an unconfirmed removal safe:
@@ -958,6 +972,7 @@ class SafStorageManager(context: Context) {
                 val record = File(root, hash + SafSyncEngine.SYNCED_RECORD_SUFFIX)
                 if (setAside(root, record.name) != null || !record.exists()) {
                     File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX).delete()
+                    File(root, hash + RECEIPTS_RECORD_SUFFIX).delete()
                 }
                 releaseGrantFor(hash)
                 Logger.i(tag, "Set a device folder's local copy aside at the user's request")
@@ -1704,6 +1719,14 @@ class SafStorageManager(context: Context) {
          */
         internal val MIRROR_RECORD_MARK = Regex(
             "^[0-9a-f]{12}" + Regex.escape(SafSyncEngine.SORTED_RECORD_SUFFIX) + "$"
+        )
+
+        /**
+         * The delivery receipt journal beside a record ([RECEIPTS_RECORD_SUFFIX]). Not half of a
+         * mirror, and cleared away once the mirror it belonged to has gone.
+         */
+        internal val MIRROR_RECORD_RECEIPTS = Regex(
+            "^[0-9a-f]{12}" + Regex.escape(RECEIPTS_RECORD_SUFFIX) + "$"
         )
 
         /**
