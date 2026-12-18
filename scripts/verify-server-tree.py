@@ -405,7 +405,7 @@ _JS_REGEX_PREV_KEYWORDS = frozenset({
     "return", "typeof", "void", "delete", "throw", "case",
     "in", "instanceof", "new", "else", "yield", "await", "of", "do",
 })
-_JS_REGEX_PREV_CHARS = frozenset("([{,;:=!?&|^~+*%<>")
+_JS_REGEX_PREV_CHARS = frozenset("([{,;:=!?&|^~+-*%<>")
 
 
 def _skip_css_url(css: str, i: int) -> int:
@@ -676,8 +676,10 @@ def _extract_mobile_selectors(appended: str, *, strip_leading_comment: bool = Tr
                     at_match = re.match(r"^@[A-Za-z-]+", header)
                     at_name = at_match.group(0).lower() if at_match else ""
                     brace_stack.append("at-rule" if at_name in RULE_NESTING_AT_RULES else "decl")
+                elif re.match(r"^--[\w-]*\s*:", header):
+                    brace_stack.append("decl")
                 else:
-                    if header and not re.match(r"^--[\w-]*\s*:", header):
+                    if header:
                         selector_chunks.append(header)
                     brace_stack.append("rule")
             else:
@@ -1729,6 +1731,15 @@ def self_test() -> int:
         return 1
     if mobile_css_problems(".--custom-cls .-neg-cls { color: inherit; }\n/* VSCodroid: Mobile-friendly */\n.--custom-cls .-neg-cls { color: red; }\n"):
         print("  FAIL   self-test: mobile_css_problems rejected valid leading-hyphen class tokens")
+        return 1
+    if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.after-minus-regex { color: red; }\n", 'const x = a - /"/; const s = ".after-minus-regex";'):
+        print("  FAIL   self-test: mobile_css_problems desynced on JS regex literal after '-'")
+        return 1
+    if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.after-dec-div { color: red; }\n", 'const x = a-- / 2; const s = ".after-dec-div"; const y = 1 / 2;'):
+        print("  FAIL   self-test: mobile_css_problems misread division after '--' as a JS regex literal")
+        return 1
+    if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.monaco-menu { --custom-block: { .fake-prop-cls { color: red; } }; }\n"):
+        print("  FAIL   self-test: mobile_css_problems extracted fake selectors from a CSS custom-property block")
         return 1
     print("  ok     self-test: mobile_css_problems enforces boundaries, nesting, strings, url(), and non-empty selectors")
 
