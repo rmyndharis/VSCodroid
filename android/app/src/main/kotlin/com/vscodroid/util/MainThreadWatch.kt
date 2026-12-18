@@ -74,11 +74,12 @@ import com.vscodroid.BuildConfig
  *
  * Folder loads (`MainActivity.loadVSCode`, `onPageLoaded`, `loadTrustedWorkspace`,
  * and `navigateToFolder`) also run off the main thread before updating state:
- * `MainActivity.prepareWorkspaceOnIo` resolves `WorkspaceTrust.prepareOnIo`
+ * `MainActivity.prepareWorkspaceOnIo` resolves `WorkspaceTrust.resolveOnIo`
  * (including `keyOf` and `isUntitledWorkspaceFile`), claims SAF paths via
  * `SafStorageManager.claimWorkspacePaths`, and checks `.code-workspace` file
- * status on `Dispatchers.IO`. `rememberWorkspaceFolder` and `navigateToFolder`
- * then consume those prepared results on the main thread with zero disk I/O.
+ * status on `Dispatchers.IO` into a one-shot snapshot. `rememberWorkspaceFolder`
+ * and `navigateToFolder` then consume that snapshot on the main thread with zero
+ * disk I/O and never reuse it across subsequent navigations.
  * The question's dialog and the answer's record likewise work from keys
  * resolved off the main thread.
  *

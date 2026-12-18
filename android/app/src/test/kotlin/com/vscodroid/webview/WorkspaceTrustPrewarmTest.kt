@@ -43,7 +43,7 @@ class WorkspaceTrustPrewarmTest {
     fun tearDown() = unmockkAll()
 
     @Test
-    fun `isTrusted uses prewarmed resolution without re-querying filesystem roots`() {
+    fun `isTrustedPrepared uses one-shot resolveOnIo snapshot without re-querying filesystem roots`() {
         val site = File(projects, "site").apply { check(mkdirs()) }
         var projectsCalls = 0
         var mirrorsCalls = 0
@@ -64,34 +64,64 @@ class WorkspaceTrustPrewarmTest {
             },
         )
 
-        trust.prepareOnIo(site.path)
-        assertTrue(trust.hasPrepared(site.path))
+        val prepared = trust.resolveOnIo(site.path)
         val afterPrepareProjects = projectsCalls
         val afterPrepareMirrors = mirrorsCalls
         val afterPrepareUntitled = untitledCalls
 
-        assertFalse(trust.isTrusted(site.path))
-        trust.trustKey(trust.keyOf(site.path))
-        assertTrue(trust.isTrusted(site.path))
-        trust.forget(listOf(trust.keyOf(site.path)))
-        assertFalse(trust.isTrusted(site.path))
+        assertFalse(trust.isTrustedPrepared(prepared))
+        trust.trustKey(prepared.key)
+        assertTrue(trust.isTrustedPrepared(prepared))
+        trust.forget(listOf(prepared.key))
+        assertFalse(trust.isTrustedPrepared(prepared))
 
-        assertEquals(afterPrepareProjects, projectsCalls, "isTrusted re-queried projectsRoot after prepareOnIo")
-        assertEquals(afterPrepareMirrors, mirrorsCalls, "isTrusted re-queried mirrorsRoot after prepareOnIo")
-        assertEquals(afterPrepareUntitled, untitledCalls, "isTrusted re-queried untitledRoot after prepareOnIo")
+        assertEquals(afterPrepareProjects, projectsCalls, "isTrustedPrepared re-queried projectsRoot")
+        assertEquals(afterPrepareMirrors, mirrorsCalls, "isTrustedPrepared re-queried mirrorsRoot")
+        assertEquals(afterPrepareUntitled, untitledCalls, "isTrustedPrepared re-queried untitledRoot")
     }
 
     @Test
-    fun `prewarmed untitled workspace files remain trusted while symlinked files stay untrusted`() {
+    fun `retargeted symlink never inherits stale trust across isTrusted or subsequent resolveOnIo`() {
+        val trustedDir = File(projects, "trusted").apply { check(mkdirs()) }
+        val untrustedDir = File(projects, "untrusted").apply { check(mkdirs()) }
+        val link = File(base, "active-link")
+        assumeTrue(runCatching { Files.createSymbolicLink(link.toPath(), trustedDir.toPath()) }.isSuccess)
+
+        val trust = WorkspaceTrust(prefs, { projects.path }, { copies.path }, { untitled.path })
+        trust.trust(trustedDir.path)
+
+        val first = trust.resolveOnIo(link.path)
+        assertTrue(trust.isTrustedPrepared(first))
+        assertTrue(trust.isTrusted(link.path))
+
+        // Retarget the same path to an untrusted folder.
+        Files.delete(link.toPath())
+        Files.createSymbolicLink(link.toPath(), untrustedDir.toPath())
+
+        assertFalse(
+            trust.isTrusted(link.path),
+            "isTrusted returned stale trust after symlink retargeted to an untrusted folder",
+        )
+        val second = trust.resolveOnIo(link.path)
+        assertFalse(
+            trust.isTrustedPrepared(second),
+            "fresh resolveOnIo returned stale trust after symlink retargeted to an untrusted folder",
+        )
+    }
+
+    @Test
+    fun `resolved untitled workspace files remain trusted while symlinked files stay untrusted`() {
         val trust = WorkspaceTrust(prefs, { projects.path }, { copies.path }, { untitled.path })
         val valid = File(untitled, "Untitled-1.code-workspace").apply { writeText("{\"folders\":[]}") }
         val outside = File(base, "outside.code-workspace").apply { writeText("{\"folders\":[]}") }
         val planted = File(untitled, "Untitled-2.code-workspace")
         assumeTrue(runCatching { Files.createSymbolicLink(planted.toPath(), outside.toPath()) }.isSuccess)
 
-        trust.prepareOnIo(valid.path)
-        trust.prepareOnIo(planted.path)
+        val validPrepared = trust.resolveOnIo(valid.path)
+        val plantedPrepared = trust.resolveOnIo(planted.path)
 
+        assertTrue(trust.isTrustedPrepared(validPrepared))
+        assertFalse(trust.isTrustedPrepared(plantedPrepared))
         assertTrue(trust.isTrusted(valid.path))
         assertFalse(trust.isTrusted(planted.path))
     }

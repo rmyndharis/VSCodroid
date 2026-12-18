@@ -849,8 +849,16 @@ class WorkspaceGateTest {
         val c = client()
         val query = folderQuery(site)
         assertNull(c.shouldInterceptRequest(view, request(query, mainFrame = false).first), "a subframe")
-        assertNull(c.shouldInterceptRequest(view, request(query, method = "POST").first), "a POST")
-        assertNull(c.shouldInterceptRequest(view, request(query, method = null).first), "no method")
+        assertEquals(
+            "FORBIDDEN",
+            c.shouldInterceptRequest(view, request(query, method = "POST").first)?.reasonPhrase,
+            "a main-frame POST to / is refused with 403 rather than bypassing WorkspaceGate",
+        )
+        assertEquals(
+            "FORBIDDEN",
+            c.shouldInterceptRequest(view, request(query, method = null).first)?.reasonPhrase,
+            "a main-frame request with no method is refused with 403",
+        )
         assertEquals(
             "FORBIDDEN",
             c.shouldInterceptRequest(view, request(query, path = "/vscode-remote-resource").first)?.reasonPhrase,

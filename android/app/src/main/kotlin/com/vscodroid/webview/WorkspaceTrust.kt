@@ -11,7 +11,6 @@ import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import java.io.File
 import java.nio.file.Files
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Which folders the person has let the app open as the workspace.
@@ -56,21 +55,16 @@ internal class WorkspaceTrust(
     private val walkLimits: WalkLimits = WalkLimits(),
 ) {
     private val lock = Any()
-    private data class PreparedPathTrust(
+
+    internal data class PreparedPathTrust(
         val key: String,
         val untitledWorkspaceFile: Boolean,
     )
 
     @Volatile
-    private var preparedPaths: ConcurrentHashMap<String, PreparedPathTrust>? = null
-
-    @Volatile
     private var mirrorsSpellingsCache: Pair<String, String>? = null
 
-    private fun preparedPathsMap(): ConcurrentHashMap<String, PreparedPathTrust> =
-        preparedPaths ?: synchronized(lock) {
-            preparedPaths ?: ConcurrentHashMap<String, PreparedPathTrust>().also { preparedPaths = it }
-        }
+    private val activePrepared = ThreadLocal<Pair<String, PreparedPathTrust>>()
 
     /**
      * The identity of [path] for this record, the same whichever way it is spelled.
@@ -113,32 +107,51 @@ internal class WorkspaceTrust(
     }
 
     /**
-     * Resolves and caches the canonical trust key and untitled-workspace status for [path]
-     * off the main thread so subsequent [isTrusted] checks on the UI thread incur zero disk I/O.
+     * Resolves the canonical trust key and untitled-workspace status for [path] on an I/O thread
+     * and returns a one-shot snapshot so the caller can evaluate [isTrustedPrepared] on the UI
+     * thread without disk I/O. Never cached across navigations so retargeted symlinks cannot
+     * inherit a previous trust resolution.
      */
-    internal fun prepareOnIo(path: String) {
-        try {
-            projectsKey()
-            val key = keyOf(path)
-            val untitled = isUntitledWorkspaceFile(key)
-            val map = preparedPathsMap()
-            if (map.size >= MAX_PREPARED_PATHS) map.clear()
-            map[path] = PreparedPathTrust(key, untitled)
-        } catch (_: Exception) {
-        }
+    internal fun resolveOnIo(path: String): PreparedPathTrust {
+        projectsKey()
+        val key = keyOf(path)
+        val untitled = isUntitledWorkspaceFile(key)
+        return PreparedPathTrust(key, untitled)
     }
 
-    internal fun hasPrepared(path: String): Boolean =
-        projectsKeyCache != null && preparedPaths?.containsKey(path) == true
+    /**
+     * Evaluates trust for a one-shot [PreparedPathTrust] resolved by [resolveOnIo] without
+     * touching the filesystem again.
+     */
+    internal fun isTrustedPrepared(prepared: PreparedPathTrust): Boolean = try {
+        isTrustedKey(prepared.key) || prepared.untitledWorkspaceFile
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Binds [prepared] on the current thread for the duration of [block] so synchronous
+     * [isTrusted] calls inside [block] incur zero disk I/O without caching across navigations.
+     */
+    internal fun <T> withPrepared(path: String, prepared: PreparedPathTrust, block: () -> T): T {
+        val previous = activePrepared.get()
+        activePrepared.set(path to prepared)
+        return try {
+            block()
+        } finally {
+            if (previous == null) activePrepared.remove() else activePrepared.set(previous)
+        }
+    }
 
     /**
      * Whether [path] itself needs no question: it is trusted, or it is an untitled workspace's file
      * ([isUntitledWorkspaceFile]). The folders a workspace file opens, and what opens with a folder
-     * ([untrustedWith]), are the gate's to check. Never throws: a failure to tell asks.
+     * ([untrustedWith]), are the gate's to check. Always resolves [path] live outside an active
+     * [withPrepared] call so symlink changes take effect immediately. Never throws: a failure to tell asks.
      */
     fun isTrusted(path: String): Boolean = try {
-        val prepared = preparedPaths?.get(path)
-        if (prepared != null && projectsKeyCache != null) {
+        val prepared = activePrepared.get()?.takeIf { it.first == path }?.second
+        if (prepared != null) {
             isTrustedKey(prepared.key) || prepared.untitledWorkspaceFile
         } else {
             val key = keyOf(path)
@@ -479,7 +492,6 @@ internal class WorkspaceTrust(
 
         private const val KEY_TRUSTED = "workspace_trusted_paths"
         private const val KEY_SEEDED = "workspace_trust_seeded"
-        private const val MAX_PREPARED_PATHS = 64
 
         fun forApp(context: Context): WorkspaceTrust {
             val app = context.applicationContext ?: context

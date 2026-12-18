@@ -122,8 +122,8 @@ class WorkspaceTrustFlowTest {
         every { activity["prepareWorkspaceOnIo"](or(isNull<String>(), any<String>())) } answers { callOriginal() }
         every { activity["validatedFolderFromUrl"](any<String>()) } answers { callOriginal() }
         every { activity["isPreparedWorkspaceFile"](any<String>()) } answers { callOriginal() }
-        every { activity["preClaimedMap"]() } answers { callOriginal() }
-        every { activity["preparedFilesMap"]() } answers { callOriginal() }
+        every { activity["preparedWorkspacesMap"]() } answers { callOriginal() }
+        every { activity["clearPendingLiveReplacement"]() } answers { callOriginal() }
         set("tag", "MainActivity")
         set("webView", view)
         set("nodeService", service)

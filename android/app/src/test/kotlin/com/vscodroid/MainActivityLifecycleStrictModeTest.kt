@@ -225,6 +225,7 @@ class MainActivityLifecycleStrictModeTest {
         every { webView.webViewClient = any() } answers { client = firstArg() }
         every { activity["initBridge"](any<Int>()) } answers { callOriginal() }
         every { activity["onBeforeUnloadPrompt"]() } answers { callOriginal() }
+        every { activity["clearPendingLiveReplacement"]() } answers { callOriginal() }
         MainActivity::class.java.getDeclaredMethod("initBridge", Int::class.javaPrimitiveType)
             .apply { isAccessible = true }
             .invoke(activity, 13337)
@@ -253,14 +254,55 @@ class MainActivityLifecycleStrictModeTest {
         assertEquals(1, committed, "replacement navigation (Leave) must invoke pendingLiveReplacementCommit")
         assertNull(commitField.get(activity))
 
+        // If the user chose Stay on a retryServerStart prompt and an unrelated about:blank load starts later,
+        // the mismatched prefix must not invoke the stale retryServerStart commit.
+        setField("pendingLiveReplacementRestore", { restored++ })
+        setField("pendingLiveReplacementCommit", { committed++ })
+        setField("pendingLiveReplacementUrlPrefix", "data:text/html")
+        onPrompt.invoke(activity)
+        client.onPageStarted(webView, "about:blank", null)
+        assertEquals(1, committed, "mismatched about:blank load must not invoke a data:text/html replacement commit")
+        assertNull(commitField.get(activity))
+        assertNull(restoreField.get(activity))
+
         // If the user chose Stay and later navigated elsewhere, the stale commit must clear without running.
         setField("pendingLiveReplacementRestore", { restored++ })
         setField("pendingLiveReplacementCommit", { committed++ })
+        setField("pendingLiveReplacementUrlPrefix", "about:blank")
         onPrompt.invoke(activity)
         client.onPageStarted(webView, "http://127.0.0.1:13337/?folder=/tmp/other", null)
         assertEquals(1, committed, "non-replacement navigation must not invoke stale pendingLiveReplacementCommit")
         assertNull(commitField.get(activity))
         assertNull(restoreField.get(activity))
+    }
+
+    @Test
+    fun `attemptRecoveryLoad timeout bumps recoveryPageEpoch so stale async loads cannot commit late`() = runBlocking {
+        mockkStatic(android.os.SystemClock::class)
+        every { android.os.SystemClock.elapsedRealtime() } returns 1_000L
+        every { activity["attemptRecoveryLoad"](any<Boolean>(), any<() -> Unit>()) } answers { callOriginal() }
+        every { activity["recoveryReloadMark"]() } answers { callOriginal() }
+        every { activity["clearPendingLiveReplacement"]() } answers { callOriginal() }
+
+        val epochField = MainActivity::class.java.getDeclaredField("recoveryPageEpoch").apply { isAccessible = true }
+        val beforeEpoch = epochField.getLong(activity)
+        val attemptMethod = MainActivity::class.java.getDeclaredMethod(
+            "attemptRecoveryLoad",
+            Boolean::class.javaPrimitiveType,
+            Function0::class.java,
+            kotlin.coroutines.Continuation::class.java,
+        ).apply { isAccessible = true }
+
+        val outcome = kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<Any?> { cont ->
+            attemptMethod.invoke(activity, true, {}, cont)
+        }
+        val afterEpoch = epochField.getLong(activity)
+
+        assertEquals("DEFERRED", outcome?.toString())
+        assertTrue(
+            afterEpoch > beforeEpoch,
+            "timed-out attemptRecoveryLoad must bump recoveryPageEpoch (before=$beforeEpoch, after=$afterEpoch)",
+        )
     }
 
     @Test

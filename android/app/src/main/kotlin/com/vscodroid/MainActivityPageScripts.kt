@@ -6,6 +6,7 @@ import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebView
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 import com.vscodroid.MainActivity.Companion.KEY_FULL_SCREEN
@@ -289,7 +290,31 @@ private fun expireShadowingConnectionTokenCookies(cookieManager: CookieManager, 
 internal fun activeProductPrefixLoader(contextKey: Context): Thread? =
     synchronized(productPrefixLock) { loadingProductThreads[contextKey] }
 
+/**
+ * Resolves and caches the server's `<quality>-<commit>` path prefix on an I/O thread so
+ * cold-start [applyConnectionToken] calls can expire any shadowing path-scoped cookies
+ * synchronously before `WebView.loadUrl` starts loading static assets.
+ */
+internal fun warmProductPathPrefixOnIo(context: Context): String? {
+    val contextKey = runCatching { context.applicationContext }.getOrNull() ?: context
+    synchronized(productPrefixLock) {
+        cachedProductPrefixes[contextKey]?.let { return it }
+    }
+    val prefix = try {
+        readProductPathPrefixOffMainThread(contextKey)
+    } catch (_: Exception) {
+        null
+    }
+    if (prefix != null) {
+        synchronized(productPrefixLock) {
+            cachedProductPrefixes[contextKey] = prefix
+        }
+    }
+    return prefix
+}
+
 internal fun MainActivity.scheduleProductPrefixLoad(contextKey: Context, port: Int): Thread? {
+    val activityRef = WeakReference(this)
     val loader = synchronized(productPrefixLock) {
         if (port > 0) {
             pendingProductPrefixPorts[contextKey] = port
@@ -311,8 +336,9 @@ internal fun MainActivity.scheduleProductPrefixLoad(contextKey: Context, port: I
                 pendingProductPrefixPorts.remove(contextKey) ?: 0
             }
             val effectivePort = if (pendingPort > 0) pendingPort else port
-            if (prefix != null && effectivePort > 0 &&
-                VSCodroidWebViewClient.connectionTokenCookie(effectivePort) { nodeService?.getConnectionToken() } != null
+            val activity = activityRef.get()
+            if (prefix != null && effectivePort > 0 && activity != null &&
+                VSCodroidWebViewClient.connectionTokenCookie(effectivePort) { activity.nodeService?.getConnectionToken() } != null
             ) {
                 try {
                     CookieManager.getInstance().apply {

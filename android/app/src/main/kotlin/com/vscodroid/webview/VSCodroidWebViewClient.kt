@@ -1549,13 +1549,16 @@ class VSCodroidWebViewClient(
                 }
                 SecretKeyRequest.NOT_ONE -> Unit
             }
-            // Main-frame navigations on the editor's origin may only target `/` (the workbench).
+            // Main-frame navigations on the editor's origin may only target `GET /` (the workbench).
             // History traversals (`history.back()`, `history.forward()`, `history.replaceState` + back)
-            // and non-GET requests can reach `shouldInterceptRequest` without invoking
-            // `shouldOverrideUrlLoading`, so refusing `!isWorkbenchPath` here closes that bypass
-            // before `WorkspaceGate` or the local server is reached.
-            if (request.isForMainFrame && !isWorkbenchPath(request.url.path)) {
-                Logger.d(tag, "Refused a main-frame request on the editor origin outside the workbench path")
+            // and non-GET requests (such as main-frame `POST /?folder=...`, which the server's root
+            // handler answers with the workbench HTML) can reach `shouldInterceptRequest` without
+            // invoking `shouldOverrideUrlLoading`, so refusing them here closes that bypass before
+            // `WorkspaceGate` or the local server is reached.
+            if (request.isForMainFrame &&
+                (!isWorkbenchPath(request.url.path) || !request.method.equals("GET", ignoreCase = true))
+            ) {
+                Logger.d(tag, "Refused a main-frame request on the editor origin outside GET /")
                 return emptyResponse(403, "Forbidden")
             }
             // A folder the person has not trusted is answered with a bare page and a question, not

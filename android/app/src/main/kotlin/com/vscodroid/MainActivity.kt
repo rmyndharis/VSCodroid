@@ -500,14 +500,21 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
     private var liveWorkbenchDeferCommit = false
     private var pendingGaveUpLiveWorkbench = false
     private var pendingGaveUpWorkbenchLoaded = false
+    private data class PreparedWorkspace(
+        val trust: WorkspaceTrust.PreparedPathTrust,
+        val isWorkspaceFile: Boolean,
+        val claimed: Boolean?,
+    )
+
     private var pendingRecoveryAttempt: CompletableDeferred<RecoveryLoadOutcome>? = null
     private var pendingLiveReplacementCommit: (() -> Unit)? = null
     private var pendingLiveReplacementRestore: (() -> Unit)? = null
+    private var pendingLiveReplacementUrlPrefix: String? = null
     private var liveRecoveryJob: Job? = null
     private var liveRecoveryPreviousPort = 0
     private var preparedNavigationPath: String? = null
-    private var preClaimedWorkspaceResults: ConcurrentHashMap<String, Boolean>? = null
-    private var preparedWorkspaceFiles: ConcurrentHashMap<String, Boolean>? = null
+    private var preparedWorkspaces: ConcurrentHashMap<String, PreparedWorkspace>? = null
+    private var activePreparedWorkspace: Pair<String, PreparedWorkspace>? = null
 
     /**
      * Where the last open workspace and the key row's hidden state are
@@ -2910,7 +2917,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         if (deferCommit) {
             pendingLiveReplacementRestore = { if (hadLoadedWorkbench) workbenchLoaded = true }
             pendingLiveReplacementCommit = commitErrorPageState
+            pendingLiveReplacementUrlPrefix = "about:blank"
         } else {
+            clearPendingLiveReplacement()
             commitErrorPageState()
         }
         val retry = getString(R.string.error_server_retry)
@@ -3037,7 +3046,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 commitLoadingPageState()
                 startServer()
             }
+            pendingLiveReplacementUrlPrefix = "data:text/html"
         } else {
+            clearPendingLiveReplacement()
             commitLoadingPageState()
         }
         // The same distinction [showErrorPage] marks for, and this site was left
@@ -3143,15 +3154,17 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         val request = ++recoveryPageEpoch
         val generation = AuthTabWindow.pageGeneration()
         lifecycleScope.launch {
-            val resolved = withContext(Dispatchers.IO) {
+            val (resolved, productPrefix) = withContext(Dispatchers.IO) {
                 val found = validateKnownWorkspace(folderPath, known, sourceUrl)
                     ?: if (workspaceWasClosed()) null else rememberedWorkspaceFolder()
                     ?: FirstRunSetup(this@MainActivity).ensureProjectsDir()
-                // Resolved here, after the directory exists, alongside trust/claim/file prep so
-                // navigateToFolder and rememberWorkspaceFolder perform no disk I/O on the main thread.
+                // Resolved here, after the directory exists, alongside trust/claim/file prep and
+                // server path prefix loading so navigateToFolder performs no disk I/O on the main
+                // thread and stale path-scoped cookies expire before loadUrl starts fetching assets.
                 workspaceTrust.projectsKey()
                 prepareWorkspaceOnIo(found)
-                found
+                val prefix = warmProductPathPrefixOnIo(this@MainActivity)
+                found to prefix
             }
             // Asked again rather than carried across the hop. The URL outranks
             // the remembered folder before the suspension and has to go on
@@ -3160,7 +3173,11 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             // folder resolved before it would otherwise land last and win.
             val currentUrl = targetView.url
             if (request != recoveryPageEpoch || webView !== targetView || nodeService?.isServerReady() != true ||
-                (generation != AuthTabWindow.pageGeneration() && isWorkbenchUrl(currentUrl, port))) return@launch
+                (generation != AuthTabWindow.pageGeneration() && isWorkbenchUrl(currentUrl, port))
+            ) {
+                resolved?.let { preparedWorkspaces?.remove(it) }
+                return@launch
+            }
             val urlCandidate = folderFromUrl(currentUrl)
             val candidateTarget = workspaceTargetAfterLookup(currentUrl, port, urlCandidate, resolved)
             val target = if (candidateTarget != null && candidateTarget != resolved) {
@@ -3168,10 +3185,21 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                     validatedFolderFromUrl(currentUrl)?.also { prepareWorkspaceOnIo(it) }
                 }
                 if (request != recoveryPageEpoch || webView !== targetView || nodeService?.isServerReady() != true ||
-                    (generation != AuthTabWindow.pageGeneration() && isWorkbenchUrl(currentUrl, port))) return@launch
+                    (generation != AuthTabWindow.pageGeneration() && isWorkbenchUrl(currentUrl, port))
+                ) {
+                    resolved?.let { preparedWorkspaces?.remove(it) }
+                    validated?.let { preparedWorkspaces?.remove(it) }
+                    return@launch
+                }
                 validated ?: resolved
             } else {
                 candidateTarget
+            }
+            if (resolved != null && target != resolved) {
+                preparedWorkspaces?.remove(resolved)
+            }
+            if (productPrefix != null) {
+                applyConnectionToken(port)
             }
             withNavigationMarking(markNavigation) {
                 navigateToFolder(port, target)
@@ -3341,37 +3369,29 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         else -> null
     }
 
-    private fun preClaimedMap(): ConcurrentHashMap<String, Boolean> =
-        preClaimedWorkspaceResults ?: ConcurrentHashMap<String, Boolean>().also {
-            preClaimedWorkspaceResults = it
-        }
-
-    private fun preparedFilesMap(): ConcurrentHashMap<String, Boolean> =
-        preparedWorkspaceFiles ?: ConcurrentHashMap<String, Boolean>().also {
-            preparedWorkspaceFiles = it
+    private fun preparedWorkspacesMap(): ConcurrentHashMap<String, PreparedWorkspace> =
+        preparedWorkspaces ?: ConcurrentHashMap<String, PreparedWorkspace>().also {
+            preparedWorkspaces = it
         }
 
     private fun isPreparedWorkspaceFile(path: String): Boolean =
-        preparedWorkspaceFiles?.get(path) ?: File(path).isFile
+        activePreparedWorkspace?.takeIf { it.first == path }?.second?.isWorkspaceFile ?: File(path).isFile
 
     private fun isWorkspacePrepared(path: String): Boolean =
-        workspaceTrust.hasPrepared(path) &&
-            (!path.endsWith(WORKSPACE_FILE_SUFFIX) || preparedWorkspaceFiles?.containsKey(path) == true)
+        preparedWorkspaces?.containsKey(path) == true
 
     internal fun prepareWorkspaceOnIo(folderPath: String?) {
         if (folderPath == null) return
-        workspaceTrust.prepareOnIo(folderPath)
-        if (folderPath.endsWith(WORKSPACE_FILE_SUFFIX)) {
-            val files = preparedFilesMap()
-            if (files.size >= 64) files.clear()
-            files[folderPath] = File(folderPath).isFile
+        val trust = workspaceTrust.resolveOnIo(folderPath)
+        val isWorkspaceFile = folderPath.endsWith(WORKSPACE_FILE_SUFFIX) && File(folderPath).isFile
+        val claimed = if (workspaceTrust.isTrustedPrepared(trust)) {
+            safManager.claimWorkspacePaths(listOf(folderPath))
+        } else {
+            null
         }
-        if (workspaceTrust.isTrusted(folderPath)) {
-            val claimed = safManager.claimWorkspacePaths(listOf(folderPath))
-            val claims = preClaimedMap()
-            if (claims.size >= 32) claims.clear()
-            claims[folderPath] = claimed
-        }
+        val map = preparedWorkspacesMap()
+        if (map.size >= 32) map.clear()
+        map[folderPath] = PreparedWorkspace(trust, isWorkspaceFile, claimed)
     }
 
     private fun canCommitLoadedPage(targetView: WebView?, url: String?, generation: Long): Boolean =
@@ -3574,11 +3594,16 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 pendingRecoveryAttempt?.complete(RecoveryLoadOutcome.COMMITTED)
                 pendingRecoveryAttempt = null
                 val commit = pendingLiveReplacementCommit
-                pendingLiveReplacementCommit = null
-                pendingLiveReplacementRestore = null
+                val expectedPrefix = pendingLiveReplacementUrlPrefix
+                clearPendingLiveReplacement()
                 if (!isWorkbenchUrl(url, serverPort)) {
                     workbenchLoaded = false
-                    if (url == "about:blank" || url?.startsWith("data:text/html") == true) {
+                    val matchesExpected = when (expectedPrefix) {
+                        null -> url == "about:blank" || url?.startsWith("data:text/html") == true
+                        "about:blank" -> url == "about:blank"
+                        else -> url?.startsWith(expectedPrefix) == true
+                    }
+                    if (matchesExpected) {
                         commit?.invoke()
                     }
                 }
@@ -3657,7 +3682,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                         val opened = withContext(Dispatchers.IO) {
                             validatedFolderFromUrl(url)?.also { prepareWorkspaceOnIo(it) }
                         }
-                        if (!canCommitLoadedPage(targetView, url, generation)) return@launch
+                        if (!canCommitLoadedPage(targetView, url, generation)) { opened?.let { preparedWorkspaces?.remove(it) }; return@launch }
                         if (opened != null) {
                             if (rememberWorkspaceFolder(opened)) adoptWorkbenchFolder(opened)
                         } else if (isWorkbenchUrl(url, serverPort)) {
@@ -3701,6 +3726,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 // can even be named before a page has finished loading. A picker
                 // still on screen is untouched by this; its result is matched by
                 // request id and the document it created is removed.
+                clearPendingLiveReplacement()
                 downloads.onPageGone()
                 // Only for a page the server served. onPageFinished fires for
                 // every main-frame load under this client, and one of them is the
@@ -3811,36 +3837,54 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
      */
     @JvmName("rememberWorkspaceFolder")
     internal fun rememberWorkspaceFolder(folderPath: String?, persist: Boolean = true): Boolean {
-        // Nothing is recorded of a folder the person has not trusted, and nothing is claimed: a claim
-        // on a device folder's copy is for the length of the process and cannot be taken back. Asked
-        // here as well as at the gate, so a late page callback for the bare page cannot slip a
-        // declined folder into the records.
-        if (folderPath != null && !workspaceTrust.isTrusted(folderPath)) {
-            Logger.w(tag, "Not recording a folder that has not been trusted")
-            return false
+        val prepared = folderPath?.let { path ->
+            activePreparedWorkspace?.takeIf { it.first == path }?.second ?: preparedWorkspaces?.remove(path)
         }
-        val claimed = if (folderPath == null) {
-            true
-        } else {
-            preClaimedWorkspaceResults?.remove(folderPath) ?: safManager.claimWorkspacePaths(listOf(folderPath))
+        val previousActive = activePreparedWorkspace
+        if (folderPath != null && prepared != null) {
+            activePreparedWorkspace = folderPath to prepared
         }
-        if (folderPath != null && !claimed) {
-            AppNotices.showNotice(this, R.string.saf_folder_unavailable, Toast.LENGTH_LONG)
-            return false
+        fun body(): Boolean {
+            // Nothing is recorded of a folder the person has not trusted, and nothing is claimed: a claim
+            // on a device folder's copy is for the length of the process and cannot be taken back. Asked
+            // here as well as at the gate, so a late page callback for the bare page cannot slip a
+            // declined folder into the records.
+            if (folderPath != null && !workspaceTrust.isTrusted(folderPath)) {
+                Logger.w(tag, "Not recording a folder that has not been trusted")
+                return false
+            }
+            val claimed = when {
+                folderPath == null -> true
+                prepared?.claimed != null -> prepared.claimed
+                else -> safManager.claimWorkspacePaths(listOf(folderPath))
+            }
+            if (folderPath != null && !claimed) {
+                AppNotices.showNotice(this, R.string.saf_folder_unavailable, Toast.LENGTH_LONG)
+                return false
+            }
+            openWorkspaceFolder = folderPath
+            // Null, never the empty string: `canonicalOrNull("")` resolves to the
+            // process working directory, and this field is published as a resource
+            // root, so an empty string here would serve the app's own working
+            // directory to the page.
+            openWorkspaceRoot = folderPath?.let { workspaceDirectoryInForce(it, isFile = ::isPreparedWorkspaceFile) }
+            if (!persist) return true
+            // Written only on a change: this runs on every main-frame load, and the
+            // server redirects, so a folder switch alone reaches it twice.
+            val stored = folderPath ?: NO_FOLDER
+            if (workspacePrefs.getString(KEY_LAST_FOLDER, null) == stored) return true
+            workspacePrefs.edit { putString(KEY_LAST_FOLDER, stored) }
+            return true
         }
-        openWorkspaceFolder = folderPath
-        // Null, never the empty string: `canonicalOrNull("")` resolves to the
-        // process working directory, and this field is published as a resource
-        // root, so an empty string here would serve the app's own working
-        // directory to the page.
-        openWorkspaceRoot = folderPath?.let { workspaceDirectoryInForce(it, isFile = ::isPreparedWorkspaceFile) }
-        if (!persist) return true
-        // Written only on a change: this runs on every main-frame load, and the
-        // server redirects, so a folder switch alone reaches it twice.
-        val stored = folderPath ?: NO_FOLDER
-        if (workspacePrefs.getString(KEY_LAST_FOLDER, null) == stored) return true
-        workspacePrefs.edit { putString(KEY_LAST_FOLDER, stored) }
-        return true
+        return try {
+            if (folderPath != null && prepared != null) {
+                workspaceTrust.withPrepared(folderPath, prepared.trust, ::body)
+            } else {
+                body()
+            }
+        } finally {
+            activePreparedWorkspace = previousActive
+        }
     }
 
     /**
@@ -3886,13 +3930,18 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
     private fun navigationIsOurs(): Boolean =
         appNavigation.consume(SystemClock.elapsedRealtime())
 
+    private fun clearPendingLiveReplacement() {
+        pendingLiveReplacementCommit = null
+        pendingLiveReplacementRestore = null
+        pendingLiveReplacementUrlPrefix = null
+    }
+
     private fun reloadWaits(): Boolean {
         val now = SystemClock.elapsedRealtime()
         if (projectsReload.consume(now)) return true
         if (_recoveryReloadWaits?.consume(now) == true) {
             pendingLiveReplacementRestore?.invoke()
-            pendingLiveReplacementCommit = null
-            pendingLiveReplacementRestore = null
+            clearPendingLiveReplacement()
             pendingRecoveryAttempt?.complete(RecoveryLoadOutcome.DEFERRED)
             pendingRecoveryAttempt = null
             return true
@@ -3946,9 +3995,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         liveRecoveryJob = null
         pendingRecoveryAttempt?.cancel()
         pendingRecoveryAttempt = null
-        pendingLiveReplacementCommit = null
-        pendingLiveReplacementRestore = null
+        clearPendingLiveReplacement()
         _recoveryReloadWaits?.clear()
+        recoveryPageEpoch++
     }
 
     private suspend fun attemptRecoveryLoad(
@@ -3969,8 +4018,10 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             val result = withTimeoutOrNull(RECOVERY_DISPATCH_TIMEOUT_MS) { attempt.await() }
             if (result == null) {
                 pendingLiveReplacementRestore?.invoke()
-                pendingLiveReplacementCommit = null
-                pendingLiveReplacementRestore = null
+                clearPendingLiveReplacement()
+                // Invalidate any in-flight async loadVSCode/navigateToFolder coroutine launched by
+                // this timed-out attempt so it cannot fire after _recoveryReloadWaits is cleared.
+                recoveryPageEpoch++
                 if (allowWait) RecoveryLoadOutcome.DEFERRED else RecoveryLoadOutcome.ABORTED
             } else {
                 result
@@ -4124,7 +4175,10 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 withContext(Dispatchers.IO) { prepareWorkspaceOnIo(folderPath) }
                 if (destroyed || isFinishing || isDestroyed || webView !== wv ||
                     request != recoveryPageEpoch
-                ) return@launch
+                ) {
+                    preparedWorkspaces?.remove(folderPath)
+                    return@launch
+                }
                 preparedNavigationPath = folderPath
                 try {
                     withNavigationMarking(markNavigation) {
@@ -4136,81 +4190,96 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             }
             return
         }
-        // The bridge can be gone by the time a folder is opened, and this is the
-        // only load that does not come through [loadVSCode], which asks for it.
-        // [recreateWebView] clears the flag and installs the bootstrap client, and
-        // its crash-loop exit shows the crash page and returns without ever
-        // reaching [loadVSCode]; [onServerReady] is refused for as long as that
-        // page is up, so nothing else puts the bridge back. A picker result
-        // landing afterwards would then load the real workbench under a client
-        // with no JS interface and no request interception: every VSCodroid
-        // command silently does nothing, the touch and keyboard injections never
-        // run, and CDN requests leave the device instead of being served from
-        // localhost, with nothing on screen saying so.
-        //
-        // The guard inside [initBridge] is the whole reason this is safe to put on
-        // the folder-switch path: it returns at `bridgeInitialized` before doing
-        // any work, so the ordinary case pays a field read and the once-per-WebView
-        // rule is untouched.
-        initBridge(port)
-        // Every workbench load passes through here, and a workbench on screen is
-        // a page that never refused a reload: a picker result landing while the
-        // crash page is up navigates here directly, and a later self-restart's
-        // readiness must not be refused over the workbench it would replace.
-        rendererCrashLoopShown = false
-        // Seeded in memory here, and persisted to SharedPreferences only from the
-        // page-loaded callback once the load actually completes. This method is
-        // the one that knows the folder before the page exists, and between
-        // loadUrl below and onPageFinished the workbench is already fetching
-        // resources, against a supplier that would still be answering null, so
-        // everything inside the workspace would 404 for the length of the load.
-        //
-        // Not for a folder the person has not trusted. That one is loaded all the same, because
-        // loading it is what raises the question (the client holds the request, see
-        // [WorkspaceGate]), but it is neither recorded nor claimed until the answer is yes, and the
-        // load that follows the answer seeds it ([loadTrustedWorkspace]). The projects directory is
-        // seeded here even when the gate holds its load for the folders in it: it is trusted as
-        // itself, is a resource root already, and nothing claims it.
-        if (folderPath == null || workspaceTrust.isTrusted(folderPath)) {
-            if (!rememberWorkspaceFolder(folderPath, persist = false)) return
-        }
-        // The token rides in the query once. The server consumes it on `/`, turns
-        // it into the vscode-tkn cookie and redirects with the folder intact;
-        // everything after that authenticates itself: the cookie for pages, the
-        // query for resource requests, an auth message for the WebSocket.
-        val url = workbenchUrl(port, folderPath, token, isFile = ::isPreparedWorkspaceFile)
+        val prepared = folderPath?.let { preparedWorkspaces?.remove(it) }
+        clearPendingLiveReplacement()
+        val previousActive = activePreparedWorkspace
+        activePreparedWorkspace = if (folderPath != null && prepared != null) folderPath to prepared else null
+        fun finishNavigate() {
+            // The bridge can be gone by the time a folder is opened, and this is the
+            // only load that does not come through [loadVSCode], which asks for it.
+            // [recreateWebView] clears the flag and installs the bootstrap client, and
+            // its crash-loop exit shows the crash page and returns without ever
+            // reaching [loadVSCode]; [onServerReady] is refused for as long as that
+            // page is up, so nothing else puts the bridge back. A picker result
+            // landing afterwards would then load the real workbench under a client
+            // with no JS interface and no request interception: every VSCodroid
+            // command silently does nothing, the touch and keyboard injections never
+            // run, and CDN requests leave the device instead of being served from
+            // localhost, with nothing on screen saying so.
+            //
+            // The guard inside [initBridge] is the whole reason this is safe to put on
+            // the folder-switch path: it returns at `bridgeInitialized` before doing
+            // any work, so the ordinary case pays a field read and the once-per-WebView
+            // rule is untouched.
+            initBridge(port)
+            // Every workbench load passes through here, and a workbench on screen is
+            // a page that never refused a reload: a picker result landing while the
+            // crash page is up navigates here directly, and a later self-restart's
+            // readiness must not be refused over the workbench it would replace.
+            rendererCrashLoopShown = false
+            // Seeded in memory here, and persisted to SharedPreferences only from the
+            // page-loaded callback once the load actually completes. This method is
+            // the one that knows the folder before the page exists, and between
+            // loadUrl below and onPageFinished the workbench is already fetching
+            // resources, against a supplier that would still be answering null, so
+            // everything inside the workspace would 404 for the length of the load.
+            //
+            // Not for a folder the person has not trusted. That one is loaded all the same, because
+            // loading it is what raises the question (the client holds the request, see
+            // [WorkspaceGate]), but it is neither recorded nor claimed until the answer is yes, and the
+            // load that follows the answer seeds it ([loadTrustedWorkspace]). The projects directory is
+            // seeded here even when the gate holds its load for the folders in it: it is trusted as
+            // itself, is a resource root already, and nothing claims it.
+            if (folderPath == null || workspaceTrust.isTrusted(folderPath)) {
+                if (!rememberWorkspaceFolder(folderPath, persist = false)) return
+            }
+            // The token rides in the query once. The server consumes it on `/`, turns
+            // it into the vscode-tkn cookie and redirects with the folder intact;
+            // everything after that authenticates itself: the cookie for pages, the
+            // query for resource requests, an auth message for the WebSocket.
+            val url = workbenchUrl(port, folderPath, token, isFile = ::isPreparedWorkspaceFile)
 
-        // Say so when it is missing. Navigating without the token still happens
-        // -- a page the user can retry beats no page at all -- but the server
-        // answers it with a bare "Forbidden.", and the line below is identical
-        // whether or not the token went with it. That combination is why this
-        // failure took a screenshot to find during development instead of a log
-        // line: everything read like a healthy start.
-        if (token.isNullOrEmpty()) {
-            Logger.e(tag, "No connection token; the workbench will be refused. " +
-                "Expected at ${Environment.getConnectionTokenPath(this)}")
-        }
+            // Say so when it is missing. Navigating without the token still happens
+            // -- a page the user can retry beats no page at all -- but the server
+            // answers it with a bare "Forbidden.", and the line below is identical
+            // whether or not the token went with it. That combination is why this
+            // failure took a screenshot to find during development instead of a log
+            // line: everything read like a healthy start.
+            if (token.isNullOrEmpty()) {
+                Logger.e(tag, "No connection token; the workbench will be refused. " +
+                    "Expected at ${Environment.getConnectionTokenPath(this)}")
+            }
 
-        // The address only, for the reason [urlLogLabel] gives and the reason
-        // the sibling line in `onPageFinished` gives: the query carries the
-        // workspace path, and `Logger.i` has no debuggable gate, so a release
-        // build wrote the folder a user opened into logcat on every cold start,
-        // every folder switch and every server restart, where anything holding
-        // READ_LOGS can read it. That line was changed and this one, printing
-        // the same string one line earlier, was not.
-        //
-        // `redactToken` is not enough here and never was: it replaces the token
-        // parameter and nothing else. It stays out of this statement entirely so
-        // no future edit can read it as "this URL is safe to print".
-        Logger.i(tag, "Loading VS Code at ${urlLogLabel(url)}")
-        if (!suppressNavigationMark) {
-            markAppNavigation()
+            // The address only, for the reason [urlLogLabel] gives and the reason
+            // the sibling line in `onPageFinished` gives: the query carries the
+            // workspace path, and `Logger.i` has no debuggable gate, so a release
+            // build wrote the folder a user opened into logcat on every cold start,
+            // every folder switch and every server restart, where anything holding
+            // READ_LOGS can read it. That line was changed and this one, printing
+            // the same string one line earlier, was not.
+            //
+            // `redactToken` is not enough here and never was: it replaces the token
+            // parameter and nothing else. It stays out of this statement entirely so
+            // no future edit can read it as "this URL is safe to print".
+            Logger.i(tag, "Loading VS Code at ${urlLogLabel(url)}")
+            if (!suppressNavigationMark) {
+                markAppNavigation()
+            }
+            recoveryPageEpoch++
+            if (backgroundedAt != 0L) {
+                backgroundedAt = SystemClock.elapsedRealtime()
+            }
+            wv.loadUrl(url)
         }
-        recoveryPageEpoch++
-        if (backgroundedAt != 0L) {
-            backgroundedAt = SystemClock.elapsedRealtime()
+        try {
+            if (folderPath != null && prepared != null) {
+                workspaceTrust.withPrepared(folderPath, prepared.trust, ::finishNavigate)
+            } else {
+                finishNavigate()
+            }
+        } finally {
+            activePreparedWorkspace = previousActive
         }
-        wv.loadUrl(url)
     }
 
     /**
@@ -4241,7 +4310,10 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             }
             if (destroyed || isFinishing || isDestroyed || webView !== wv ||
                 request != recoveryPageEpoch
-            ) return@launch
+            ) {
+                resolved?.let { preparedWorkspaces?.remove(it) }
+                return@launch
+            }
             fun finishLoad(opened: String?) {
                 rendererCrashLoopShown = false
                 if (nodeService?.isServerReady() != true) {
@@ -4251,6 +4323,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                     return
                 }
                 if (opened != null && !rememberWorkspaceFolder(opened, persist = false)) return
+                clearPendingLiveReplacement()
                 markAppNavigation()
                 recoveryPageEpoch++
                 if (backgroundedAt != 0L) {

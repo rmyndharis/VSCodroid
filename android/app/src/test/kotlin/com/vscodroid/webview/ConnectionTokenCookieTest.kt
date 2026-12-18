@@ -12,6 +12,7 @@ import com.vscodroid.applyConnectionToken
 import com.vscodroid.applyEditorLanguage
 import com.vscodroid.parseServerPathPrefix
 import com.vscodroid.scheduleProductPrefixLoad
+import com.vscodroid.warmProductPathPrefixOnIo
 import com.vscodroid.service.NodeService
 import com.vscodroid.service.mockEditorGateway
 import com.vscodroid.util.Logger
@@ -279,6 +280,45 @@ class ConnectionTokenCookieTest {
                     "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-c01d57a7/",
             ),
             "cold-start applyEditorLanguage + applyConnectionToken missed /stable-c01d57a7/ cleanup: $snapshot",
+        )
+    }
+
+    @Test
+    fun `warmProductPathPrefixOnIo allows immediate synchronous prefix expiry on applyConnectionToken`() {
+        val filesDir = File(temp, "sync-warm-files")
+        File(filesDir, "server/vscode-reh/product.json").apply {
+            parentFile!!.mkdirs()
+            writeText("""{"quality":"stable","commit":"51c01d00"}""")
+        }
+
+        val service = mockk<NodeService>(relaxed = true)
+        every { service.getConnectionToken() } returns "warm-token"
+
+        val appContext = mockk<Context>(relaxed = true)
+        every { appContext.filesDir } returns filesDir
+        val screen = mockk<MainActivity>(relaxed = true)
+        every { screen.applicationContext } returns appContext
+        setField(screen, "tag", "MainActivity")
+        setField(screen, "nodeService", service)
+
+        assertEquals("stable-51c01d00", warmProductPathPrefixOnIo(screen))
+        screen.applyConnectionToken(port)
+        assertNull(activeProductPrefixLoader(appContext), "already-warmed prefix should not spawn a background thread")
+
+        val snapshot = synchronized(cookies) { cookies.toList() }
+        assertTrue(
+            snapshot.contains(
+                "http://127.0.0.1/stable-51c01d00/" to
+                    "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-51c01d00",
+            ),
+            "applyConnectionToken did not synchronously expire warmed prefix: $snapshot",
+        )
+        assertTrue(
+            snapshot.contains(
+                "http://127.0.0.1/stable-51c01d00/" to
+                    "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-51c01d00/",
+            ),
+            "applyConnectionToken did not synchronously expire warmed prefix/: $snapshot",
         )
     }
 

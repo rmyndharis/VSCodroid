@@ -190,6 +190,22 @@ class WorkspaceGateRouteBypassTest {
     }
 
     @Test
+    fun `main-frame non-GET requests to workbench root are refused with 403`() {
+        val untrusted = File(projects, "untrusted-repo").also { check(it.mkdirs()) }
+        val c = client()
+        for (method in listOf("POST", "HEAD", "PUT", "DELETE")) {
+            val resp = c.shouldInterceptRequest(
+                view,
+                request("/", query = "folder=${untrusted.path}", mainFrame = true, method = method),
+            )
+            assertNotNull(resp, "$method / returned null and would bypass WorkspaceGate")
+            assertEquals("FORBIDDEN", resp!!.reasonPhrase, "$method / was not refused with 403")
+        }
+        assertEquals(0, host.raised)
+        assertNull(gate.question())
+    }
+
+    @Test
     fun `main-frame workbench root with untrusted folder still holds via WorkspaceGate`() {
         val untrusted = File(projects, "untrusted-repo").also { check(it.mkdirs()) }
         val resp = client().shouldInterceptRequest(
