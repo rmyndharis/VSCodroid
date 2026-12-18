@@ -684,7 +684,7 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
             val kept = File(dist, name + GIT_HELPER_SUFFIX)
             val linked = holdingWriteLock(link, throughLink = false) {
                 val current = try { Os.readlink(link.absolutePath) } catch (e: Exception) { null }
-                if (current == null && link.isFile && !link.renameTo(kept)) {
+                if (current == null && !Files.isSymbolicLink(link.toPath()) && link.isFile && !link.renameTo(kept)) {
                     Logger.w(manager.tag, "Could not set $name aside; it cannot run")
                     return@holdingWriteLock false
                 }

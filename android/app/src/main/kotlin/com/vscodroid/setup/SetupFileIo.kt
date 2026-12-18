@@ -8,6 +8,7 @@ import java.io.OutputStream
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.security.cert.Certificate
@@ -583,6 +584,32 @@ internal fun installedExtractionBytes(root: File): Long =
         .sumOf { it.length() }
 
 
+private fun relativePathUnderRoot(root: File, target: File): Pair<Path, Path>? {
+    val rootPath = root.toPath().toAbsolutePath()
+    val targetPath = target.toPath().toAbsolutePath()
+    if (rootPath.any { it.toString() == ".." } || targetPath.any { it.toString() == ".." }) {
+        return null
+    }
+    val rootCanonical = root.canonicalFile.toPath()
+    val rootNorm = rootPath.normalize()
+    // Slice raw segments with subpath() rather than relativize(), because UnixPath.relativize()
+    // silently strips '.' segments inside the relative tail.
+    val relative = when {
+        targetPath.startsWith(rootPath) && targetPath.nameCount > rootPath.nameCount ->
+            targetPath.subpath(rootPath.nameCount, targetPath.nameCount)
+        targetPath.startsWith(rootCanonical) && targetPath.nameCount > rootCanonical.nameCount ->
+            targetPath.subpath(rootCanonical.nameCount, targetPath.nameCount)
+        targetPath.startsWith(rootNorm) && targetPath.nameCount > rootNorm.nameCount ->
+            targetPath.subpath(rootNorm.nameCount, targetPath.nameCount)
+        else -> null
+    } ?: return null
+    if (relative.nameCount < 1 || relative.any { it.toString() == ".." || it.toString() == "." }) {
+        return null
+    }
+    return rootCanonical to relative
+}
+
+
 /**
  * Removes any symbolic link at or above [dir] inside [root] so a shipped
  * directory can be recreated as a real directory without touching the link's
@@ -591,22 +618,7 @@ internal fun installedExtractionBytes(root: File): Long =
  */
 internal fun unlinkRedirectedPath(root: File, dir: File): Boolean {
     return try {
-        val rootPath = root.toPath().toAbsolutePath()
-        val dirPath = dir.toPath().toAbsolutePath()
-        if (rootPath.any { it.toString() == ".." } || dirPath.any { it.toString() == ".." }) {
-            return false
-        }
-        val rootNorm = rootPath.normalize()
-        val rootCanonical = root.canonicalFile.toPath()
-        val dirNorm = dirPath.normalize()
-        val relative = when {
-            dirNorm != rootNorm && dirNorm.startsWith(rootNorm) -> rootNorm.relativize(dirNorm)
-            dirNorm != rootCanonical && dirNorm.startsWith(rootCanonical) -> rootCanonical.relativize(dirNorm)
-            else -> null
-        } ?: return false
-        if (relative.nameCount == 0 || relative.any { it.toString() == ".." || it.toString() == "." }) {
-            return false
-        }
+        val (rootCanonical, relative) = relativePathUnderRoot(root, dir) ?: return false
         var current = rootCanonical
         for (part in relative) {
             current = current.resolve(part)
@@ -626,22 +638,7 @@ internal fun unlinkRedirectedPath(root: File, dir: File): Boolean {
  * between [root] and [file]'s parent directory.
  */
 internal fun hasUnredirectedParent(root: File, file: File): Boolean = runCatching {
-    val rootPath = root.toPath().toAbsolutePath()
-    val filePath = file.toPath().toAbsolutePath()
-    if (rootPath.any { it.toString() == ".." } ||
-        filePath.any { it.toString() == ".." || it.toString() == "." }
-    ) {
-        return false
-    }
-    val rootNorm = rootPath.normalize()
-    val rootCanonical = root.canonicalFile.toPath()
-    val fileNorm = filePath.normalize()
-    val relative = when {
-        fileNorm != rootNorm && fileNorm.startsWith(rootNorm) -> rootNorm.relativize(fileNorm)
-        fileNorm != rootCanonical && fileNorm.startsWith(rootCanonical) -> rootCanonical.relativize(fileNorm)
-        else -> null
-    } ?: return false
-    if (relative.nameCount < 1) return false
+    val (rootCanonical, relative) = relativePathUnderRoot(root, file) ?: return false
     var current = rootCanonical
     for (i in 0 until relative.nameCount - 1) {
         current = current.resolve(relative.getName(i))

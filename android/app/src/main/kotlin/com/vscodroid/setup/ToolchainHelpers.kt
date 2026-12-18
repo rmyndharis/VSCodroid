@@ -343,13 +343,12 @@ internal fun toolchainCopySpace(src: File, dest: File): ToolchainCopySpace {
     var credit = 0L
     var replacement = 0L
     if (Files.isSymbolicLink(dest.toPath())) return ToolchainCopySpace(0, 0)
-    val base = dest.canonicalFile
     src.walkTopDown().forEach { file ->
         if (!file.isFile) return@forEach
         val relative = file.relativeTo(src).path
         val target = File(dest, relative).absoluteFile
         if (!target.isFile || Files.isSymbolicLink(target.toPath()) ||
-            target.parentFile.canonicalFile != File(base, relative).parentFile
+            !hasUnredirectedParent(dest, target)
         ) return@forEach
         val reusable = minOf(file.length(), target.length())
         credit += reusable
@@ -998,10 +997,11 @@ internal fun confinedUsrPath(filesDir: File, relative: String): File? =
 /** Confirms a link target stays under `filesDir/usr/`, including when the target itself is a link. */
 internal fun isConfinedUsrTarget(filesDir: File, relative: String): Boolean {
     val resolved = confinedUsrPath(filesDir, relative) ?: return false
-    val usrRoot = runCatching { File(filesDir.canonicalFile, "usr") }.getOrNull() ?: return false
-    if (Files.isSymbolicLink(resolved.toPath()) || resolved.exists()) {
-        val canonical = runCatching { resolved.canonicalFile }.getOrNull() ?: return false
-        if (!canonical.path.startsWith(usrRoot.path + File.separator)) return false
+    val usrRoot = runCatching { File(filesDir.canonicalFile, "usr").toPath() }.getOrNull() ?: return false
+    val resolvedPath = resolved.toPath()
+    if (Files.isSymbolicLink(resolvedPath) || resolved.exists()) {
+        val real = runCatching { resolvedPath.toRealPath() }.getOrNull() ?: return false
+        if (real == usrRoot || !real.startsWith(usrRoot)) return false
     }
     return true
 }

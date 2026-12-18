@@ -895,8 +895,14 @@ class ToolchainManager(internal val context: Context) {
                 return false
             }
             val previousMarker = installMarkerFile(packName)
-            if (previousMarker.exists() || Files.isSymbolicLink(previousMarker.toPath())) {
-                val previous = runCatching { JSONObject(previousMarker.readText()) }.getOrNull()
+            if (hasUnredirectedParent(context.filesDir, previousMarker) &&
+                (previousMarker.exists() || Files.isSymbolicLink(previousMarker.toPath()))
+            ) {
+                val previous = if (Files.isSymbolicLink(previousMarker.toPath())) {
+                    null
+                } else {
+                    runCatching { JSONObject(previousMarker.readText()) }.getOrNull()
+                }
                 if (previous == null || previous.optString("name") != name ||
                     !uninstaller.toolchainPathsAreOwned(previous, manifest) &&
                     !uninstaller.reclaimPartialCopy(name, previous, reclaimSameRootOrphans = true)
@@ -907,7 +913,14 @@ class ToolchainManager(internal val context: Context) {
                 }
             }
         }
-        installMarkerDir.mkdirs()
+        if (!ensureUnredirectedDir(context.filesDir, installMarkerDir)) {
+            Logger.e(
+                tag,
+                "Could not prepare home/.vscodroid/toolchain-installing for $packName; path is redirected or not a directory",
+            )
+            fail(packName, ToolchainFailure.STORAGE, transferId)
+            return false
+        }
         manifest.put(KEY_INSTALL_ID, UUID.randomUUID().toString())
         // Durable, and before the first byte of the copy: this is what the launch repair finds to give back a
         // tree an install did not finish, and a marker that a power loss undid leaves that tree with no owner.
@@ -1283,6 +1296,7 @@ class ToolchainManager(internal val context: Context) {
      * is refused ([ToolchainFailure.RECORD]).
      */
     private fun readableState(): JSONArray? {
+        if (!hasUnredirectedParent(context.filesDir, stateFile)) return null
         if (!stateFile.exists() && !Files.isSymbolicLink(stateFile.toPath())) return JSONArray()
         return try {
             val text = stateFile.readText()
@@ -1304,7 +1318,10 @@ class ToolchainManager(internal val context: Context) {
      * path is left alone: the write would replace it.
      */
     private fun settleBlankRecordSync() = synchronized(stateLock) {
-        if (!stateFile.isFile || Files.isSymbolicLink(stateFile.toPath())) return@synchronized
+        if (!hasUnredirectedParent(context.filesDir, stateFile) ||
+            !stateFile.isFile ||
+            Files.isSymbolicLink(stateFile.toPath())
+        ) return@synchronized
         val bytes = runCatching { stateFile.readBytes() }.getOrNull() ?: return@synchronized
         if (!isLeftBlank(String(bytes, Charsets.ISO_8859_1))) return@synchronized
         if (bytes.isNotEmpty()) {
@@ -1326,7 +1343,11 @@ class ToolchainManager(internal val context: Context) {
      * where being undone cost the person the whole install: the file came back blank.
      */
     private fun writeState(state: JSONArray): Boolean = synchronized(stateLock) {
-        stateFile.parentFile?.mkdirs()
+        val stateDir = stateFile.parentFile
+        if (stateDir == null || !ensureUnredirectedDir(context.filesDir, stateDir)) {
+            Logger.e(tag, "Could not prepare home/.vscodroid for toolchains.json; path is redirected or not a directory")
+            return@synchronized false
+        }
         val written = writeAtomically(stateFile, durable = true) { it.write(state.toString(2).toByteArray()) }
         if (!written) {
             Logger.e(tag, "Could not write toolchains.json; it still holds the previous record")

@@ -1853,7 +1853,10 @@ class FirstRunSetup(
         val manifest = File(copilotRoot, "package.json")
         if (!manifest.isFile || Files.isSymbolicLink(manifest.toPath())) return false
         val stateFile = File(context.filesDir, "home/.vscodroid/toolchains.json")
-        if (stateFile.isFile && !Files.isSymbolicLink(stateFile.toPath())) {
+        if (hasUnredirectedParent(stateFile) &&
+            stateFile.isFile &&
+            !Files.isSymbolicLink(stateFile.toPath())
+        ) {
             val state = runCatching { org.json.JSONArray(stateFile.readText()) }.getOrNull()
             if (state != null) {
                 val copilotEntry = (0 until state.length())

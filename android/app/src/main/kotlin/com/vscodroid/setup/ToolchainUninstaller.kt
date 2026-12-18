@@ -39,7 +39,13 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             )
             return@synchronized generation
         }
-        manager.packReleaseMarkerDir.mkdirs()
+        if (!ensureUnredirectedDir(manager.context.filesDir, manager.packReleaseMarkerDir)) {
+            Logger.w(
+                manager.tag,
+                "Could not prepare home/.vscodroid/toolchain-uninstalled for $packName; path is redirected or not a directory",
+            )
+            return@synchronized generation
+        }
         if (!writeAtomically(marker) { it.write(packName.toByteArray()) }) {
             Logger.w(manager.tag, "Could not persist pending pack release marker for $packName")
         }
@@ -52,7 +58,9 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                 ToolchainManager.nextPackReleaseGeneration.incrementAndGet()
             if (dropPendingRelease) ToolchainManager.pendingPackReleases.remove(packName)
             val marker = packReleaseMarker(packName) ?: return
-            if (marker.exists() || Files.isSymbolicLink(marker.toPath())) {
+            if (ensureUnredirectedExistingDir(manager.context.filesDir, manager.packReleaseMarkerDir) &&
+                pathExistsNoFollow(marker)
+            ) {
                 marker.delete()
             }
         }
@@ -64,7 +72,9 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             if (packName in ToolchainManager.installsInFlight || packName in ToolchainManager.packRemovalsInFlight) return
             if (ToolchainManager.packReleaseGenerations[packName] != expectedGeneration) return
             val marker = packReleaseMarker(packName) ?: return
-            if (marker.exists() || Files.isSymbolicLink(marker.toPath())) {
+            if (ensureUnredirectedExistingDir(manager.context.filesDir, manager.packReleaseMarkerDir) &&
+                pathExistsNoFollow(marker)
+            ) {
                 marker.delete()
             }
         }
@@ -77,7 +87,9 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
     fun releasePackIfPending(packName: String): Boolean {
         val generationToRelease: Long? = synchronized(ToolchainManager.packOperationLock) {
             val marker = packReleaseMarker(packName)
-            val pending = marker != null && (marker.exists() || Files.isSymbolicLink(marker.toPath()))
+            val pending = marker != null &&
+                hasUnredirectedParent(manager.context.filesDir, marker) &&
+                pathExistsNoFollow(marker)
             if (!pending) return false
             if (packName in ToolchainManager.installsInFlight || packName in ToolchainManager.packRemovalsInFlight) {
                 return true
@@ -154,9 +166,14 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         val viaPlay = !manager.usesHttpFallback()
         if (outcome == RemovalOutcome.PARTIAL) {
             val pendingMarker = manager.installMarkerFile(packName)
-            val priorMarkerExisted = pathExistsNoFollow(pendingMarker)
+            val priorMarkerExisted = hasUnredirectedParent(manager.context.filesDir, pendingMarker) &&
+                pathExistsNoFollow(pendingMarker)
             if (priorMarkerExisted) {
-                val pending = runCatching { JSONObject(pendingMarker.readText()) }.getOrNull()
+                val pending = if (Files.isSymbolicLink(pendingMarker.toPath())) {
+                    null
+                } else {
+                    runCatching { JSONObject(pendingMarker.readText()) }.getOrNull()
+                }
                 val priorSettled = pending != null && pending.optString("name") == name &&
                     (toolchainPathsAreOwned(pending, manifestObj) ||
                         reclaimPartialCopy(
@@ -174,7 +191,14 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                     return
                 }
             }
-            manager.installMarkerDir.mkdirs()
+            if (!ensureUnredirectedDir(manager.context.filesDir, manager.installMarkerDir)) {
+                Logger.e(
+                    manager.tag,
+                    "Could not prepare home/.vscodroid/toolchain-installing for partially removed $packName; keeping state record",
+                )
+                manager.failState(packName, ToolchainFailure.STORAGE)
+                return
+            }
             // Durable, as the marker an install writes is: the record is about to forget these files.
             if (!writeAtomically(pendingMarker, durable = true) { it.write(manifestObj.toString().toByteArray()) }) {
                 Logger.e(manager.tag, "Could not record cleanup marker for partially removed $packName; keeping state record")
@@ -212,10 +236,16 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         manager.regenerateDerivedFilesInternal()
 
         val pendingMarker = manager.installMarkerFile(packName)
-        if (pendingMarker.exists() || Files.isSymbolicLink(pendingMarker.toPath())) {
-            val pending = runCatching { JSONObject(pendingMarker.readText()) }.getOrNull()
-            if (pending != null && pending.optString("name") == name && reclaimPartialCopy(name, pending)) {
+        if (hasUnredirectedParent(manager.context.filesDir, pendingMarker) &&
+            pathExistsNoFollow(pendingMarker)
+        ) {
+            if (Files.isSymbolicLink(pendingMarker.toPath())) {
                 pendingMarker.delete()
+            } else {
+                val pending = runCatching { JSONObject(pendingMarker.readText()) }.getOrNull()
+                if (pending != null && pending.optString("name") == name && reclaimPartialCopy(name, pending)) {
+                    pendingMarker.delete()
+                }
             }
             manager.cancel(packName)
         }
@@ -516,8 +546,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         }
         val base = runCatching { filesDir.canonicalFile }.getOrNull() ?: return
         val old = File(base, oldRoot).absoluteFile
-        val parent = old.parentFile ?: return
-        if (runCatching { parent.canonicalFile }.getOrNull() != parent.normalize()) return
+        if (!hasUnredirectedParent(filesDir, old)) return
         val resolvedOld = runCatching { old.canonicalFile }.getOrNull() ?: return
         val new = runCatching {
             File(filesDir, manifest.optString("installRoot", "")).canonicalFile
@@ -764,9 +793,14 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
      * Gives back the tree of an install the system stopped part-way through.
      */
     fun reclaimInterruptedInstallsSync() {
+        if (!ensureUnredirectedExistingDir(manager.context.filesDir, manager.installMarkerDir)) return
         val markers = manager.installMarkerDir.listFiles() ?: return
         for (marker in markers) {
             if (!marker.name.endsWith(".json")) continue
+            if (Files.isSymbolicLink(marker.toPath())) {
+                marker.delete()
+                continue
+            }
             val packName = marker.name.removeSuffix(".json")
             val claimed = synchronized(ToolchainManager.packOperationLock) {
                 !ToolchainManager.httpDownloads.containsKey(packName) &&
