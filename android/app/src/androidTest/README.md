@@ -120,17 +120,18 @@ writes the record. Each run must meet all of these conditions.
 - the server in `server/` is the one `SERVER_SHA256` pins, which is the one the
   release ships, and the packaged `assets/vscode-reh` was copied from it.
 
-Each section names the app and test tree IDs, server digest, counts, API level,
-ABI, device and date. One digest covers all sections. Tree IDs survive a squash
-merge if the contents stay the same. Editing this README changes the test tree.
-A new run replaces its own level and keeps the other level only if it still
+Each section names the app and test tree IDs, server and package digests, counts,
+API level, ABI, device and date. One digest covers all sections. Tree IDs survive
+a squash merge if the contents stay the same. Editing this README changes the test
+tree. A new run replaces its own level and keeps the other level only if it still
 matches. Older single-run records require two fresh runs.
 
 After committing the code, fetch and package the pinned server. Use a disposable
 arm64 AVD at each required level. On each, run
 `bash scripts/device-test.sh --instrumented --device <serial>`, one at a time in
 either order. Check `python3 scripts/check-device-run-record.py` and commit
-`DEVICE_RUN_RECORD` alone. Dispatch `release.yml` as a dry run before tagging.
+`DEVICE_RUN_RECORD` and `DEVICE_RUN_PACKAGES` together and alone. Dispatch
+`release.yml` as a dry run before tagging.
 See "Cutting a release" in `CONTRIBUTING.md`.
 
 The storage-pressure extraction case is skipped by default. The runner explicitly disables it. To run that case separately, provide `-Pandroid.testInstrumentationRunnerArguments.isolatedStoragePressureRoot=/absolute/path` to Gradle, selecting only `com.vscodroid.setup.ExtractionOnDeviceTest#aFetchedExtensionWhoseUnpackRanOutOfSpaceIsRetriedNotSkipped` with the standard `android.testInstrumentationRunnerArguments.class` property. The path must be app-writable and belong to a disposable filesystem separate from app data, with total capacity at most 128 MiB. A directory on the shared data partition is refused. Prepare and remove that filesystem outside this test; use a disposable emulator, never a personal device. The test neither mounts filesystems nor authorizes filling shared storage.

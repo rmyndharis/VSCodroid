@@ -462,8 +462,9 @@ with no section naming the version a user installed.
      `bash scripts/device-test.sh --instrumented --device <serial>` on disposable
      arm64 AVDs at both `minSdk` and `targetSdk`, one at a time. Verify
      `python3 scripts/check-device-run-record.py` passes. Commit the complete
-     `DEVICE_RUN_RECORD` alone. Repeat both runs if `android/app/src/main`,
-     `android/app/src/androidTest` or the pinned server changes.
+     `DEVICE_RUN_RECORD` and `DEVICE_RUN_PACKAGES` together and alone. Repeat
+     both runs if `android/app/src/main`, `android/app/src/androidTest` or the
+     pinned server changes.
    - Build: `gh workflow run release.yml --ref main` (the dry run). Once that
      dry run is green, download its signed `release-artifacts` upload:
      `gh run download <run-id> -n release-artifacts -D /tmp/vscodroid-rc`

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare each recorded Termux licence against the one Termux declares.
 
-    check-termux-licenses.py
+    check-termux-licenses.py [--require-answer]
 
 check-library-attribution.py decides whether a shipped binary needs an offer of
 source by reading a licence out of a table written by hand. That table says its
@@ -53,7 +53,8 @@ licence being added to an already copyleft field, because all of those leave the
 copyleft verdict alone and land in the reported half. It cannot fire when
 upstream could not be read either: a package whose build.sh is not where it
 should be is a printed note, and a host that will not serve the file at all, no
-network or a rate limit, ends the whole run in a printed skip and exit 0.
+network or a rate limit, skips by default (exit 0) and fails when
+`--require-answer` is passed (as on release tag pushes).
 Failing closed on an unsigned HTTPS fetch would turn an outage at
 raw.githubusercontent.com into a licence problem, and that fetch is advisory
 here precisely because it is unsigned; every payload this project ships is still
