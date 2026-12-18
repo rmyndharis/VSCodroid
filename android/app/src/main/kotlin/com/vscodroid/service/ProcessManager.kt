@@ -15,14 +15,15 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
-import java.io.RandomAccessFile
 import java.io.Reader
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -568,18 +569,35 @@ class ProcessManager internal constructor(
      */
     internal var watchIntervalMs: Long = ADOPTED_WATCH_INTERVAL_MS
 
-    // Read only by [probeReadiness], off the main thread, and kept in [cachedToken]
-    // until the next readiness replaces it: the getter is asked on every
-    // intercepted request, and the workbench issues hundreds during a cold load.
-    private fun readTokenFile(): String? = try {
-        File(Environment.getConnectionTokenPath(context))
-            .takeIf { it.isFile }
-            ?.readText()
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-    } catch (e: Exception) {
-        Logger.w(tag, "Could not read the connection token: ${e.message}")
-        null
+    // Read only by [probeReadiness] and [rotateConnectionToken] / [startServer] off the main
+    // thread, and kept in [cachedToken] until the next readiness replaces it: the getter is asked
+    // on every intercepted request, and the workbench issues hundreds during a cold load.
+    private fun readTokenFile(): String? {
+        return try {
+            val path = File(Environment.getConnectionTokenPath(context)).toPath()
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) return null
+            Files.newByteChannel(
+                path,
+                setOf(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS),
+            ).use { channel ->
+                if (channel.size() > MAX_TOKEN_FILE_BYTES) return null
+                val limit = MAX_TOKEN_FILE_BYTES.toInt()
+                val buffer = ByteBuffer.allocate(limit + 1)
+                while (buffer.hasRemaining()) {
+                    if (channel.read(buffer) < 0) break
+                }
+                if (buffer.position() > limit) return null
+                val bytes = ByteArray(buffer.position())
+                buffer.flip()
+                buffer.get(bytes)
+                String(bytes, Charsets.UTF_8)
+                    .trim()
+                    .takeIf { CONNECTION_TOKEN_PATTERN.matches(it) }
+            }
+        } catch (e: Exception) {
+            Logger.w(tag, "Could not read the connection token: ${e.message}")
+            null
+        }
     }
 
     /**
@@ -594,19 +612,27 @@ class ProcessManager internal constructor(
      * block is needed on a tight partition. The app writes the token in every
      * case and the server never mints one: if the path is missing, a link, or
      * could not be rewritten or read back, whatever sits there is removed and a
-     * fresh UUID file is created. A link is never written through, since
-     * `setLength` would truncate whatever it points at.
+     * fresh UUID file is created with mode 0600. A link is never written
+     * through, since truncating or rewriting through it would modify its target.
      */
     private fun rotateConnectionToken(): Boolean {
-        val file = File(Environment.getConnectionTokenPath(context))
-        val path = file.toPath()
+        val path = File(Environment.getConnectionTokenPath(context)).toPath()
         val fresh = UUID.randomUUID().toString().toByteArray(Charsets.US_ASCII)
         var rotatedInPlace = false
         if (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
             try {
-                RandomAccessFile(file, "rw").use {
-                    it.write(fresh)
-                    it.setLength(fresh.size.toLong())
+                Files.newByteChannel(
+                    path,
+                    setOf(StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS),
+                ).use { channel ->
+                    val buffer = ByteBuffer.wrap(fresh)
+                    while (buffer.hasRemaining()) {
+                        channel.write(buffer)
+                    }
+                    channel.truncate(fresh.size.toLong())
+                }
+                if (!Files.isSymbolicLink(path)) {
+                    runCatching { Files.setPosixFilePermissions(path, TOKEN_FILE_PERMISSIONS) }
                 }
                 rotatedInPlace = true
             } catch (e: IOException) {
@@ -619,7 +645,21 @@ class ProcessManager internal constructor(
             try {
                 Files.deleteIfExists(path)
                 path.parent?.let { Files.createDirectories(it) }
-                Files.write(path, fresh, StandardOpenOption.CREATE_NEW)
+                val ownerOnly = PosixFilePermissions.asFileAttribute(TOKEN_FILE_PERMISSIONS)
+                Files.newByteChannel(
+                    path,
+                    setOf(
+                        StandardOpenOption.CREATE_NEW,
+                        StandardOpenOption.WRITE,
+                        LinkOption.NOFOLLOW_LINKS,
+                    ),
+                    ownerOnly,
+                ).use { channel ->
+                    val buffer = ByteBuffer.wrap(fresh)
+                    while (buffer.hasRemaining()) {
+                        channel.write(buffer)
+                    }
+                }
             } catch (e: IOException) {
                 Logger.w(tag, "Could not write the connection token: ${e.message}")
                 return false
@@ -768,60 +808,68 @@ class ProcessManager internal constructor(
         // The private backend may survive the application process, whose TCP listener did not.
         if (editorNote != null && recorded != null && recordedSocket != null &&
             portHeldByOurEditorServer(editorNote, origin)) {
-            val owner = recorded.optString("runId", "")
-            // The reaps below run outside the lock, which [stopServer] takes, on the main thread
-            // when `Service.onDestroy` calls it: each gives the editor up to REAP_TERM_GRACE_MS to
-            // leave on its SIGTERM before it escalates.
-            val stoppedBeforeAdoption = synchronized(readinessLock) {
-                val stopped = isShuttingDown || generation != stopGeneration || !canStart()
-                if (!stopped) {
-                    // Stop must be able to withdraw routing while the adoption proof is in flight.
-                    serverRunId = owner
-                    gateway.selectBackend(recordedSocket, owner)
+            if (readTokenFile() == null) {
+                reapRecordedEditorServer("the connection token is unreadable", editorNote, origin)
+                if (synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }) {
+                    releaseOriginOfRefusedStart(gateway, listenersAtStart)
+                    return ServerStartOutcome.NOT_STARTED
                 }
-                stopped
-            }
-            if (stoppedBeforeAdoption) {
-                reapRecordedEditorServer("a stop landed before adoption", editorNote, origin)
-                releaseOriginOfRefusedStart(gateway, listenersAtStart)
-                return ServerStartOutcome.NOT_STARTED
-            }
-            val stopped = {
-                synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }
-            }
-            if (recordedServerIsServing(editorNote, origin, stopped) && readTokenFile() != null) {
-                synchronized(readinessLock) {
-                    if (isShuttingDown || generation != stopGeneration || !canStart()) {
-                        gateway.withdrawBackend(owner)
-                    } else {
-                        adopted = true
-                        adoptedAnnouncedServer = recordedEditorNote().let {
-                            it == editorNote && it == announcedEditorNote
-                        }
-                        clearReadiness()
-                        serverProcess = null
+            } else {
+                val owner = recorded.optString("runId", "")
+                // The reaps below run outside the lock, which [stopServer] takes, on the main thread
+                // when `Service.onDestroy` calls it: each gives the editor up to REAP_TERM_GRACE_MS to
+                // leave on its SIGTERM before it escalates.
+                val stoppedBeforeAdoption = synchronized(readinessLock) {
+                    val stopped = isShuttingDown || generation != stopGeneration || !canStart()
+                    if (!stopped) {
+                        // Stop must be able to withdraw routing while the adoption proof is in flight.
                         serverRunId = owner
-                        serverEditorNote = editorNote
-                        listenUnreported = false
-                        heapOverrideActive = false
-                        heapOverrideSuspendedNow = false
-                        startAdoptionWatch(editorNote)
-                        return ServerStartOutcome.ADOPTED
+                        gateway.selectBackend(recordedSocket, owner)
                     }
+                    stopped
                 }
-                reapRecordedEditorServer("a stop landed while it was being adopted", editorNote, origin)
-                releaseOriginOfRefusedStart(gateway, listenersAtStart)
-                return ServerStartOutcome.NOT_STARTED
-            }
-            gateway.withdrawBackend(owner)
-            synchronized(readinessLock) {
-                if (serverRunId == owner) serverRunId = null
-            }
-            reapRecordedEditorServer("the private backend could not be adopted", editorNote, origin)
-            // A stop inside the adoption round trips also fails them; nothing is bound or spawned after it.
-            if (synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }) {
-                releaseOriginOfRefusedStart(gateway, listenersAtStart)
-                return ServerStartOutcome.NOT_STARTED
+                if (stoppedBeforeAdoption) {
+                    reapRecordedEditorServer("a stop landed before adoption", editorNote, origin)
+                    releaseOriginOfRefusedStart(gateway, listenersAtStart)
+                    return ServerStartOutcome.NOT_STARTED
+                }
+                val stopped = {
+                    synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }
+                }
+                if (recordedServerIsServing(editorNote, origin, stopped) && readTokenFile() != null) {
+                    synchronized(readinessLock) {
+                        if (isShuttingDown || generation != stopGeneration || !canStart()) {
+                            gateway.withdrawBackend(owner)
+                        } else {
+                            adopted = true
+                            adoptedAnnouncedServer = recordedEditorNote().let {
+                                it == editorNote && it == announcedEditorNote
+                            }
+                            clearReadiness()
+                            serverProcess = null
+                            serverRunId = owner
+                            serverEditorNote = editorNote
+                            listenUnreported = false
+                            heapOverrideActive = false
+                            heapOverrideSuspendedNow = false
+                            startAdoptionWatch(editorNote)
+                            return ServerStartOutcome.ADOPTED
+                        }
+                    }
+                    reapRecordedEditorServer("a stop landed while it was being adopted", editorNote, origin)
+                    releaseOriginOfRefusedStart(gateway, listenersAtStart)
+                    return ServerStartOutcome.NOT_STARTED
+                }
+                gateway.withdrawBackend(owner)
+                synchronized(readinessLock) {
+                    if (serverRunId == owner) serverRunId = null
+                }
+                reapRecordedEditorServer("the private backend could not be adopted", editorNote, origin)
+                // A stop inside the adoption round trips also fails them; nothing is bound or spawned after it.
+                if (synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }) {
+                    releaseOriginOfRefusedStart(gateway, listenersAtStart)
+                    return ServerStartOutcome.NOT_STARTED
+                }
             }
         } else if (recorded != null && recordedSocket != null && recorded.optInt("pid", 0) > 0 &&
             Files.notExists(File(procDir, recorded.optInt("pid").toString()).toPath(), LinkOption.NOFOLLOW_LINKS)) {
@@ -2600,6 +2648,9 @@ internal fun editorBackendSocket(context: Context, runId: String): File? {
 }
 
 private val RUN_SOCKET_NAME_REGEX = Regex("^e-[0-9a-f]{32}\\.sock$")
+private val CONNECTION_TOKEN_PATTERN = Regex("^[0-9A-Za-z_-]+$")
+private const val MAX_TOKEN_FILE_BYTES = 4096L
+private val TOKEN_FILE_PERMISSIONS = PosixFilePermissions.fromString("rw-------")
 
 
 

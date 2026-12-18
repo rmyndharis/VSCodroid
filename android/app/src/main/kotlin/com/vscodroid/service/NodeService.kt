@@ -27,6 +27,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.core.content.edit
 import android.annotation.SuppressLint
 
@@ -157,6 +158,15 @@ class NodeService : Service() {
      */
     @Volatile
     private var stopInFlight = false
+
+    /**
+     * Whether a temporary away origin must be released when the current stop or restart ends.
+     *
+     * Initialized on first use as well as at construction so partial test instances created without
+     * running the constructor still observe a single shared flag.
+     */
+    @Volatile
+    private var releaseOriginOnStop: AtomicBoolean? = AtomicBoolean(false)
 
     /**
      * Invoked when the server is healthy and accepting connections. `sameServer` is
@@ -579,6 +589,10 @@ class NodeService : Service() {
         // arrives while this stop runs is launched when the stop ends: a screen that bound meanwhile
         // read the stopped run's failure or slow start ([lastStartupNotice]) and showed it.
         startupNotice = null
+        val releaseFlag = releaseOriginOnStop ?: synchronized(this) {
+            releaseOriginOnStop ?: AtomicBoolean(false).also { releaseOriginOnStop = it }
+        }
+        if (!keepOrigin) releaseFlag.set(true)
         // A second Stop while the first is still ending the server: that one finishes the job.
         if (stopInFlight) return
         stopInFlight = true
@@ -593,7 +607,7 @@ class NodeService : Service() {
                     // one that threw: the process outlives the service, and opening the editor
                     // again must try home. A restart keeps the current origin so the open
                     // editor stays on the same page and keeps its unsaved changes.
-                    if (!keepOrigin) processes.releaseAwayOrigin()
+                    if (releaseFlag.getAndSet(false)) processes.releaseAwayOrigin()
                 }
             },
             onMain = mainExecutor,
@@ -614,6 +628,7 @@ class NodeService : Service() {
     private fun stopEnded() {
         stopInFlight = false
         stopInFlightProcessWide = false
+        if (releaseOriginOnStop?.getAndSet(false) == true) processManager.releaseAwayOrigin()
         if (isServiceRunning) {
             launchServer()
             return
