@@ -900,12 +900,16 @@ class FirstRunSetup(
         // for tmp, but only this method covers the rest.
         for (dir in dirs) {
             val file = File(context.filesDir, dir)
-            if (!file.isDirectory && !file.mkdirs()) {
+            val unlinked = unlinkRedirectedPath(context.filesDir, file)
+            if (!unlinked || Files.isSymbolicLink(file.toPath()) || !hasUnredirectedParent(file) ||
+                (!file.isDirectory && !file.mkdirs())
+            ) {
                 Logger.w(tag, "Could not create $dir; something else occupies the path")
             }
         }
         val tmpDir = File(context.cacheDir, "tmp")
-        if (!tmpDir.isDirectory && !tmpDir.mkdirs()) {
+        val tmpUnlinked = unlinkRedirectedPath(context.cacheDir, tmpDir)
+        if (!tmpUnlinked || Files.isSymbolicLink(tmpDir.toPath()) || (!tmpDir.isDirectory && !tmpDir.mkdirs())) {
             Logger.w(tag, "Could not create the tmp directory; something else occupies the path")
         }
 

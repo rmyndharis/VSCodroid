@@ -74,8 +74,10 @@ private val RETIRED_FETCHED_IDS = listOf("eamodio.gitlens")
 internal fun retiredFetchedExtensionDirs(
     present: List<String>,
     retiredIds: List<String> = RETIRED_FETCHED_IDS,
+    userInstalled: Set<String> = emptySet(),
 ): List<String> = present.filter { name ->
-    !TARGET_PLATFORM_SUFFIX.containsMatchIn(name) &&
+    name !in userInstalled &&
+        !TARGET_PLATFORM_SUFFIX.containsMatchIn(name) &&
         retiredIds.any { id -> name == id || name.startsWith("$id-") }
 }
 
@@ -271,6 +273,7 @@ internal fun bundledDirsToExtract(
     uninstalled: Set<String> = emptySet(),
     listed: Set<String>? = null,
     userInstalled: Set<String> = emptySet(),
+    userInstalledIds: Set<String> = emptySet(),
 ): List<String> {
     // An abandoned directory is wreckage, not an install: it must not count as
     // a copy of its own version that makes unpacking it redundant. Nor does one
@@ -285,14 +288,15 @@ internal fun bundledDirsToExtract(
     // [orphanedBundledCopies] removes an unpacked bundled copy that sits beside
     // a listed one. Unpacking next to an OLDER gallery install therefore wrote
     // 29 MiB for Python and deleted it again on every update. The same holds for
-    // a VSIX or resource install the user placed via [userInstalled].
+    // a VSIX or resource install the user placed via [userInstalled] or [userInstalledIds].
     val uninstalledIds = uninstalled.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
     val galleryIds = counted
         .filter { TARGET_PLATFORM_SUFFIX.containsMatchIn(it) }
         .mapNotNull(::splitExtensionDir)
         .map { it.first.lowercase(Locale.ROOT) }
         .toSet()
-    val userInstalledIds = counted
+    val userInstalledIdSet = userInstalledIds.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
+    val userInstalledDirIds = counted
         .filter { it in userInstalled }
         .mapNotNull(::splitExtensionDir)
         .map { it.first.lowercase(Locale.ROOT) }
@@ -306,7 +310,7 @@ internal fun bundledDirsToExtract(
         val normalizedId = id.lowercase(Locale.ROOT)
         if (normalizedId in uninstalledIds) return@filter false
         if (normalizedId in galleryIds) return@filter false
-        if (normalizedId in userInstalledIds) return@filter false
+        if (normalizedId in userInstalledDirIds || normalizedId in userInstalledIdSet) return@filter false
         installed.none { (otherId, otherVersion) ->
             otherId.lowercase(Locale.ROOT) == normalizedId &&
                 (otherVersion == version || isOlderVersion(version, otherVersion))

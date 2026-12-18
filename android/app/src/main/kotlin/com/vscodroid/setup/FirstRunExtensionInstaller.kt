@@ -14,6 +14,11 @@ import com.vscodroid.setup.FirstRunSetup.Companion.EXTENSIONS_PROGRESS_END
 
 // Bundled extension extraction, profile repointing, and extensions.json manifest management for [FirstRunSetup].
 
+internal data class UserInstalledExtensions(
+    val dirs: Set<String> = emptySet(),
+    val ids: Set<String> = emptySet(),
+)
+
 internal fun FirstRunSetup.bundledExtensionsToExtract(extensionsDir: File, bundled: List<String>): List<String> {
     // Which of these need unpacking is [bundledDirsToExtract]'s decision and
     // its doc carries the reasoning. The short version: asking `exists()`
@@ -62,20 +67,30 @@ internal fun FirstRunSetup.bundledExtensionsToExtract(extensionsDir: File, bundl
     val listedByDefault = manifestEntryDirs(manifestFile)
         ?.takeIf { entries -> entries.none { it.second.isEmpty() } }
         ?.mapTo(HashSet()) { it.second }
-    val userInstalled = vsixInstalledDirs(manifestFile) ?: emptySet()
+    val userInstalled = vsixInstalledDirs(manifestFile) ?: UserInstalledExtensions()
     return bundledDirsToExtract(
         installed,
         bundled,
         abandoned,
         uninstalled,
         listedByDefault,
-        userInstalled = userInstalled,
+        userInstalled = userInstalled.dirs,
+        userInstalledIds = userInstalled.ids,
     )
 }
 
 
 internal fun FirstRunSetup.extractBundledExtensionsImpl() {
     val extensionsDir = File(context.filesDir, "home/.vscodroid/extensions")
+    if (!hasUnredirectedParent(extensionsDir) || Files.isSymbolicLink(extensionsDir.toPath())) {
+        if (!unlinkRedirectedPath(context.filesDir, extensionsDir) ||
+            !hasUnredirectedParent(extensionsDir) ||
+            Files.isSymbolicLink(extensionsDir.toPath())
+        ) {
+            throw IOException("home/.vscodroid/extensions is, or sits behind, a symbolic link")
+        }
+        Logger.w(tag, "Replaced a link at home/.vscodroid/extensions with a directory")
+    }
     extensionsDir.mkdirs()
 
     val bundled = try {
@@ -174,6 +189,15 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
         // nothing to retry from, so the line says which of the two happened
         // rather than promising a retry it cannot know about.
         val dest = File(extensionsDir, name)
+        if (!hasUnredirectedParent(dest) || Files.isSymbolicLink(dest.toPath())) {
+            if (!unlinkRedirectedPath(context.filesDir, dest) ||
+                !hasUnredirectedParent(dest) ||
+                Files.isSymbolicLink(dest.toPath())
+            ) {
+                throw IOException("home/.vscodroid/extensions/$name is, or sits behind, a symbolic link")
+            }
+            Logger.w(tag, "Replaced a link at home/.vscodroid/extensions/$name with a directory")
+        }
         // isDirectory, not exists, and for the same reason createDirectories
         // asks it: the question is whether a previous release left something
         // worth keeping, and a plain file at this path is not that. It would
@@ -248,7 +272,7 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
         Logger.w(tag, "Could not read ${manifestFile.path}; skipping superseded extension sweep")
         emptyList()
     } else {
-        supersededExtensionDirs(present, bundled.toList(), userInstalled = userInstalled)
+        supersededExtensionDirs(present, bundled.toList(), userInstalled = userInstalled.dirs)
     }
     // Before the profiles are read for the sweep below: it is what lets the old copies
     // of OUR extensions go, by taking them off the lists that were keeping them.
@@ -284,20 +308,24 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
     val sweptAlready = retiredExtensionsSwept()
     val owed = retiredIdsToSweep(sweptAlready)
     if (owed.isNotEmpty()) {
-        for (name in retiredFetchedExtensionDirs(present, owed)) {
-            if (removeExtensionDir(File(extensionsDir, name), context.filesDir.parentFile)) {
-                Logger.i(tag, "Removed a bundled extension this build no longer ships: $name")
+        if (userInstalled == null) {
+            Logger.w(tag, "Could not read ${manifestFile.path}; skipping retired extension sweep")
+        } else {
+            for (name in retiredFetchedExtensionDirs(present, owed, userInstalled = userInstalled.dirs)) {
+                if (removeExtensionDir(File(extensionsDir, name), context.filesDir.parentFile)) {
+                    Logger.i(tag, "Removed a bundled extension this build no longer ships: $name")
+                }
             }
+            // Recorded whether or not anything was found: the debt is discharged
+            // by looking, and a device that never had the directory must not go
+            // on looking for it at every update either.
+            //
+            // Committed, as the class header requires of every write here. The
+            // interval between the delete above and this record is exactly the
+            // one a kill lands in, and apply() would have left it in a flush
+            // window the process may not outlive.
+            markRetiredExtensionsSwept(HashSet(sweptAlready + owed))
         }
-        // Recorded whether or not anything was found: the debt is discharged
-        // by looking, and a device that never had the directory must not go
-        // on looking for it at every update either.
-        //
-        // Committed, as the class header requires of every write here. The
-        // interval between the delete above and this record is exactly the
-        // one a kill lands in, and apply() would have left it in a flush
-        // window the process may not outlive.
-        markRetiredExtensionsSwept(HashSet(sweptAlready + owed))
     }
 
     // Bundled copies an earlier update unpacked beside the user's own gallery
@@ -376,31 +404,58 @@ internal fun FirstRunSetup.manifestEntryDirs(manifestFile: File): List<Pair<Stri
 }
 
 
+private fun isDirectChildOfExtensionsDir(
+    locPath: String,
+    extensionsCanonical: File?,
+): Boolean = locPath.isNotEmpty() && extensionsCanonical != null && runCatching {
+    val candidate = File(locPath)
+    candidate.parentFile?.canonicalFile == extensionsCanonical &&
+        candidate.canonicalFile.parentFile == extensionsCanonical
+}.getOrDefault(false)
+
+
 /**
- * Directory names from `extensions.json` whose `metadata.source` is `"vsix"` or
- * `"resource"`. Returns `emptySet()` only when no manifest file or symlink
- * exists yet, and `null` when the path is not a regular file or cannot be parsed
- * so callers can skip destructive sweeps rather than delete a VSIX install.
+ * Directory names and extension identifiers from `extensions.json` whose
+ * `metadata.source` is `"vsix"`, `"resource"`, or `"gallery"`. Returns an empty
+ * [UserInstalledExtensions] only when no manifest file or symlink exists yet, and
+ * `null` when the path is not a regular file or cannot be parsed so callers can
+ * skip destructive sweeps rather than delete a user-installed extension.
  */
-internal fun FirstRunSetup.vsixInstalledDirs(manifestFile: File): Set<String>? {
-    if (!manifestFile.exists() && !Files.isSymbolicLink(manifestFile.toPath())) return emptySet()
+internal fun FirstRunSetup.vsixInstalledDirs(manifestFile: File): UserInstalledExtensions? {
+    if (!manifestFile.exists() && !Files.isSymbolicLink(manifestFile.toPath())) {
+        return UserInstalledExtensions()
+    }
     if (!manifestFile.isFile) return null
     return try {
         val entries = JSONArray(manifestFile.readText())
+        val extensionsCanonical = runCatching { manifestFile.parentFile?.canonicalFile }.getOrNull()
         val dirs = HashSet<String>()
+        val ids = HashSet<String>()
         for (i in 0 until entries.length()) {
             val entry = entries.getJSONObject(i)
             val source = entry.optJSONObject("metadata")
                 ?.optString("source")
                 .orEmpty()
                 .lowercase(Locale.ROOT)
-            if (source != "vsix" && source != "resource") continue
-            val path = entry.optJSONObject("location")?.optString("path").orEmpty()
-            val dir = entry.optString("relativeLocation")
-                .ifEmpty { if (path.isEmpty()) "" else File(path).name }
-            if (dir.isNotEmpty()) dirs.add(dir)
+            if (source != "vsix" && source != "resource" && source != "gallery") continue
+            val id = entry.optJSONObject("identifier")
+                ?.optString("id")
+                .orEmpty()
+                .lowercase(Locale.ROOT)
+            val relLoc = entry.optString("relativeLocation")
+            val locPath = entry.optJSONObject("location")?.optString("path").orEmpty()
+            if (relLoc.isNotEmpty()) {
+                dirs.add(relLoc)
+                if (id.isNotEmpty()) ids.add(id)
+            } else {
+                if (id.isNotEmpty()) ids.add(id)
+                if (isDirectChildOfExtensionsDir(locPath, extensionsCanonical)) {
+                    val name = File(locPath).name
+                    if (name.isNotEmpty()) dirs.add(name)
+                }
+            }
         }
-        dirs
+        UserInstalledExtensions(dirs = dirs, ids = ids)
     } catch (e: Exception) {
         Logger.w(tag, "Could not read ${manifestFile.path}: ${e.message}")
         null
@@ -634,19 +689,27 @@ internal fun FirstRunSetup.reconcileExtensionsManifestImpl(
         var dropped = 0
         var metadataUpdated = false
 
+        val extensionsCanonical = runCatching { extensionsDir.canonicalFile }.getOrNull()
         for (i in 0 until entries.length()) {
             val entry = entries.getJSONObject(i)
+            val relativeLocation = entry.optString("relativeLocation")
             val path = entry.optJSONObject("location")?.optString("path").orEmpty()
-            val dirName = entry.optString("relativeLocation")
-                .ifEmpty { if (path.isEmpty()) "" else File(path).name }
-            if (dirName in supersededDirs ||
-                (dirName.isNotEmpty() && !File(extensionsDir, dirName).exists())
-            ) {
+            val shouldDrop = if (relativeLocation.isNotEmpty()) {
+                relativeLocation in supersededDirs || !File(extensionsDir, relativeLocation).exists()
+            } else if (path.isNotEmpty()) {
+                !File(path).exists() ||
+                    (isDirectChildOfExtensionsDir(path, extensionsCanonical) &&
+                        File(path).name in supersededDirs)
+            } else {
+                false
+            }
+            if (shouldDrop) {
                 dropped++
                 entry.optJSONObject("identifier")?.optString("id")
                     ?.let { droppedIds.add(it.lowercase(Locale.ROOT)) }
                 continue
             }
+            val dirName = relativeLocation.ifEmpty { if (path.isEmpty()) "" else File(path).name }
             if (markOwnExtensionBuiltin(entry, dirName)) metadataUpdated = true
             kept.put(entry)
             entry.optJSONObject("identifier")?.optString("id")

@@ -173,11 +173,11 @@ class BundledExtensionVersionTest {
     }
 
     @Test
-    fun `vsixInstalledDirs selects only vsix and resource entries and fails closed on unreadable files`() {
+    fun `vsixInstalledDirs selects vsix, resource, and gallery entries and fails closed on unreadable files`() {
         val setup = FirstRunSetup(context, 0, 0, 0, 0)
 
         val missing = File(tempDir, "missing-extensions.json")
-        assertEquals(emptySet<String>(), setup.vsixInstalledDirs(missing))
+        assertEquals(UserInstalledExtensions(), setup.vsixInstalledDirs(missing))
 
         val dirAtManifest = File(tempDir, "dir-manifest").apply { mkdirs() }
         assertNull(setup.vsixInstalledDirs(dirAtManifest))
@@ -189,30 +189,42 @@ class BundledExtensionVersionTest {
         val invalidJson = File(tempDir, "corrupt-extensions.json").apply { writeText("{not-json") }
         assertNull(setup.vsixInstalledDirs(invalidJson))
 
+        val extDir = File(tempDir, "extensions").apply { mkdirs() }
+        val localResourceDir = File(extDir, "foo.bar-1.2.3").apply { mkdirs() }
+        val externalResourceDir = File(tempDir, "external/ext.outside-1.0.0").apply { mkdirs() }
+
         val entries = JSONArray().apply {
             put(
                 JSONObject().apply {
+                    put("identifier", JSONObject().put("id", "ms-python.python"))
                     put("relativeLocation", "ms-python.python-2025.1.0")
                     put("metadata", JSONObject().put("source", "vsix"))
                 },
             )
             put(
                 JSONObject().apply {
-                    put(
-                        "location",
-                        JSONObject().put("path", "/data/user/0/com.vscodroid/files/home/.vscodroid/extensions/foo.bar-1.2.3"),
-                    )
+                    put("identifier", JSONObject().put("id", "foo.bar"))
+                    put("location", JSONObject().put("path", localResourceDir.absolutePath))
                     put("metadata", JSONObject().put("source", "resource"))
                 },
             )
             put(
                 JSONObject().apply {
+                    put("identifier", JSONObject().put("id", "ext.outside"))
+                    put("location", JSONObject().put("path", externalResourceDir.absolutePath))
+                    put("metadata", JSONObject().put("source", "resource"))
+                },
+            )
+            put(
+                JSONObject().apply {
+                    put("identifier", JSONObject().put("id", "gallery.ext"))
                     put("relativeLocation", "gallery.ext-1.0.0-universal")
                     put("metadata", JSONObject().put("source", "gallery"))
                 },
             )
             put(
                 JSONObject().apply {
+                    put("identifier", JSONObject().put("id", "bundled.ext"))
                     put("relativeLocation", "bundled.ext-1.0.0")
                     put("metadata", JSONObject().put("source", "bundled"))
                 },
@@ -229,9 +241,21 @@ class BundledExtensionVersionTest {
                 },
             )
         }
-        val manifestFile = File(tempDir, "extensions.json").apply { writeText(entries.toString(2)) }
+        val manifestFile = File(extDir, "extensions.json").apply { writeText(entries.toString(2)) }
         assertEquals(
-            setOf("ms-python.python-2025.1.0", "foo.bar-1.2.3"),
+            UserInstalledExtensions(
+                dirs = setOf(
+                    "ms-python.python-2025.1.0",
+                    "foo.bar-1.2.3",
+                    "gallery.ext-1.0.0-universal",
+                ),
+                ids = setOf(
+                    "ms-python.python",
+                    "foo.bar",
+                    "ext.outside",
+                    "gallery.ext",
+                ),
+            ),
             setup.vsixInstalledDirs(manifestFile),
         )
     }

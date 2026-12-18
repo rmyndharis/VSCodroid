@@ -591,9 +591,14 @@ internal fun installedExtractionBytes(root: File): Long =
  */
 internal fun unlinkRedirectedPath(root: File, dir: File): Boolean {
     return try {
-        val rootNorm = root.toPath().toAbsolutePath().normalize()
+        val rootPath = root.toPath().toAbsolutePath()
+        val dirPath = dir.toPath().toAbsolutePath()
+        if (rootPath.any { it.toString() == ".." } || dirPath.any { it.toString() == ".." }) {
+            return false
+        }
+        val rootNorm = rootPath.normalize()
         val rootCanonical = root.canonicalFile.toPath()
-        val dirNorm = dir.toPath().toAbsolutePath().normalize()
+        val dirNorm = dirPath.normalize()
         val relative = when {
             dirNorm != rootNorm && dirNorm.startsWith(rootNorm) -> rootNorm.relativize(dirNorm)
             dirNorm != rootCanonical && dirNorm.startsWith(rootCanonical) -> rootCanonical.relativize(dirNorm)

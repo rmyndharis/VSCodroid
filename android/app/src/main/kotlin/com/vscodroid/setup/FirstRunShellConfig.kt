@@ -713,11 +713,13 @@ internal fun FirstRunSetup.createNpmWrappersImpl() {
         // block ever change again: every install that already has the pair
         // matches `npm()`, so that guard froze whatever the release which
         // first wrote the file happened to say. Every block this app has
-        // written opens with a line starting with [NPM_BLOCK_HEADER] and
+        // written opens with a line starting with one of [NPM_BLOCK_HEADERS] and
         // defines one `npm()` and one `npx()`, so a definition beyond that
         // count is the user's, and appending after it would replace it, since
         // bash takes the last definition.
-        val ourNpmBlocks = content.lineSequence().count { it.startsWith(NPM_BLOCK_HEADER) }
+        val ourNpmBlocks = content.lineSequence().count { line ->
+            NPM_BLOCK_HEADERS.any { line.startsWith(it) }
+        }
         val theirOwnNpm = NPM_DEFINITION.findAll(content).count() > ourNpmBlocks ||
             NPX_DEFINITION.findAll(content).count() > ourNpmBlocks
         if (!content.contains(npmBlockMarker) && !theirOwnNpm) {
@@ -1820,8 +1822,11 @@ internal fun FirstRunSetup.ensurePipConfigImpl() {
 private val pipBlockMarker = "Native builds may need the optional C/C++ toolchain"
 
 
-/** The comment prefix every npm/npx block this app has written opens with, v0.1.0-alpha's included. */
-private const val NPM_BLOCK_HEADER = "# npm/npx"
+/** The exact comment prefixes every npm/npx block this app has written opens with, v0.1.0-alpha's included. */
+private val NPM_BLOCK_HEADERS = listOf(
+    "# npm/npx: shell functions",
+    "# npm/npx \u00E2\u0080\u0094 shell functions",
+)
 
 /** An `npm` definition at the start of a line, in every spelling bash accepts. */
 private val NPM_DEFINITION = Regex("""(?m)^\s*(?:function\s+npm(?=[\s({]|$)|npm\s*\(\s*\))""")
