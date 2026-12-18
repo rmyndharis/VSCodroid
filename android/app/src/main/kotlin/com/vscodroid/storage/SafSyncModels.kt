@@ -416,7 +416,7 @@ internal fun closeOutboundResources(input: InputStream?, directories: List<Secur
 internal class MirrorAccess {
     val lock = ReentrantLock()
     val stateLock = Any()
-    var syncing = false
+    @Volatile var syncing = false
     @Volatile var generation: Any = Any()
 }
 
@@ -917,15 +917,15 @@ internal class ChildDocument(val docId: String, val isDirectory: Boolean?)
  * twice is as ambiguous as it was.
  */
 internal class ChildListings {
-    private val byParent = HashMap<String, MutableMap<String, MutableList<ChildDocument>>>()
+    private val byParent = HashMap<String, MutableMap<String, MutableList<ChildDocument?>>>()
 
     /** The child [name] of [parentDocId], from [list] the first time that folder is asked about. */
-    fun find(parentDocId: String, name: String, list: () -> Map<String, List<ChildDocument>>): ChildDocument? {
+    fun find(parentDocId: String, name: String, list: () -> Map<String, List<ChildDocument?>>): ChildDocument? {
         val children = byParent[parentDocId] ?: list().mapValues { it.value.toMutableList() }.toMutableMap()
             .also { byParent[parentDocId] = it }
         val named = children[name] ?: return null
         if (named.size > 1) throw IOException("The device directory has ambiguous names")
-        return named.single()
+        return named.single() ?: throw IOException("Document listing returned an empty document ID")
     }
 
     /** Records that the pass made [child] under [name] in a folder it has listed. */

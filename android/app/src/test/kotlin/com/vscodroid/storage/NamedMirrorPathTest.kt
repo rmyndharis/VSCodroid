@@ -159,6 +159,7 @@ class NamedMirrorPathTest {
 
     private fun row(name: String?): Cursor = mockk<Cursor>(relaxed = true) {
         every { moveToFirst() } returns true
+        every { getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME) } returns 0
         every { getString(0) } returns name
     }
 
@@ -177,8 +178,18 @@ class NamedMirrorPathTest {
     @Test
     fun `a provider that gives no name answers none and the shown name falls back`() {
         val cases = mapOf(
-            "no row" to mockk<Cursor>(relaxed = true) { every { moveToFirst() } returns false },
+            "no row" to mockk<Cursor>(relaxed = true) {
+                every { getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME) } returns 0
+                every { moveToFirst() } returns false
+            },
             "a row with no name" to row(null),
+            "an empty name" to row(""),
+            "a blank name" to row("   "),
+            "missing display name column" to mockk<Cursor>(relaxed = true) {
+                every { getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME) } returns -1
+                every { moveToFirst() } returns true
+                every { getString(0) } returns "ignored-column-0"
+            },
         )
         for ((why, cursor) in cases) {
             answersNameQuery(cursor)
@@ -186,6 +197,20 @@ class NamedMirrorPathTest {
             assertNull(manager.queryDisplayName(treeUri()), "$why was taken as a name")
             assertEquals("primary:Documents/notes", manager.getDisplayName(treeUri()), why)
         }
+    }
+
+    @Test
+    fun `a reordered projection reads COLUMN_DISPLAY_NAME by column index`() {
+        val cursor = mockk<Cursor>(relaxed = true) {
+            every { moveToFirst() } returns true
+            every { getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME) } returns 2
+            every { getString(0) } returns "wrong-column-0"
+            every { getString(2) } returns "recipes"
+        }
+        answersNameQuery(cursor)
+
+        assertEquals("recipes", manager.queryDisplayName(treeUri()))
+        assertEquals("recipes", manager.getDisplayName(treeUri()))
     }
 
     @Test

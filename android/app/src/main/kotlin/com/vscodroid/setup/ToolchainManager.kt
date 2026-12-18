@@ -55,6 +55,14 @@ class ToolchainManager(internal val context: Context) {
 
     internal fun installMarkerFile(packName: String) = File(installMarkerDir, "$packName.json")
 
+    internal fun deleteInstallMarker(packName: String): Boolean {
+        if (!isSinglePathSegment("$packName.json")) return false
+        val marker = installMarkerFile(packName)
+        return ensureUnredirectedExistingDir(context.filesDir, installMarkerDir) &&
+            pathExistsNoFollow(marker) &&
+            marker.delete()
+    }
+
     /**
      * Persists a lightweight marker when a Play-delivered toolchain is uninstalled so launch
      * reconciliation retries pack removal instead of reinstalling a pack Play kept on disk.
@@ -351,8 +359,11 @@ class ToolchainManager(internal val context: Context) {
         .filter { !packIsBeingInstalled(it) && installIsPending(it) }
 
     private fun installIsPending(packName: String): Boolean {
+        if (!isSinglePathSegment("$packName.json")) return false
         val marker = installMarkerFile(packName)
-        if (!marker.exists() && !Files.isSymbolicLink(marker.toPath())) return false
+        if (!hasUnredirectedParent(context.filesDir, marker)) return false
+        if (!pathExistsNoFollow(marker)) return false
+        if (Files.isSymbolicLink(marker.toPath()) || !marker.isFile) return true
         val pending = runCatching { JSONObject(marker.readText()) }.getOrNull() ?: return true
         val installId = pending.optString(KEY_INSTALL_ID)
         if (installId.isEmpty()) return true
@@ -720,10 +731,7 @@ class ToolchainManager(internal val context: Context) {
                     synchronized(packOperationLock) {
                         packRemovalsInFlight.remove(packName)
                         if (succeeded && packReleaseGenerations[packName] == releaseGeneration) {
-                            val marker = uninstaller.packReleaseMarker(packName)
-                            if (marker != null && (marker.exists() || Files.isSymbolicLink(marker.toPath()))) {
-                                marker.delete()
-                            }
+                            uninstaller.deletePackReleaseMarkerLocked(packName)
                         }
                     }
                 }
@@ -779,7 +787,7 @@ class ToolchainManager(internal val context: Context) {
         transferId: Long?,
     ): Boolean {
         val manifestFile = File(assetsDir, "$packName.json")
-        if (!manifestFile.exists()) {
+        if (!manifestFile.isFile || Files.isSymbolicLink(manifestFile.toPath())) {
             Logger.e(tag, "No $packName.json in asset pack $packName")
             fail(packName, ToolchainFailure.CORRUPT, transferId)
             return true
@@ -896,9 +904,9 @@ class ToolchainManager(internal val context: Context) {
             }
             val previousMarker = installMarkerFile(packName)
             if (hasUnredirectedParent(context.filesDir, previousMarker) &&
-                (previousMarker.exists() || Files.isSymbolicLink(previousMarker.toPath()))
+                pathExistsNoFollow(previousMarker)
             ) {
-                val previous = if (Files.isSymbolicLink(previousMarker.toPath())) {
+                val previous = if (Files.isSymbolicLink(previousMarker.toPath()) || !previousMarker.isFile) {
                     null
                 } else {
                     runCatching { JSONObject(previousMarker.readText()) }.getOrNull()
@@ -936,7 +944,7 @@ class ToolchainManager(internal val context: Context) {
             pruneStaleInstallRootEntries(usrSrc, manifest)
         } catch (e: IOException) {
             Logger.e(tag, "Could not copy $packName into usr/", e)
-            if (uninstaller.reclaimPartialCopy(name, manifest)) installMarkerFile(packName).delete()
+            if (uninstaller.reclaimPartialCopy(name, manifest)) deleteInstallMarker(packName)
             fail(packName, if (e is PathOccupied) ToolchainFailure.INTERNAL else ToolchainFailure.STORAGE, transferId)
             return false
         }
@@ -947,7 +955,7 @@ class ToolchainManager(internal val context: Context) {
         }
         if (!binariesConfined) {
             Logger.e(tag, "Refusing $packName: binary path escaped usr/ during install")
-            if (uninstaller.reclaimPartialCopy(name, manifest)) installMarkerFile(packName).delete()
+            if (uninstaller.reclaimPartialCopy(name, manifest)) deleteInstallMarker(packName)
             fail(packName, ToolchainFailure.INTERNAL, transferId)
             return false
         }
@@ -1017,7 +1025,7 @@ class ToolchainManager(internal val context: Context) {
         }
         failedLink?.let { why ->
             Logger.e(tag, "Could not link $packName into usr/")
-            if (uninstaller.reclaimPartialCopy(name, manifest)) installMarkerFile(packName).delete()
+            if (uninstaller.reclaimPartialCopy(name, manifest)) deleteInstallMarker(packName)
             fail(packName, why, transferId)
             return false
         }
@@ -1041,7 +1049,7 @@ class ToolchainManager(internal val context: Context) {
             state.put(manifest)
             backfillToolchainEnv(state)
             if (!writeState(state)) {
-                if (uninstaller.reclaimPartialCopy(name, manifest)) installMarkerFile(packName).delete()
+                if (uninstaller.reclaimPartialCopy(name, manifest)) deleteInstallMarker(packName)
                 fail(packName, ToolchainFailure.STORAGE, transferId)
                 return false
             }
@@ -1051,7 +1059,7 @@ class ToolchainManager(internal val context: Context) {
 
         uninstaller.removeSupersededTree(replaced, manifest)
 
-        installMarkerFile(packName).delete()
+        deleteInstallMarker(packName)
         if (packName == COPILOT_PACK_NAME) markCopilotRestartNeeded()
         Logger.i(tag, "Toolchain $name installed successfully")
         report(packName, AssetPackStatus.COMPLETED, 100, transferId)
@@ -1297,7 +1305,8 @@ class ToolchainManager(internal val context: Context) {
      */
     private fun readableState(): JSONArray? {
         if (!hasUnredirectedParent(context.filesDir, stateFile)) return null
-        if (!stateFile.exists() && !Files.isSymbolicLink(stateFile.toPath())) return JSONArray()
+        if (!pathExistsNoFollow(stateFile)) return JSONArray()
+        if (Files.isSymbolicLink(stateFile.toPath()) || !stateFile.isFile) return null
         return try {
             val text = stateFile.readText()
             if (isLeftBlank(text)) JSONArray() else JSONArray(text)
@@ -1364,7 +1373,7 @@ internal const val SPACE_BUFFER = 50_000_000L
 /** Reads the Code - OSS server version currently unpacked under `server/vscode-reh/package.json`. */
 internal fun installedServerVersion(filesDir: File): String? {
     val pkg = File(filesDir, "server/vscode-reh/package.json")
-    if (!pkg.isFile || Files.isSymbolicLink(pkg.toPath())) return null
+    if (!hasUnredirectedParent(filesDir, pkg) || !pkg.isFile || Files.isSymbolicLink(pkg.toPath())) return null
     return runCatching {
         JSONObject(pkg.readText()).optString("version", "").trim().takeIf { it.isNotEmpty() }
     }.getOrNull()

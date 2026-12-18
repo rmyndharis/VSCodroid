@@ -193,6 +193,14 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                 val lines = mutableListOf<String>()
                 for (j in 0 until binaries.length()) {
                     val relPath = binaries.getString(j)
+                    if (!isToolchainPath(ManifestPath.BINARY, relPath) || !isShellSafePathDir(relPath)) {
+                        Logger.w(
+                            manager.tag,
+                            "No wrapper for $name's ${redactToken(relPath)}: not a path that is " +
+                                "safe to put in a file every terminal sources",
+                        )
+                        continue
+                    }
                     val command = relPath.substringAfterLast('/')
                     if (command.isEmpty() || command in scriptNames || !isPathCommand(tc, relPath)) continue
                     val toolFlags = jvmLauncherFlags(tc, relPath).joinToString("") { "$it " }
@@ -250,28 +258,44 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                 val interpreter = scriptWrappers.optString("interpreter", "")
                 val scripts = scriptWrappers.optJSONObject("scripts")
                 if (interpreter.isNotEmpty() && scripts != null) {
-                    val lines = mutableListOf<String>()
-                    for (scriptName in scripts.keys()) {
-                        if (!isShellFunctionName(scriptName)) {
-                            Logger.w(
-                                manager.tag,
-                                "No wrapper for $scriptName: not a name bash can " +
-                                    "use as a function, so it would break every terminal",
-                            )
-                            continue
-                        }
-                        val scriptPath = scripts.getString(scriptName)
-                        appendToolchainScriptWrapperLine(
-                            lines = lines,
-                            scriptName = scriptName,
-                            interpreter = interpreter,
-                            scriptPath = scriptPath,
+                    if (!isSinglePathSegment(interpreter) || !isShellFunctionName(interpreter)) {
+                        Logger.w(
+                            manager.tag,
+                            "No script wrappers for $name: interpreter ${redactToken(interpreter)} " +
+                                "is not a safe shell command name",
                         )
-                    }
-                    if (lines.isNotEmpty()) {
-                        sb.appendLine("# $name script wrappers (SELinux blocks exec under filesDir)")
-                        lines.forEach(sb::appendLine)
-                        sb.appendLine()
+                    } else {
+                        val lines = mutableListOf<String>()
+                        for (scriptName in scripts.keys()) {
+                            if (!isSinglePathSegment(scriptName) || !isShellFunctionName(scriptName)) {
+                                Logger.w(
+                                    manager.tag,
+                                    "No wrapper for $scriptName: not a name bash can " +
+                                        "use as a function, so it would break every terminal",
+                                )
+                                continue
+                            }
+                            val scriptPath = scripts.getString(scriptName)
+                            if (!isToolchainPath(ManifestPath.BINARY, scriptPath) || !isShellSafePathDir(scriptPath)) {
+                                Logger.w(
+                                    manager.tag,
+                                    "No wrapper for $name's ${redactToken(scriptName)}: script path " +
+                                        "${redactToken(scriptPath)} is not safe to put in a file every terminal sources",
+                                )
+                                continue
+                            }
+                            appendToolchainScriptWrapperLine(
+                                lines = lines,
+                                scriptName = scriptName,
+                                interpreter = interpreter,
+                                scriptPath = scriptPath,
+                            )
+                        }
+                        if (lines.isNotEmpty()) {
+                            sb.appendLine("# $name script wrappers (SELinux blocks exec under filesDir)")
+                            lines.forEach(sb::appendLine)
+                            sb.appendLine()
+                        }
                     }
                 }
             }
@@ -338,8 +362,14 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                     val fields = line.split('\t')
                     if (fields.size < 2) return@forEach
                     if (fields[0].isEmpty()) {
-                        envRows[fields[1]] = line
-                    } else if (fields.drop(1).filter { !it.startsWith("-") }
+                        if (fields.size >= 3 && fields[1].isNotEmpty() && '=' !in fields[1] &&
+                            fields.all(::isSafeExecField)
+                        ) {
+                            envRows[fields[1]] = line
+                        }
+                    } else if (isSinglePathSegment(fields[0]) &&
+                        fields.all(::isSafeExecField) &&
+                        fields.drop(1).filter { !it.startsWith("-") }
                             .all { it.startsWith("${manager.filesDir}/") && File(it).exists() }
                     ) {
                         rows[fields[0]] = line
@@ -358,12 +388,10 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
             if (env != null) {
                 for (key in env.keys()) {
                     val value = expandToolchainValue(manager.filesDir, manager.homeDir, env.getString(key))
-                    if (key.isEmpty() || key.any { it == '=' || it == '\t' || it == '\n' } ||
-                        '\n' in value
-                    ) {
+                    if (key.isEmpty() || '=' in key || !isSafeExecField(key) || !isSafeExecField(value)) {
                         Logger.w(
                             manager.tag,
-                            "No environment row for $name's $key: not a name the table can carry",
+                            "No environment row for $name's ${redactToken(key)}: not a name the table can carry",
                         )
                         continue
                     }
@@ -378,9 +406,21 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                 for (j in 0 until binaries.length()) {
                     val relPath = binaries.getString(j)
                     val command = relPath.substringAfterLast('/')
-                    if (command.isEmpty() || command in scriptNames || !isPathCommand(tc, relPath)) continue
+                    if (!isToolchainPath(ManifestPath.BINARY, relPath) ||
+                        !isSinglePathSegment(command) ||
+                        !isSafeExecField(command) ||
+                        !isSafeExecField(relPath)
+                    ) {
+                        Logger.w(
+                            manager.tag,
+                            "No row for $name's ${redactToken(relPath)}: path is not safe for the exec table",
+                        )
+                        continue
+                    }
+                    if (command in scriptNames || !isPathCommand(tc, relPath)) continue
                     if (!isElfFile(File(manager.context.filesDir, relPath))) continue
                     val absolute = "${manager.filesDir}/$relPath"
+                    if (!isSafeExecField(absolute)) continue
                     elfPaths[command] = absolute
                     val args = jdkLauncherArgs(tc, relPath, command)
                     if (!fitsTableRow(args)) {
@@ -409,11 +449,24 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                 } else {
                     for (scriptName in scripts.keys()) {
                         val scriptPath = scripts.getString(scriptName)
+                        if (!isSinglePathSegment(scriptName) ||
+                            !isSafeExecField(scriptName) ||
+                            !isToolchainPath(ManifestPath.BINARY, scriptPath) ||
+                            !isSafeExecField(scriptPath)
+                        ) {
+                            Logger.w(
+                                manager.tag,
+                                "No row for $name's ${redactToken(scriptName)}: name or path is not safe for the exec table",
+                            )
+                            continue
+                        }
+                        val absoluteScript = "${manager.filesDir}/$scriptPath"
+                        if (!isSafeExecField(absoluteScript)) continue
                         if (!File(manager.context.filesDir, scriptPath).isFile) {
                             Logger.w(manager.tag, "No row for $name's $scriptName: $scriptPath is not on disk")
                             continue
                         }
-                        rows[scriptName] = "$scriptName\t$interpreterPath\t${manager.filesDir}/$scriptPath"
+                        rows[scriptName] = "$scriptName\t$interpreterPath\t$absoluteScript"
                     }
                 }
             }
@@ -423,7 +476,12 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
             val gemHome = env?.optString("GEM_HOME", "").orEmpty()
             val ruby = elfPaths["ruby"]
             if (gemHome.isNotEmpty() && ruby != null) {
-                gemBin = File(expandToolchainValue(manager.filesDir, manager.homeDir, gemHome), "bin") to ruby
+                val expandedGemHome = expandToolchainValue(manager.filesDir, manager.homeDir, gemHome)
+                if (isSafeExecField(expandedGemHome)) {
+                    gemBin = File(expandedGemHome, "bin") to ruby
+                } else {
+                    Logger.w(manager.tag, "Ignoring GEM_HOME with unsafe exec-table characters for $name")
+                }
             }
         }
 
@@ -490,9 +548,18 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                     expandToolchainValue(manager.filesDir, manager.homeDir, list.optString(it))
                 }
             }
+            val absolute = "${manager.filesDir}/$relPath"
             when {
                 command.isEmpty() || relPath !in shipped ->
                     Logger.w(manager.tag, "No launcher row for $name's $relPath: not one of its binaries")
+                !isToolchainPath(ManifestPath.BINARY, relPath) ||
+                    !isSinglePathSegment(command) ||
+                    !isSafeExecField(command) ||
+                    !isSafeExecField(absolute) ->
+                    Logger.w(
+                        manager.tag,
+                        "No launcher row for $name's ${redactToken(relPath)}: path is not safe for the exec table",
+                    )
                 args == null || !fitsTableRow(args) ->
                     Logger.w(
                         manager.tag,
@@ -501,13 +568,16 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                     )
                 !isElfFile(File(manager.context.filesDir, relPath)) ->
                     Logger.d(manager.tag, "No launcher row for $name's $command: $relPath is not on disk")
-                else -> rows[command] = (listOf(command, "${manager.filesDir}/$relPath") + args).joinToString("\t")
+                else -> rows[command] = (listOf(command, absolute) + args).joinToString("\t")
             }
         }
     }
 
+    private fun isSafeExecField(value: String): Boolean =
+        value.none { it == '\t' || it == '\n' || it == '\r' }
+
     private fun fitsTableRow(args: List<String>): Boolean =
-        args.size <= ToolchainManager.MAX_ROW_ARGS && args.none { '\t' in it || '\n' in it }
+        args.size <= ToolchainManager.MAX_ROW_ARGS && args.all(::isSafeExecField)
 
     /**
      * Gives `npm` and `npx` rows, so a program that starts either by name finds it.
@@ -614,17 +684,18 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
         shebangWord: String,
         installer: String,
     ) {
+        if (!isSafeExecField(binDir.absolutePath) || !isSafeExecField(interpreter)) return
         val names = binDir.list() ?: return
         if (!File(interpreter).exists()) return
 
         var added = 0
         for (name in names.sorted()) {
             if (name in rows) continue
-            if (name.any { it == '\t' || it == '\n' }) {
+            if (!isSinglePathSegment(name) || !isSafeExecField(name)) {
                 Logger.w(
                     manager.tag,
-                    "No row for '" + name.replace("\t", "\\t").replace("\n", "\\n") +
-                        "': a command name carrying a tab or a newline cannot be written " +
+                    "No row for '" + name.replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r") +
+                        "': a command name carrying a tab or a line break cannot be written " +
                         "to the exec table, which splits a row on its tabs",
                 )
                 continue
@@ -702,13 +773,20 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
 
     private fun refreshTrampolineLinksLocked(commands: Set<String>) {
         val target = Environment.getTrampolinePath(manager.context)
-        val ready = if (commands.isNotEmpty()) {
+        val safeCommands = commands.filterTo(HashSet()) { command ->
+            isSinglePathSegment(command).also { ok ->
+                if (!ok) {
+                    Logger.w(manager.tag, "Refusing trampoline link for unsafe command name: ${redactToken(command)}")
+                }
+            }
+        }
+        val ready = if (safeCommands.isNotEmpty()) {
             ensureUnredirectedDir(manager.context.filesDir, manager.tcBinDir)
         } else {
             ensureUnredirectedExistingDir(manager.context.filesDir, manager.tcBinDir)
         }
         if (!ready) {
-            if (commands.isNotEmpty()) {
+            if (safeCommands.isNotEmpty()) {
                 Logger.w(
                     manager.tag,
                     "Could not create ${manager.tcBinDir.absolutePath}; " +
@@ -720,7 +798,7 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
 
         var created = 0
         var updated = 0
-        for (command in commands) {
+        for (command in safeCommands) {
             val link = File(manager.tcBinDir, command)
             val current = try { Os.readlink(link.absolutePath) } catch (e: Exception) { null }
             if (current == target) continue
@@ -739,7 +817,7 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
 
         var removed = 0
         for (entry in manager.tcBinDir.listFiles().orEmpty()) {
-            if (entry.name in commands) continue
+            if (entry.name in safeCommands) continue
             if (entry.delete()) removed++
         }
 

@@ -57,12 +57,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             ToolchainManager.packReleaseGenerations[packName] =
                 ToolchainManager.nextPackReleaseGeneration.incrementAndGet()
             if (dropPendingRelease) ToolchainManager.pendingPackReleases.remove(packName)
-            val marker = packReleaseMarker(packName) ?: return
-            if (ensureUnredirectedExistingDir(manager.context.filesDir, manager.packReleaseMarkerDir) &&
-                pathExistsNoFollow(marker)
-            ) {
-                marker.delete()
-            }
+            deletePackReleaseMarkerLocked(packName)
         }
     }
 
@@ -71,12 +66,17 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         synchronized(ToolchainManager.packOperationLock) {
             if (packName in ToolchainManager.installsInFlight || packName in ToolchainManager.packRemovalsInFlight) return
             if (ToolchainManager.packReleaseGenerations[packName] != expectedGeneration) return
-            val marker = packReleaseMarker(packName) ?: return
-            if (ensureUnredirectedExistingDir(manager.context.filesDir, manager.packReleaseMarkerDir) &&
-                pathExistsNoFollow(marker)
-            ) {
-                marker.delete()
-            }
+            deletePackReleaseMarkerLocked(packName)
+        }
+    }
+
+    /** Caller must hold [ToolchainManager.packOperationLock]. */
+    fun deletePackReleaseMarkerLocked(packName: String) {
+        val marker = packReleaseMarker(packName) ?: return
+        if (ensureUnredirectedExistingDir(manager.context.filesDir, manager.packReleaseMarkerDir) &&
+            pathExistsNoFollow(marker)
+        ) {
+            marker.delete()
         }
     }
 
@@ -169,7 +169,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             val priorMarkerExisted = hasUnredirectedParent(manager.context.filesDir, pendingMarker) &&
                 pathExistsNoFollow(pendingMarker)
             if (priorMarkerExisted) {
-                val pending = if (Files.isSymbolicLink(pendingMarker.toPath())) {
+                val pending = if (Files.isSymbolicLink(pendingMarker.toPath()) || !pendingMarker.isFile) {
                     null
                 } else {
                     runCatching { JSONObject(pendingMarker.readText()) }.getOrNull()
@@ -208,7 +208,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             val releaseGen = if (viaPlay) markPackReleasePending(packName) else null
             state.remove(idx)
             if (!manager.writeStateFile(state)) {
-                if (!priorMarkerExisted) pendingMarker.delete()
+                if (!priorMarkerExisted) manager.deleteInstallMarker(packName)
                 if (viaPlay) clearPackReleaseMarker(packName, dropPendingRelease = true)
                 manager.failState(packName, ToolchainFailure.STORAGE)
                 return
@@ -239,12 +239,12 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         if (hasUnredirectedParent(manager.context.filesDir, pendingMarker) &&
             pathExistsNoFollow(pendingMarker)
         ) {
-            if (Files.isSymbolicLink(pendingMarker.toPath())) {
-                pendingMarker.delete()
+            if (Files.isSymbolicLink(pendingMarker.toPath()) || !pendingMarker.isFile) {
+                manager.deleteInstallMarker(packName)
             } else {
                 val pending = runCatching { JSONObject(pendingMarker.readText()) }.getOrNull()
                 if (pending != null && pending.optString("name") == name && reclaimPartialCopy(name, pending)) {
-                    pendingMarker.delete()
+                    manager.deleteInstallMarker(packName)
                 }
             }
             manager.cancel(packName)
@@ -330,8 +330,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                     continue
                 }
                 val link = paths[rel] ?: continue
-                val linkExists = try { Os.lstat(link.absolutePath); true } catch (e: Exception) { false }
-                if (linkExists && link.delete()) {
+                if (pathExistsNoFollow(link) && link.delete()) {
                     deletedAny = true
                     Logger.d(manager.tag, "Removed symlink: $key")
                 }
@@ -407,8 +406,7 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                     continue
                 }
                 val linkFile = paths[rel] ?: continue
-                val linkExists = try { Os.lstat(linkFile.absolutePath); true } catch (e: Exception) { false }
-                if (linkExists && linkFile.delete()) {
+                if (pathExistsNoFollow(linkFile) && linkFile.delete()) {
                     deletedAny = true
                     Logger.d(manager.tag, "Removed lib symlink: $linkName")
                 }
@@ -561,9 +559,9 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         val links = replaced?.optJSONObject("symlinks") ?: return
         for (linkName in links.keys()) {
             if (kept?.has(linkName) == true) continue
+            if (!isToolchainPath(ManifestPath.LINK, linkName)) continue
             val link = confinedToolchainPath(filesDir, "usr/bin/$linkName") ?: continue
-            val dangling = try { Os.lstat(link.absolutePath); !link.exists() } catch (e: Exception) { false }
-            if (dangling) link.delete()
+            if (Files.isSymbolicLink(link.toPath()) && !link.exists()) link.delete()
         }
     }
 
@@ -797,24 +795,28 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         val markers = manager.installMarkerDir.listFiles() ?: return
         for (marker in markers) {
             if (!marker.name.endsWith(".json")) continue
+            val packName = marker.name.removeSuffix(".json")
             if (Files.isSymbolicLink(marker.toPath())) {
-                marker.delete()
+                manager.deleteInstallMarker(packName)
                 continue
             }
-            val packName = marker.name.removeSuffix(".json")
             val claimed = synchronized(ToolchainManager.packOperationLock) {
                 !ToolchainManager.httpDownloads.containsKey(packName) &&
                     manager.claimPackInternal(packName, readsDeliveredPack = false)
             }
             if (!claimed) continue
             try {
-                val manifest = runCatching { JSONObject(marker.readText()) }.getOrNull()
+                val manifest = if (marker.isFile) {
+                    runCatching { JSONObject(marker.readText()) }.getOrNull()
+                } else {
+                    null
+                }
                 val name = manifest?.optString("name", "").orEmpty()
                 if (manifest != null && name.isNotEmpty()) {
                     Logger.i(manager.tag, "Reclaiming an install of $name that did not finish")
                     if (!reclaimPartialCopy(name, manifest)) continue
                 }
-                marker.delete()
+                manager.deleteInstallMarker(packName)
             } finally {
                 manager.releasePackClaimInternal(packName)
             }

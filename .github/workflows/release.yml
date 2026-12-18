@@ -297,7 +297,9 @@ jobs:
           # the section open would fail every such check; the tag is the one
           # moment the heading has to have been renamed, and this step already
           # holds the version to look for.
-          if ! grep -q "^## \[$version_name\]" CHANGELOG.md; then
+          escaped_version=${version_name//./\\.}
+          escaped_tag=${TAG//./\\.}
+          if ! grep -q "^## \[$escaped_version\]" CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no '## [$version_name]' section." \
                  "Rename the Unreleased heading to this version before tagging," \
                  "and open a fresh empty Unreleased above it."
@@ -309,12 +311,12 @@ jobs:
           # before this one. Both definitions live at the foot of the file, both
           # have been missed by hand, and neither is visible in the rendered page
           # until someone clicks the heading.
-          if ! grep -q "^\[$version_name\]: " CHANGELOG.md; then
+          if ! grep -q "^\[$escaped_version\]: " CHANGELOG.md; then
             echo "::error::CHANGELOG.md has no '[$version_name]: ' link definition." \
                  "Add it at the foot of the file beside the others."
             exit 1
           fi
-          if ! grep -q "^\[Unreleased\]: .*compare/$TAG\.\.\.HEAD" CHANGELOG.md; then
+          if ! grep -q "^\[Unreleased\]: .*compare/$escaped_tag\.\.\.HEAD" CHANGELOG.md; then
             echo "::error::CHANGELOG.md's [Unreleased] link does not compare against $TAG." \
                  "Point it at compare/$TAG...HEAD so the next section starts from this release."
             exit 1
@@ -603,6 +605,30 @@ jobs:
           python3 scripts/test-selfexe-shim.py
           python3 scripts/test-check-server-published.py
           python3 scripts/test-extension-updates.py
+
+      # The attribution checks later in this job answer "is every binary
+      # attributed" out of a table written by hand, and until this check was
+      # added nothing asked whether the table was right. This reads Termux's
+      # own TERMUX_PKG_LICENSE back for each package named in committed source
+      # (each download script's get_sonames() and check-library-attribution.py)
+      # and prints the differences, so it runs before the downloads and before
+      # Decode keystore. It fails on one difference only: a component recorded
+      # permissive where Termux declares copyleft ships with no offer of source,
+      # and the attribution checks cannot see it, because they read the same
+      # table. Everything else is reported, including a package upstream has no
+      # build.sh for, because Termux repackaging is ordinary upstream activity
+      # and a gate that failed on it would be switched off. A host that will not
+      # answer at all (a raw.githubusercontent.com outage or rate limit) ends in
+      # a printed skip on workflow_dispatch, while --require-answer on tag pushes
+      # (github.event_name == 'push') fails the run; a run that could read hardly
+      # any of the map fails either way, since that is the package names having
+      # moved and not the network. Its answers are cached on disk but stay out
+      # of the download cache below on purpose: a cache belongs to the ref that
+      # wrote it, so no tag can restore another tag's, and the key this job
+      # restores under is written on the default branch, where nothing runs
+      # this. Every release reads upstream cold.
+      - name: Compare recorded licences against Termux
+        run: python3 scripts/check-termux-licenses.py ${{ github.event_name == 'push' && '--require-answer' || '' }}
 
       - name: Install system dependencies
         # See build.yml: the runner's baked apt index goes stale as Ubuntu drops
@@ -1002,27 +1028,6 @@ jobs:
       # release rather than being caught after the artifacts exist.
       - name: Check every shipped toolchain library is attributed
         run: python3 scripts/check-library-attribution.py
-
-      # The step above answers "is every binary attributed" out of a table
-      # written by hand, and until now nothing asked whether the table was
-      # right. This reads Termux's own TERMUX_PKG_LICENSE back for each package
-      # and prints the differences. It fails on one of them only: a component
-      # recorded permissive where Termux declares copyleft ships with no offer
-      # of source, and the step above cannot see it, because it reads the same
-      # table. Everything else is reported, including a package upstream has no
-      # build.sh for, because Termux repackaging is ordinary upstream activity
-      # and a gate that failed on it would be switched off. A host that will not
-      # answer at all (a raw.githubusercontent.com outage or rate limit) ends in
-      # a printed skip on workflow_dispatch, while --require-answer on tag pushes
-      # (github.event_name == 'push') fails the run; a run that could read hardly
-      # any of the map fails either way, since
-      # that is the package names having moved and not the network. Its answers
-      # are cached on disk but stay out of the download cache above on purpose:
-      # a cache belongs to the ref that wrote it, so no tag can restore another
-      # tag's, and the key this job restores under is written on the default
-      # branch, where nothing runs this. Every release reads upstream cold.
-      - name: Compare recorded licences against Termux
-        run: python3 scripts/check-termux-licenses.py ${{ github.event_name == 'push' && '--require-answer' || '' }}
 
       # The one place both trees exist at once. The base runtime and the packs
       # are filled by different download scripts and nothing compares them

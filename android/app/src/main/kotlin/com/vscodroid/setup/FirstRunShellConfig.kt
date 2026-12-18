@@ -4,6 +4,7 @@ import android.system.Os
 import com.vscodroid.R
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
+import com.vscodroid.webview.redactToken
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -121,6 +122,7 @@ internal fun FirstRunSetup.setupGitCaBundleImpl() {
             !Files.isSymbolicLink(marker.toPath()) &&
             bundle.isFile && (bundle.length() > 0 || storePems?.isEmpty() == true) &&
             bundle.lastModified() >= (caDir?.lastModified() ?: 0) &&
+            marker.isFile &&
             runCatching { marker.readText() }.getOrNull() == fingerprint
         ) {
             return
@@ -268,8 +270,9 @@ internal fun FirstRunSetup.setupGitCoreImpl() {
     // command failed. Whitespace does not: git reads it as a config with nothing in it, which may be chosen.
     if (etcDir == null || !ensureUnredirectedDir(context.filesDir, etcDir)) {
         Logger.w(tag, "Could not prepare usr/etc for gitconfig; path is redirected or not a directory")
-    } else if (Files.isSymbolicLink(config.toPath()) || !config.exists() ||
-        runCatching { config.readText().all { it == '\u0000' } }.getOrDefault(false)
+    } else if (Files.isSymbolicLink(config.toPath()) ||
+        (!config.isDirectory && !config.isFile) ||
+        (config.isFile && runCatching { config.readText().all { it == '\u0000' } }.getOrDefault(false))
     ) {
         writeAtomically(config, { Logger.w(tag, it) }) { out ->
             out.write("[core]\n\tpager = cat\n".toByteArray())
@@ -290,7 +293,15 @@ internal fun FirstRunSetup.setupGitCoreImpl() {
 
     // git-core entry name -> the library in nativeLibraryDir it must resolve to
     val links = mutableMapOf<String, String>()
-    manifestFile.readLines().filter { it.isNotBlank() }.forEach { links[it] = "libgit.so" }
+    for (raw in manifestFile.readLines()) {
+        val entry = raw.trim()
+        if (entry.isEmpty()) continue
+        if (!isSinglePathSegment(entry)) {
+            Logger.w(tag, "Ignoring unsafe gitcore-symlinks entry: ${redactToken(entry)}")
+            continue
+        }
+        links[entry] = "libgit.so"
+    }
     for (protocol in listOf("http", "https", "ftp", "ftps")) {
         links["git-remote-$protocol"] = "libgit-remote-curl.so"
     }
@@ -623,7 +634,10 @@ private fun relinkCopilotAlias(link: File, target: String, tag: String) {
 internal fun FirstRunSetup.setupSshDefaultsImpl() {
     val homeDir = context.filesDir.absolutePath + "/home"
     val sshDir = File(homeDir, ".ssh")
-    sshDir.mkdirs()
+    if (!ensureUnredirectedDir(context.filesDir, sshDir)) {
+        Logger.w(tag, "Could not prepare home/.ssh; path is redirected or not a directory")
+        return
+    }
 
     // Set directory permissions to 700 (owner only)
     try {
@@ -717,7 +731,7 @@ internal fun FirstRunSetup.createNpmWrappersImpl() {
     if (ensureUnredirectedExistingDir(context.filesDir, binDir)) {
         for (name in listOf("npm", "npx")) {
             val script = File(binDir, name)
-            if (!Files.isSymbolicLink(script.toPath()) && !isSymlink(script) && script.isFile) {
+            if (!Files.isSymbolicLink(script.toPath()) && script.isFile) {
                 script.delete()
                 Logger.d(tag, "Removed stale $name script wrapper")
             }
@@ -727,7 +741,7 @@ internal fun FirstRunSetup.createNpmWrappersImpl() {
     // Append npm/npx functions to .bashrc if not already present
     val bashrc = File(context.filesDir, "home/.bashrc")
     holdingWriteLock(bashrc) {
-        if (!bashrc.exists()) return@holdingWriteLock
+        if (!bashrc.isFile) return@holdingWriteLock
         // Kept as bytes and written back unchanged. Decoding to search for
         // the guards is fine -- they are ASCII -- but decoding to REWRITE
         // is not: readText replaces any byte that is not valid UTF-8 with
@@ -823,7 +837,12 @@ internal fun FirstRunSetup.createNpmWrappersImpl() {
     // under this install's library directory, and android as the platform. Such a file is
     // left with the person's own lines only, and the app's go into npm's global file
     // instead, which npm finds under NPM_CONFIG_PREFIX and lets the person's own file override.
-    val ownNpmrc = File(context.filesDir, "home/.npmrc")
+    val homeDir = File(context.filesDir, "home")
+    if (!ensureUnredirectedDir(context.filesDir, homeDir)) {
+        Logger.w(tag, "Could not prepare home directory for .npmrc; path is redirected or not a directory")
+        return
+    }
+    val ownNpmrc = File(homeDir, ".npmrc")
     val linked = Files.isSymbolicLink(ownNpmrc.toPath())
     val npmrc = if (linked) File(context.filesDir, "usr/etc/npmrc") else ownNpmrc
     val bashPath = "$nativeLibDir/libbash.so"
@@ -877,64 +896,57 @@ internal fun FirstRunSetup.createNpmWrappersImpl() {
     // set it, with nothing on screen and nothing in the log to say so. The
     // owned lines are ASCII, so encoding the result back through the same
     // mapping is lossless as well.
-    val written = if (linked) {
-        val etcDir = npmrc.parentFile
-        if (etcDir == null || !ensureUnredirectedDir(context.filesDir, etcDir)) {
-            Logger.w(tag, "Could not prepare usr/etc for npmrc; path is redirected or not a directory")
-            false
-        } else {
-            holdingWriteLock(npmrc, throughLink = false) {
-                val existing = if (!Files.isSymbolicLink(npmrc.toPath()) && npmrc.isFile) {
-                    String(npmrc.readBytes(), Charsets.ISO_8859_1)
-                } else {
-                    ""
-                }
-                val carriedOver = existing
-                    .lines()
-                    .filterNot { ownedLine.containsMatchIn(it) }
-                    .dropLastWhile { it.isBlank() }
-                val expectedContent =
-                    (listOf("script-shell=$bashPath", "os=android") + carriedOver)
-                        .joinToString("\n", postfix = "\n")
-                if (existing == expectedContent && !Files.isSymbolicLink(npmrc.toPath())) {
-                    return@holdingWriteLock true
-                }
-                val ok = writeAtomically(npmrc) { it.write(expectedContent.toByteArray(Charsets.ISO_8859_1)) }
-                if (ok) {
-                    Logger.d(tag, "Updated ${npmrc.name}")
-                } else {
-                    Logger.w(tag, "Could not update ${npmrc.name}; it keeps whatever it held before")
-                }
-                ok
-            }
-        }
-    } else {
-        holdingWriteLock(npmrc, throughLink = false) {
-            val existing = if (npmrc.exists()) String(npmrc.readBytes(), Charsets.ISO_8859_1) else ""
-            val carriedOver = existing
-                .lines()
-                .filterNot { ownedLine.containsMatchIn(it) }
-                .dropLastWhile { it.isBlank() }
-            val expectedContent =
-                (listOf("script-shell=$bashPath", "os=android") + carriedOver)
-                    .joinToString("\n", postfix = "\n")
-            // Compared against that same decoding rather than a second `readText`.
-            // A file holding one byte that is not valid UTF-8 would never compare
-            // equal to what was just written to it, so every launch would rewrite an
-            // already-correct file for ever.
-            if (existing == expectedContent) return@holdingWriteLock true
-            npmrc.parentFile?.mkdirs()
-            val ok = writeAtomically(npmrc) { it.write(expectedContent.toByteArray(Charsets.ISO_8859_1)) }
-            if (ok) {
-                Logger.d(tag, "Updated ${npmrc.name}")
-            } else {
-                Logger.w(tag, "Could not update ${npmrc.name}; it keeps whatever it held before")
-            }
-            ok
-        }
-    }
+    val written = reconcileNpmrcFile(npmrc, bashPath, ownedLine, replaceSymlink = linked)
     // Only once the global file holds the lines: until then the linked file's are all npm has.
     if (linked && written) dropDeviceLinesFromLinkedNpmrc(ownNpmrc)
+}
+
+
+private fun FirstRunSetup.reconcileNpmrcFile(
+    npmrc: File,
+    bashPath: String,
+    ownedLine: Regex,
+    replaceSymlink: Boolean,
+): Boolean {
+    val parentDir = npmrc.parentFile
+    if (parentDir == null || !ensureUnredirectedDir(context.filesDir, parentDir)) {
+        Logger.w(tag, "Could not prepare ${parentDir?.name ?: npmrc.name} for npmrc; path is redirected or not a directory")
+        return false
+    }
+    return holdingWriteLock(npmrc, throughLink = false) {
+        val isLink = Files.isSymbolicLink(npmrc.toPath())
+        if (!replaceSymlink && (isLink || (npmrc.exists() && !npmrc.isFile))) {
+            Logger.w(tag, "Skipping ${npmrc.name}: path is not a regular file")
+            return@holdingWriteLock false
+        }
+        val existing = if (!isLink && npmrc.isFile) {
+            runCatching { String(npmrc.readBytes(), Charsets.ISO_8859_1) }.getOrElse {
+                Logger.w(tag, "Could not read ${npmrc.name}; it keeps whatever it held before")
+                return@holdingWriteLock false
+            }
+        } else {
+            ""
+        }
+        val carriedOver = existing
+            .lines()
+            .filterNot { ownedLine.containsMatchIn(it) }
+            .dropLastWhile { it.isBlank() }
+        val expectedContent =
+            (listOf("script-shell=$bashPath", "os=android") + carriedOver)
+                .joinToString("\n", postfix = "\n")
+        // Compared against that same decoding rather than a second `readText`.
+        // A file holding one byte that is not valid UTF-8 would never compare
+        // equal to what was just written to it, so every launch would rewrite an
+        // already-correct file for ever.
+        if (existing == expectedContent && !isLink) return@holdingWriteLock true
+        val ok = writeAtomically(npmrc) { it.write(expectedContent.toByteArray(Charsets.ISO_8859_1)) }
+        if (ok) {
+            Logger.d(tag, "Updated ${npmrc.name}")
+        } else {
+            Logger.w(tag, "Could not update ${npmrc.name}; it keeps whatever it held before")
+        }
+        ok
+    }
 }
 
 
@@ -950,6 +962,7 @@ internal fun FirstRunSetup.createNpmWrappersImpl() {
  */
 internal fun FirstRunSetup.dropDeviceLinesFromLinkedNpmrc(link: File) {
     holdingWriteLock(link) {
+        if (!link.isFile) return@holdingWriteLock
         // Latin-1 and a split on the line feed alone, so every other byte comes back as it was.
         val lines = try {
             String(link.readBytes(), Charsets.ISO_8859_1).split("\n")
@@ -1291,7 +1304,7 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
 internal fun FirstRunSetup.ensureToolchainEnvSourcingImpl() {
     val bashrc = File(context.filesDir, "home/.bashrc")
     holdingWriteLock(bashrc) {
-        if (!bashrc.exists()) return@holdingWriteLock
+        if (!bashrc.isFile) return@holdingWriteLock
         // Bytes through unchanged, decoded only to search. See
         // [createNpmWrappers] for why the round trip would be lossy.
         val existing = bashrc.readBytes()
@@ -1457,7 +1470,7 @@ esac
 internal fun FirstRunSetup.ensurePromptFixImpl() {
     val bashrc = File(context.filesDir, "home/.bashrc")
     holdingWriteLock(bashrc) {
-        if (!bashrc.exists()) return@holdingWriteLock
+        if (!bashrc.isFile) return@holdingWriteLock
 
         // Latin-1, not UTF-8, and the choice is load-bearing twice over. It maps
         // every one of the 256 byte values to exactly one character and back, so
@@ -1556,7 +1569,7 @@ internal fun FirstRunSetup.ensurePromptFixImpl() {
 internal fun FirstRunSetup.ensureStartupDirGuardImpl() {
     val bashrc = File(context.filesDir, "home/.bashrc")
     holdingWriteLock(bashrc) {
-        if (!bashrc.exists()) return@holdingWriteLock
+        if (!bashrc.isFile) return@holdingWriteLock
 
         val bytes = bashrc.readBytes()
         val content = String(bytes, Charsets.ISO_8859_1)
@@ -1849,6 +1862,10 @@ internal fun FirstRunSetup.ensurePipConfigImpl() {
     val content = pipConfigContent(minor, opensslMajor)
     holdingWriteLock(conf) {
         val existing = if (conf.exists()) {
+            if (!conf.isFile) {
+                Logger.w(tag, "Skipping ${conf.path}: path is not a regular file")
+                return@holdingWriteLock
+            }
             // A file that cannot be read may be the user's, and is left alone.
             runCatching { conf.readText() }.getOrElse {
                 Logger.w(tag, "Could not read ${conf.path}; leaving it alone")
@@ -2147,6 +2164,10 @@ internal fun FirstRunSetup.createWelcomeProjectImpl() {
  */
 internal fun FirstRunSetup.createStorageSymlinksImpl() {
     val homeDir = File(context.filesDir, "home")
+    if (!ensureUnredirectedExistingDir(context.filesDir, homeDir)) {
+        Logger.w(tag, "Could not prepare home directory for projects symlink; path is redirected or missing")
+        return
+    }
     val projectsDir = Environment.getProjectsDir(context)
 
     // ~/projects -> the projects dir, wherever this install keeps it (convenience symlink)

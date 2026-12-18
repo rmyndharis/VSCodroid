@@ -1337,7 +1337,9 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                 // The claims are what keep this off a path somebody is streaming
                 // into right now; see [consumeStaleUploadRecord]. The path the event named, also
                 // for a delete looked up under the name a rename that gave way left ([resolvedAtRun]).
-                if (!File(queued.localPath).isFile) consumeStaleUploadRecordImpl(queued.localPath)
+                if (!Files.isRegularFile(File(queued.localPath).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    consumeStaleUploadRecordImpl(queued.localPath)
+                }
                 // A save held back for this path has nothing left to send, and a file
                 // made again under the name is a new document that its own create
                 // writes, which ends a hold too. Left standing until then, the hold was
@@ -1669,26 +1671,33 @@ private fun SafSyncEngine.removeSentThere(session: WatchSession, job: SyncJob, k
  * Whether what [job] takes out of a folder the device keeps, now at [now] in the mirror, can go: a file once the device
  * holds at its new place what the mirror has there, if it still has anything; a folder once nothing is left in it.
  */
-private fun SafSyncEngine.canTakeOut(job: SyncJob, now: File, access: OutboundAccess?): Boolean {
+internal fun SafSyncEngine.canTakeOut(job: SyncJob, now: File, access: OutboundAccess?): Boolean {
     val tree = job.safTreeUri ?: return false
     if (job.isDirectory) {
         // Gone already, or unasked: what follows tells the two apart.
         val uri = job.safDocUri ?: return true
-        return runCatching { listChildDocuments(tree, DocumentsContract.getDocumentId(uri)).isEmpty() }.getOrDefault(false)
+        return holdsNothing(tree, DocumentsContract.getDocumentId(uri))
     }
-    if (isLink(now) || !now.isFile) return true
-    val relative = now.toRelativeString(job.mirrorRoot ?: return false)
+    val mirrorRoot = job.mirrorRoot ?: return false
+    if (!Files.isRegularFile(now.toPath(), LinkOption.NOFOLLOW_LINKS)) return true
+    val relative = now.toRelativeString(mirrorRoot)
     val uri = resolveDocumentUriImpl(tree, relative, access) ?: return false
-    val held = runCatching { now.inputStream().use { sha256(it, Long.MAX_VALUE)?.first } }.getOrNull() ?: return false
-    return held.contentEquals(deviceSha256(uri, now.length()))
+    val (held, length) = runCatching {
+        openOutboundSource(now, mirrorRoot).use { source ->
+            sha256(source.input, Long.MAX_VALUE)
+        }
+    }.getOrNull() ?: return false
+    return held.contentEquals(deviceSha256(uri, length))
 }
 
 /** Whether the device holds one document named [name] in the folder at [parent] of [tree], and said so. */
-private fun SafSyncEngine.holdsOnly(tree: Uri, parent: String, name: String, access: OutboundAccess?): Boolean {
+internal fun SafSyncEngine.holdsOnly(tree: Uri, parent: String, name: String, access: OutboundAccess?): Boolean {
     // A drain can outlive its folder, and the cache then answers a path with the next folder's documents.
     if (tree != cacheTree) return false
     val uri = resolveDocumentUriImpl(tree, parent, access) ?: return false
-    return runCatching { listChildDocuments(tree, DocumentsContract.getDocumentId(uri))[name]?.size == 1 }.getOrDefault(false)
+    return runCatching {
+        listChildDocuments(tree, DocumentsContract.getDocumentId(uri))[name]?.singleOrNull() != null
+    }.getOrDefault(false)
 }
 
 /**

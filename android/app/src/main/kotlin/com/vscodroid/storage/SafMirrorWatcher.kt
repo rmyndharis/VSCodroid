@@ -330,6 +330,7 @@ internal fun SafSyncEngine.watchChangesDuringOpenImpl(mirrorDir: File): ChangesD
  */
 internal fun SafSyncEngine.watchMadeDuringOpen(changes: ChangesDuringOpen, dir: File, mirrorDir: File) {
     try {
+        if (!Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS) || hasSymlinkSegmentUnder(dir, mirrorDir)) return
         val identity = directoryKeyOf(dir) ?: return
         changes.watchMade(dir, identity, openWatch(changes, dir, identity, mirrorDir))
         appendMark(changes.mark, watchLines(mirrorDir, mapOf(identity to dir)))
@@ -651,12 +652,20 @@ internal fun SafSyncEngine.pruneStaleWatchers(owner: WatchSession) {
         if (owner !== session) return
         watchers.keys.toList()
     }
-    val stale = current.filter { !it.isDirectory || directoryKeyOf(it) == null }
+    val root = owner.root
+    val stale = current.filter {
+        !Files.isDirectory(it.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            (root != null && hasSymlinkSegmentUnder(it, root)) ||
+            directoryKeyOf(it) == null
+    }
     if (stale.isEmpty()) return
     synchronized(watchersLock) {
         if (owner !== session) return
         for (dir in stale) {
-            if (!dir.isDirectory || directoryKeyOf(dir) == null) {
+            if (!Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+                (root != null && hasSymlinkSegmentUnder(dir, root)) ||
+                directoryKeyOf(dir) == null
+            ) {
                 watchers.remove(dir)?.stopWatching()
                 watchedDirectoryKeys.remove(dir.absolutePath)
             }
@@ -1372,16 +1381,16 @@ internal fun SafSyncEngine.renamesPending(
 
 /**
  * A path beside [path], under [rootDir], that neither the mirror nor the device holds, for a folder that moves out of
- * the way of one that takes its name; null when the device says it holds that name too. Named after the folder, so
- * that one left there by a process killed between the two steps says whose it is.
+ * the way of one that takes its name; null when the device holds that name or could not be asked. Named after the
+ * folder, so that one left there by a process killed between the two steps says whose it is.
  */
-private fun SafSyncEngine.freeNameBeside(rootDir: File, safTreeUri: Uri, path: String): String? {
+internal fun SafSyncEngine.freeNameBeside(rootDir: File, safTreeUri: Uri, path: String): String? {
     val name = "${File(path).name}.moving-${System.currentTimeMillis()}"
     val parent = parentPathOf(path)
     val candidate = if (parent.isEmpty()) name else "$parent/$name"
     return candidate.takeIf {
         Files.notExists(File(rootDir, it).toPath(), LinkOption.NOFOLLOW_LINKS) &&
-            cachedDocId(safTreeUri, it) == null && providerHoldsImpl(safTreeUri, it) != true
+            cachedDocId(safTreeUri, it) == null && providerHoldsImpl(safTreeUri, it) == false
     }
 }
 

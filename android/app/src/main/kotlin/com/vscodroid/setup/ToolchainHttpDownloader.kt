@@ -134,9 +134,11 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
         manager.reportState(packName, AssetPackStatus.PENDING, 0, download.transferId)
 
         manager.ioExecutor.execute {
+            val downloadRoot = File(manager.context.cacheDir, "toolchain-download")
             val tempDir = toolchainTempDir(manager.context.cacheDir, packName)
             val zipFile = File(tempDir, "$packName.zip")
             val extractDir = File(tempDir, packName)
+            var stagingCreated = false
 
             try {
                 if (download.cancelled) {
@@ -161,7 +163,17 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                     return@execute
                 }
 
-                tempDir.mkdirs()
+                if (!ensureUnredirectedDir(manager.context.cacheDir, downloadRoot) ||
+                    !ensureUnredirectedDir(manager.context.cacheDir, tempDir)
+                ) {
+                    Logger.e(
+                        manager.tag,
+                        "Could not prepare cache/toolchain-download for $packName; path is redirected or not a directory",
+                    )
+                    manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
+                    return@execute
+                }
+                stagingCreated = true
 
                 if (download.cancelled) {
                     Logger.i(manager.tag, "HTTP download cancelled for $packName")
@@ -210,12 +222,21 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                 // Extract: report as TRANSFERRING (file copy phase)
                 download.percent = 90
                 manager.reportState(packName, AssetPackStatus.TRANSFERRING, 90, download.transferId)
-                StorageManager.deleteRecursive(extractDir, manager.context.filesDir.parentFile)
-                if (extractDir.exists() || Files.isSymbolicLink(extractDir.toPath())) {
+                if (!ensureUnredirectedDir(manager.context.cacheDir, downloadRoot) ||
+                    !hasUnredirectedParent(manager.context.cacheDir, extractDir)
+                ) {
                     manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
                     return@execute
                 }
-                extractDir.mkdirs()
+                StorageManager.deleteRecursive(extractDir, manager.context.filesDir.parentFile)
+                if (pathExistsNoFollow(extractDir)) {
+                    manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
+                    return@execute
+                }
+                if (!ensureUnredirectedDir(manager.context.cacheDir, extractDir)) {
+                    manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
+                    return@execute
+                }
                 try {
                     extractZip(zipFile, extractDir, isCancelled = { download.cancelled })
                 } catch (e: IOException) {
@@ -274,7 +295,9 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                 manager.failState(packName, ToolchainFailure.INTERNAL, download.transferId)
             } finally {
                 val heldThePack = synchronized(download) { ToolchainManager.httpDownloads.remove(packName, download) }
-                StorageManager.deleteRecursive(tempDir, manager.context.filesDir.parentFile)
+                if (stagingCreated && hasUnredirectedParent(manager.context.cacheDir, tempDir)) {
+                    StorageManager.deleteRecursive(tempDir, manager.context.filesDir.parentFile)
+                }
                 if (heldThePack && download.cancelled) {
                     manager.reportState(packName, AssetPackStatus.CANCELED, 0, download.transferId)
                 }
@@ -727,6 +750,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
      */
     fun sweepAbandonedDownloadsSync() {
         val root = File(manager.context.cacheDir, "toolchain-download")
+        if (!ensureUnredirectedExistingDir(manager.context.cacheDir, root)) return
         val entries = root.listFiles() ?: return
         val inFlight = ToolchainManager.packsDownloading().keys + ToolchainManager.installsInFlight
         val now = System.currentTimeMillis()

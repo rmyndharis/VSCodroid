@@ -159,6 +159,9 @@ class NodeService : Service() {
     @Volatile
     private var stopInFlight = false
 
+    @Volatile
+    private var destroyed = false
+
     /**
      * Whether a temporary away origin must be released when the current stop or restart ends.
      *
@@ -282,7 +285,7 @@ class NodeService : Service() {
 
             StartCommand.HOLD_REFUSED -> {
                 Logger.w(tag, "Foreground promotion for first-run setup hold was refused; stopping hold")
-                stopSelf()
+                if (!stopInFlight) stopSelf()
                 START_NOT_STICKY
             }
 
@@ -330,7 +333,9 @@ class NodeService : Service() {
                 // false: nothing was launched, so `server.log` has nothing from
                 // this episode. See [onServerGaveUp].
                 onServerGaveUp?.invoke(false)
-                stopSelf()
+                // When a stop is already running off-main, stopEnded calls stopSelf once
+                // teardown completes so we do not interrupt shutdown or away-origin release.
+                if (!stopInFlight) stopSelf()
                 START_NOT_STICKY
             }
         }
@@ -338,10 +343,12 @@ class NodeService : Service() {
 
     override fun onDestroy() {
         Logger.i(tag, "Service destroying")
+        destroyed = true
         isServiceRunning = false
         servingProcessWide = false
         stopInFlight = false
         stopInFlightProcessWide = false
+        releaseOriginOnStop?.set(false)
         // Scope first, then the process (the same order [shutdown] uses), for the
         // reason it writes down: a coroutine still inside the readiness poll
         // would otherwise get a window in which it can observe a server being
@@ -607,7 +614,7 @@ class NodeService : Service() {
                     // one that threw: the process outlives the service, and opening the editor
                     // again must try home. A restart keeps the current origin so the open
                     // editor stays on the same page and keeps its unsaved changes.
-                    if (releaseFlag.getAndSet(false)) processes.releaseAwayOrigin()
+                    if (!destroyed && releaseFlag.getAndSet(false)) processes.releaseAwayOrigin()
                 }
             },
             onMain = mainExecutor,
@@ -626,12 +633,13 @@ class NodeService : Service() {
      * first server of a process.
      */
     private fun stopEnded() {
+        if (destroyed) return
         val release = releaseOriginOnStop
         if (release?.getAndSet(false) == true) {
             // Keep stopInFlight set until the blocking away-origin release completes off-main.
             val processes = processManager
             stopOffMainThread(
-                stop = { processes.releaseAwayOrigin() },
+                stop = { if (!destroyed) processes.releaseAwayOrigin() },
                 onMain = mainExecutor,
                 ended = ::stopEnded,
             )

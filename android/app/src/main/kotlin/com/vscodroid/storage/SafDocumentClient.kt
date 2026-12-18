@@ -416,6 +416,12 @@ internal fun SafSyncEngine.walkTreeImpl(
     if (answer.hasUnsafeNames) {
         gaps.unsafeNameFolders.add(parentRelPath)
     }
+    if (answer.hasUnknownMissingId) {
+        complete = false
+        skipped.add(parentRelPath)
+        gaps.unreadFolders.add(parentRelPath)
+        if (parentRelPath.isNotEmpty()) forgetCachedSubtree(treeUri, parentRelPath)
+    }
 
     // Cursor is closed before caching or descending so at most one CursorWindow is held open
     // at any depth, and duplicated names are filtered out before populating docIdCache.
@@ -437,8 +443,19 @@ internal fun SafSyncEngine.walkTreeImpl(
     } else {
         emptySet()
     }
-    // Documents the editor does not show for their names, of either kind; the open says how many.
-    gaps.unusableNames += answer.leftOutByName + answer.repeatedNames.size
+    if (answer.missingIdNames.isNotEmpty()) {
+        complete = false
+        for (name in answer.missingIdNames) {
+            val path = if (parentRelPath.isEmpty()) name else "$parentRelPath/$name"
+            if (path !in repeatedPaths) {
+                skipped.add(path)
+                forgetCachedSubtree(treeUri, path)
+            }
+        }
+    }
+    val droppedRepeated = answer.entries.count { it.relativePath in repeatedPaths }
+    // Documents the editor does not show for their names or missing IDs; the open says how many.
+    gaps.unusableNames += answer.leftOutByName + droppedRepeated
 
     for (entry in answer.entries) {
         if (entry.relativePath in repeatedPaths) continue
@@ -483,7 +500,11 @@ private class DirectoryAnswer(
     val entries: List<DocumentInfo>,
     /** Names the directory lists more than once. */
     val repeatedNames: Set<String>,
-    /** Rows left out for a name that cannot stand as a path segment, and the later rows of each repeated name. */
+    /** Safe display names whose row carried a null or empty document ID. */
+    val missingIdNames: Set<String>,
+    /** Whether at least one row with a null or empty document ID also had an unsafe display name. */
+    val hasUnknownMissingId: Boolean,
+    /** Rows left out for a missing ID, an unusable name, or later rows of a repeated name. */
     val leftOutByName: Int,
     /** Whether at least one child in this directory was skipped because its name failed [isSafeSegment]. */
     val hasUnsafeNames: Boolean,
@@ -508,6 +529,8 @@ private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentR
 
     val entries = ArrayList<DocumentInfo>()
     val repeatedNames = LinkedHashSet<String>()
+    val missingIdNames = LinkedHashSet<String>()
+    var hasUnknownMissingId = false
     val skippedOnPurpose = ArrayList<String>()
     var leftOutByName = 0
     var hasUnsafeNames = false
@@ -562,7 +585,14 @@ private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentR
                 if (docId.isNullOrEmpty()) {
                     Logger.w(tag, "Skipped a document without a document ID")
                     leftOutByName++
-                    hasUnsafeNames = true
+                    if (name != null && isSafeSegment(name)) {
+                        missingIdNames.add(name)
+                        if (!seenNames.add(name)) {
+                            repeatedNames.add(name)
+                        }
+                    } else {
+                        hasUnknownMissingId = true
+                    }
                     continue
                 }
 
@@ -626,7 +656,10 @@ private fun SafSyncEngine.askForChildren(treeUri: Uri, childrenUri: Uri, parentR
         )
         return null
     }
-    return DirectoryAnswer(entries, repeatedNames, leftOutByName, hasUnsafeNames, skippedOnPurpose, loading, failed)
+    return DirectoryAnswer(
+        entries, repeatedNames, missingIdNames, hasUnknownMissingId,
+        leftOutByName, hasUnsafeNames, skippedOnPurpose, loading, failed,
+    )
 }
 
 
@@ -1196,15 +1229,19 @@ internal fun SafSyncEngine.findChildDocument(
     readChildren(treeUri, parentDocId) { childName, read ->
         if (childName != name) return@readChildren
         if (found != null) throw IOException("The device directory has ambiguous names")
-        found = read()
+        found = read() ?: throw IOException("Document listing returned an empty document ID")
     }
     return found
 }
 
 
-/** Every child of [parentDocId] by name, the names a provider lists twice with every document that carries them. */
-internal fun SafSyncEngine.listChildDocuments(treeUri: Uri, parentDocId: String): Map<String, List<ChildDocument>> {
-    val children = HashMap<String, MutableList<ChildDocument>>()
+/**
+ * Every child of [parentDocId] by name, the names a provider lists twice with every document that carries them.
+ * A null element marks a row whose document ID was null or empty so callers fail closed for that name without
+ * failing unrelated siblings in the same directory.
+ */
+internal fun SafSyncEngine.listChildDocuments(treeUri: Uri, parentDocId: String): Map<String, List<ChildDocument?>> {
+    val children = HashMap<String, MutableList<ChildDocument?>>()
     readChildren(treeUri, parentDocId) { name, read ->
         if (name != null) children.getOrPut(name) { ArrayList() } += read()
     }
@@ -1238,7 +1275,7 @@ internal fun SafSyncEngine.folderAt(treeUri: Uri, parent: Uri, name: String): Ur
  * not finished or has failed is an error, not a short list: a name missing from it would be made again.
  */
 private fun SafSyncEngine.readChildren(
-    treeUri: Uri, parentDocId: String, visit: (String?, () -> ChildDocument) -> Unit,
+    treeUri: Uri, parentDocId: String, visit: (String?, () -> ChildDocument?) -> Unit,
 ) {
     val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
     val listing = context.contentResolver.query(
@@ -1262,13 +1299,16 @@ private fun SafSyncEngine.readChildren(
         while (cursor.moveToNext()) {
             visit(cursor.getString(nameIndex)) {
                 val docId = cursor.getString(idIndex)
-                if (docId.isNullOrEmpty()) throw IOException("Document listing returned an empty document ID")
-                val mime = cursor.getString(mimeIndex)
-                ChildDocument(
-                    docId,
-                    mime?.takeIf { '/' in it }
-                        ?.let { it == DocumentsContract.Document.MIME_TYPE_DIR },
-                )
+                if (docId.isNullOrEmpty()) {
+                    null
+                } else {
+                    val mime = cursor.getString(mimeIndex)
+                    ChildDocument(
+                        docId,
+                        mime?.takeIf { '/' in it }
+                            ?.let { it == DocumentsContract.Document.MIME_TYPE_DIR },
+                    )
+                }
             }
         }
     }
@@ -1370,6 +1410,7 @@ internal fun SafSyncEngine.deleteFromSafImpl(safDocUri: Uri): Boolean = try {
  */
 @JvmName("providerHolds")
 internal fun SafSyncEngine.providerHoldsImpl(treeUri: Uri, relativePath: String): Boolean? {
+    if (relativePath.isEmpty()) return null
     var currentDocId = DocumentsContract.getTreeDocumentId(treeUri)
     for (segment in relativePath.split("/")) {
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, currentDocId)
@@ -1393,9 +1434,8 @@ internal fun SafSyncEngine.providerHoldsImpl(treeUri: Uri, relativePath: String)
                 while (cursor.moveToNext()) {
                     if (cursor.getString(nameIndex) == segment) {
                         val docId = cursor.getString(idIndex)
-                        if (docId.isNullOrEmpty()) return null
+                        if (docId.isNullOrEmpty() || found != null) return null
                         found = docId
-                        break
                     }
                 }
                 found ?: return false

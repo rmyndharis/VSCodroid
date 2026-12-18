@@ -3567,7 +3567,7 @@ class SafSyncEngine(internal val context: Context) {
          */
         internal fun isSafeSegment(name: String?): Boolean =
             !name.isNullOrEmpty() && name != "." && name != ".." &&
-                name.none { it == '/' || it == '\\' }
+                name.none { it == '/' || it == '\\' || it == '\u0000' }
 
         /**
          * Whether the directory [path] really sits at or under [confine], which is a

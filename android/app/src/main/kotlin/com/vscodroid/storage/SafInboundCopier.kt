@@ -387,20 +387,25 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         // [copyDocumentToLocal] stages its bytes and renames, and a
         // rename replaces a link. What carries bytes out of the mirror is a link
         // above the file, which is exactly what this resolves.
-        if (!resolvesInside(localPath.parentFile, confine)) {
+        if (!resolvesInside(localPath.parentFile, confine) ||
+            localPath.parentFile?.let { hasSymlinkSegmentUnder(it, mirrorDir) } == true ||
+            (doc.isDirectory && hasSymlinkSegmentUnder(localPath, mirrorDir))
+        ) {
             Logger.w(
                 tag,
                 "Not copying ${doc.relativePath} in: the directory it would be " +
-                    "written in resolves outside the mirror",
+                    "written in resolves outside the mirror or through a symbolic link",
             )
+            // The device holds a document this sync did not read, which is
+            // exactly what the set means and what keeps a local file of that
+            // name from opening it with "wt" and truncating it.
+            unfetched.add(localPath.absolutePath)
             if (!doc.isDirectory) {
                 failedCopies++
-                // The device holds a document this sync did not read, which is
-                // exactly what the set means and what keeps a local file of that
-                // name from opening it with "wt" and truncating it.
-                unfetched.add(localPath.absolutePath)
                 filesDone++
                 onProgress(filesDone, totalFiles)
+            } else {
+                listingGaps.unusableNames++
             }
             continue
         }
@@ -446,142 +451,157 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
             // job offered between the sync and the thread that would run it
             // is discarded before anything executes it. The sync already
             // owns this moment; it is on the IO dispatcher and mid-copy.
-            if (localPath.exists() && localPath.absolutePath in unfinishedUploads) {
-                val mutation = claimProviderMutation(doc.uri)
-                if (mutation == null) {
-                    keptLocal++
-                    deferWriteBack(localPath, doc.uri)
-                    filesDone++
-                    onProgress(filesDone, totalFiles)
-                    continue
-                }
-                try {
-                    // The journal line is not the licence the comment above reads
-                    // it as. It says a write started here and did not finish; it
-                    // says nothing about what touched the document between then
-                    // and now, and the window is as long as the app was away. A
-                    // user who edits that file on the device before opening the
-                    // app again, or another app that rewrites it, leaves a
-                    // document this branch used to overwrite with `"wt"`, which
-                    // truncates at open. The bytes were gone and nothing had been
-                    // kept.
-                    //
-                    // [deviceIsTruncatedMirror] is what the comment above assumed
-                    // rather than checked: the interrupted write leaves a strict
-                    // prefix of the mirror, so anything else came from somewhere
-                    // else. In the expected case it costs one provider read and
-                    // no copy, which is why it is asked before the set-aside
-                    // rather than instead of it: routing every repair through
-                    // [setAsideDeviceCopy] would keep a `.device-` copy of this
-                    // app's own half-written bytes, and phase 2b would then put
-                    // that copy on the device.
-                    //
-                    // Not for a line whose every try failed before the provider was handed a stream:
-                    // nothing of this app's is on the device then, and a prefix there is what another
-                    // app left, by cutting the end of the text.
-                    val isPartlyWritten = localPath.absolutePath in partlyWritten
-                    var matchedPreviousRecord = false
-                    val deviceCopy = when {
-                        anotherMirrorWritesDocument(doc.uri, mirrorDir) -> DeviceCopyOutcome.IN_FLIGHT
-                        isPartlyWritten && deviceIsTruncatedMirror(doc.uri, localPath, mirrorDir, doc.size) -> null
-                        deviceMatchesPreviousRecord(previousRecord, doc, localPath) -> {
-                            matchedPreviousRecord = true
-                            null
-                        }
-                        else -> setAsideDeviceCopy(doc, localPath, mirrorDir)
-                    }
-                    if (deviceCopy == DeviceCopyOutcome.IN_FLIGHT) {
-                        keptLocal++
-                        val wait = heldBefore[localPath.absolutePath]
-                            ?.let { minOf(it.wait * 2, HELD_BACK_RETRY_MAX_MS) }
-                            ?: HELD_BACK_RETRY_FIRST_MS
-                        heldBack[localPath.absolutePath] =
-                            HeldBackSave(doc.uri, SystemClock.elapsedRealtime() + wait, wait)
-                        Logger.w(
-                            tag,
-                            "Deferring ${doc.relativePath}: its device copy was involved " +
-                                "in another write, so the mirror keeps its copy and " +
-                                "retries when that write finishes",
-                        )
-                        announceLost(localPath)
-                        filesDone++
-                        onProgress(filesDone, totalFiles)
-                        continue
-                    }
-                    if (deviceCopy == DeviceCopyOutcome.UNAVAILABLE) {
-                        // Held back, not abandoned, and the record is deliberately
-                        // NOT consumed: the mirror keeps the only complete copy,
-                        // unvouched, and the next open tries the whole repair
-                        // again. Writing anyway would be the loss this guard
-                        // exists to prevent.
-                        keptLocal++
-                        // The device holds a document this sync did not read, which
-                        // is what the set means and what stops the next save opening
-                        // it with "wt" and truncating it. Recorded here for the same
-                        // reason the confine refusal, the size skip and a failed copy
-                        // all record it: this branch ends the same way, having
-                        // declined to read the device copy. Without it the refusal
-                        // protects the document for exactly as long as the sync runs,
-                        // and the first edit afterwards overwrites the bytes it would
-                        // not overwrite here. Self-clearing: `initialSync` scrubs the
-                        // mirror's prefix on every reopen, so a later sync that CAN
-                        // set the device copy aside leaves the path out again.
-                        unfetched.add(localPath.absolutePath)
-                        Logger.w(
-                            tag,
-                            "Not replacing ${doc.relativePath}: its device copy is not the " +
-                                "unfinished upload this app left and could not be set " +
-                                "aside, so the mirror keeps its copy and the next open " +
-                                "tries again",
-                        )
-                        // Said on screen as well, for the reason every sibling
-                        // path here says it: the mirror now holds a copy no other
-                        // app can see, that an uninstall takes with it, and a log
-                        // line is not an answer to a user who thinks they saved.
-                        // Throttled twice over, per path here and per interval in
-                        // SafStorageManager, so a folder full of them is one
-                        // notice rather than a wall of them.
-                        announceLost(localPath)
-                        filesDone++
-                        onProgress(filesDone, totalFiles)
-                        continue
-                    }
+            if (localPath.absolutePath in unfinishedUploads) {
+                if (!Files.isRegularFile(localPath.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                     unfinishedUploads.remove(localPath.absolutePath)
-                    keptLocal++
-                    if (deviceCopy == DeviceCopyOutcome.PRESERVED) setAside++
-                    Logger.i(
-                        tag,
-                        when (deviceCopy) {
-                            null ->
-                                if (matchedPreviousRecord) {
-                                    "Kept the mirror of ${doc.relativePath}: its device copy " +
-                                        "still matches the previous sync"
-                                } else {
-                                    "Kept the mirror of ${doc.relativePath}: its device copy " +
-                                        "was an upload this app did not finish"
-                                }
-                            // The line a maintainer reads to explain a `.device-` file in
-                            // a user's folder, so it is said only where one was really
-                            // left behind. It used to be said for the identical-bytes case
-                            // too, which is the case that deletes its own copy again.
-                            DeviceCopyOutcome.PRESERVED ->
-                                "Kept the mirror of ${doc.relativePath}: its device copy " +
-                                    "did not come from an unfinished upload and was " +
-                                    "preserved first"
-                            else ->
-                                "Kept the mirror of ${doc.relativePath}: its device copy " +
-                                    "did not come from an unfinished upload and holds the " +
-                                    "same bytes, so nothing was set aside"
-                        },
-                    )
-                    if (!writeLocalToSafImpl(localPath, doc.uri, mirrorDir, mutation) && isLink(localPath)) {
-                        consumeStaleUploadRecordImpl(localPath.absolutePath)
+                    consumeStaleUploadRecordImpl(localPath.absolutePath)
+                } else {
+                    val mutation = claimProviderMutation(doc.uri)
+                    if (mutation == null) {
+                        keptLocal++
+                        deferWriteBack(localPath, doc.uri)
+                        filesDone++
+                        onProgress(filesDone, totalFiles)
+                        continue
                     }
-                    filesDone++
-                    onProgress(filesDone, totalFiles)
-                    continue
-                } finally {
-                    releaseProviderMutation(mutation)
+                    try {
+                        // The journal line is not the licence the comment above reads
+                        // it as. It says a write started here and did not finish; it
+                        // says nothing about what touched the document between then
+                        // and now, and the window is as long as the app was away. A
+                        // user who edits that file on the device before opening the
+                        // app again, or another app that rewrites it, leaves a
+                        // document this branch used to overwrite with `"wt"`, which
+                        // truncates at open. The bytes were gone and nothing had been
+                        // kept.
+                        //
+                        // [deviceIsTruncatedMirror] is what the comment above assumed
+                        // rather than checked: the interrupted write leaves a strict
+                        // prefix of the mirror, so anything else came from somewhere
+                        // else. In the expected case it costs one provider read and
+                        // no copy, which is why it is asked before the set-aside
+                        // rather than instead of it: routing every repair through
+                        // [setAsideDeviceCopy] would keep a `.device-` copy of this
+                        // app's own half-written bytes, and phase 2b would then put
+                        // that copy on the device.
+                        //
+                        // Check [deviceMatchesPreviousRecord] before [deviceIsTruncatedMirror]
+                        // so an unchanged device copy whose bytes happen to be a prefix of an
+                        // append edit seeds deviceSeen and downgrades the journal line rather
+                        // than being misclassified as a truncated partial upload.
+                        //
+                        // Not for a line whose every try failed before the provider was handed a stream:
+                        // nothing of this app's is on the device then, and a prefix there is what another
+                        // app left, by cutting the end of the text.
+                        val isPartlyWritten = localPath.absolutePath in partlyWritten
+                        var matchedPreviousRecord = false
+                        val deviceCopy = when {
+                            anotherMirrorWritesDocument(doc.uri, mirrorDir) -> DeviceCopyOutcome.IN_FLIGHT
+                            deviceMatchesPreviousRecord(previousRecord, doc, localPath) -> {
+                                matchedPreviousRecord = true
+                                null
+                            }
+                            isPartlyWritten && deviceIsTruncatedMirror(doc.uri, localPath, mirrorDir, doc.size) -> null
+                            else -> setAsideDeviceCopy(doc, localPath, mirrorDir)
+                        }
+                        if (deviceCopy == DeviceCopyOutcome.IN_FLIGHT) {
+                            keptLocal++
+                            val wait = heldBefore[localPath.absolutePath]
+                                ?.let { minOf(it.wait * 2, HELD_BACK_RETRY_MAX_MS) }
+                                ?: HELD_BACK_RETRY_FIRST_MS
+                            heldBack[localPath.absolutePath] =
+                                HeldBackSave(doc.uri, SystemClock.elapsedRealtime() + wait, wait)
+                            Logger.w(
+                                tag,
+                                "Deferring ${doc.relativePath}: its device copy was involved " +
+                                    "in another write, so the mirror keeps its copy and " +
+                                    "retries when that write finishes",
+                            )
+                            announceLost(localPath)
+                            filesDone++
+                            onProgress(filesDone, totalFiles)
+                            continue
+                        }
+                        if (deviceCopy == DeviceCopyOutcome.UNAVAILABLE) {
+                            // Held back, not abandoned, and the record is deliberately
+                            // NOT consumed: the mirror keeps the only complete copy,
+                            // unvouched, and the next open tries the whole repair
+                            // again. Writing anyway would be the loss this guard
+                            // exists to prevent.
+                            keptLocal++
+                            // The device holds a document this sync did not read, which
+                            // is what the set means and what stops the next save opening
+                            // it with "wt" and truncating it. Recorded here for the same
+                            // reason the confine refusal, the size skip and a failed copy
+                            // all record it: this branch ends the same way, having
+                            // declined to read the device copy. Without it the refusal
+                            // protects the document for exactly as long as the sync runs,
+                            // and the first edit afterwards overwrites the bytes it would
+                            // not overwrite here. Self-clearing: `initialSync` scrubs the
+                            // mirror's prefix on every reopen, so a later sync that CAN
+                            // set the device copy aside leaves the path out again.
+                            unfetched.add(localPath.absolutePath)
+                            Logger.w(
+                                tag,
+                                "Not replacing ${doc.relativePath}: its device copy is not the " +
+                                    "unfinished upload this app left and could not be set " +
+                                    "aside, so the mirror keeps its copy and the next open " +
+                                    "tries again",
+                            )
+                            // Said on screen as well, for the reason every sibling
+                            // path here says it: the mirror now holds a copy no other
+                            // app can see, that an uninstall takes with it, and a log
+                            // line is not an answer to a user who thinks they saved.
+                            // Throttled twice over, per path here and per interval in
+                            // SafStorageManager, so a folder full of them is one
+                            // notice rather than a wall of them.
+                            announceLost(localPath)
+                            filesDone++
+                            onProgress(filesDone, totalFiles)
+                            continue
+                        }
+                        unfinishedUploads.remove(localPath.absolutePath)
+                        keptLocal++
+                        if (deviceCopy == DeviceCopyOutcome.PRESERVED) setAside++
+                        Logger.i(
+                            tag,
+                            when (deviceCopy) {
+                                null ->
+                                    if (matchedPreviousRecord) {
+                                        "Kept the mirror of ${doc.relativePath}: its device copy " +
+                                            "still matches the previous sync"
+                                    } else {
+                                        "Kept the mirror of ${doc.relativePath}: its device copy " +
+                                            "was an upload this app did not finish"
+                                    }
+                                // The line a maintainer reads to explain a `.device-` file in
+                                // a user's folder, so it is said only where one was really
+                                // left behind. It used to be said for the identical-bytes case
+                                // too, which is the case that deletes its own copy again.
+                                DeviceCopyOutcome.PRESERVED ->
+                                    "Kept the mirror of ${doc.relativePath}: its device copy " +
+                                        "did not come from an unfinished upload and was " +
+                                        "preserved first"
+                                else ->
+                                    "Kept the mirror of ${doc.relativePath}: its device copy " +
+                                        "did not come from an unfinished upload and holds the " +
+                                        "same bytes, so nothing was set aside"
+                            },
+                        )
+                        // The device copy is proven not to be a truncated partial upload, so
+                        // downgrade a partly-written journal entry before attempting write-back.
+                        // If the write defers before opening "wt", the line stays in uploadsInFlight
+                        // without being treated as partly written on future opens or retries.
+                        if (isPartlyWritten && (matchedPreviousRecord || deviceCopy != null)) {
+                            markUnwritten(localPath.absolutePath)
+                        }
+                        writeLocalToSafImpl(localPath, doc.uri, mirrorDir, mutation)
+                        filesDone++
+                        onProgress(filesDone, totalFiles)
+                        continue
+                    } finally {
+                        releaseProviderMutation(mutation)
+                    }
                 }
             }
             // Skip files larger than MAX_FILE_SIZE.
@@ -614,7 +634,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 onProgress(filesDone, totalFiles)
                 continue
             }
-            val localExists = localPath.exists()
+            val localExists = !isLink(localPath) && localPath.isFile
             if (!localExists) absentAtOpen += doc.relativePath
             // What the document's bytes say of a change since the record named them, read from the provider at most
             // once for a document and only where a decision below turns on it: [deviceReplacedUneditedCopy] asks it,
@@ -820,9 +840,10 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                             announceLost(localPath)
                         } else {
                             if (deviceCopy == DeviceCopyOutcome.PRESERVED) setAside++
-                            uploadsDone++
                             Logger.i(tag, "Writing back a newer mirror copy: ${doc.relativePath}")
-                            writeLocalToSafImpl(localPath, doc.uri, mirrorDir, mutation)
+                            if (writeLocalToSafImpl(localPath, doc.uri, mirrorDir, mutation)) {
+                                uploadsDone++
+                            }
                         }
                     } finally {
                         releaseProviderMutation(mutation)
@@ -876,7 +897,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 onProgress(filesDone, totalFiles)
                 continue
             }
-            localPath.parentFile?.mkdirs()
+            localPath.parentFile?.takeUnless { hasSymlinkSegmentUnder(it, mirrorDir) }?.mkdirs()
             // One sync at a time per mirror file, and the loser walks away rather
             // than waiting, which is the shape [documentAccess] already
             // uses on the outbound side and for the same measured reason: a
@@ -1533,20 +1554,27 @@ internal fun SafSyncEngine.clearKindConflict(
  * No record gives no evidence for an overwrite either. The caller preserves the
  * device copy first, while a completed upload can record the stable bytes it delivered.
  */
-internal fun SafSyncEngine.deviceChangedSinceRecord(recorded: Map<String, ByteArray?>, doc: DocumentInfo): Boolean {
+private fun SafSyncEngine.matchedPreviousRecord(
+    recorded: Map<String, ByteArray?>,
+    doc: DocumentInfo,
+): Pair<ByteArray, Long>? {
     val prefix = escapeRecordPath(doc.relativePath) + '\t'
-    val line = recorded.keys.firstOrNull { it.startsWith(prefix) } ?: return true
+    val line = recorded.keys.firstOrNull { it.startsWith(prefix) } ?: return null
     val parts = line.split('\t')
-    val recordedModified = parts.getOrNull(1)?.toLongOrNull() ?: return true
-    val recordedSize = parts.getOrNull(2)?.toLongOrNull() ?: return true
-    if (doc.size > 0 && recordedSize != doc.size) return true
-    val digest = recorded[line] ?: return true
+    val recordedModified = parts.getOrNull(1)?.toLongOrNull() ?: return null
+    val recordedSize = parts.getOrNull(2)?.toLongOrNull() ?: return null
+    if (doc.size > 0 && recordedSize != doc.size) return null
+    val digest = recorded[line] ?: return null
     // A known size that agrees lets the digest decide whatever the time says: a save the
     // watcher delivered records the mirror copy's time, and the provider stamps the write
     // with its own, so the two never agree after one.
-    if (doc.size <= 0 && recordedModified != doc.lastModified) return true
-    return !digest.contentEquals(deviceSha256(doc.uri, recordedSize))
+    if (doc.size <= 0 && recordedModified != doc.lastModified) return null
+    if (!digest.contentEquals(deviceSha256(doc.uri, recordedSize))) return null
+    return digest to recordedSize
 }
+
+internal fun SafSyncEngine.deviceChangedSinceRecord(recorded: Map<String, ByteArray?>, doc: DocumentInfo): Boolean =
+    matchedPreviousRecord(recorded, doc) == null
 
 private fun SafSyncEngine.deviceMatchesPreviousRecord(
     previousRecord: Map<String, ByteArray?>?,
@@ -1554,15 +1582,9 @@ private fun SafSyncEngine.deviceMatchesPreviousRecord(
     localPath: File,
 ): Boolean {
     val record = previousRecord ?: return false
-    if (deviceChangedSinceRecord(record, doc)) return false
-    val prefix = escapeRecordPath(doc.relativePath) + '\t'
-    val line = record.keys.firstOrNull { it.startsWith(prefix) }
-    val digest = line?.let { record[it] }
-    val recordedSize = line?.split('\t')?.getOrNull(2)?.toLongOrNull() ?: doc.size
-    if (digest != null) {
-        deviceSeen[localPath.absolutePath] =
-            DeviceState(doc.lastModified to doc.size, digest, recordedSize)
-    }
+    val (digest, recordedSize) = matchedPreviousRecord(record, doc) ?: return false
+    deviceSeen[localPath.absolutePath] =
+        DeviceState(doc.lastModified to doc.size, digest, recordedSize)
     return true
 }
 
@@ -1715,12 +1737,15 @@ internal fun SafSyncEngine.setAsideDeviceCopy(
     // refused, and the saves of the file with it.
     val limit = if (doc.size == UNANSWERED_SIZE) MAX_FILE_SIZE else Long.MAX_VALUE
     var outcome = DeviceCopyOutcome.PRESERVED
+    val fetchedDigest = MessageDigest.getInstance("SHA-256")
     val fetched = try {
         if (anotherMirrorWritesDocument(doc.uri, mirrorRoot)) {
             return DeviceCopyOutcome.IN_FLIGHT
         }
         copyDocumentToLocal(
-            doc.uri, preserved, doc.lastModified, mirrorRoot, limit = limit, access = access,
+            doc.uri, preserved, doc.lastModified, mirrorRoot,
+            digest = fetchedDigest,
+            limit = limit, access = access,
             expectedSize = doc.size,
             onCopied = { destination, published ->
                 if (sameRootedSiblings(destination, destination.sibling(localPath.name), destination.leaf)) {
@@ -1739,6 +1764,10 @@ internal fun SafSyncEngine.setAsideDeviceCopy(
     }
     if (fetched == FailedCopy.IN_FLIGHT) return DeviceCopyOutcome.IN_FLIGHT
     if (fetched !is LandedCopy) return DeviceCopyOutcome.UNAVAILABLE
+    withCurrentMemory(access) {
+        deviceSeen[localPath.absolutePath] =
+            DeviceState(doc.lastModified to doc.size, fetchedDigest.digest(), fetched.length)
+    }
     // A changed time is not a changed file. This app's own delivered
     // write-back moves the device time and the record never learns the new
     // one, and a provider with coarse stamps (FAT32 at two seconds, cloud
@@ -1759,6 +1788,25 @@ internal fun SafSyncEngine.setAsideDeviceCopy(
         )
     }
     return outcome
+}
+
+
+/**
+ * Whether [target] or any existing path segment strictly below [mirrorDir] is a symbolic link.
+ * Only segments below [mirrorDir] are checked so host symlinks above the mirror root are ignored.
+ * Returns true if [target] does not lie under [mirrorDir].
+ */
+internal fun hasSymlinkSegmentUnder(target: File, mirrorDir: File): Boolean {
+    val root = mirrorDir.toPath().toAbsolutePath().normalize()
+    val path = target.toPath().toAbsolutePath().normalize()
+    if (path == root) return false
+    if (!path.startsWith(root)) return true
+    var current = root
+    for (segment in root.relativize(path)) {
+        current = current.resolve(segment)
+        if (Files.isSymbolicLink(current)) return true
+    }
+    return false
 }
 
 

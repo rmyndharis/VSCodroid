@@ -20,6 +20,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import struct
 import subprocess
 import sys
@@ -87,19 +88,19 @@ def check(ok, label, detail=""):
 
 
 def present(path, label):
-    """Path.exists(), reporting instead of raising. None means "could not tell".
+    """Like Path.exists(), reporting EACCES/other OSError instead of swallowing or raising.
 
-    exists() re-raises anything that is not ENOENT/ENOTDIR/EBADF/ELOOP, so an
-    unreadable tree root or an unsearchable parent makes the stat itself throw. Each
-    of these calls used to do that, and the throw came before the walk's onerror
-    could report anything -- so the script exited non-zero having printed no FAIL
-    line at all, while two callers tell the reader "the FAIL line above names which
-    check it did not meet". One helper rather than four try blocks, so the next
-    existence check added here inherits the behaviour instead of reintroducing the
-    bug.
+    In Python 3.12+, Path.exists() swallows PermissionError and returns False, so
+    an unreadable tree root or unsearchable parent would silently turn an absence
+    check into a false ok. Calling os.stat() directly distinguishes genuine
+    absence (ENOENT/ENOTDIR) from permission or I/O errors and reports a FAIL
+    line instead of raising or silently passing. None means "could not tell".
     """
     try:
-        return path.exists()
+        os.stat(path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
     except OSError as e:
         check(False, f"{label} could not be checked", str(e))
         return None
@@ -273,21 +274,27 @@ def _parse_webview_pre_csp(html: str):
     parser.close()
 
     directives: list[tuple[str, list[str], bool]] = []
-    for policy in parser.csp_contents:
-        seen_in_policy: dict[str, list[str]] = {}
-        for directive in policy.split(";"):
-            parts = directive.strip().split()
-            if not parts:
-                continue
-            name = parts[0].lower()
-            if name in ("script-src", "script-src-elem") and name not in seen_in_policy:
-                seen_in_policy[name] = parts[1:]
-        effective_name = (
-            "script-src-elem" if "script-src-elem" in seen_in_policy
-            else ("script-src" if "script-src" in seen_in_policy else None)
-        )
-        for name, tokens in seen_in_policy.items():
-            directives.append((name, tokens, name == effective_name))
+    for content in parser.csp_contents:
+        for policy in content.split(","):
+            seen_in_policy: dict[str, list[str]] = {}
+            for directive in policy.split(";"):
+                parts = directive.strip().split()
+                if not parts:
+                    continue
+                name = parts[0].lower()
+                if name in ("script-src", "script-src-elem", "default-src") and name not in seen_in_policy:
+                    seen_in_policy[name] = parts[1:]
+            effective_name = (
+                "script-src-elem" if "script-src-elem" in seen_in_policy
+                else (
+                    "script-src" if "script-src" in seen_in_policy
+                    else ("default-src" if "default-src" in seen_in_policy else None)
+                )
+            )
+            for name, tokens in seen_in_policy.items():
+                if name == "default-src" and effective_name != "default-src":
+                    continue
+                directives.append((name, tokens, name == effective_name))
 
     expected_hashes = [
         f"'sha256-{base64.b64encode(hashlib.sha256(body.encode('utf-8')).digest()).decode('ascii')}'"
@@ -309,9 +316,9 @@ def check_webview_pre_csp(tree):
     _, directives, expected_hashes = _parse_webview_pre_csp(html)
     if not directives:
         check(False, "webview pre/index.html CSP script-src omits 'unsafe-inline'",
-              "no <meta http-equiv=\"Content-Security-Policy\"> script-src or script-src-elem directive found")
+              "no <meta http-equiv=\"Content-Security-Policy\"> script-src, script-src-elem, or default-src directive found")
         check(False, "webview pre/index.html CSP script-src SHA-256 matches inline script",
-              "no <meta http-equiv=\"Content-Security-Policy\"> script-src or script-src-elem directive found")
+              "no <meta http-equiv=\"Content-Security-Policy\"> script-src, script-src-elem, or default-src directive found")
         return
 
     unsafe_directives = [
@@ -326,7 +333,11 @@ def check_webview_pre_csp(tree):
     ok_hashes = bool(expected_hashes)
     found_hashes: list[str] = []
     for name, tokens, is_effective in directives:
-        declared = [tok for tok in tokens if tok.startswith("'sha256-") and tok.endswith("'")]
+        declared = [
+            "'sha256-" + tok[8:]
+            for tok in tokens
+            if tok[:8].lower() == "'sha256-" and tok.endswith("'")
+        ]
         if is_effective or declared:
             found_hashes.extend(declared)
         if is_effective and set(declared) != set(expected_hashes):
@@ -363,7 +374,7 @@ def update_webview_csp(index_path: pathlib.Path) -> int:
         tok
         for _, tokens, _ in directives
         for tok in tokens
-        if tok.startswith("'sha256-") and tok.endswith("'")
+        if tok[:8].lower() == "'sha256-" and tok.endswith("'")
     ))
     if len(declared_hashes) != 1:
         print(
@@ -403,9 +414,19 @@ CLASS_TOKEN_RE = re.compile(r"\.(?:--|-?[A-Za-z_])[\w-]*")
 
 _JS_REGEX_PREV_KEYWORDS = frozenset({
     "return", "typeof", "void", "delete", "throw", "case",
-    "in", "instanceof", "new", "else", "yield", "await", "of", "do",
+    "in", "instanceof", "new", "else", "yield", "await", "of", "do", "default",
+})
+_JS_CTRL_PAREN_KEYWORDS = frozenset({"if", "while", "for", "with"})
+_JS_BLOCK_PAREN_KEYWORDS = frozenset({"switch", "catch"})
+_JS_EXPR_BRACE_KEYWORDS = frozenset({
+    "return", "throw", "yield", "await", "typeof", "void", "delete",
+    "in", "instanceof", "new", "of", "default",
 })
 _JS_REGEX_PREV_CHARS = frozenset("([{,;:=!?&|^~+-*%<>")
+_JS_REGEX_PREV_SIGS = frozenset({"", "{block", "}block", ")ctrl", "=>", "??", ":expr", "/"})
+_JS_EXPR_BRACE_PREV_SIGS = frozenset({
+    "(", "[", ",", "=", "?", "??", ":expr", "+", "-", "*", "%", "&", "|", "^", "!", "~", "<", ">", "/",
+})
 
 
 def _skip_css_url(css: str, i: int) -> int:
@@ -486,102 +507,214 @@ def _extract_js_string_segments(js: str) -> list[str]:
 
     def scan_code(start: int, stop_on_brace: bool) -> int:
         i = start
-        brace_depth = 0
+        brace_stack: list[str] = []
+        paren_stack: list[str] = []
+        ternary_depths: list[int] = [0]
         last_sig = ""
         last_ident = ""
+        pending_for_await = False
+        pending_fn = ""
+        async_was_decl = False
 
         def can_start_regex() -> bool:
-            if last_sig == "":
-                return True
-            if last_sig in _JS_REGEX_PREV_CHARS or last_sig == "/":
+            if last_sig in _JS_REGEX_PREV_SIGS or last_sig in _JS_REGEX_PREV_CHARS:
                 return True
             return last_ident in _JS_REGEX_PREV_KEYWORDS
 
         def update_sig(token: str, ident: str = "") -> None:
-            nonlocal last_sig, last_ident
+            nonlocal last_sig, last_ident, pending_for_await, pending_fn
             last_sig = token
             last_ident = ident
+            if token != "a":
+                pending_for_await = False
+                if token != "*":
+                    pending_fn = ""
 
         while i < n:
             ch = js[i]
             if ch.isspace():
                 i += 1
                 continue
-            if js.startswith("//", i):
-                nl = js.find("\n", i + 2)
-                i = n if nl < 0 else nl + 1
-                continue
-            if js.startswith("/*", i):
-                end = js.find("*/", i + 2)
-                i = n if end < 0 else end + 2
+            if ch == "/":
+                nxt = js[i + 1] if i + 1 < n else ""
+                if nxt == "/":
+                    nl = js.find("\n", i + 2)
+                    i = n if nl < 0 else nl + 1
+                    continue
+                if nxt == "*":
+                    end = js.find("*/", i + 2)
+                    i = n if end < 0 else end + 2
+                    continue
+                if can_start_regex():
+                    j = i + 1
+                    in_class = False
+                    closed = False
+                    while j < n:
+                        rc = js[j]
+                        if rc == "\\":
+                            j += 2
+                            continue
+                        if rc in ("\n", "\r"):
+                            break
+                        if rc == "[":
+                            in_class = True
+                        elif rc == "]" and in_class:
+                            in_class = False
+                        elif rc == "/" and not in_class:
+                            j += 1
+                            closed = True
+                            break
+                        j += 1
+                    if closed:
+                        while j < n and js[j].isalpha():
+                            j += 1
+                        i = j
+                        update_sig(")")
+                        continue
+                update_sig("/")
+                i += 1
                 continue
             if ch in ("'", '"'):
                 quote = ch
                 i += 1
-                buf: list[str] = []
+                seg_start = i
                 while i < n:
                     if js[i] == "\\":
-                        buf.append(js[i:i + 2])
                         i += 2
                         continue
                     if js[i] == quote:
+                        segments.append(js[seg_start:i])
                         i += 1
                         break
-                    buf.append(js[i])
                     i += 1
-                segments.append("".join(buf))
+                else:
+                    segments.append(js[seg_start:i])
                 update_sig(quote)
                 continue
             if ch == "`":
                 i = scan_template(i + 1)
                 update_sig("`")
                 continue
-            if ch == "/" and can_start_regex():
-                j = i + 1
-                in_class = False
-                closed = False
-                while j < n:
-                    rc = js[j]
-                    if rc == "\\":
-                        j += 2
-                        continue
-                    if rc in ("\n", "\r"):
-                        break
-                    if rc == "[":
-                        in_class = True
-                    elif rc == "]" and in_class:
-                        in_class = False
-                    elif rc == "/" and not in_class:
-                        j += 1
-                        closed = True
-                        break
-                    j += 1
-                if closed:
-                    while j < n and js[j].isalpha():
-                        j += 1
-                    i = j
+            if ch == "(":
+                if pending_fn == "decl":
+                    paren_stack.append("fn_decl_params")
+                elif pending_fn == "expr":
+                    paren_stack.append("fn_expr_params")
+                elif last_ident in _JS_CTRL_PAREN_KEYWORDS or pending_for_await:
+                    paren_stack.append("ctrl")
+                elif last_ident in _JS_BLOCK_PAREN_KEYWORDS:
+                    paren_stack.append("block_head")
+                else:
+                    paren_stack.append("expr")
+                ternary_depths.append(0)
+                update_sig("(")
+                i += 1
+                continue
+            if ch == ")":
+                if len(ternary_depths) > 1:
+                    ternary_depths.pop()
+                kind = paren_stack.pop() if paren_stack else "expr"
+                if kind == "ctrl":
+                    update_sig(")ctrl")
+                elif kind in ("block_head", "fn_decl_params"):
+                    update_sig(")block")
+                elif kind == "fn_expr_params":
+                    update_sig(")fn_expr")
+                else:
                     update_sig(")")
+                i += 1
+                continue
+            if ch == "[":
+                ternary_depths.append(0)
+                update_sig("[")
+                i += 1
+                continue
+            if ch == "]":
+                if len(ternary_depths) > 1:
+                    ternary_depths.pop()
+                update_sig("]")
+                i += 1
+                continue
+            if ch == "{":
+                if last_sig == ")fn_expr":
+                    brace_stack.append("fn_expr_body")
+                    ternary_depths.append(0)
+                    update_sig("{block")
+                else:
+                    is_expr = (
+                        last_sig in _JS_EXPR_BRACE_PREV_SIGS
+                        or last_ident in _JS_EXPR_BRACE_KEYWORDS
+                        or (last_sig == ":" and bool(brace_stack) and brace_stack[-1] == "expr")
+                    )
+                    brace_stack.append("expr" if is_expr else "block")
+                    ternary_depths.append(0)
+                    update_sig("{" if is_expr else "{block")
+                i += 1
+                continue
+            if ch == "}":
+                if stop_on_brace and not brace_stack:
+                    return i + 1
+                if len(ternary_depths) > 1:
+                    ternary_depths.pop()
+                kind = brace_stack.pop() if brace_stack else "block"
+                update_sig("}block" if kind == "block" else "}")
+                i += 1
+                continue
+            if ch == "?":
+                if i + 1 < n and js[i + 1] == "." and not (i + 2 < n and js[i + 2].isdigit()):
+                    update_sig("?.")
+                    i += 2
                     continue
-            if stop_on_brace:
-                if ch == "{":
-                    brace_depth += 1
-                    i += 1
-                    update_sig("{")
+                if i + 1 < n and js[i + 1] == "?":
+                    update_sig("??")
+                    i += 2
                     continue
-                if ch == "}":
-                    if brace_depth == 0:
-                        return i + 1
-                    brace_depth -= 1
-                    i += 1
-                    update_sig("}")
-                    continue
+                ternary_depths[-1] += 1
+                update_sig("?")
+                i += 1
+                continue
+            if ch == ":":
+                if ternary_depths[-1] > 0:
+                    ternary_depths[-1] -= 1
+                    update_sig(":expr")
+                else:
+                    update_sig(":")
+                i += 1
+                continue
+            if ch == ";":
+                ternary_depths[-1] = 0
+                update_sig(";")
+                i += 1
+                continue
             if ch.isalpha() or ch in ("_", "$"):
                 j = i + 1
                 while j < n and (js[j].isalnum() or js[j] in ("_", "$")):
                     j += 1
                 ident = js[i:j]
                 i = j
-                update_sig("a", ident)
+                if last_sig in (".", "?."):
+                    update_sig("a", "")
+                else:
+                    in_stmt_pos = (
+                        last_sig in ("", ";", "{block", "}block", ")ctrl")
+                        or (last_sig == ":" and not (brace_stack and brace_stack[-1] == "expr"))
+                        or last_ident in ("export", "default")
+                    )
+                    if ident == "await" and last_ident == "for":
+                        update_sig("a", ident)
+                        pending_for_await = True
+                    elif ident == "async":
+                        async_was_decl = in_stmt_pos
+                        update_sig("a", ident)
+                    elif ident == "function":
+                        is_decl = in_stmt_pos or (last_ident == "async" and async_was_decl)
+                        update_sig("a", ident)
+                        pending_fn = "decl" if is_decl else "expr"
+                    else:
+                        saved_fn = pending_fn
+                        update_sig("a", ident)
+                        if saved_fn:
+                            pending_fn = saved_fn
                 continue
             if ch.isdigit():
                 j = i + 1
@@ -590,8 +723,9 @@ def _extract_js_string_segments(js: str) -> list[str]:
                 i = j
                 update_sig("0")
                 continue
-            if js[i:i + 2] in ("++", "--"):
-                update_sig(js[i:i + 2])
+            two = js[i:i + 2]
+            if two in ("++", "--", "=>"):
+                update_sig(two)
                 i += 2
                 continue
             update_sig(ch)
@@ -600,27 +734,25 @@ def _extract_js_string_segments(js: str) -> list[str]:
 
     def scan_template(start: int) -> int:
         i = start
-        buf: list[str] = []
+        seg_start = i
         while i < n:
             ch = js[i]
             if ch == "\\":
-                buf.append(js[i:i + 2])
                 i += 2
                 continue
             if ch == "`":
-                if buf:
-                    segments.append("".join(buf))
+                if i > seg_start:
+                    segments.append(js[seg_start:i])
                 return i + 1
-            if js.startswith("${", i):
-                if buf:
-                    segments.append("".join(buf))
-                    buf.clear()
+            if ch == "$" and i + 1 < n and js[i + 1] == "{":
+                if i > seg_start:
+                    segments.append(js[seg_start:i])
                 i = scan_code(i + 2, stop_on_brace=True)
+                seg_start = i
                 continue
-            buf.append(ch)
             i += 1
-        if buf:
-            segments.append("".join(buf))
+        if i > seg_start:
+            segments.append(js[seg_start:i])
         return i
 
     scan_code(0, stop_on_brace=False)
@@ -633,11 +765,12 @@ def _extract_mobile_selectors(appended: str, *, strip_leading_comment: bool = Tr
     selector_chunks: list[str] = []
     prelude: list[str] = []
     brace_stack: list[str] = []
+    custom_prop_depth: int | None = None
     i = 0
     n = len(body)
 
     def in_selector_context() -> bool:
-        return not brace_stack or brace_stack[-1] in ("at-rule", "rule")
+        return custom_prop_depth is None and (not brace_stack or brace_stack[-1] in ("at-rule", "rule"))
 
     while i < n:
         ch = body[i]
@@ -670,13 +803,18 @@ def _extract_mobile_selectors(appended: str, *, strip_leading_comment: bool = Tr
                 prelude.append(" ")
             continue
         if ch == "{":
-            if in_selector_context():
+            if custom_prop_depth is not None:
+                brace_stack.append("decl")
+            elif in_selector_context():
                 header = "".join(prelude).strip()
                 if header.startswith("@"):
                     at_match = re.match(r"^@[A-Za-z-]+", header)
                     at_name = at_match.group(0).lower() if at_match else ""
                     brace_stack.append("at-rule" if at_name in RULE_NESTING_AT_RULES else "decl")
-                elif re.match(r"^--[\w-]*\s*:", header) or not header:
+                elif re.match(r"^--[\w-]*\s*:", header):
+                    custom_prop_depth = len(brace_stack)
+                    brace_stack.append("decl")
+                elif not header:
                     brace_stack.append("decl")
                 else:
                     selector_chunks.append(header)
@@ -689,11 +827,16 @@ def _extract_mobile_selectors(appended: str, *, strip_leading_comment: bool = Tr
         if ch == "}":
             if brace_stack:
                 brace_stack.pop()
+            if custom_prop_depth is not None and len(brace_stack) < custom_prop_depth:
+                custom_prop_depth = None
             prelude.clear()
             i += 1
             continue
         if ch == ";":
-            if in_selector_context():
+            if custom_prop_depth is not None and len(brace_stack) == custom_prop_depth:
+                custom_prop_depth = None
+                prelude.clear()
+            elif in_selector_context():
                 prelude.clear()
             i += 1
             continue
@@ -838,15 +981,37 @@ def main(tree, without_copilot=False):
                   "helpers nothing on Android can run; build-vscode-oss.sh's Prune "
                   "stage removes them, so this tree predates it")
     copilot_runtimes = []
+    copilot_scope_unreadable = False
     for scope in ("@github", "@microsoft"):
-        scope_dir = tree / "node_modules" / scope
-        if scope_dir.is_dir():
-            copilot_runtimes.extend(
-                str(p.relative_to(tree)) for p in sorted(scope_dir.glob("copilot-sdk-*"))
-            )
-    check(not copilot_runtimes,
-          "no agent host Copilot runtime packages",
-          f"found {', '.join(copilot_runtimes)}; build-vscode-oss.sh's Prune stage removes them")
+        scope_rel = f"node_modules/{scope}"
+        scope_dir = tree / scope_rel
+        found = present(scope_dir, scope_rel)
+        if found is None:
+            copilot_scope_unreadable = True
+            continue
+        if not found:
+            continue
+        try:
+            is_dir = stat.S_ISDIR(os.stat(scope_dir).st_mode)
+        except OSError as e:
+            check(False, f"{scope_rel} could not be checked", str(e))
+            copilot_scope_unreadable = True
+            continue
+        if not is_dir:
+            continue
+        try:
+            entries = sorted(os.listdir(scope_dir))
+        except OSError as e:
+            check(False, f"{scope_rel} could not be listed", str(e))
+            copilot_scope_unreadable = True
+            continue
+        copilot_runtimes.extend(
+            f"{scope_rel}/{name}" for name in entries if name.startswith("copilot-sdk-")
+        )
+    if not copilot_scope_unreadable or copilot_runtimes:
+        check(not copilot_runtimes,
+              "no agent host Copilot runtime packages",
+              f"found {', '.join(copilot_runtimes)}; build-vscode-oss.sh's Prune stage removes them")
 
     # Every native module is built for the build host, and four are dealt with
     # for Bionic afterwards by build-native-addons.sh: node-pty, @parcel/watcher
@@ -1395,15 +1560,14 @@ def main(tree, without_copilot=False):
               "callback.html refuses to store or relay when framed",
               "a framed /callback load can write to the editor origin's localStorage")
 
-    if server_main.exists():
-        try:
-            server_text = server_main.read_text(errors="replace")
-        except OSError as e:
-            check(False, "out/server-main.js is readable for callback policy", str(e))
-        else:
-            check("frame-ancestors 'none';" in server_text,
-                  "server-main.js refuses to frame the callback page",
-                  "_handleCallback is missing frame-ancestors 'none';")
+    try:
+        server_text = server_main.read_text(errors="replace")
+    except OSError as e:
+        check(False, "out/server-main.js is readable for callback policy", str(e))
+    else:
+        check("frame-ancestors 'none';" in server_text,
+              "server-main.js refuses to frame the callback page",
+              "_handleCallback is missing frame-ancestors 'none';")
 
     nls_bundle = tree / "out/nls.messages.js"
     messages = None
@@ -1592,7 +1756,86 @@ def self_test() -> int:
                     "ok      webview pre/index.html CSP script-src SHA-256 matches inline script",
                 ),
             ),
+            (
+                "comma-separated second policy unsafe-inline via default-src",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'sha256-{good_hash}', default-src 'unsafe-inline'\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "FAIL    webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "FAIL    webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
+            (
+                "comma-separated second policy wrong hash",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'sha256-{good_hash}', script-src 'sha256-{bad_hash}'\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "ok      webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "FAIL    webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
+            (
+                "comma-separated both policies valid",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'sha256-{good_hash}', default-src 'sha256-{good_hash}'\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "ok      webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "ok      webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
+            (
+                "default-src fallback unsafe-inline",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'unsafe-inline';\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "FAIL    webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "FAIL    webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
+            (
+                "default-src fallback none",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "ok      webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "FAIL    webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
+            (
+                "default-src fallback valid hash",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'sha256-{good_hash}';\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "ok      webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "ok      webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
+            (
+                "uppercase SHA256 valid hash",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'SHA256-{good_hash}' 'self';\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "ok      webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "ok      webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
+            (
+                "uppercase SHA256 wrong hash",
+                f"<head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'SHA256-{bad_hash}' 'self';\"></head>"
+                f"<body><script type=\"module\">{script_body}</script></body>",
+                (
+                    "ok      webview pre/index.html CSP script-src omits 'unsafe-inline'",
+                    "FAIL    webview pre/index.html CSP script-src SHA-256 matches inline script",
+                ),
+            ),
         )
+        passing_csp_cases = {
+            "valid hash",
+            "script-src-elem valid hash",
+            "comma-separated both policies valid",
+            "default-src fallback valid hash",
+            "uppercase SHA256 valid hash",
+        }
         for case_name, html, wants in csp_cases:
             pre_index.write_text(html, encoding="utf-8")
             out = io.StringIO()
@@ -1604,10 +1847,10 @@ def self_test() -> int:
                 if want not in text:
                     print(f"  FAIL   self-test: webview pre/index.html CSP case {case_name!r} missing {want!r}:\n{text}")
                     return 1
-            if case_name in ("valid hash", "script-src-elem valid hash") and failed:
-                print(f"  FAIL   self-test: webview pre/index.html valid hash case failed:\n{text}")
+            if case_name in passing_csp_cases and failed:
+                print(f"  FAIL   self-test: webview pre/index.html {case_name!r} case failed:\n{text}")
                 return 1
-            if case_name not in ("valid hash", "script-src-elem valid hash") and not failed:
+            if case_name not in passing_csp_cases and not failed:
                 print(f"  FAIL   self-test: webview pre/index.html {case_name!r} case unexpectedly passed:\n{text}")
                 return 1
     failed = False
@@ -1749,6 +1992,41 @@ def self_test() -> int:
     if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.monaco-menu { --custom-block: { a } { .fake-after-block { color: red; } }; }\n"):
         print("  FAIL   self-test: mobile_css_problems extracted fake selectors from a second custom-property block")
         return 1
+    if mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.monaco-menu { --custom-block: { a } .fake-between { .fake-nested { color: red; } } .also-fake; }\n"):
+        print("  FAIL   self-test: mobile_css_problems extracted fake selectors after first '}' in custom-property value")
+        return 1
+    if not mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.monaco-menu { --custom-block: { a } .fake-between { color: red; }; .real-missing-after-semi { color: blue; } }\n"):
+        print("  FAIL   self-test: mobile_css_problems missed real nested selector after custom-property semicolon")
+        return 1
+    if not mobile_css_problems(upstream_css + "\n/* VSCodroid: Mobile-friendly */\n.monaco-menu { --custom-block: { a } .fake-no-semi { color: red; } } .real-missing-after-rule { color: blue; }\n"):
+        print("  FAIL   self-test: mobile_css_problems missed selector after rule closed without custom-property semicolon")
+        return 1
+    js_lexer_cases = (
+        ("if header regex", ".after-if-re", 'if (a) /"/.test(b); const s = ".after-if-re";'),
+        ("while header regex", ".after-while-re", 'while (a) /"/.test(b); const s = ".after-while-re";'),
+        ("for header regex", ".after-for-re", 'for (let i = 0; i < 1; i++) /"/.test(b); const s = ".after-for-re";'),
+        ("for-await header regex", ".after-for-await-re", 'for await (const x of y) /"/.test(b); const s = ".after-for-await-re";'),
+        ("with header regex", ".after-with-re", 'with (o) /"/.test(b); const s = ".after-with-re";'),
+        ("block rbrace regex", ".after-block-re", 'if (a) { f() } /"/.test(b); const s = ".after-block-re";'),
+        ("function decl rbrace regex", ".after-fn-re", 'function f() { return 1 } /"/.test(b); const s = ".after-fn-re";'),
+        ("try-catch rbrace regex", ".after-catch-re", 'try { f() } catch (e) { g() } /"/.test(b); const s = ".after-catch-re";'),
+        ("export default regex", ".after-default-re", 'export default /"/.test(b); const s = ".after-default-re";'),
+        ("member .in division", ".after-dot-in", 'const x = obj.in / 2; const s = ".after-dot-in"; const y = 1 / 2;'),
+        ("optional ?.in division", ".after-opt-in", 'const x = a?.in / 2; const s = ".after-opt-in"; const y = 1 / 2;'),
+        ("member .if call division", ".after-dot-if", 'const x = obj.if(a) / 2; const s = ".after-dot-if"; const y = 1 / 2;'),
+        ("paren object division", ".after-paren-obj", 'const x = ({ a: 1 }) / 2; const s = ".after-paren-obj"; const y = 1 / 2;'),
+        ("bare object division", ".after-bare-obj", 'const x = { a: 1 } / 2; const s = ".after-bare-obj"; const y = 1 / 2;'),
+        ("ternary object division", ".after-tern-obj", 'const x = a ? b : { c: 1 } / 2; const s = ".after-tern-obj"; const y = 1 / 2;'),
+        ("grouped expr division", ".after-group-div", 'const x = (a + b) / 2; const s = ".after-group-div"; const y = 1 / 2;'),
+        ("template nested object", ".after-tpl-obj", 'const t = `a ${ { k: 1 }.k } .after-tpl-obj`;'),
+        ("amd fn expr leading decl regex", ".after-amd-fn", 'define("x", function(e) { function bar() { return 1 } /"/.test(e); const s = ".after-amd-fn"; })'),
+        ("fn expr labeled block regex", ".after-fn-label", 'const f = function(e) { const a = 1; lbl: { x(); } /"/.test(e); const s = ".after-fn-label"; };'),
+        ("fn expr division", ".after-fn-expr-div", 'const x = function() {} / 2; const s = ".after-fn-expr-div"; const y = 1 / 2;'),
+    )
+    for label, cls, js_snippet in js_lexer_cases:
+        if mobile_css_problems(upstream_css + f"\n/* VSCodroid: Mobile-friendly */\n{cls} {{ color: red; }}\n", js_snippet):
+            print(f"  FAIL   self-test: JS lexer desynced on {label}: {js_snippet!r}")
+            return 1
     print("  ok     self-test: mobile_css_problems enforces boundaries, nesting, strings, url(), and non-empty selectors")
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1756,7 +2034,7 @@ def self_test() -> int:
         pre_index = tree / "out/vs/workbench/contrib/webview/browser/pre/index.html"
         pre_index.parent.mkdir(parents=True)
         script_body = "\n\t\tconst disableServiceWorker = true;\n\t"
-        placeholder = "'sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='"
+        placeholder = "'SHA256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='"
         pre_index.write_text(
             f'<head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src {placeholder} \'self\';"></head>'
             f'<body><script type="module">{script_body}</script></body>',
@@ -1786,6 +2064,55 @@ def self_test() -> int:
             return 1
     failed = False
     print("  ok     self-test: --update-webview-csp updates inline script SHA-256 and refuses unsafe-inline")
+
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = pathlib.Path(tmp)
+            hidden_scope = tree / "node_modules/@microsoft"
+            (hidden_scope / "copilot-sdk-linux-arm64").mkdir(parents=True)
+            (tree / "vscodroid-patches.json").write_text("{}\n")
+            out_dir = tree / "out"
+            out_dir.mkdir(parents=True)
+            (out_dir / "server-main.js").write_text("frame-ancestors 'none';\n")
+            try:
+                hidden_scope.chmod(0o000)
+                out_dir.chmod(0o000)
+                out = io.StringIO()
+                failed = False
+                with contextlib.redirect_stdout(out):
+                    main(tree)
+                text = out.getvalue()
+                if "FAIL    node_modules/@microsoft could not be listed" not in text:
+                    print(f"  FAIL   self-test: unreadable @microsoft scope did not report FAIL:\n{text}")
+                    return 1
+                if "ok      no agent host Copilot runtime packages" in text:
+                    print(f"  FAIL   self-test: unreadable @microsoft scope printed false ok:\n{text}")
+                    return 1
+                if "FAIL    out/server-main.js is readable for callback policy" not in text:
+                    print(f"  FAIL   self-test: unsearchable out/ did not report callback policy FAIL:\n{text}")
+                    return 1
+            finally:
+                hidden_scope.chmod(0o700)
+                out_dir.chmod(0o700)
+            # Also verify an unsearchable node_modules parent refuses instead of printing false ok.
+            node_modules = tree / "node_modules"
+            try:
+                node_modules.chmod(0o000)
+                out = io.StringIO()
+                failed = False
+                with contextlib.redirect_stdout(out):
+                    main(tree)
+                text = out.getvalue()
+                if "FAIL    node_modules/@microsoft could not be checked" not in text:
+                    print(f"  FAIL   self-test: unsearchable node_modules did not report FAIL:\n{text}")
+                    return 1
+                if "ok      no agent host Copilot runtime packages" in text:
+                    print(f"  FAIL   self-test: unsearchable node_modules printed false ok:\n{text}")
+                    return 1
+            finally:
+                node_modules.chmod(0o700)
+        failed = False
+        print("  ok     self-test: unreadable Copilot scope and unsearchable out/ fail closed without crashing")
     return 0
 
 

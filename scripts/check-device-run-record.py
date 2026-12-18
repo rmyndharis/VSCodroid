@@ -97,6 +97,8 @@ EXPECTED_SKIPS = (
 RERUN = ("Run scripts/device-test.sh --instrumented --device <serial> on a throwaway arm64 AVD for each "
          "missing level (minSdk and targetSdk) with the pinned server fetched and packaged. "
          f"Check the complete {RECORD} before committing {RECORD} and {PACKAGES} together and alone.")
+RERUN_MINIFIED = ("Run scripts/device-test.sh --minified --apk <file> --device <serial> on a throwaway "
+                  f"arm64 AVD and commit {RECORD} alone before tagging.")
 
 
 def load(name):
@@ -470,7 +472,8 @@ def write(root, results, api, abi, device, now=None):
     problems += bad
     if not unclean and levels and int(api) not in levels:
         problems.append(f"API {api} is outside the required levels {sorted(levels)}")
-    paths = [tree for _, tree in TREES]
+    published = load("check-server-published")
+    paths = [tree for _, tree in TREES] + [published.PIN, "VSCODE_VERSION"]
     # Every untracked file by name, whatever status.showUntrackedFiles says on this machine.
     status = git(root, "status", "--porcelain", "--untracked-files=all", "--", *paths)
     trees = {name: git(root, "rev-parse", f"HEAD:{tree}") for name, tree in TREES}
@@ -488,7 +491,6 @@ def write(root, results, api, abi, device, now=None):
     elif not packages:
         problems.append("no resolved package TSVs found; run scripts/build-all.sh first")
 
-    published = load("check-server-published")
     version, problem = version_of(root)
     if problem:
         return (1 if unclean else 2), "; ".join(problems + [problem])
@@ -608,7 +610,7 @@ def write_minified(root, apk, api, abi, device, now=None):
     else:
         packages_sha256 = sha256_of(pkg_path)
 
-    paths = [tree for _, tree in MINIFIED_TREES] + [published.PIN, PACKAGES]
+    paths = [tree for _, tree in MINIFIED_TREES] + ["android/app/src/androidTest", "VSCODE_VERSION", published.PIN, PACKAGES]
     status = git(root, "status", "--porcelain", "--untracked-files=all", "--", *paths)
     trees = {name: git(root, "rev-parse", f"HEAD:{tree}") for name, tree in MINIFIED_TREES}
     run_trees = {name: git(root, "rev-parse", f"HEAD:{tree}") for name, tree in TREES}
@@ -950,6 +952,10 @@ def self_test() -> int:
         ("a new test file, under a git set not to show untracked files", "uncommitted change",
          lambda r: (sh(r, "config", "status.showUntrackedFiles", "no"),
                     put(r, "android/app/src/androidTest/kotlin/HiddenTest.kt", "class HiddenTest\n")), {}, 2),
+        ("dirty SERVER_SHA256", "uncommitted change",
+         lambda r: put(r, "SERVER_SHA256", f"{'0' * 64}  {tarball}\n"), {}, 2),
+        ("dirty VSCODE_VERSION", "uncommitted change",
+         lambda r: put(r, "VSCODE_VERSION", "9.9.9\n"), {}, 2),
         ("no VSCODE_VERSION", "VSCODE_VERSION cannot be read", lambda r: (r / "VSCODE_VERSION").unlink(), {}, 2),
         ("no server tarball", "is missing: run scripts/fetch-vscode-oss.sh",
          lambda r: (r / f"server/{tarball}").unlink(), {}, 2),
@@ -1052,6 +1058,25 @@ def self_test() -> int:
         return 1
     put(min_repo, "SERVER_SHA256", saved_pin)
 
+    # Dirty android/app/src/androidTest or VSCODE_VERSION must fail write_minified without wiping existing [run] entries.
+    saved_record = (min_repo / RECORD).read_text()
+    put(min_repo, "android/app/src/androidTest/kotlin/ExtraTest.kt", "class ExtraTest {\n    @Test fun four() {}\n}\n")
+    status, message = write_minified(min_repo, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    if status == 0 or "uncommitted change" not in message or (min_repo / RECORD).read_text() != saved_record:
+        print(f"  FAIL   self-test: write_minified accepted dirty androidTest or modified {RECORD}: "
+              f"status={status} {message!r}")
+        return 1
+    (min_repo / "android/app/src/androidTest/kotlin/ExtraTest.kt").unlink()
+
+    saved_version = (min_repo / "VSCODE_VERSION").read_text()
+    put(min_repo, "VSCODE_VERSION", "9.9.9\n")
+    status, message = write_minified(min_repo, apk_file, "36", "arm64-v8a", "fixture/device:16")
+    if status == 0 or "uncommitted change" not in message or (min_repo / RECORD).read_text() != saved_record:
+        print(f"  FAIL   self-test: write_minified accepted dirty VSCODE_VERSION or modified {RECORD}: "
+              f"status={status} {message!r}")
+        return 1
+    put(min_repo, "VSCODE_VERSION", saved_version)
+
     if check(min_repo, tag=False)[0]:
         print(f"  FAIL   self-test: record without [minified] was refused without --tag: {check(min_repo, tag=False)[0]}")
         return 1
@@ -1059,8 +1084,8 @@ def self_test() -> int:
         print(f"  FAIL   self-test: record without [minified] was not refused by --tag: {check(min_repo, tag=True)[0]}")
         return 1
     rc, output = run_cli(min_repo, "--tag")
-    if rc == 0 or "missing [minified]" not in output:
-        print(f"  FAIL   self-test: CLI --tag did not refuse record without [minified]: rc={rc} {output!r}")
+    if rc == 0 or "missing [minified]" not in output or "--instrumented" in output or RERUN in output or "--minified" not in output:
+        print(f"  FAIL   self-test: CLI --tag hint wrong for missing [minified]: rc={rc} {output!r}")
         return 1
 
     status, message = write_minified(min_repo, apk_file, "36", "arm64-v8a", "fixture/device:16")
@@ -1096,6 +1121,10 @@ def self_test() -> int:
         return 1
     if not any(KEEP_RULES in p for p in check(stale_keep, tag=True)[0]):
         print(f"  FAIL   self-test: changed keep-rules was not refused by --tag: {check(stale_keep, tag=True)[0]}")
+        return 1
+    rc, output = run_cli(stale_keep, "--tag")
+    if rc == 0 or KEEP_RULES not in output or "--instrumented" in output or RERUN in output or "--minified" not in output:
+        print(f"  FAIL   self-test: CLI --tag hint wrong for stale [minified]: rc={rc} {output!r}")
         return 1
     # A fresh --write drops the stale [minified] section rather than carrying it over.
     if record(stale_keep, "29")[0] or read_record_full(stale_keep / RECORD)[1] is not None:
@@ -1279,7 +1308,10 @@ def main(argv) -> int:
     if problems:
         for problem in problems:
             print(f"::error::{problem}")
-        print(f"  FAILED  {RECORD} does not certify this commit. {RERUN}")
+        if args.tag and not check(ROOT, tag=False)[0]:
+            print(f"  FAILED  {RECORD} does not certify a minified release APK for this commit. {RERUN_MINIFIED}")
+        else:
+            print(f"  FAILED  {RECORD} does not certify this commit. {RERUN}")
         return 1
     print(f"  ok     {RECORD} certifies this commit")
     return 0

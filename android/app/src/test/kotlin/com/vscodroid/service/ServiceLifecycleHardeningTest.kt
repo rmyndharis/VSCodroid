@@ -7,6 +7,7 @@ import androidx.core.app.ServiceCompat
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.util.PortFinder
+import io.mockk.MockKException
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -16,6 +17,8 @@ import io.mockk.mockkStatic
 import io.mockk.spyk
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import org.json.JSONObject
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -23,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
@@ -32,7 +36,6 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.channels.SeekableByteChannel
-import java.nio.file.DirectoryStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.OpenOption
@@ -75,6 +78,7 @@ class ServiceLifecycleHardeningTest {
 
     @BeforeEach
     fun setUp() {
+        resetNodeServiceProcessWideState()
         events.clear()
         posted.clear()
         release = CountDownLatch(1)
@@ -122,9 +126,37 @@ class ServiceLifecycleHardeningTest {
     @AfterEach
     fun tearDown() {
         release.countDown()
+        Thread.getAllStackTraces().keys
+            .filter { it.name == "server-stop" }
+            .forEach { it.join(5_000) }
+        resetNodeServiceProcessWideState()
         managers.forEach { it.stopServer() }
         gateways.forEach { it.close() }
         unmockkAll()
+    }
+
+    private fun resetNodeServiceProcessWideState() {
+        NodeService::class.java.getDeclaredField("servingProcessWide")
+            .apply { isAccessible = true }
+            .setBoolean(null, false)
+        NodeService::class.java.getDeclaredField("stopInFlightProcessWide")
+            .apply { isAccessible = true }
+            .setBoolean(null, false)
+    }
+
+    private fun destroy(target: NodeService) {
+        try {
+            target.onDestroy()
+            fail("expected super.onDestroy() stub exception")
+        } catch (e: RuntimeException) {
+            val cause = if (e is MockKException) e.cause ?: e else e
+            assertTrue(
+                cause is RuntimeException &&
+                    cause !is MockKException &&
+                    cause.message?.startsWith("Method onDestroy in android.app.Service not mocked.") == true,
+                "unexpected teardown failure: $cause",
+            )
+        }
     }
 
     private fun command(action: String?) = mockk<Intent> { every { this@mockk.action } returns action }
@@ -185,80 +217,88 @@ class ServiceLifecycleHardeningTest {
     fun `stopEnded dispatches releaseAwayOrigin on server-stop thread and holds stopInFlight until release completes`() {
         val releaseStarted = CountDownLatch(1)
         val allowReleaseFinish = CountDownLatch(1)
-        every { processes.releaseAwayOrigin() } answers {
-            events += "releaseAwayOrigin on ${Thread.currentThread().name}"
-            releaseStarted.countDown()
-            assertTrue(allowReleaseFinish.await(5, TimeUnit.SECONDS))
+        try {
+            every { processes.releaseAwayOrigin() } answers {
+                events += "releaseAwayOrigin on ${Thread.currentThread().name}"
+                releaseStarted.countDown()
+                assertTrue(allowReleaseFinish.await(5, TimeUnit.SECONDS))
+            }
+
+            service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
+            assertTrue(stopping.await(5, TimeUnit.SECONDS))
+            release.countDown()
+            val firstEnd = posted.poll(10, TimeUnit.SECONDS)!!
+            Thread.getAllStackTraces().keys.filter { it.name == "server-stop" }.forEach { it.join(5_000) }
+
+            service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
+            firstEnd.run()
+
+            assertTrue(releaseStarted.await(5, TimeUnit.SECONDS), "releaseAwayOrigin was not dispatched off main")
+            assertTrue(NodeService.isStopInFlight, "isStopInFlight must remain true while releaseAwayOrigin runs")
+            assertTrue(posted.isEmpty(), "second stopEnded must not be posted before releaseAwayOrigin returns")
+
+            allowReleaseFinish.countDown()
+            runEnd()
+
+            assertFalse(NodeService.isStopInFlight)
+            assertTrue("releaseAwayOrigin on server-stop" in events)
+            assertEquals(
+                listOf(
+                    "stopServer on server-stop",
+                    "releaseAwayOrigin on server-stop",
+                    "stopForeground ${ServiceCompat.STOP_FOREGROUND_REMOVE}",
+                    "removeNotification",
+                    "stopSelf",
+                    "told",
+                ),
+                events.toList(),
+            )
+        } finally {
+            allowReleaseFinish.countDown()
         }
-
-        service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
-        assertTrue(stopping.await(5, TimeUnit.SECONDS))
-        release.countDown()
-        val firstEnd = posted.poll(10, TimeUnit.SECONDS)!!
-        Thread.getAllStackTraces().keys.filter { it.name == "server-stop" }.forEach { it.join(5_000) }
-
-        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
-        firstEnd.run()
-
-        assertTrue(releaseStarted.await(5, TimeUnit.SECONDS), "releaseAwayOrigin was not dispatched off main")
-        assertTrue(NodeService.isStopInFlight, "isStopInFlight must remain true while releaseAwayOrigin runs")
-        assertTrue(posted.isEmpty(), "second stopEnded must not be posted before releaseAwayOrigin returns")
-
-        allowReleaseFinish.countDown()
-        runEnd()
-
-        assertFalse(NodeService.isStopInFlight)
-        assertTrue("releaseAwayOrigin on server-stop" in events)
-        assertEquals(
-            listOf(
-                "stopServer on server-stop",
-                "releaseAwayOrigin on server-stop",
-                "stopForeground ${ServiceCompat.STOP_FOREGROUND_REMOVE}",
-                "removeNotification",
-                "stopSelf",
-                "told",
-            ),
-            events.toList(),
-        )
     }
 
     @Test
     fun `rapid ACTION_RESTART then ACTION_STOP then ACTION_START waits for releaseAwayOrigin before launching`() {
         val releaseStarted = CountDownLatch(1)
         val allowReleaseFinish = CountDownLatch(1)
-        every { processes.releaseAwayOrigin() } answers {
-            events += "releaseAwayOrigin on ${Thread.currentThread().name}"
-            releaseStarted.countDown()
-            assertTrue(allowReleaseFinish.await(5, TimeUnit.SECONDS))
+        try {
+            every { processes.releaseAwayOrigin() } answers {
+                events += "releaseAwayOrigin on ${Thread.currentThread().name}"
+                releaseStarted.countDown()
+                assertTrue(allowReleaseFinish.await(5, TimeUnit.SECONDS))
+            }
+
+            service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
+            assertTrue(stopping.await(5, TimeUnit.SECONDS))
+            release.countDown()
+            val firstEnd = posted.poll(10, TimeUnit.SECONDS)!!
+            Thread.getAllStackTraces().keys.filter { it.name == "server-stop" }.forEach { it.join(5_000) }
+
+            service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
+            firstEnd.run()
+
+            assertTrue(releaseStarted.await(5, TimeUnit.SECONDS))
+            service.onStartCommand(command(null), 0, 3)
+            assertFalse("launchServer" in events, "ACTION_START must wait until releaseAwayOrigin completes")
+            assertTrue(NodeService.isStopInFlight)
+
+            allowReleaseFinish.countDown()
+            runEnd()
+
+            assertFalse(NodeService.isStopInFlight)
+            assertFalse("stopSelf" in events)
+            assertEquals(
+                listOf(
+                    "stopServer on server-stop",
+                    "releaseAwayOrigin on server-stop",
+                    "launchServer",
+                ),
+                events.toList(),
+            )
+        } finally {
+            allowReleaseFinish.countDown()
         }
-
-        service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
-        assertTrue(stopping.await(5, TimeUnit.SECONDS))
-        release.countDown()
-        val firstEnd = posted.poll(10, TimeUnit.SECONDS)!!
-        Thread.getAllStackTraces().keys.filter { it.name == "server-stop" }.forEach { it.join(5_000) }
-
-        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
-        firstEnd.run()
-
-        assertTrue(releaseStarted.await(5, TimeUnit.SECONDS))
-        service.onStartCommand(command(null), 0, 3)
-        assertFalse("launchServer" in events, "ACTION_START must wait until releaseAwayOrigin completes")
-        assertTrue(NodeService.isStopInFlight)
-
-        allowReleaseFinish.countDown()
-        runEnd()
-
-        assertFalse(NodeService.isStopInFlight)
-        assertFalse("stopSelf" in events)
-        assertEquals(
-            listOf(
-                "stopServer on server-stop",
-                "releaseAwayOrigin on server-stop",
-                "launchServer",
-            ),
-            events.toList(),
-        )
     }
 
     @Test
@@ -357,9 +397,7 @@ class ServiceLifecycleHardeningTest {
         }
         Files.setPosixFilePermissions(tokenFile.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
         val originalInode = Files.getAttribute(tokenFile.toPath(), "unix:ino")
-        // Pin the original inode across unlink so ext4/tmpfs cannot recycle originalInode for CREATE_NEW.
         val pinnedOriginal = File(tempDir, "data/token-original-link")
-        Files.createLink(pinnedOriginal.toPath(), tokenFile.toPath())
         every { Environment.getConnectionTokenPath(any()) } returns tokenFile.path
 
         val stats = FallbackStats()
@@ -367,7 +405,19 @@ class ServiceLifecycleHardeningTest {
         every { Files.newDirectoryStream(any<Path>()) } answers {
             val dir = firstArg<Path>()
             val real = callOriginal() as SecureDirectoryStream<Path>
-            if (dir == tempDir.toPath()) ChmodFailingSecureDirectoryStream(real, stats) else real
+            if (dir == tempDir.toPath()) {
+                ChmodFailingSecureDirectoryStream(
+                    real,
+                    stats,
+                    onChmod = {
+                        // Pin the original inode across unlink so ext4/tmpfs cannot recycle originalInode
+                        // for CREATE_NEW, after the single-link check has entered the in-place path.
+                        Files.createLink(pinnedOriginal.toPath(), tokenFile.toPath())
+                    },
+                )
+            } else {
+                real
+            }
         }
 
         val gateway = EditorGateway().also { gateways += it }
@@ -810,6 +860,302 @@ class ServiceLifecycleHardeningTest {
         assertEquals(1, stats.createNewCalls)
     }
 
+    @Test
+    @Timeout(5)
+    fun `FIFO at token parent segment fails without blocking for read and rotate`() {
+        mockkObject(Environment)
+        val parentFifo = File(tempDir, "data")
+        val tokenFile = File(parentFifo, "token")
+        every { Environment.getConnectionTokenPath(any()) } returns tokenFile.path
+
+        val mkfifoExit = ProcessBuilder("mkfifo", parentFifo.path).start().waitFor()
+        assertEquals(0, mkfifoExit, "mkfifo must succeed on test host")
+
+        val gateway = EditorGateway().also { gateways += it }
+        val manager = ProcessManager(context, gateway).also { managers += it }
+        val readToken = ProcessManager::class.java.getDeclaredMethod("readTokenFile").apply {
+            isAccessible = true
+        }
+        val rotate = ProcessManager::class.java.getDeclaredMethod("rotateConnectionToken").apply {
+            isAccessible = true
+        }
+
+        try {
+            assertNull(readToken.invoke(manager), "FIFO at parent segment must return null without blocking")
+            assertEquals(false, rotate.invoke(manager), "FIFO at parent segment must fail rotation without blocking")
+            assertFalse(Files.isDirectory(parentFifo.toPath(), LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            Files.deleteIfExists(parentFifo.toPath())
+        }
+    }
+
+    @Test
+    fun `rotateConnectionToken replaces hardlinked token file with fresh 0600 inode without modifying linked target`() {
+        mockkObject(Environment)
+        val tokenFile = File(tempDir, "data/token").apply { parentFile!!.mkdirs() }
+        val victimTarget = File(tempDir, "victim-hardlink.txt").apply {
+            writeText("keep-hardlink-unchanged")
+        }
+        Files.setPosixFilePermissions(victimTarget.toPath(), PosixFilePermissions.fromString("rw-r--r--"))
+        Files.createLink(tokenFile.toPath(), victimTarget.toPath())
+        val originalInode = Files.getAttribute(victimTarget.toPath(), "unix:ino")
+        every { Environment.getConnectionTokenPath(any()) } returns tokenFile.path
+
+        val gateway = EditorGateway().also { gateways += it }
+        val manager = ProcessManager(context, gateway).also { managers += it }
+        val rotate = ProcessManager::class.java.getDeclaredMethod("rotateConnectionToken").apply {
+            isAccessible = true
+        }
+        val readToken = ProcessManager::class.java.getDeclaredMethod("readTokenFile").apply {
+            isAccessible = true
+        }
+
+        assertEquals(true, rotate.invoke(manager))
+        val rotated = readToken.invoke(manager) as? String
+        assertTrue(rotated != null && runCatching { UUID.fromString(rotated) }.isSuccess)
+        assertNotEquals("keep-hardlink-unchanged", rotated)
+        assertEquals(
+            PosixFilePermissions.fromString("rw-------"),
+            Files.getPosixFilePermissions(tokenFile.toPath()),
+            "replacement token file must have 0600 permissions",
+        )
+        assertNotEquals(
+            originalInode,
+            Files.getAttribute(tokenFile.toPath(), "unix:ino"),
+            "hardlinked token path must be replaced with a fresh inode",
+        )
+        assertEquals(
+            originalInode,
+            Files.getAttribute(victimTarget.toPath(), "unix:ino"),
+            "hardlinked target must retain its original inode",
+        )
+        assertEquals(
+            "keep-hardlink-unchanged",
+            victimTarget.readText(),
+            "hardlinked target content must not be modified",
+        )
+        assertEquals(
+            PosixFilePermissions.fromString("rw-r--r--"),
+            Files.getPosixFilePermissions(victimTarget.toPath()),
+            "hardlinked target permissions must not be modified",
+        )
+    }
+
+    @Test
+    fun `rotateConnectionToken replaces file when permissions or inode change between chmod and write`() {
+        mockkObject(Environment)
+        val tokenFile = File(tempDir, "data/token").apply {
+            parentFile!!.mkdirs()
+            writeText("stale-token-before-swap")
+        }
+        Files.setPosixFilePermissions(tokenFile.toPath(), PosixFilePermissions.fromString("rw-------"))
+        every { Environment.getConnectionTokenPath(any()) } returns tokenFile.path
+
+        val stats = FallbackStats()
+        var swapped = false
+        mockkStatic(Files::class)
+        every { Files.newDirectoryStream(any<Path>()) } answers {
+            val dir = firstArg<Path>()
+            val real = callOriginal() as SecureDirectoryStream<Path>
+            if (dir == tempDir.toPath()) {
+                ChmodFailingSecureDirectoryStream(
+                    real,
+                    stats,
+                    failChmod = false,
+                    onWrite = {
+                        if (!swapped) {
+                            swapped = true
+                            assertTrue(tokenFile.delete())
+                            tokenFile.writeText("swapped-target")
+                            Files.setPosixFilePermissions(
+                                tokenFile.toPath(),
+                                PosixFilePermissions.fromString("rw-r--r--"),
+                            )
+                        }
+                    },
+                )
+            } else {
+                real
+            }
+        }
+
+        val gateway = EditorGateway().also { gateways += it }
+        val manager = ProcessManager(context, gateway).also { managers += it }
+        val rotate = ProcessManager::class.java.getDeclaredMethod("rotateConnectionToken").apply {
+            isAccessible = true
+        }
+        val readToken = ProcessManager::class.java.getDeclaredMethod("readTokenFile").apply {
+            isAccessible = true
+        }
+
+        assertEquals(true, rotate.invoke(manager))
+        val rotated = readToken.invoke(manager) as? String
+        assertTrue(rotated != null && runCatching { UUID.fromString(rotated) }.isSuccess)
+        assertEquals(
+            PosixFilePermissions.fromString("rw-------"),
+            Files.getPosixFilePermissions(tokenFile.toPath()),
+            "post-write verification failure must replace the swapped file with a 0600 file",
+        )
+        assertEquals(1, stats.chmodAttempts)
+        assertEquals(1, stats.deleteCalls)
+        assertEquals(1, stats.createNewCalls)
+    }
+
+    @Test
+    fun `stopEnded arriving after onDestroy does not release away origin, clear newer stopInFlight, or cancel notification`() {
+        every { service.onDestroy() } answers { callOriginal() }
+        NodeService::class.java.getDeclaredField("serviceScope").apply { isAccessible = true }
+            .set(service, CoroutineScope(SupervisorJob()))
+        NodeService::class.java.getDeclaredField("tag").apply { isAccessible = true }
+            .set(service, "NodeService")
+
+        every { processes.stopServer() } answers {
+            if (Thread.currentThread().name == "server-stop") {
+                events += "stopServer on server-stop"
+                stopping.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+            Unit
+        }
+
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+        assertTrue(NodeService.isStopInFlight)
+
+        destroy(service)
+        assertFalse(NodeService.isStopInFlight, "onDestroy must clear stopInFlightProcessWide")
+
+        // Simulate a newer service instance entering its own stopInFlight window before the
+        // destroyed instance's server-stop thread finishes and posts stopEnded.
+        NodeService::class.java.getDeclaredField("stopInFlightProcessWide")
+            .apply { isAccessible = true }
+            .setBoolean(null, true)
+        events.clear()
+
+        release.countDown()
+        val delayedStopEnded = posted.poll(10, TimeUnit.SECONDS)
+        assertTrue(delayedStopEnded != null, "destroyed instance worker never posted stopEnded")
+        Thread.getAllStackTraces().keys.filter { it.name == "server-stop" }.forEach { it.join(5_000) }
+        verify(exactly = 0) { processes.releaseAwayOrigin() }
+
+        delayedStopEnded!!.run()
+
+        verify(exactly = 0) { processes.releaseAwayOrigin() }
+        assertTrue(
+            NodeService.isStopInFlight,
+            "destroyed instance stopEnded must not clear a newer instance's stopInFlightProcessWide",
+        )
+        assertTrue(
+            events.isEmpty(),
+            "destroyed instance stopEnded must not stopForeground, cancel notification, stopSelf, or invoke callbacks: $events",
+        )
+        assertTrue(posted.isEmpty(), "destroyed instance stopEnded must not dispatch deferred origin release")
+    }
+
+    @Test
+    fun `STAND_DOWN while stopInFlight defers stopSelf until stopEnded completes`() {
+        val gaveUp = mutableListOf<Boolean>()
+        every { service.getString(any()) } returns "error"
+        every { service.onServerGaveUp } returns { afterRestarts -> gaveUp += afterRestarts }
+        every { service["promoteToForeground"](any<Boolean>()) } returns false
+
+        // When no stop is in flight, STAND_DOWN stops the service immediately.
+        val standaloneResult = service.onStartCommand(command(null), 0, 1)
+        assertEquals(android.app.Service.START_NOT_STICKY, standaloneResult)
+        assertEquals(listOf(false), gaveUp)
+        assertTrue("stopSelf" in events, "STAND_DOWN must call stopSelf when no stop is in flight")
+
+        events.clear()
+        gaveUp.clear()
+
+        // Start an off-main stop so stopInFlight is true.
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+        assertTrue(NodeService.isStopInFlight)
+
+        // While stopInFlight is true, STAND_DOWN must not call stopSelf prematurely.
+        val duringStopResult = service.onStartCommand(command(null), 0, 3)
+        assertEquals(android.app.Service.START_NOT_STICKY, duringStopResult)
+        assertEquals(listOf(false), gaveUp, "STAND_DOWN must still notify bound clients")
+        assertFalse("stopSelf" in events, "STAND_DOWN must not call stopSelf while stopInFlight is true")
+        assertTrue(NodeService.isStopInFlight, "stopInFlight must stay true until teardown completes")
+
+        release.countDown()
+        runEnd()
+
+        assertFalse(NodeService.isStopInFlight)
+        assertTrue("stopSelf" in events, "stopEnded must call stopSelf once teardown completes")
+        assertTrue(
+            events.indexOf("releaseAwayOrigin on server-stop") < events.indexOf("stopSelf"),
+            "teardown must complete before stopSelf: $events",
+        )
+    }
+
+    @Test
+    fun `HOLD_REFUSED while stopInFlight defers stopSelf until stopEnded completes`() {
+        every { service["promoteToForeground"](any<Boolean>()) } returns false
+
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+        assertTrue(NodeService.isStopInFlight)
+
+        val duringStopResult = service.onStartCommand(command(NodeService.ACTION_HOLD), 0, 2)
+        assertEquals(android.app.Service.START_NOT_STICKY, duringStopResult)
+        assertFalse("stopSelf" in events, "HOLD_REFUSED must not call stopSelf while stopInFlight is true")
+
+        release.countDown()
+        runEnd()
+
+        assertFalse(NodeService.isStopInFlight)
+        assertTrue("stopSelf" in events, "stopEnded must call stopSelf once teardown completes")
+    }
+
+    @Test
+    fun `onDestroy prevents deferred releaseAwayOrigin worker from releasing a newer instance origin`() {
+        every { service.onDestroy() } answers { callOriginal() }
+        NodeService::class.java.getDeclaredField("serviceScope").apply { isAccessible = true }
+            .set(service, CoroutineScope(SupervisorJob()))
+        NodeService::class.java.getDeclaredField("tag").apply { isAccessible = true }
+            .set(service, "NodeService")
+        val capturedStop = mutableListOf<() -> Unit>()
+        val capturedEnded = mutableListOf<() -> Unit>()
+        every { processes.releaseAwayOrigin() } answers {
+            events += "releaseAwayOrigin"
+            Unit
+        }
+
+        // Start a restart (keeps away origin initially), let its first stop worker finish, then queue ACTION_STOP.
+        service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+        release.countDown()
+        val firstEnd = posted.poll(10, TimeUnit.SECONDS)
+        assertTrue(firstEnd != null, "stop worker never posted stopEnded")
+        Thread.getAllStackTraces().keys.filter { it.name == "server-stop" }.forEach { it.join(5_000) }
+
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 2)
+
+        // Capture stopEnded()'s deferred stopOffMainThread call so onDestroy runs before its worker executes.
+        mockkStatic("com.vscodroid.service.NodeServiceKt")
+        every {
+            stopOffMainThread(any(), any(), any())
+        } answers {
+            capturedStop += firstArg<() -> Unit>()
+            capturedEnded += thirdArg<() -> Unit>()
+        }
+
+        firstEnd!!.run()
+        assertEquals(1, capturedStop.size, "stopEnded must dispatch deferred releaseAwayOrigin off main")
+
+        destroy(service)
+        capturedStop.single().invoke()
+        capturedEnded.single().invoke()
+
+        assertFalse(
+            "releaseAwayOrigin" in events,
+            "destroyed instance deferred release worker must not call releaseAwayOrigin: $events",
+        )
+    }
+
     private class FallbackStats {
         var chmodAttempts = 0
         var deleteCalls = 0
@@ -821,9 +1167,17 @@ class ServiceLifecycleHardeningTest {
         private val delegate: SecureDirectoryStream<Path>,
         private val stats: FallbackStats,
         private val onChmod: (() -> Unit)? = null,
+        private val failChmod: Boolean = true,
+        private val onWrite: (() -> Unit)? = null,
     ) : SecureDirectoryStream<Path> by delegate {
         override fun newDirectoryStream(path: Path, vararg options: LinkOption): SecureDirectoryStream<Path> =
-            ChmodFailingSecureDirectoryStream(delegate.newDirectoryStream(path, *options), stats, onChmod)
+            ChmodFailingSecureDirectoryStream(
+                delegate.newDirectoryStream(path, *options),
+                stats,
+                onChmod,
+                failChmod,
+                onWrite,
+            )
 
         override fun deleteFile(path: Path) {
             stats.deleteCalls++
@@ -842,6 +1196,8 @@ class ServiceLifecycleHardeningTest {
         ): SeekableByteChannel {
             if (StandardOpenOption.CREATE_NEW in options) {
                 stats.createNewCalls++
+            } else if (StandardOpenOption.WRITE in options) {
+                onWrite?.invoke()
             }
             return delegate.newByteChannel(path, options, *attrs)
         }
@@ -869,7 +1225,10 @@ class ServiceLifecycleHardeningTest {
                     override fun setPermissions(perms: Set<PosixFilePermission>) {
                         stats.chmodAttempts++
                         onChmod?.invoke()
-                        throw IOException("chmod refused")
+                        if (failChmod) {
+                            throw IOException("chmod refused")
+                        }
+                        view.setPermissions(perms)
                     }
                 } as V
             }

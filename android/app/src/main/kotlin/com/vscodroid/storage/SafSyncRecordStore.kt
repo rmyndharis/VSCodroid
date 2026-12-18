@@ -3,6 +3,7 @@ package com.vscodroid.storage
 import com.vscodroid.util.Logger
 import java.io.File
 import java.io.IOException
+import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
@@ -614,10 +615,24 @@ internal fun SafSyncEngine.removeEmptiedFolders(
         .forEach { relative ->
             val folder = File(mirrorDir, relative)
             try {
-                if (Files.isDirectory(folder.toPath(), LinkOption.NOFOLLOW_LINKS) && folder.list()?.isEmpty() == true) {
-                    asOwnMove(folder) { Files.delete(folder.toPath()) }
-                    recordingDuringSync.get()?.noteRemovedByOpen(folder)
+                openOutboundPath(folder, mirrorDir).use { selected ->
+                    if (selected.attributes().isDirectory) {
+                        val empty = selected.parent.newDirectoryStream(selected.leaf, LinkOption.NOFOLLOW_LINKS).use {
+                            !it.iterator().hasNext()
+                        }
+                        if (empty) {
+                            requireCurrentParent(selected, folder, mirrorDir)
+                            asOwnMove(folder) { selected.parent.deleteDirectory(selected.leaf) }
+                            recordingDuringSync.get()?.noteRemovedByOpen(folder)
+                        }
+                    }
                 }
+            } catch (_: NoSuchFileException) {
+                // Already removed; nothing to clean up.
+            } catch (_: NotDirectoryException) {
+                // An ancestor is no longer a regular directory inside the mirror.
+            } catch (_: DirectoryNotEmptyException) {
+                // A file or skipped folder remains inside, so keep the directory.
             } catch (e: IOException) {
                 Logger.w(tag, "Could not remove a folder ${mirrorDir.name} no longer has on the device: ${e.javaClass.simpleName}")
             }

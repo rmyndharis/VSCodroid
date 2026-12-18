@@ -1188,6 +1188,19 @@ class MaintenanceScriptsTest(unittest.TestCase):
         no_codeoss = check()
         self.assertNotEqual(0, no_codeoss.returncode, no_codeoss.stdout + no_codeoss.stderr)
 
+    def test_build_step_check_refuses_empty_server_shapers(self):
+        fixture, _ = self.step_checks_fixture("build-steps-empty-shapers")
+        checker = fixture / "scripts/check-build-steps.py"
+        build_sh = fixture / "scripts/build-vscode-oss.sh"
+        text = build_sh.read_text(encoding="utf-8")
+        self.assertIn("$SCRIPT_DIR/", text)
+        build_sh.write_text(text.replace("$SCRIPT_DIR/", "${SCRIPT_DIR}/"), encoding="utf-8")
+        result = subprocess.run([sys.executable, str(checker)], cwd=fixture,
+                                capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("FAIL", result.stdout)
+        self.assertIn("build-vscode-oss.sh", result.stdout)
+
     def test_build_step_check_refuses_a_guide_naming_another_npm_major(self):
         fixture = self.root / "build-steps-npm"
         shutil.copytree(SOURCE / "scripts", fixture / "scripts")
@@ -2767,6 +2780,116 @@ termux_download_packages fixture
         self.assertEqual("", out.getvalue())
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(0, mod.main([]), out.getvalue())
+
+    def test_licence_fetch_retries_transient_errors_and_skips_client_errors(self):
+        from email.message import Message
+        import urllib.error
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location(
+            "fixture_termux_licenses_retry", SOURCE / "scripts/check-termux-licenses.py"
+        )
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        class FakeResponse:
+            def __init__(self, body: bytes):
+                self._body = body
+
+            def read(self):
+                return self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def http_error(code, retry_after=None):
+            hdrs = Message()
+            if retry_after is not None:
+                hdrs["Retry-After"] = retry_after
+            return urllib.error.HTTPError("https://example.invalid/build.sh", code, f"HTTP {code}", hdrs, io.BytesIO(b""))
+
+        # 429 honoring Retry-After (normal and capped) then success.
+        sleeps = []
+        seq = iter([
+            http_error(429, "3"),
+            http_error(429, "999"),
+            FakeResponse(b'TERMUX_PKG_LICENSE="MIT"\n'),
+        ])
+        def fake_urlopen(_url, timeout=30):
+            nxt = next(seq)
+            if isinstance(nxt, BaseException):
+                raise nxt
+            return nxt
+
+        with mock.patch.object(mod.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(mod.time, "sleep", side_effect=sleeps.append):
+            self.assertEqual(("MIT", ""), mod.fetch("demo"))
+        self.assertEqual([3.0, float(mod.MAX_RETRY_AFTER_SECONDS)], sleeps)
+
+        # 5xx retries with exponential backoff (1, 2, 4) and succeeds on 4th attempt.
+        sleeps = []
+        seq = iter([
+            http_error(503),
+            http_error(502),
+            http_error(500),
+            FakeResponse(b'TERMUX_PKG_LICENSE="Apache-2.0"\n'),
+        ])
+        with mock.patch.object(mod.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(mod.time, "sleep", side_effect=sleeps.append):
+            self.assertEqual(("Apache-2.0", ""), mod.fetch("demo"))
+        self.assertEqual([1, 2, 4], sleeps)
+
+        # Persistent 503 exhausts 4 attempts and raises Unreachable.
+        sleeps = []
+        calls = 0
+        def always_503(_url, timeout=30):
+            nonlocal calls
+            calls += 1
+            raise http_error(503)
+
+        with mock.patch.object(mod.urllib.request, "urlopen", side_effect=always_503), \
+                mock.patch.object(mod.time, "sleep", side_effect=sleeps.append):
+            with self.assertRaises(mod.Unreachable):
+                mod.fetch("demo")
+        self.assertEqual(4, calls)
+        self.assertEqual([1, 2, 4], sleeps)
+
+        # Transient URLError and TimeoutError retry with exponential backoff.
+        sleeps = []
+        seq = iter([
+            urllib.error.URLError("temporary dns failure"),
+            TimeoutError("timed out"),
+            FakeResponse(b'TERMUX_PKG_LICENSE="BSD 3-Clause"\n'),
+        ])
+        with mock.patch.object(mod.urllib.request, "urlopen", side_effect=fake_urlopen), \
+                mock.patch.object(mod.time, "sleep", side_effect=sleeps.append):
+            self.assertEqual(("BSD 3-Clause", ""), mod.fetch("demo"))
+        self.assertEqual([1, 2], sleeps)
+
+        # 404, 400, and 403 are never retried.
+        for code in (404, 400, 403):
+            with self.subTest(code=code):
+                sleeps = []
+                calls = 0
+                def raise_client(_url, timeout=30, c=code):
+                    nonlocal calls
+                    calls += 1
+                    raise http_error(c)
+
+                with mock.patch.object(mod.urllib.request, "urlopen", side_effect=raise_client), \
+                        mock.patch.object(mod.time, "sleep", side_effect=sleeps.append):
+                    if code == 404:
+                        lic, why = mod.fetch("demo")
+                        self.assertEqual("", lic)
+                        self.assertIn("404", why)
+                    else:
+                        with self.assertRaises(mod.Unreachable):
+                            mod.fetch("demo")
+                self.assertEqual(1, calls)
+                self.assertEqual([], sleeps)
 
 
 

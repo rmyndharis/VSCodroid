@@ -195,6 +195,7 @@ class SafStorageManagerConcurrencyTest {
             assertTrue(releaseQuery.await(5, TimeUnit.SECONDS), "display name query gate timed out")
             mockk<Cursor>(relaxed = true) {
                 every { moveToFirst() } returns true
+                every { getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME) } returns 0
                 every { getString(0) } returns "FolderA"
             }
         }

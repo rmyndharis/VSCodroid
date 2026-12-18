@@ -91,8 +91,11 @@ runs on a fresh checkout that has downloaded nothing.
 """
 
 import argparse
+from datetime import datetime, timezone
+import email.utils
 import fnmatch
 import importlib.util
+import math
 import os
 import pathlib
 import re
@@ -108,6 +111,9 @@ CACHE = ROOT / "toolchains/termux-packages/licenses.tsv"
 CACHE_MAX_AGE_DAYS = 7
 BUILD_SH = ("https://raw.githubusercontent.com/termux/termux-packages/"
             "master/packages/{pkg}/build.sh")
+FETCH_ATTEMPTS = 4
+FETCH_BACKOFF_SECONDS = (1, 2, 4)
+MAX_RETRY_AFTER_SECONDS = 60
 
 # The value Termux writes when the terms are in the package's own file rather
 # than in a name it can spell. Not the same statement as a permissive licence,
@@ -296,6 +302,33 @@ def write_cache(found, keep_mtime=None):
         pass  # a report that cannot cache is still a report
 
 
+def _retry_after_seconds(headers):
+    """Parse a Retry-After header as bounded non-negative seconds, or None."""
+    if not headers:
+        return None
+    raw = headers.get("Retry-After")
+    if raw is None:
+        return None
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        delay = float(raw)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(raw)
+        except (TypeError, ValueError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        delay = (when - datetime.now(timezone.utc)).total_seconds()
+    if not math.isfinite(delay):
+        return None
+    return min(max(delay, 0.0), MAX_RETRY_AFTER_SECONDS)
+
+
 def fetch(pkg):
     """`TERMUX_PKG_LICENSE` for one package, as `(licence, why not)`.
 
@@ -307,6 +340,11 @@ def fetch(pkg):
     answer a question nobody asked, and because answers are cached, that wrong
     answer would then stand in for a week of runs with the network healthy.
 
+    Transient failures (HTTP 429, 5xx, URLError, and timeouts) are retried up
+    to FETCH_ATTEMPTS times with exponential backoff (or Retry-After when
+    present). Client errors other than 429 (such as 400, 403, and 404) are not
+    retried.
+
     A 404 is the ordinary answer for a subpackage: ncurses-ui-libs is built from
     ncurses and has no `build.sh` of its own. Its parent is not guessed from its
     name. The index carries no field naming it, and a wrong guess would report
@@ -314,15 +352,29 @@ def fetch(pkg):
     outcome this script must never produce.
     """
     url = BUILD_SH.format(pkg=pkg)
-    try:
-        with urllib.request.urlopen(url, timeout=30) as response:
-            text = response.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as exc:
-        if exc.code != 404:
-            raise Unreachable(exc) from exc
-        return "", f"HTTP 404 for packages/{pkg}/build.sh"
-    except (urllib.error.URLError, OSError) as exc:
-        raise Unreachable(exc) from exc
+    text = ""
+    for attempt in range(FETCH_ATTEMPTS):
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                text = response.read().decode("utf-8", "replace")
+            break
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            headers = exc.headers
+            exc.close()
+            if code == 404:
+                return "", f"HTTP 404 for packages/{pkg}/build.sh"
+            retryable = code == 429 or 500 <= code < 600
+            if not retryable or attempt + 1 >= FETCH_ATTEMPTS:
+                raise Unreachable(exc) from exc
+            delay = _retry_after_seconds(headers)
+            if delay is None:
+                delay = FETCH_BACKOFF_SECONDS[min(attempt, len(FETCH_BACKOFF_SECONDS) - 1)]
+            time.sleep(delay)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt + 1 >= FETCH_ATTEMPTS:
+                raise Unreachable(exc) from exc
+            time.sleep(FETCH_BACKOFF_SECONDS[min(attempt, len(FETCH_BACKOFF_SECONDS) - 1)])
     field = LICENSE_FIELD.search(text)
     licence = field.group(1).strip().strip("\"'") if field else ""
     if not licence:

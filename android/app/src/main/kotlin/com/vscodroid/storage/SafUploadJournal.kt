@@ -141,7 +141,9 @@ internal fun SafSyncEngine.markUnwritten(absolutePath: String) = synchronized(up
 internal fun SafSyncEngine.releaseUploadClaimImpl(claim: UploadClaim, wroteNothing: Boolean = false) {
     val missing = synchronized(uploadJournalLock) {
         val file = File(claim.path)
-        if (file.exists() || claim.movedWithFolder()) return finishFailedUpload(claim, wroteNothing, gone = false)
+        if (Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) || claim.movedWithFolder()) {
+            return finishFailedUpload(claim, wroteNothing, gone = false)
+        }
         file
     }
     // A rename may still be in the kernel and the old name may already be in use.
@@ -155,7 +157,7 @@ internal fun SafSyncEngine.releaseUploadClaimImpl(claim: UploadClaim, wroteNothi
         // A rename can carry the claim while the lookup runs. Its old name no longer decides.
         val moved = parent != null && missing.path == claim.path && SafSyncEngine.directoryKeyOf(parent) == key &&
             Files.isRegularFile(parent.toPath().resolve(missing.name), NOFOLLOW_LINKS)
-        val gone = !moved && !File(claim.path).exists() && !claim.movedWithFolder()
+        val gone = !moved && !Files.isRegularFile(File(claim.path).toPath(), NOFOLLOW_LINKS) && !claim.movedWithFolder()
         finishFailedUpload(claim, wroteNothing, gone)
     }
 }
@@ -389,7 +391,7 @@ internal fun SafSyncEngine.consumeStaleUploadsUnder(directory: File) {
             val prefix = directory.absolutePath + File.separator
             val all = readUploadJournal(journal)
             val kept = all.filter { line ->
-                !line.startsWith(prefix) || File(line).exists() ||
+                !line.startsWith(prefix) || Files.isRegularFile(File(line).toPath(), NOFOLLOW_LINKS) ||
                     uploadClaims.any { it.path == line }
             }
             if (kept.size != all.size) rewriteJournal(kept)
