@@ -42,11 +42,11 @@ internal fun FirstRunSetup.bundledExtensionsToExtract(extensionsDir: File, bundl
         ?.filter { it.isDirectory }
         ?.map { it.name }
         ?: emptyList()
-    // And which of those are not installs at all, but what a killed unpack
-    // left behind. Only names this build bundles are asked the question:
-    // the same listing feeds the newer-version decision inside
-    // [bundledDirsToExtract], and a directory belonging to a user's own
-    // gallery install is not ours to call unfinished.
+    // And which of those are not installs at all, but wreckage missing
+    // `package.json` or carrying our unpack marker. Checked across every
+    // directory in [installed] so an incomplete newer or gallery directory
+    // cannot suppress extracting the bundled copy inside
+    // [bundledDirsToExtract].
     val abandoned = installed
         .filter { unpackWasAbandoned(File(extensionsDir, it)) }
         .toSet()

@@ -1125,15 +1125,26 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
                 // for the next launch if it cannot be kept.
                 val aside = File(context.filesDir, "home/.vscodroid/bashrc.before-repair")
                 val kept = !beyondHeader || run {
-                    aside.parentFile?.mkdirs()
+                    val asideDir = aside.parentFile ?: return@run false
+                    if (!ensureUnredirectedDir(context.filesDir, asideDir)) {
+                        Logger.w(
+                            tag,
+                            "Could not prepare home/.vscodroid for bashrc.before-repair; path is redirected or not a directory",
+                        )
+                        return@run false
+                    }
                     // The same text again is a rewrite that failed after the text was kept. Anything
                     // else at the name is an earlier repair's, the only copy of what that one replaced,
                     // so it moves to a free name of its own before this one takes the place.
-                    val same = runCatching { aside.isFile && aside.readBytes().contentEquals(bytes) }.getOrDefault(false)
+                    val asideIsLink = Files.isSymbolicLink(aside.toPath())
+                    val same = !asideIsLink && runCatching {
+                        aside.isFile && aside.readBytes().contentEquals(bytes)
+                    }.getOrDefault(false)
                     same || (
-                        (!aside.exists() || aside.renameTo(
+                        (asideIsLink || !aside.exists() || aside.renameTo(
                             generateSequence(aside.lastModified()) { it + 1 }
-                                .map { File("${aside.path}.$it") }.first { !it.exists() },
+                                .map { File("${aside.path}.$it") }
+                                .first { !it.exists() && !Files.isSymbolicLink(it.toPath()) },
                         )) && writeAtomically(aside, { Logger.w(tag, it) }) { it.write(bytes ?: ByteArray(0)) }
                         )
                 }

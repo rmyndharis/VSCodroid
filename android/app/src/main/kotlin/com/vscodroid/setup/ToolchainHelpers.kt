@@ -974,12 +974,10 @@ internal fun countEntriesNoFollow(root: File): Int {
 
 /** Keeps a selected leaf link unlinkable, but refuses redirected parents under [filesDir]. */
 internal fun confinedToolchainPath(filesDir: File, relative: String): File? = runCatching {
+    if (relative.isEmpty() || relative.startsWith("/")) return null
     val base = filesDir.canonicalFile
     val file = File(base, relative).absoluteFile
-    file.takeIf {
-        it == it.normalize() && it.path.startsWith(base.path + File.separator) &&
-            it.parentFile.canonicalFile == it.parentFile
-    }
+    file.takeIf { hasUnredirectedParent(filesDir, it) }
 }.getOrNull()
 
 /** Whether [relative] is lexically a clean path inside `usr/` with no traversal or leading slash. */

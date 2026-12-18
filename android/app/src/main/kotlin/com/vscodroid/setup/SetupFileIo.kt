@@ -626,10 +626,28 @@ internal fun unlinkRedirectedPath(root: File, dir: File): Boolean {
  * between [root] and [file]'s parent directory.
  */
 internal fun hasUnredirectedParent(root: File, file: File): Boolean = runCatching {
-    val base = root.canonicalFile
-    val expected = File(base, file.relativeTo(root).path).absoluteFile
-    expected == expected.normalize() && expected.path.startsWith(base.path + File.separator) &&
-        expected.parentFile.canonicalFile == expected.parentFile
+    val rootPath = root.toPath().toAbsolutePath()
+    val filePath = file.toPath().toAbsolutePath()
+    if (rootPath.any { it.toString() == ".." } ||
+        filePath.any { it.toString() == ".." || it.toString() == "." }
+    ) {
+        return false
+    }
+    val rootNorm = rootPath.normalize()
+    val rootCanonical = root.canonicalFile.toPath()
+    val fileNorm = filePath.normalize()
+    val relative = when {
+        fileNorm != rootNorm && fileNorm.startsWith(rootNorm) -> rootNorm.relativize(fileNorm)
+        fileNorm != rootCanonical && fileNorm.startsWith(rootCanonical) -> rootCanonical.relativize(fileNorm)
+        else -> null
+    } ?: return false
+    if (relative.nameCount < 1) return false
+    var current = rootCanonical
+    for (i in 0 until relative.nameCount - 1) {
+        current = current.resolve(relative.getName(i))
+        if (Files.isSymbolicLink(current)) return false
+    }
+    true
 }.getOrDefault(false)
 
 

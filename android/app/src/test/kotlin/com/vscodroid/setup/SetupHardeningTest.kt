@@ -21,6 +21,8 @@ import org.json.JSONObject
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -583,5 +585,239 @@ class SetupHardeningTest {
         assertTrue(Files.isSymbolicLink(File(tcBin, "xdg-open").toPath()))
         assertFalse(Files.exists(File(outside, "xdg-open").toPath(), LinkOption.NOFOLLOW_LINKS))
         assertTrue(outsideVictim.isFile)
+    }
+
+    @Test
+    fun `hasUnredirectedParent and setupCopilotExtensionAlias work under non-canonical filesDir`() {
+        val realRoot = File(tempDir, "real-app").apply { mkdirs() }
+        val realFiles = File(realRoot, "files").apply { mkdirs() }
+        val aliasRoot = File(tempDir, "symlinked-app")
+        Files.createSymbolicLink(aliasRoot.toPath(), realRoot.toPath())
+        val nonCanonicalFilesDir = File(aliasRoot, "files")
+
+        val copilotPack = File(nonCanonicalFilesDir, "${ToolchainDerivedFiles.COPILOT_INSTALL_ROOT}/node_modules/@github/copilot").apply {
+            mkdirs()
+        }
+        File(copilotPack, "package.json").writeText("""{"name":"@github/copilot","version":"1.2.3"}""")
+        File(copilotPack, "sdk").mkdirs()
+        File(copilotPack, "sdk/index.js").writeText("export {};\n")
+
+        val extensionsDir = File(nonCanonicalFilesDir, "server/vscode-reh/extensions").apply { mkdirs() }
+        Files.createSymbolicLink(
+            File(extensionsDir, "copilot").toPath(),
+            File(ToolchainDerivedFiles.COPILOT_EXTENSION_LINK_TARGET).toPath(),
+        )
+
+        val canonicalPackRoot = File(realFiles.canonicalFile, ToolchainDerivedFiles.COPILOT_INSTALL_ROOT)
+        assertTrue(
+            hasUnredirectedParent(nonCanonicalFilesDir, canonicalPackRoot),
+            "canonical child under a non-canonical filesDir must pass hasUnredirectedParent",
+        )
+        assertFalse(hasUnredirectedParent(nonCanonicalFilesDir, File(nonCanonicalFilesDir, "usr/./libexec/copilot")))
+        assertFalse(hasUnredirectedParent(nonCanonicalFilesDir, File(nonCanonicalFilesDir, "usr/../usr/libexec/copilot")))
+
+        setupCopilotExtensionAlias(nonCanonicalFilesDir, "SetupHardeningTest")
+
+        val aliasDir = File(realFiles, "${ToolchainDerivedFiles.COPILOT_INSTALL_ROOT}/node_modules/@github/copilot-android-arm64")
+        val aliasManifest = File(aliasDir, "package.json")
+        val aliasSdk = File(aliasDir, "sdk")
+        assertTrue(aliasDir.isDirectory && !Files.isSymbolicLink(aliasDir.toPath()))
+        assertTrue(aliasManifest.isFile && aliasManifest.readText().contains("\"1.2.3\""))
+        assertTrue(Files.isSymbolicLink(aliasSdk.toPath()))
+        assertEquals("../copilot/sdk", Files.readSymbolicLink(aliasSdk.toPath()).toString())
+    }
+
+    @Test
+    fun `hasUnredirectedParent and confinedToolchainPath reject dangling ancestor symlinks and ensureUnredirectedDir heals them`() {
+        val missingTarget = File(tempDir, "never-created-target")
+        val usrDir = File(filesDir, "usr").apply { mkdirs() }
+        val danglingAncestor = File(usrDir, "etc")
+        Files.createSymbolicLink(danglingAncestor.toPath(), missingTarget.toPath())
+
+        val nestedDir = File(filesDir, "usr/etc/tls")
+        assertFalse(
+            hasUnredirectedParent(filesDir, nestedDir),
+            "dangling ancestor symlink must not pass hasUnredirectedParent",
+        )
+        assertNull(
+            confinedToolchainPath(filesDir, "usr/etc/tls"),
+            "dangling ancestor symlink must not pass confinedToolchainPath",
+        )
+        assertNotNull(
+            confinedToolchainPath(filesDir, "usr/etc"),
+            "leaf symlink with unredirected parents stays unlinkable in confinedToolchainPath",
+        )
+
+        assertTrue(
+            ensureUnredirectedDir(filesDir, nestedDir),
+            "ensureUnredirectedDir must unlink a dangling ancestor symlink and create real directories",
+        )
+        assertFalse(Files.isSymbolicLink(danglingAncestor.toPath()))
+        assertTrue(danglingAncestor.isDirectory)
+        assertTrue(nestedDir.isDirectory && !Files.isSymbolicLink(nestedDir.toPath()))
+        assertFalse(missingTarget.exists(), "healing a dangling ancestor symlink must not create its target")
+    }
+
+    @Test
+    fun `repairTruncatedSetupFilesImpl guards redirected home vscodroid and symlinked aside`() {
+        val outside = File(tempDir, "outside-repair").apply { mkdirs() }
+        val outsideSentinel = File(outside, "bashrc.before-repair").apply { writeText("outside-keep") }
+        val homeDir = File(filesDir, "home").apply { mkdirs() }
+        val userDataDir = File(homeDir, ".vscodroid")
+        Files.createSymbolicLink(userDataDir.toPath(), outside.toPath())
+
+        val cutShort = "# VSCodroid bash configuration\n\n# On-demand toolchain env vars\n" +
+            "[ -f \"\$HOME/.vscodroid/toolchain-env.sh\" ] && . \"\$HOME/.vscodroid/toolchain-env.sh\"\n"
+        val bashrc = File(homeDir, ".bashrc").apply { writeText(cutShort) }
+
+        val setup = FirstRunSetup(context)
+        setup.repairTruncatedSetupFiles()
+        FirstRunSetup.takeRepairNotices()
+
+        assertFalse(Files.isSymbolicLink(userDataDir.toPath()), "redirected home/.vscodroid must be unlinked")
+        assertTrue(userDataDir.isDirectory)
+        val aside = File(userDataDir, "bashrc.before-repair")
+        assertTrue(aside.isFile && !Files.isSymbolicLink(aside.toPath()))
+        assertEquals(cutShort, aside.readText())
+        assertEquals("outside-keep", outsideSentinel.readText(), "outside directory must not be touched")
+        assertTrue(bashrc.readText().contains("export PROJECTS_DIR"))
+
+        // Symlinked aside pointing to an outside file with matching bytes must still be replaced with a real file.
+        val matchingOutside = File(outside, "matching-aside").apply { writeText(cutShort) }
+        assertTrue(aside.delete())
+        Files.createSymbolicLink(aside.toPath(), matchingOutside.toPath())
+        bashrc.writeText(cutShort)
+
+        setup.repairTruncatedSetupFiles()
+        FirstRunSetup.takeRepairNotices()
+
+        assertFalse(Files.isSymbolicLink(aside.toPath()), "symlinked bashrc.before-repair must be replaced")
+        assertTrue(aside.isFile && aside.readText() == cutShort)
+        assertEquals(cutShort, matchingOutside.readText())
+    }
+
+    @Test
+    fun `ToolchainDerivedFiles guards envFile, execTable, npm and codex launchers, and git helper dirs`() {
+        mockkStatic(AssetPackManagerFactory::class)
+        every { AssetPackManagerFactory.getInstance(any()) } returns mockk(relaxed = true)
+
+        val outside = File(tempDir, "outside-derived").apply { mkdirs() }
+        val outsideEnv = File(outside, "toolchain-env.sh").apply { writeText("outside-env") }
+        val outsideCodex = File(outside, "codex.sh").apply { writeText("outside-codex") }
+        val outsideGitHelper = File(outside, "askpass.sh").apply { writeText("#!/bin/sh\necho outside\n") }
+
+        val homeDir = File(filesDir, "home").apply { mkdirs() }
+        val userDataDir = File(homeDir, ".vscodroid")
+        val manager = ToolchainManager(context)
+        val derived = ToolchainDerivedFiles(manager)
+
+        val regenEnv = ToolchainDerivedFiles::class.java
+            .getDeclaredMethod("regenerateEnvFileLocked").apply { isAccessible = true }
+        val regenExec = ToolchainDerivedFiles::class.java
+            .getDeclaredMethod("regenerateExecTableLocked").apply { isAccessible = true }
+        val addNpm = ToolchainDerivedFiles::class.java
+            .getDeclaredMethod("addNpmRows", LinkedHashMap::class.java).apply { isAccessible = true }
+        val addCodex = ToolchainDerivedFiles::class.java
+            .getDeclaredMethod("addCodexRows", LinkedHashMap::class.java, JSONArray::class.java, Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+        val addGitHelpers = ToolchainDerivedFiles::class.java
+            .getDeclaredMethod("addGitHelperRows", LinkedHashMap::class.java, String::class.java, List::class.java)
+            .apply { isAccessible = true }
+
+        // 1. regenerateEnvFileLocked with empty state must not delete outside toolchain-env.sh through redirected dir.
+        Files.createSymbolicLink(userDataDir.toPath(), outside.toPath())
+        regenEnv.invoke(derived)
+        assertFalse(Files.isSymbolicLink(userDataDir.toPath()))
+        assertTrue(outsideEnv.isFile, "empty-state env delete must not delete files inside redirected target")
+
+        // 2. regenerateEnvFileLocked with installed toolchain unlinks redirected home/.vscodroid and writes inside filesDir.
+        File(outside, "toolchains.json").writeText(
+            JSONArray().put(
+                JSONObject()
+                    .put("name", "sample")
+                    .put("env", JSONObject().put("SAMPLE_HOME", "\$FILESDIR/usr/share/sample")),
+            ).toString(),
+        )
+        Files.createSymbolicLink(userDataDir.toPath(), outside.toPath())
+        regenEnv.invoke(derived)
+        assertFalse(Files.isSymbolicLink(userDataDir.toPath()))
+        assertTrue(manager.envFile.isFile && !Files.isSymbolicLink(manager.envFile.toPath()))
+        assertTrue(manager.envFile.readText().contains("SAMPLE_HOME"))
+        assertEquals("outside-env", outsideEnv.readText())
+
+        // 3. regenerateExecTableLocked unlinks redirected home/.vscodroid and writes inside filesDir.
+        userDataDir.deleteRecursively()
+        Files.createSymbolicLink(userDataDir.toPath(), outside.toPath())
+        regenExec.invoke(derived)
+        assertFalse(Files.isSymbolicLink(userDataDir.toPath()))
+        assertTrue(manager.execTable.isFile && !Files.isSymbolicLink(manager.execTable.toPath()))
+        assertFalse(File(outside, "toolchain-exec.tsv").exists())
+
+        // 4. addNpmRows guards home/.vscodroid and replaces a symlinked npm.sh even when its target matches body.
+        File(filesDir, "usr/lib/node_modules/npm/bin").mkdirs()
+        File(filesDir, "usr/lib/node_modules/npm/bin/npm-cli.js").writeText("// npm")
+        val npmRows = LinkedHashMap<String, String>()
+        addNpm.invoke(derived, npmRows)
+        val npmLauncher = File(userDataDir, "npm.sh")
+        val expectedNpmBody = npmLauncher.readText()
+        val outsideNpmCopy = File(outside, "npm-copy.sh").apply { writeText(expectedNpmBody) }
+        assertTrue(npmLauncher.delete())
+        Files.createSymbolicLink(npmLauncher.toPath(), outsideNpmCopy.toPath())
+        val npmRows2 = LinkedHashMap<String, String>()
+        addNpm.invoke(derived, npmRows2)
+        assertFalse(Files.isSymbolicLink(npmLauncher.toPath()), "symlinked npm.sh must be replaced even on body match")
+        assertTrue(npmLauncher.isFile && npmLauncher.readText() == expectedNpmBody)
+
+        userDataDir.deleteRecursively()
+        Files.createSymbolicLink(userDataDir.toPath(), outside.toPath())
+        val npmRows3 = LinkedHashMap<String, String>()
+        addNpm.invoke(derived, npmRows3)
+        assertFalse(Files.isSymbolicLink(userDataDir.toPath()))
+        assertTrue(npmLauncher.isFile)
+        assertFalse(File(outside, "npm.sh").exists())
+
+        // 5. addCodexRows delete path must not delete outside codex.sh through redirected home/.vscodroid.
+        userDataDir.deleteRecursively()
+        Files.createSymbolicLink(userDataDir.toPath(), outside.toPath())
+        addCodex.invoke(derived, LinkedHashMap<String, String>(), JSONArray(), true)
+        assertFalse(Files.isSymbolicLink(userDataDir.toPath()))
+        assertTrue(outsideCodex.isFile, "codex cleanup must not delete outside codex.sh")
+
+        // 6. addCodexRows write path guards home/.vscodroid and replaces a symlinked codex.sh even on body match.
+        File(filesDir, "usr/libexec/codex/lib").mkdirs()
+        File(filesDir, "usr/libexec/codex/lib/codex").writeText("elf")
+        val codexInstalled = JSONArray().put(JSONObject().put("name", "codex"))
+        Files.createSymbolicLink(userDataDir.toPath(), outside.toPath())
+        val codexRows = LinkedHashMap<String, String>()
+        addCodex.invoke(derived, codexRows, codexInstalled, true)
+        val codexLauncher = File(userDataDir, "codex.sh")
+        assertFalse(Files.isSymbolicLink(userDataDir.toPath()))
+        assertTrue(codexLauncher.isFile && !Files.isSymbolicLink(codexLauncher.toPath()))
+        assertEquals("outside-codex", outsideCodex.readText())
+
+        val expectedCodexBody = codexLauncher.readText()
+        val outsideCodexCopy = File(outside, "codex-copy.sh").apply { writeText(expectedCodexBody) }
+        assertTrue(codexLauncher.delete())
+        Files.createSymbolicLink(codexLauncher.toPath(), outsideCodexCopy.toPath())
+        addCodex.invoke(derived, LinkedHashMap<String, String>(), codexInstalled, true)
+        assertFalse(Files.isSymbolicLink(codexLauncher.toPath()), "symlinked codex.sh must be replaced even on body match")
+        assertTrue(codexLauncher.isFile && codexLauncher.readText() == expectedCodexBody)
+
+        // 7. addGitHelperRows guards redirected git dist directory without mutating target files.
+        val gitExtDir = File(filesDir, "server/vscode-reh/extensions/git").apply { mkdirs() }
+        val gitDistLink = File(gitExtDir, "dist")
+        Files.createSymbolicLink(gitDistLink.toPath(), outside.toPath())
+        val gitRows = LinkedHashMap<String, String>()
+        @Suppress("UNCHECKED_CAST")
+        val served = addGitHelpers.invoke(
+            derived,
+            gitRows,
+            "server/vscode-reh/extensions/git/dist",
+            listOf("askpass.sh"),
+        ) as Set<String>
+        assertTrue(served.isEmpty(), "redirected git helper dist must not register rows")
+        assertFalse(Files.isSymbolicLink(gitDistLink.toPath()), "redirected git helper dist symlink must be unlinked")
+        assertTrue(outsideGitHelper.isFile && !Files.isSymbolicLink(outsideGitHelper.toPath()))
+        assertFalse(File(outside, "askpass.sh.script").exists(), "outside helper script must not be renamed")
     }
 }

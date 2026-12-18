@@ -135,8 +135,14 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
             Logger.w(manager.tag, "toolchains.json is unreadable; keeping the env file as it stands")
             return
         }
+        val envDir = manager.envFile.parentFile
         if (installed.length() == 0) {
-            if (manager.envFile.exists()) manager.envFile.delete()
+            if (envDir != null &&
+                ensureUnredirectedExistingDir(manager.context.filesDir, envDir) &&
+                pathExistsNoFollow(manager.envFile)
+            ) {
+                manager.envFile.delete()
+            }
             return
         }
 
@@ -296,7 +302,13 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
             )
         }
 
-        manager.envFile.parentFile?.mkdirs()
+        if (envDir == null || !ensureUnredirectedDir(manager.context.filesDir, envDir)) {
+            Logger.w(
+                manager.tag,
+                "Could not prepare home/.vscodroid for toolchain-env.sh; path is redirected or not a directory",
+            )
+            return
+        }
         if (!writeAtomically(manager.envFile) { it.write(sb.toString().toByteArray()) }) {
             Logger.e(manager.tag, "Could not write toolchain-env.sh; it still holds the previous environment")
             return
@@ -315,17 +327,23 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
         val rows = LinkedHashMap<String, String>()
         var gemBin: Pair<File, String>? = null
         val envRows = LinkedHashMap<String, String>()
+        val execDir = manager.execTable.parentFile
         if (readable == null) {
             Logger.w(manager.tag, "toolchains.json is unreadable; carrying the previous toolchain rows")
-            manager.execTable.takeIf { it.isFile }?.readLines()?.forEach { line ->
-                val fields = line.split('\t')
-                if (fields.size < 2) return@forEach
-                if (fields[0].isEmpty()) {
-                    envRows[fields[1]] = line
-                } else if (fields.drop(1).filter { !it.startsWith("-") }
-                        .all { it.startsWith("${manager.filesDir}/") && File(it).exists() }
-                ) {
-                    rows[fields[0]] = line
+            if (execDir != null &&
+                hasUnredirectedParent(manager.context.filesDir, manager.execTable) &&
+                !Files.isSymbolicLink(manager.execTable.toPath())
+            ) {
+                manager.execTable.takeIf { it.isFile }?.readLines()?.forEach { line ->
+                    val fields = line.split('\t')
+                    if (fields.size < 2) return@forEach
+                    if (fields[0].isEmpty()) {
+                        envRows[fields[1]] = line
+                    } else if (fields.drop(1).filter { !it.startsWith("-") }
+                            .all { it.startsWith("${manager.filesDir}/") && File(it).exists() }
+                    ) {
+                        rows[fields[0]] = line
+                    }
                 }
             }
         }
@@ -424,7 +442,13 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
         gemBin?.let { (dir, ruby) -> addInstalledScriptRows(rows, dir, ruby, "ruby", "gem") }
 
         val body = (envRows.values + rows.values).joinToString("\n", postfix = "\n")
-        manager.execTable.parentFile?.mkdirs()
+        if (execDir == null || !ensureUnredirectedDir(manager.context.filesDir, execDir)) {
+            Logger.w(
+                manager.tag,
+                "Could not prepare home/.vscodroid for toolchain-exec.tsv; path is redirected or not a directory",
+            )
+            return
+        }
         if (!writeAtomically(manager.execTable) { it.write(body.toByteArray()) }) {
             Logger.e(manager.tag, "Could not write toolchain-exec.tsv; it still holds the previous table")
             return
@@ -492,12 +516,20 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
         val cliDir = "${manager.filesDir}/usr/lib/node_modules/npm/bin"
         val node = Environment.getNodePath(manager.context)
         val platformFix = "${manager.filesDir}/server/platform-fix.js"
+        val launcherDir = manager.execTable.parentFile ?: return
         for ((command, cli, flags) in listOf(
             Triple("npm", "npm-cli.js", " --prefer-offline"),
             Triple("npx", "npx-cli.js", ""),
         )) {
             if (command in rows || !File(cliDir, cli).isFile) continue
-            val launcher = File(manager.execTable.parentFile, "$command.sh")
+            if (!ensureUnredirectedDir(manager.context.filesDir, launcherDir)) {
+                Logger.w(
+                    manager.tag,
+                    "Could not prepare home/.vscodroid for $command.sh; $command stays a bash function only",
+                )
+                continue
+            }
+            val launcher = File(launcherDir, "$command.sh")
             val body = """
                 |# Auto-generated by ToolchainManager: do not edit
                 |# $command for a program that starts it by name, run through the exec
@@ -509,8 +541,10 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                 |export VSCODROID_PLATFORM_FIX=1
                 |exec '$node' '$cliDir/$cli'$flags "${'$'}@"
                 |""".trimMargin()
-            launcher.parentFile?.mkdirs()
-            if (runCatching { launcher.readText() }.getOrNull() != body &&
+            val matchesOnDisk = !Files.isSymbolicLink(launcher.toPath()) &&
+                launcher.isFile &&
+                runCatching { launcher.readText() }.getOrNull() == body
+            if (!matchesOnDisk &&
                 !writeAtomically(launcher) { it.write(body.toByteArray()) }
             ) {
                 Logger.w(manager.tag, "Could not write ${launcher.name}; $command stays a bash function only")
@@ -525,14 +559,25 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
      */
     private fun addCodexRows(rows: LinkedHashMap<String, String>, installed: JSONArray, stateKnown: Boolean) {
         val engine = File(manager.context.filesDir, CODEX_ENGINE)
-        val launcher = File(manager.execTable.parentFile, "codex.sh")
+        val launcherDir = manager.execTable.parentFile ?: return
+        val launcher = File(launcherDir, "codex.sh")
         val recorded = if (stateKnown) {
             (0 until installed.length()).any { installed.optJSONObject(it)?.optString("name") == "codex" }
         } else {
-            launcher.isFile
+            hasUnredirectedParent(manager.context.filesDir, launcher) &&
+                !Files.isSymbolicLink(launcher.toPath()) &&
+                launcher.isFile
         }
         if ("codex" in rows || !recorded || !engine.isFile) {
-            launcher.delete()
+            if (ensureUnredirectedExistingDir(manager.context.filesDir, launcherDir) &&
+                pathExistsNoFollow(launcher)
+            ) {
+                launcher.delete()
+            }
+            return
+        }
+        if (!ensureUnredirectedDir(manager.context.filesDir, launcherDir)) {
+            Logger.w(manager.tag, "Could not prepare home/.vscodroid for codex.sh; codex stays off PATH")
             return
         }
         val preload = Environment.getExecPreloadPath(manager.context)
@@ -547,8 +592,10 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
             |done
             |TERMUX_EXEC__PROC_SELF_EXE="${'$'}engine" LD_PRELOAD='$preload:$selfExe' exec $SYSTEM_LOADER "${'$'}engine" "${'$'}@"
             |""".trimMargin()
-        launcher.parentFile?.mkdirs()
-        if (runCatching { launcher.readText() }.getOrNull() != body &&
+        val matchesOnDisk = !Files.isSymbolicLink(launcher.toPath()) &&
+            launcher.isFile &&
+            runCatching { launcher.readText() }.getOrNull() == body
+        if (!matchesOnDisk &&
             !writeAtomically(launcher) { it.write(body.toByteArray()) }
         ) {
             Logger.w(manager.tag, "Could not write ${launcher.name}; codex stays off PATH")
@@ -629,7 +676,7 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
         names: List<String>,
     ): Set<String> {
         val dist = File(manager.context.filesDir, dir)
-        if (!dist.isDirectory) return emptySet()
+        if (!ensureUnredirectedExistingDir(manager.context.filesDir, dist)) return emptySet()
         val target = Environment.getTrampolinePath(manager.context)
         val served = mutableSetOf<String>()
         for (name in names) {
@@ -641,7 +688,7 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                     Logger.w(manager.tag, "Could not set $name aside; it cannot run")
                     return@holdingWriteLock false
                 }
-                kept.isFile && (current == target || relink(link, target))
+                !Files.isSymbolicLink(kept.toPath()) && kept.isFile && (current == target || relink(link, target))
             }
             if (!linked) continue
             val arguments = if (dir == GIT_CORE_DIR) {
