@@ -756,14 +756,18 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
         val bases = listOfNotNull(stagingBase, manager.context.cacheDir)
             .filter { !runCatching { it.path }.getOrNull().isNullOrEmpty() }
             .distinctBy { base -> runCatching { base.canonicalPath }.getOrElse { base.absolutePath } }
+        val listed = bases.mapNotNull { base ->
+            val root = File(base, "toolchain-download")
+            if (!ensureUnredirectedExistingDir(base, root)) return@mapNotNull null
+            val entries = root.listFiles() ?: return@mapNotNull null
+            (base.parentFile ?: manager.context.filesDir.parentFile) to entries
+        }
+        if (listed.isEmpty()) return
+        // Read active sets after listing so a download/install starting in between is seen.
         val inFlight = ToolchainManager.packsDownloading().keys + ToolchainManager.installsInFlight
         val now = System.currentTimeMillis()
         var removed = 0
-        for (base in bases) {
-            val root = File(base, "toolchain-download")
-            if (!ensureUnredirectedExistingDir(base, root)) continue
-            val entries = root.listFiles() ?: continue
-            val appRoot = base.parentFile ?: manager.context.filesDir.parentFile
+        for ((appRoot, entries) in listed) {
             for (entry in entries) {
                 if (inFlight.any { entry.name.startsWith("$it-") }) continue
                 if (!isAbandonedDownload(entry.lastModified(), now)) continue

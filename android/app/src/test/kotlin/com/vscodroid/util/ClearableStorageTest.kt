@@ -171,6 +171,26 @@ class ClearableStorageTest {
     }
 
     @Test
+    fun `a staging directory owned by an in-flight toolchain install survives the clear`() {
+        ToolchainManager.installsInFlight.add("toolchain_python")
+        try {
+            val installing = File(noBackupDir, "toolchain-download/toolchain_python-1700000000/extract.bin")
+            installing.parentFile?.mkdirs()
+            installing.writeText("x".repeat(8192))
+            val abandoned = File(noBackupDir, "toolchain-download/toolchain_ruby-1600000000/payload.bin")
+            abandoned.parentFile?.mkdirs()
+            abandoned.writeText("x".repeat(8192))
+
+            StorageManager.clearCaches(context)
+
+            assertTrue(installing.exists(), "$installing was pulled out from under an in-flight install")
+            assertTrue(!abandoned.exists(), "$abandoned belongs to no install and should have gone")
+        } finally {
+            ToolchainManager.installsInFlight.remove("toolchain_python")
+        }
+    }
+
+    @Test
     fun `null noBackupFilesDir falls back to filesDir without double-counting total`() {
         every { context.noBackupFilesDir } returns null
         val fallbackStaging = File(filesDir, "toolchain-download/toolchain_java-1700000000/payload.bin")

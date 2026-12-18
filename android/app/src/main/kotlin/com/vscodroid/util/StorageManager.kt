@@ -289,11 +289,12 @@ object StorageManager {
             .distinctBy { base -> runCatching { base.canonicalPath }.getOrElse { base.absolutePath } }
             .mapNotNull { base ->
                 val root = File(base, "toolchain-download")
+                if (Files.isSymbolicLink(root.toPath()) || !root.isDirectory) return@mapNotNull null
                 val entries = root.listFiles() ?: return@mapNotNull null
                 (base.parentFile ?: context.filesDir.parentFile) to entries
             }
         if (roots.isEmpty()) return 0L
-        val inFlight = ToolchainManager.packsDownloading().keys
+        val inFlight = ToolchainManager.packsDownloading().keys + ToolchainManager.installsInFlight
         var freed = 0L
         for ((appRoot, entries) in roots) {
             for (entry in entries) {

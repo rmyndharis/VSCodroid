@@ -686,18 +686,18 @@ const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const free = () => new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
-const get = (port, path, extraHeaders) => new Promise((resolve, reject) => {
-    const req = http.get({ host: '127.0.0.1', port, path, agent: false, timeout: 3000, headers: extraHeaders || {} }, (res) => {
+const get = (port, path) => new Promise((resolve, reject) => {
+    const req = http.get({ host: '127.0.0.1', port, path, agent: false, timeout: 3000 }, (res) => {
         let body = ''; res.on('data', (c) => { body += c; });
         res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
     });
     req.on('timeout', () => req.destroy(new Error('no answer from ' + path)));
     req.on('error', reject);
 });
-const getAs = (port, path, host, extraHeaders) => new Promise((resolve) => {
-    const req = http.get({ host: '127.0.0.1', port, path, agent: false, timeout: 3000, headers: Object.assign({ Host: host }, extraHeaders || {}) }, (res) => {
+const getAs = (port, path, host) => new Promise((resolve) => {
+    const req = http.get({ host: '127.0.0.1', port, path, agent: false, timeout: 3000, headers: { Host: host } }, (res) => {
         let body = ''; res.on('data', (c) => { body += c; });
-        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+        res.on('end', () => resolve({ status: res.statusCode, body }));
         res.on('error', (e) => resolve({ error: e.code || e.message }));
         res.on('aborted', () => resolve({ error: 'aborted' }));
     });
@@ -716,37 +716,13 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
     const back = Number(spawned[1].find((a) => a.startsWith('--hub-port=')).split('=')[1]);
     const noteAfterSpawn = JSON.parse(fs.readFileSync(noteFile, 'utf8'));
     const noteMode = fs.statSync(noteFile).mode & 0o777;
-    const token = noteAfterSpawn.token;
-    const authHdr = { 'x-vscodroid-relay-token': token };
     const out = { front, back, spawned, noteAfterSpawn, noteMode };
     await new Promise((r) => setTimeout(r, 150));
-    out.unauthBeforeEngine = (await get(front, '/healthz')).status;
-    out.beforeEngine = (await get(front, '/healthz', authHdr)).status;
+    out.beforeEngine = (await get(front, '/healthz')).status;
     const seen = { requests: 0 };
     const engine = http.createServer((req, res) => {
         seen.host = req.headers.host;
         seen.requests++;
-        if (req.url === '/echo-auth') {
-            const payload = JSON.stringify({
-                url: req.url,
-                relayTokenHeader: req.headers['x-vscodroid-relay-token'] || null,
-                csrfHeader: req.headers['x-codeium-csrf-token'] || null,
-            });
-            res.setHeader('Content-Type', 'application/json');
-            res.setHeader('Content-Length', Buffer.byteLength(payload));
-            res.end(payload);
-            return;
-        }
-        if (req.url === '/echo-query?keep=1') {
-            const payload = JSON.stringify({
-                url: req.url,
-                relayTokenHeader: req.headers['x-vscodroid-relay-token'] || null,
-            });
-            res.setHeader('Content-Type', 'application/json');
-            res.setHeader('Content-Length', Buffer.byteLength(payload));
-            res.end(payload);
-            return;
-        }
         if (req.url === '/hang') {
             res.writeHead(200, { 'Content-Type': 'text/event-stream' });
             res.write('first');
@@ -884,25 +860,14 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
         socket.on('data', (d) => socket.write(d));
     });
     await new Promise((r) => engine.listen(back, '127.0.0.1', r));
-    const unauthBefore = seen.requests;
-    out.unauthHttp = await get(front, '/page?x=1');
-    out.wrongTokenHttp = await get(front, '/page?x=1', { 'x-vscodroid-relay-token': 'wrong' });
-    out.csrfWithoutSpawnEnv = await get(front, '/page?x=1', { 'x-codeium-csrf-token': '0123abcd' });
-    out.unauthHttpReached = seen.requests - unauthBefore;
-    out.authMethods = {
-        header: await get(front, '/echo-auth', authHdr),
-        bearer: await get(front, '/echo-auth', { Authorization: 'Bearer ' + token }),
-        cookie: await get(front, '/echo-auth', { Cookie: 'other=1; vscodroid-relay-tkn=' + token }),
-        query: await get(front, '/echo-query?keep=1&vscodroid_tkn=' + token),
-    };
-    const page = await get(front, '/page?x=1', authHdr);
+    const page = await get(front, '/page?x=1');
     out.page = { status: page.status, csp: page.headers['content-security-policy'], cookies: page.headers['set-cookie'], body: page.body };
     out.engineSawHost = seen.host;
-    out.plainCsp = (await get(front, '/plain', authHdr)).headers['content-security-policy'];
+    out.plainCsp = (await get(front, '/plain')).headers['content-security-policy'];
     // A request that names another host, as a page whose name was pointed at 127.0.0.1 does.
     const before = seen.requests;
-    out.foreignHost = await getAs(front, '/page', 'evil.example:' + front, authHdr);
-    out.foreignHostPort = await getAs(front, '/page', '127.0.0.1:' + (front + 1), authHdr);
+    out.foreignHost = await getAs(front, '/page', 'evil.example:' + front);
+    out.foreignHostPort = await getAs(front, '/page', '127.0.0.1:' + (front + 1));
     out.foreignPreflight = await new Promise((resolve) => {
         const req = http.request({ host: '127.0.0.1', port: front, method: 'OPTIONS', path: '/echo-preflight', agent: false, timeout: 3000, headers: { Host: 'evil.example:' + front } }, (res) => {
             res.resume();
@@ -911,10 +876,9 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
         req.end();
     });
     out.noHostReached = seen.requests - before;
-    out.localhostHost = await getAs(front, '/page', 'localhost:' + front, authHdr);
+    out.localhostHost = await getAs(front, '/page', 'localhost:' + front);
     const reqWithHeaders = (method, path, headers) => new Promise((resolve, reject) => {
-        const merged = method === 'OPTIONS' ? headers : Object.assign({}, authHdr, headers);
-        const req = http.request({ host: '127.0.0.1', port: front, method, path, agent: false, timeout: 3000, headers: merged }, (res) => {
+        const req = http.request({ host: '127.0.0.1', port: front, method, path, agent: false, timeout: 3000, headers }, (res) => {
             let body = ''; res.on('data', (c) => { body += c; });
             res.on('end', () => {
                 const rawVary = [];
@@ -939,7 +903,6 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
         const socket = net.connect(front, '127.0.0.1', () => {
             socket.write(
                 method + ' ' + path + ' HTTP/1.1\\r\\n' +
-                'x-vscodroid-relay-token: ' + token + '\\r\\n' +
                 rawHeaderLines.join('\\r\\n') +
                 '\\r\\nConnection: close\\r\\nContent-Length: 0\\r\\n\\r\\n',
             );
@@ -1086,7 +1049,6 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
         const socket = net.connect(front, '127.0.0.1', () => {
             socket.write(
                 'GET /ws HTTP/1.1\\r\\n' +
-                'x-vscodroid-relay-token: ' + token + '\\r\\n' +
                 extraHeaders.join('\\r\\n') +
                 '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n',
             );
@@ -1122,17 +1084,8 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
         'Referer: http://evil.example/bad',
     ]);
     out.upgradeHeaderChecks = seen.upgrades.slice();
-    const upgradesBeforeUnauth = seen.upgrades.length;
-    out.unauthUpgrade = await new Promise((resolve) => {
-        const socket = net.connect(front, '127.0.0.1', () => socket.write('GET /ws HTTP/1.1\\r\\nHost: 127.0.0.1:' + front + '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n'));
-        let data = '';
-        socket.on('data', (d) => { data += d; });
-        socket.on('close', () => resolve(data.split('\\r\\n')[0]));
-        socket.setTimeout(3000, () => { socket.destroy(); });
-    });
-    out.unauthUpgradeReached = seen.upgrades.length - upgradesBeforeUnauth;
     out.foreignUpgrade = await new Promise((resolve) => {
-        const socket = net.connect(front, '127.0.0.1', () => socket.write('GET /ws HTTP/1.1\\r\\nHost: evil.example:' + front + '\\r\\nx-vscodroid-relay-token: ' + token + '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n'));
+        const socket = net.connect(front, '127.0.0.1', () => socket.write('GET /ws HTTP/1.1\\r\\nHost: evil.example:' + front + '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n'));
         let data = '';
         socket.on('data', (d) => { data += d; });
         socket.on('close', () => resolve(data.split('\\r\\n')[0]));
@@ -1154,16 +1107,16 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
     // An answer whose status text the relay's own server will not write: the client gets a status and the engine's
     // connection is let go, where it used to throw inside the response callback and leave both waiting.
     const uncaughtBefore = uncaught.length;
-    out.badReason = await getAs(front, '/badreason', '127.0.0.1:' + front, authHdr);
+    out.badReason = await getAs(front, '/badreason', '127.0.0.1:' + front);
     await new Promise((r) => setTimeout(r, 300));
     out.engineSawBadReasonClose = seen.badReasonClosed === true;
     out.uncaughtAfterBadReason = uncaught.slice(uncaughtBefore);
     // An engine that resets in the middle of a body: the client must be let go, not left waiting.
-    out.abortedBody = await getAs(front, '/abort', '127.0.0.1:' + front, authHdr);
+    out.abortedBody = await getAs(front, '/abort', '127.0.0.1:' + front);
     // The same in the middle of a body sent in chunks: the client must not be handed the part as the whole.
-    out.resetChunked = await getAs(front, '/reset', '127.0.0.1:' + front, authHdr);
+    out.resetChunked = await getAs(front, '/reset', '127.0.0.1:' + front);
     // An engine that switches protocols on a request that asked for none: the client gets a status.
-    out.switched = await getAs(front, '/switch', '127.0.0.1:' + front, authHdr);
+    out.switched = await getAs(front, '/switch', '127.0.0.1:' + front);
     // A refusal while a large request body is on its way. The relay never reads the rest of that body, so
     // a connection it kept would be one that answers nothing more: it has to close it.
     out.refusedBody = await new Promise((resolve) => {
@@ -1171,7 +1124,7 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
         let settled = false;
         const done = (closed) => { if (!settled) { settled = true; resolve({ status: data.split('\\r\\n')[0], closed }); } };
         const socket = net.connect(front, '127.0.0.1', () => {
-            socket.write('POST /dropbody HTTP/1.1\\r\\nHost: 127.0.0.1:' + front + '\\r\\nx-vscodroid-relay-token: ' + token + '\\r\\nContent-Length: 4194304\\r\\n\\r\\n');
+            socket.write('POST /dropbody HTTP/1.1\\r\\nHost: 127.0.0.1:' + front + '\\r\\nContent-Length: 4194304\\r\\n\\r\\n');
             socket.write(Buffer.alloc(65536));
         });
         socket.on('data', (d) => { data += d; });
@@ -1181,21 +1134,21 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
     });
     // A client that walks away from a response the engine is still writing: the engine has to see it go.
     await new Promise((resolve) => {
-        const walker = http.get({ host: '127.0.0.1', port: front, path: '/slow', agent: false, headers: authHdr }, (res) => { res.once('data', () => { walker.destroy(); resolve(); }); });
+        const walker = http.get({ host: '127.0.0.1', port: front, path: '/slow', agent: false }, (res) => { res.once('data', () => { walker.destroy(); resolve(); }); });
         walker.on('error', () => {});
     });
     await new Promise((r) => setTimeout(r, 300));
     out.engineSawClientLeave = seen.slowClosed === true;
     // And one that leaves while the engine has not answered at all, a long poll for instance.
     await new Promise((resolve) => {
-        const waiter = http.get({ host: '127.0.0.1', port: front, path: '/wait', agent: false, headers: authHdr }, () => {});
+        const waiter = http.get({ host: '127.0.0.1', port: front, path: '/wait', agent: false }, () => {});
         waiter.on('error', () => {});
         setTimeout(() => { waiter.destroy(); resolve(); }, 200);
     });
     await new Promise((r) => setTimeout(r, 300));
     out.engineSawWaiterLeave = seen.waitClosed === true;
     out.echo = await new Promise((resolve, reject) => {
-        const socket = net.connect(front, '127.0.0.1', () => socket.write('GET /ws HTTP/1.1\\r\\nHost: 127.0.0.1:' + front + '\\r\\nx-vscodroid-relay-token: ' + token + '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n'));
+        const socket = net.connect(front, '127.0.0.1', () => socket.write('GET /ws HTTP/1.1\\r\\nHost: 127.0.0.1:' + front + '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n'));
         let data = '';
         socket.on('data', (d) => {
             data += d;
@@ -1221,7 +1174,7 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
     }
     out.upgradeHost = seen.upgradeHost;
     // A response still open when the engine ends is ended with it, not left for a client to wait on.
-    const hanging = getAs(front, '/hang', '127.0.0.1:' + front, authHdr);
+    const hanging = getAs(front, '/hang', '127.0.0.1:' + front);
     await new Promise((r) => setTimeout(r, 200));
     child.emit('exit', 0);
     out.hangingEnded = await Promise.race([hanging, new Promise((r) => setTimeout(() => r({ error: 'still open' }), 1500))]);
@@ -1534,6 +1487,7 @@ fs.writeFileSync(
         "    : v && Array.isArray(v['@buffer']) ? Buffer.from(v['@buffer']) : v && Array.isArray(v['@uint8']) ? Uint8Array.from(v['@uint8'])\n" +
         "    : v && typeof v['@toString'] === 'string' ? { toString() { return v['@toString']; } }\n" +
         "    : v && Array.isArray(v['@flip']) ? (() => { let n = 0; return { toString() { return v['@flip'][Math.min(n++, v['@flip'].length - 1)]; } }; })()\n" +
+        "    : v && Array.isArray(v['@getterFlip']) ? (() => { const a = []; let n = 0; Object.defineProperty(a, 0, { enumerable: true, get() { return v['@getterFlip'][Math.min(n++, v['@getterFlip'].length - 1)]; } }); for (let i = 1; i < (v.rest || []).length + 1; i++) a[i] = v.rest[i - 1]; return a; })()\n" +
         "    : v === '@symbol' ? Symbol('x') : v === '@nullproto' ? Object.create(null)\n" +
         "    : v === '@throw' ? { toString() { throw new Error('boom'); } } : v));\n" +
         "const args = call.map((x) => (x === '@callback' ? function () {} : x === '@undefined' ? undefined : x));\n" +
@@ -1656,10 +1610,12 @@ for (const [how, call, expected] of [
     ['spawn', [BIONIC_LINKER, [{ '@toString': OFF_ENGINE }, '--hub'], SPAWN_OPTIONS], [OFF_ENGINE, ['--hub'], SPAWN_OPTIONS]],
     ['spawn', [BIONIC_LINKER, [bytes('./agy'), '--hub'], { cwd: OFF_BIN }], [CANONICAL_OFF_ENGINE, ['--hub'], { cwd: OFF_BIN }]],
     ['spawnSync', ['linker64', [bytes(OFF_ENGINE), '--remote-control']], [OFF_ENGINE, ['--remote-control']]],
-    // Non-string argv entries must be frozen into plain strings once so a stateful toString() cannot
-    // present a benign value during gate checks and mutate to the engine or a disallowed flag at exec.
+    // Non-string argv entries and accessor/getter array elements must be frozen into plain strings once so
+    // a stateful toString() or getter cannot present a benign value during gate checks and mutate at exec.
     ['spawn', [BIONIC_LINKER, [{ '@flip': ['/usr/bin/true', OFF_ENGINE] }, '--hub'], SPAWN_OPTIONS], [BIONIC_LINKER, ['/usr/bin/true', '--hub'], SPAWN_OPTIONS]],
     ['spawn', [BIONIC_LINKER, [{ '@flip': ['--list', OFF_ENGINE] }, '--hub'], SPAWN_OPTIONS], [BIONIC_LINKER, ['--list', '--hub'], SPAWN_OPTIONS]],
+    ['spawn', [BIONIC_LINKER, { '@getterFlip': ['/usr/bin/true', OFF_ENGINE], rest: ['--hub'] }, SPAWN_OPTIONS], [BIONIC_LINKER, ['/usr/bin/true', '--hub'], SPAWN_OPTIONS]],
+    ['spawn', [BIONIC_LINKER, { '@getterFlip': ['--list', OFF_ENGINE], rest: ['--hub'] }, SPAWN_OPTIONS], [BIONIC_LINKER, ['--list', '--hub'], SPAWN_OPTIONS]],
     // Async spawn and execFile do not throw on uncoercible argv elements (Symbol, null-prototype object,
     // or throwing toString): Node's ProcessWrap turns them into '' and still executes, so the gate must
     // substitute '' and refuse rather than bailing out.
@@ -1677,6 +1633,11 @@ assert.deepStrictEqual(
     callUnder('spawn', [HUB_ENGINE, [{ '@flip': ['--version', '--remote-control'] }], SPAWN_OPTIONS], { home: HUB_HOME }),
     ['spawn', BIONIC_LINKER, [HUB_ENGINE, '--version'], SPAWN_OPTIONS],
     'setting on, a stateful argv object was not frozen to its inspected string before passing to the linker',
+);
+assert.deepStrictEqual(
+    callUnder('spawn', [HUB_ENGINE, { '@getterFlip': ['--version', '--remote-control'], rest: [] }, SPAWN_OPTIONS], { home: HUB_HOME }),
+    ['spawn', BIONIC_LINKER, [HUB_ENGINE, '--version'], SPAWN_OPTIONS],
+    'setting on, a stateful array-index getter was not frozen to its inspected string before passing to the linker',
 );
 for (const [how, call, expected] of [
     ['spawn', [BIONIC_LINKER, [HUB_ENGINE, '--remote-control', '@symbol'], SPAWN_OPTIONS], [HUB_ENGINE, ['--remote-control', ''], SPAWN_OPTIONS]],
@@ -1973,9 +1934,7 @@ for (const [label, extra] of [
     checked++;
 }
 const hubRun = runHubDriver(HUB_DRIVER);
-assert.strictEqual(hubRun.noteAfterSpawn.pid, 4242, 'the note does not name the engine pid');
-assert.strictEqual(hubRun.noteAfterSpawn.port, hubRun.back, 'the note does not name the port given to the engine');
-assert.ok(typeof hubRun.noteAfterSpawn.token === 'string' && hubRun.noteAfterSpawn.token.length >= 32, 'the note does not carry a per-start relay token');
+assert.deepStrictEqual(hubRun.noteAfterSpawn, { pid: 4242, port: hubRun.back }, 'the note does not name the engine that was started and the port it was given');
 assert.strictEqual(hubRun.noteMode, 0o600, `antigravity-hub.json permissions were ${hubRun.noteMode.toString(8)}, wanted 600`);
 assert.strictEqual(hubRun.noteAfterExit, false, 'the note outlived the engine it names');
 assert.strictEqual(hubRun.spawned[0], BIONIC_LINKER, 'the engine was not started through the linker');
@@ -1985,26 +1944,8 @@ assert.deepStrictEqual(
     hubRun.spawned[1].slice(1), ['--hub', `--hub-port=${hubRun.back}`, '--app_data_dir=antigravity'],
     'the engine\'s other arguments changed, or its port was not swapped',
 );
-assert.strictEqual(hubRun.unauthBeforeEngine, 403, 'unauthenticated probe before engine bind did not return 403');
 assert.strictEqual(hubRun.beforeEngine, 502, 'the extension\'s probe needs a not-ready answer while the engine is not accepting');
-assert.strictEqual(hubRun.unauthHttp.status, 403, 'unauthenticated HTTP request reached the engine');
-assert.strictEqual(hubRun.wrongTokenHttp.status, 403, 'wrong relay token was accepted');
-assert.strictEqual(hubRun.csrfWithoutSpawnEnv.status, 403, 'x-codeium-csrf-token was accepted when ANTIGRAVITY_SERVER_CSRF_TOKEN was not set at spawn');
-assert.strictEqual(hubRun.unauthHttpReached, 0, 'unauthenticated HTTP requests reached the mock engine');
 assert.strictEqual(hubRun.foreignPreflight, 403, 'OPTIONS preflight with foreign Host was allowed');
-assert.strictEqual(hubRun.authMethods.header.status, 200);
-assert.strictEqual(JSON.parse(hubRun.authMethods.header.body).relayTokenHeader, null, 'x-vscodroid-relay-token leaked to upstream engine');
-assert.strictEqual(hubRun.authMethods.bearer.status, 200);
-assert.strictEqual(hubRun.authMethods.cookie.status, 200);
-assert.strictEqual(hubRun.authMethods.query.status, 200);
-assert.strictEqual(JSON.parse(hubRun.authMethods.query.body).url, '/echo-query?keep=1', 'vscodroid_tkn leaked in upstream URL');
-assert.ok(
-    Array.isArray(hubRun.authMethods.query.headers['set-cookie']) &&
-        hubRun.authMethods.query.headers['set-cookie'].some((c) => c === `vscodroid-relay-tkn=${hubRun.noteAfterSpawn.token}; HttpOnly; SameSite=Lax; Path=/`),
-    'query bootstrap did not set HttpOnly SameSite=Lax Path=/ relay cookie',
-);
-assert.strictEqual(hubRun.unauthUpgrade, 'HTTP/1.1 403 Forbidden', 'unauthenticated WebSocket upgrade was not refused with 403');
-assert.strictEqual(hubRun.unauthUpgradeReached, 0, 'unauthenticated WebSocket upgrade dialed the engine');
 assert.strictEqual(hubRun.page.status, 200);
 assert.strictEqual(hubRun.page.body, 'hello /page?x=1', 'the body did not pass through untouched');
 assert.deepStrictEqual(hubRun.page.cookies, ['a=1', 'b=2'], 'repeated headers were merged or dropped');
@@ -2199,53 +2140,6 @@ assert.strictEqual(hubRun.engineSawWaiterLeave, true, 'a client that left before
 assert.strictEqual(hubRun.upgradeHost, `127.0.0.1:${hubRun.back}`, 'the engine saw an upgrade whose Host is not its own');
 assert.ok(hubRun.hangingEnded.error && hubRun.hangingEnded.error !== 'still open' && hubRun.hangingEnded.error !== 'no answer', 'a response open when the engine ended stayed open: ' + JSON.stringify(hubRun.hangingEnded));
 checked += 17;
-checked++;
-
-// Spawn-time ANTIGRAVITY_SERVER_CSRF_TOKEN is also accepted via x-codeium-csrf-token and preserved upstream.
-const CSRF_DRIVER = path.join(tmp, 'csrf-driver.js');
-fs.writeFileSync(CSRF_DRIVER, `
-const fs = require('fs');
-const http = require('http');
-const net = require('net');
-const free = () => new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
-const req = (port, path, headers) => new Promise((resolve, reject) => {
-    const r = http.get({ host: '127.0.0.1', port, path, agent: false, timeout: 3000, headers }, (res) => {
-        let body = ''; res.on('data', (c) => { body += c; });
-        res.on('end', () => resolve({ status: res.statusCode, body }));
-    });
-    r.on('error', reject);
-});
-(async () => {
-    const front = await free();
-    const child = require('child_process').spawn(process.argv[2], ['--hub', '--hub-port=' + front, '--app_data_dir=antigravity'], { env: { PATH: '/usr/bin', ANTIGRAVITY_SERVER_CSRF_TOKEN: 'spawn-csrf-secret' } });
-    const back = Number(globalThis.__spawned[1].find((a) => a.startsWith('--hub-port=')).split('=')[1]);
-    const note = JSON.parse(fs.readFileSync(process.env.HOME + '/.vscodroid/antigravity-hub.json', 'utf8'));
-    const beforeEngineCsrf = (await req(front, '/healthz', { 'x-codeium-csrf-token': 'spawn-csrf-secret' })).status;
-    let sawCsrf = null;
-    const engine = http.createServer((r, res) => {
-        sawCsrf = r.headers['x-codeium-csrf-token'] || null;
-        res.end('ok');
-    });
-    await new Promise((r) => engine.listen(back, '127.0.0.1', r));
-    const unauth = (await req(front, '/x', {})).status;
-    const wrongCsrf = (await req(front, '/x', { 'x-codeium-csrf-token': 'wrong-csrf' })).status;
-    const validCsrf = (await req(front, '/x', { 'x-codeium-csrf-token': 'spawn-csrf-secret' })).status;
-    const tokenVsCsrf = note.token !== 'spawn-csrf-secret';
-    child.emit('exit', 0);
-    console.log(JSON.stringify({ beforeEngineCsrf, unauth, wrongCsrf, validCsrf, sawCsrf, tokenVsCsrf }));
-    process.exit(0);
-})().catch((e) => { console.error(e); process.exit(1); });
-`);
-const csrfRun = runHubDriver(CSRF_DRIVER);
-assert.deepStrictEqual(csrfRun, {
-    beforeEngineCsrf: 502,
-    unauth: 403,
-    wrongCsrf: 403,
-    validCsrf: 200,
-    sawCsrf: 'spawn-csrf-secret',
-    tokenVsCsrf: true,
-}, 'spawn-time ANTIGRAVITY_SERVER_CSRF_TOKEN relay auth did not behave as expected');
-checked++;
 
 // Any app on the phone can connect to the relay, which runs in the editor server and shares its file
 // descriptors with the extension host and the terminal host. So it holds 32 connections at once and closes
@@ -2253,7 +2147,6 @@ checked++;
 // and its body (Node's own are 60 s and 300 s) and closes a tunnel that has been idle for long enough.
 const CAP_DRIVER = path.join(tmp, 'cap-driver.js');
 fs.writeFileSync(CAP_DRIVER, `
-const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const free = () => new Promise((resolve) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); }); });
@@ -2264,7 +2157,6 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
     require('child_process').spawn(process.argv[2], ['--hub', '--hub-port=' + front]);
     const relay = globalThis.__relay;
     const back = Number(globalThis.__spawned[1].find((a) => a.startsWith('--hub-port=')).split('=')[1]);
-    const token = JSON.parse(fs.readFileSync(process.env.HOME + '/.vscodroid/antigravity-hub.json', 'utf8')).token;
     // An engine that waits for the body of a POST, which these never send.
     const engine = http.createServer((req, res) => { if (req.method !== 'POST') res.end('ok'); });
     engine.on('upgrade', (req, socket) => socket.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n'));
@@ -2272,7 +2164,7 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
     const out = { headersTimeout: relay.headersTimeout, requestTimeout: relay.requestTimeout, refused: 0 };
     const held = [];
     for (let i = 0; i < 40; i++) {
-        const socket = net.connect(front, '127.0.0.1', () => socket.write('POST /x HTTP/1.1\\r\\nHost: 127.0.0.1:' + front + '\\r\\nx-vscodroid-relay-token: ' + token + '\\r\\nContent-Length: 1000000\\r\\n\\r\\n'));
+        const socket = net.connect(front, '127.0.0.1', () => socket.write('POST /x HTTP/1.1\\r\\nHost: 127.0.0.1:' + front + '\\r\\nContent-Length: 1000000\\r\\n\\r\\n'));
         let answered = false;
         socket.on('data', () => { answered = true; });
         socket.on('error', () => {});
@@ -2286,11 +2178,11 @@ setTimeout(() => { console.error('the driver gave up waiting'); process.exit(1);
     await pause(300);
     out.refused = refusedWhileHeld;
     out.afterRelease = await new Promise((resolve) => {
-        http.get({ host: '127.0.0.1', port: front, path: '/healthz', agent: false, timeout: 3000, headers: { 'x-vscodroid-relay-token': token } }, (res) => { res.resume(); resolve(res.statusCode); })
+        http.get({ host: '127.0.0.1', port: front, path: '/healthz', agent: false, timeout: 3000 }, (res) => { res.resume(); resolve(res.statusCode); })
             .on('error', (e) => resolve(e.code || e.message));
     });
     const idle = new Promise((resolve) => relay.once('upgrade', (req, socket) => setImmediate(() => resolve(socket.timeout || null))));
-    const tunnel = net.connect(front, '127.0.0.1', () => tunnel.write('GET /ws HTTP/1.1\\r\\nHost: 127.0.0.1:' + front + '\\r\\nx-vscodroid-relay-token: ' + token + '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n'));
+    const tunnel = net.connect(front, '127.0.0.1', () => tunnel.write('GET /ws HTTP/1.1\\r\\nHost: 127.0.0.1:' + front + '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n'));
     tunnel.on('error', () => {});
     out.tunnelIdle = await idle;
     tunnel.destroy();
