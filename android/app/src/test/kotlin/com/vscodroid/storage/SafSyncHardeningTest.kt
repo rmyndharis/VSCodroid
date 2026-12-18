@@ -217,6 +217,10 @@ class SafSyncHardeningTest {
         val sideCars = mirror.listFiles().orEmpty().filter { it.name.startsWith("notes.txt.device-") }
         assertTrue(sideCars.isEmpty(), "matching previousRecord under partly-written journal must not create .device- sidecar")
         assertTrue(localFile.absolutePath in engine.uploadsInFlight(), "deferred repair must retain journal entry")
+        assertTrue(
+            localFile.absolutePath in engine.partlyWrittenUploads(),
+            "deferred repair must keep entry in partlyWrittenUploads",
+        )
         assertArrayEquals(
             sha256("device v1"),
             engine.deviceSeen[localFile.absolutePath]?.sha256,
