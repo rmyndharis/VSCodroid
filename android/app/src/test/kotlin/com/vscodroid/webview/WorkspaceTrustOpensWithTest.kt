@@ -829,4 +829,21 @@ class WorkspaceTrustOpensWithTest {
             )
         }
     }
+
+    @Test
+    fun `dangling symlink pointing outside a trusted folder is reported`() {
+        val app = trustedFolder(projects, "app-dangling")
+        val vscodeDir = dir(app, ".vscode")
+        val missingOutside = File(dir(base, "outside-dangling"), "settings.json")
+        link(File(vscodeDir, "settings.json"), missingOutside)
+
+        val items = opensWith(app, "app-dangling")
+        assertTrue(
+            items.any {
+                it.name == "app-dangling/.vscode/settings.json" &&
+                    it.kind == OpenedKind.LINK
+            },
+            "dangling symlink pointing outside root must be flagged: $items",
+        )
+    }
 }

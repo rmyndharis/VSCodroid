@@ -1232,8 +1232,13 @@ class VSCodroidWebViewClient(
         if (port <= 0) return null
         if (!EditorGateway.instance.isBound(port)) return null
         if (!isWorkbenchUrl(address, port)) return null
-        val parsed = runCatching { URI(address) }.getOrNull() ?: return null
-        return if (parsed.scheme == "http") "http://${parsed.host}:${parsed.port}" else null
+        val base = address?.substringBefore('#')?.substringBefore('?') ?: return null
+        val parsed = runCatching { URI(base) }.getOrNull() ?: return null
+        return if (parsed.scheme.equals("http", ignoreCase = true) && parsed.rawUserInfo == null) {
+            "http://${parsed.host}:${parsed.port}"
+        } else {
+            null
+        }
     }
 
     private fun clearAuthWait() {
@@ -1352,7 +1357,7 @@ class VSCodroidWebViewClient(
                 Logger.d(tag, "Refused to load a server path outside the static route in a frame")
                 return true
             }
-            staticPathPrefix(encodedPath)?.let(::recordStaticPrefix)
+            staticPathPrefix(encodedPath)?.takeIf { '-' in it }?.let(::recordStaticPrefix)
         }
         if (localhost || (!request.isForMainFrame && isCdnRedirect(url))) {
             return false
@@ -1531,7 +1536,10 @@ class VSCodroidWebViewClient(
             if (!request.isForMainFrame) {
                 val encodedPath = request.url.encodedPath
                 if (isStaticPath(encodedPath)) {
-                    staticPathPrefix(encodedPath)?.let(::recordStaticPrefix)
+                    val fetchSite = headerValue(headers, "Sec-Fetch-Site")
+                    if (fetchSite == null || fetchSite.equals("same-origin", ignoreCase = true)) {
+                        staticPathPrefix(encodedPath)?.takeIf { '-' in it }?.let(::recordStaticPrefix)
+                    }
                 } else if (isPrefixedRootPath(encodedPath)) {
                     // Node's root handler answers `/<quality>-<commit>/` with a `Set-Cookie`
                     // lacking `Path`, which would plant a shadowing path-scoped `vscode-tkn`
@@ -1875,15 +1883,6 @@ class VSCodroidWebViewClient(
         return host == "127.0.0.1" && uri.port == port
     }
 
-    private fun isPrefixedRootPath(encodedPath: String?): Boolean {
-        // server-main.js only strips `_serverProductPath` when followed by `/`, so only
-        // `/<quality>-<commit>/` (trailing slash, single segment) reaches `_handleRoot`.
-        if (encodedPath == null || encodedPath.length < 3 || !encodedPath.startsWith("/") || !encodedPath.endsWith("/")) return false
-        val trimmed = encodedPath.substring(1, encodedPath.length - 1)
-        if (trimmed.isEmpty() || '/' in trimmed) return false
-        return isValidServerPathPrefix(trimmed) && '-' in trimmed
-    }
-
     private fun isCdnRedirect(uri: Uri): Boolean {
         val host = uri.host ?: return false
         return host.endsWith(".vscode-cdn.net")
@@ -2071,6 +2070,15 @@ class VSCodroidWebViewClient(
          * [workspaceResourceRootsInForce] rather than each doing it, so there is one
          * rule and not two copies of one.
          */
+        private fun isPrefixedRootPath(encodedPath: String?): Boolean {
+            // server-main.js only strips `_serverProductPath` when followed by `/`, so only
+            // `/<quality>-<commit>/` (trailing slash, single segment) reaches `_handleRoot`.
+            if (encodedPath == null || encodedPath.length < 3 || !encodedPath.startsWith("/") || !encodedPath.endsWith("/")) return false
+            val trimmed = encodedPath.substring(1, encodedPath.length - 1)
+            if (trimmed.isEmpty() || '/' in trimmed) return false
+            return isValidServerPathPrefix(trimmed) && '-' in trimmed
+        }
+
         private fun emptyResponse(status: Int, reason: String) = WebResourceResponse(
             "text/plain", "utf-8", status, reason,
             mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0))
@@ -2108,10 +2116,14 @@ class VSCodroidWebViewClient(
                         val port = allowedPort() ?: 0
                         val uri = request.url
                         if (port > 0 && uri.scheme.equals("http", ignoreCase = true) &&
-                            uri.host == "127.0.0.1" && uri.port == port &&
-                            !EditorGateway.instance.isBound(port)
+                            uri.host == "127.0.0.1" && uri.port == port
                         ) {
-                            return emptyResponse(503, "Service Unavailable")
+                            if (!EditorGateway.instance.isBound(port)) {
+                                return emptyResponse(503, "Service Unavailable")
+                            }
+                            if (isPrefixedRootPath(uri.encodedPath)) {
+                                return emptyResponse(403, "Forbidden")
+                            }
                         }
                         interceptCrossPortLoopback(request, port, allowDocumentRedirect = false)?.let { return it }
                         // Null once the screen these are read through is gone. No set to judge a folder
@@ -2193,7 +2205,9 @@ class VSCodroidWebViewClient(
             val isAlias = !isCanonicalIpv4Loopback && isLoopback127Alias(rawHost)
             if (!isCanonicalIpv4Loopback && !isAlias) return null
 
-            if (isCanonicalIpv4Loopback && editorPort > 0 && uri.port == editorPort) return null
+            if (isCanonicalIpv4Loopback && uri.scheme.equals("http", ignoreCase = true) &&
+                editorPort > 0 && uri.port == editorPort
+            ) return null
 
             if (isCanonicalIpv4Loopback && editorPort > 0 && allowDocumentRedirect) {
                 val targetUrl = safeLocalhostRedirectTarget(request, uri)

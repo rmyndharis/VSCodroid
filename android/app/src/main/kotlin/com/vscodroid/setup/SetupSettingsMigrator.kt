@@ -840,7 +840,7 @@ internal fun hasExplicitTsServerMaxMemory(content: String): Boolean {
                 }
                 i = close
             }
-            c == ':' || c.isWhitespace() -> Unit
+            c == ':' || isJsoncWhitespace(c) -> Unit
             else -> {
                 var end = i + 1
                 while (end < masked.length && (masked[end].isLetterOrDigit() || masked[end] in "+-._")) end++
@@ -1033,9 +1033,7 @@ internal fun commentsBlanked(content: String): String {
         val c = content[i]
         var end = -1
         if (c == '"') {
-            // A string that never closes is no string: its quote is an ordinary character and the
-            // text after it is read as text, which is what the pattern this replaced did.
-            val close = jsonStringEnd(content, i)
+            val close = jsonStringEnd(content, i, allowNewline = true)
             if (close >= 0) {
                 out.append(content, i, close + 1)
                 i = close + 1
@@ -1066,10 +1064,11 @@ internal fun commentsBlanked(content: String): String {
  * does. A plain loop: the pattern this replaced, an alternation under a star, ran out of stack on a
  * long string, and a settings file is the user's to make as long as they like.
  */
-private fun jsonStringEnd(text: String, start: Int): Int {
+private fun jsonStringEnd(text: String, start: Int, allowNewline: Boolean = false): Int {
     var i = start + 1
     while (i < text.length) {
         when (text[i]) {
+            '\r', '\n' -> if (!allowNewline) return -1
             '\\' -> i++
             '"' -> return i
         }
@@ -1077,6 +1076,9 @@ private fun jsonStringEnd(text: String, start: Int): Int {
     }
     return -1
 }
+
+private fun isJsoncWhitespace(c: Char): Boolean =
+    c.isWhitespace() || c == '\u00A0' || c == '\u2007' || c == '\u200B' || c == '\u202F' || c == '\uFEFF'
 
 
 /**
@@ -1133,7 +1135,7 @@ internal fun withEngineConsentWithdrawn(content: String): String? {
                 wantKey = false
                 i = close
             }
-            c == ':' || c.isWhitespace() -> Unit
+            c == ':' || isJsoncWhitespace(c) -> Unit
             else -> {
                 // A number, `true`, `false` or `null`: a value, which ends whatever key it belonged to.
                 var end = i + 1
@@ -1347,7 +1349,7 @@ private fun rootBraceIndex(content: String): Int {
         val c = content[i]
         when {
             c == '{' -> return i
-            c.isWhitespace() -> i++
+            isJsoncWhitespace(c) -> i++
             content.startsWith("//", i) -> {
                 // To the first CR, LF, or Unicode line/paragraph separator, as [commentsBlanked] ends it.
                 val newline = content.indexOfAny(charArrayOf('\r', '\n', '\u2028', '\u2029'), i)

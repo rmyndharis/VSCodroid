@@ -197,4 +197,23 @@ class BeforeUnloadTest {
         verify(exactly = 0) { result.confirm() }
         verify(exactly = 0) { result.cancel() }
     }
+
+    @Test
+    fun `empty url is declined when editor port is active and previousEditorPort matches port transitions`() {
+        var oursChecked = 0
+        val result = mockk<JsResult>(relaxed = true)
+        val chrome = VSCodroidWebChromeClient(
+            navigationIsOurs = { oursChecked++; true },
+            editorPort = { 24444 },
+            previousEditorPort = { 13337 },
+        ) { true }
+
+        assertFalse(chrome.onJsBeforeUnload(null, "", "", result))
+        assertFalse(chrome.onJsBeforeUnload(null, null, "", result))
+        assertTrue(oursChecked == 0, "null/empty url must not consume editor marks when port is active")
+
+        assertTrue(chrome.onJsBeforeUnload(null, "http://127.0.0.1:13337/", "", result))
+        assertTrue(oursChecked == 1, "previousEditorPort must allow beforeunload from retiring workbench")
+        verify(exactly = 1) { result.confirm() }
+    }
 }

@@ -33,6 +33,7 @@ internal fun consoleSourceIsEditor(sourceId: String?, port: Int): Boolean {
 class VSCodroidWebChromeClient(
     private val navigationIsOurs: () -> Boolean,
     private val editorPort: () -> Int = { 0 },
+    private val previousEditorPort: () -> Int = { 0 },
     private val reloadWaits: () -> Boolean = { false },
     private val onBeforeUnloadPrompt: () -> Unit = { },
     private val openFileChooser: (allowMultiple: Boolean) -> Boolean,
@@ -110,7 +111,10 @@ class VSCodroidWebChromeClient(
         result: android.webkit.JsResult?,
     ): Boolean {
         val port = editorPort()
-        if (port > 0 && !url.isNullOrEmpty() && !consoleSourceIsEditor(url, port)) {
+        val prevPort = previousEditorPort()
+        if ((port > 0 || prevPort > 0) &&
+            (url.isNullOrEmpty() || (!consoleSourceIsEditor(url, port) && !consoleSourceIsEditor(url, prevPort)))
+        ) {
             return false
         }
         if (navigationIsOurs()) {

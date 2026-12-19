@@ -517,6 +517,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
     private var pendingLiveReplacementUrlPrefix: String? = null
     private var liveRecoveryJob: Job? = null
     private var liveRecoveryPreviousPort = 0
+    private var activeWorkbenchPort = 0
     private var preparedNavigationPath: String? = null
     @Volatile
     private var preparedWorkspaces: ConcurrentHashMap<String, PreparedWorkspace>? = null
@@ -2833,7 +2834,14 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             // Reload Window, a main-frame load error) does not while the server stays given up: the
             // gateway answers it with an empty 503, and this page is then the only thing said.
             if (request != recoveryPageEpoch || webView !== targetView ||
-                (generation != AuthTabWindow.pageGeneration() && nodeService?.isServerReady() == true)) return@launch
+                (generation != AuthTabWindow.pageGeneration() && nodeService?.isServerReady() == true)) {
+                if (wasWorkbenchLoaded && webView === targetView && generation == AuthTabWindow.pageGeneration() &&
+                    (isWorkbenchUrl(targetView.url, serverPort) || activeWorkbenchPort > 0)
+                ) {
+                    workbenchLoaded = true
+                }
+                return@launch
+            }
             pendingGaveUpWorkbenchLoaded = wasWorkbenchLoaded
             pendingGaveUpLiveWorkbench = wasLiveWorkbench
             showErrorPage(getString(R.string.error_server_gave_up), RETRY_URL, detail.joinToString("\n"))
@@ -3439,7 +3447,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             null
         }
         val map = preparedWorkspacesMap()
-        if (map.size >= 32) map.clear()
+        if (map.size >= 32) {
+            map.keys.firstOrNull { it != folderPath }?.let { map.remove(it) }
+        }
         map[folderPath] = PreparedWorkspace(trust, isWorkspaceFile, mirrors)
     }
 
@@ -3660,7 +3670,16 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                     pendingRecoveryExpectsWorkbench = false
                     pendingRecoveryTargetPort = 0
                 }
-                clearPendingLiveReplacement()
+                val keepPendingReplacement = pendingRecoveryAttempt != null && !matchesRecoveryTarget
+                if (!keepPendingReplacement) {
+                    clearPendingLiveReplacement()
+                }
+                val startedWorkbenchPort = workbenchUrlPort(url)
+                if (startedWorkbenchPort > 0) {
+                    activeWorkbenchPort = startedWorkbenchPort
+                } else if (!isWorkbenchUrl(url, serverPort)) {
+                    activeWorkbenchPort = 0
+                }
                 if (!isWorkbenchUrl(url, serverPort)) {
                     workbenchLoaded = false
                     if (matchesExpectedNonWorkbench) {
@@ -3792,7 +3811,18 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 // can even be named before a page has finished loading. A picker
                 // still on screen is untouched by this; its result is matched by
                 // request id and the document it created is removed.
-                clearPendingLiveReplacement()
+                val expectedReplacement = pendingLiveReplacementUrlPrefix
+                if (pendingRecoveryAttempt == null &&
+                    (expectedReplacement == null || url?.startsWith(expectedReplacement) == true)
+                ) {
+                    clearPendingLiveReplacement()
+                }
+                val loadedWorkbenchPort = workbenchUrlPort(url)
+                if (loadedWorkbenchPort > 0) {
+                    activeWorkbenchPort = loadedWorkbenchPort
+                } else if (!isWorkbenchUrl(url, serverPort)) {
+                    activeWorkbenchPort = 0
+                }
                 downloads.onPageGone()
                 // Only for a page the server served. onPageFinished fires for
                 // every main-frame load under this client, and one of them is the
@@ -3821,6 +3851,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         wv.webChromeClient = VSCodroidWebChromeClient(
             navigationIsOurs = ::navigationIsOurs,
             editorPort = { serverPort },
+            previousEditorPort = { activeWorkbenchPort.takeIf { it > 0 } ?: liveRecoveryPreviousPort },
             reloadWaits = ::reloadWaits,
             onBeforeUnloadPrompt = ::onBeforeUnloadPrompt,
         ) { allowMultiple ->
@@ -4278,8 +4309,11 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                     prepareWorkspaceOnIo(folderPath)
                     preparedWorkspaces?.get(folderPath) to warmProductPathPrefixOnIo(this@MainActivity)
                 }
+                val service = nodeService
                 if (destroyed || isFinishing || isDestroyed || webView !== wv ||
-                    request != recoveryPageEpoch
+                    request != recoveryPageEpoch ||
+                    (service != null && !service.isServerReady()) ||
+                    (serverPort > 0 && serverPort != port)
                 ) {
                     if (snap != null) preparedWorkspaces?.remove(folderPath, snap)
                     return@launch
@@ -4290,7 +4324,11 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 preparedNavigationPath = folderPath
                 try {
                     withNavigationMarking(markNavigation) {
-                        navigateToFolder(port, folderPath, token)
+                        if (service != null) {
+                            navigateToFolder(port, folderPath)
+                        } else {
+                            navigateToFolder(port, folderPath, token)
+                        }
                     }
                 } finally {
                     if (preparedNavigationPath == folderPath) preparedNavigationPath = null
@@ -4523,6 +4561,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
 
         // Reset bridge so initBridge() re-registers on the new WebView
         bridgeInitialized = false
+        activeWorkbenchPort = 0
         // The page that owed the bytes for a download in flight is gone, so
         // nothing will ever arrive for it. Dropped here rather than left to be
         // displaced by the next download, which may never come: the document

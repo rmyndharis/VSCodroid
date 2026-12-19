@@ -325,4 +325,39 @@ class MainActivityLifecycleStrictModeTest {
         assertEquals(1, prepareCalls, "navigateToFolder must never enter an unbounded prepare loop")
         verify(exactly = 1) { webView.loadUrl(any()) }
     }
+
+    @Test
+    fun `workbench URL helpers tolerate WHATWG query chars and reject userinfo`() {
+        assertTrue(isWorkbenchUrl("http://127.0.0.1:13337/?folder=/tmp/a[1]%20b#frag[0]", 13337))
+        assertEquals(13337, workbenchUrlPort("http://127.0.0.1:13337/?folder=/tmp/a[1]#frag"))
+        assertFalse(isWorkbenchUrl("http://user@127.0.0.1:13337/", 13337))
+        assertEquals(0, workbenchUrlPort("http://user@127.0.0.1:13337/"))
+    }
+
+    @Test
+    fun `WorkspaceQuestion dialogSignature differentiates name and untrusted entries`() {
+        val q1 = com.vscodroid.webview.WorkspaceQuestion(
+            key = "/projects/a",
+            path = "/projects/a",
+            name = "alpha",
+            url = "http://127.0.0.1:13337/",
+            untrusted = listOf("/projects/a/sub1"),
+        )
+        val q2 = com.vscodroid.webview.WorkspaceQuestion(
+            key = "/projects/a",
+            path = "/projects/a",
+            name = "beta",
+            url = "http://127.0.0.1:13337/",
+            untrusted = listOf("/projects/a/sub1"),
+        )
+        val q3 = com.vscodroid.webview.WorkspaceQuestion(
+            key = "/projects/a",
+            path = "/projects/a",
+            name = "alpha",
+            url = "http://127.0.0.1:13337/",
+            untrusted = listOf("/projects/a/sub2"),
+        )
+        assertTrue(q1.dialogSignature() != q2.dialogSignature())
+        assertTrue(q1.dialogSignature() != q3.dialogSignature())
+    }
 }

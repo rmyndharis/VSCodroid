@@ -93,9 +93,10 @@ internal class WorkspaceTrust(
             // the data directory is behind a link, and a path still in its named form (a link that
             // leads nowhere is returned as it stands) is read against whichever it was spelled with.
             val (written, canonical) = mirrorsSpellingsCache ?: run {
+                val gen = rootCacheGeneration.get()
                 val root = File(mirrorsRoot())
                 val resolved = ownSpelling(root.toPath().normalize().toString()) to ownSpelling(root.canonicalPath)
-                mirrorsSpellingsCache = resolved
+                if (rootCacheGeneration.get() == gen) mirrorsSpellingsCache = resolved
                 resolved
             }
             SafStorageManager.mirrorSpelling(SafStorageManager.mirrorSpelling(real, canonical), written)
@@ -377,12 +378,37 @@ internal class WorkspaceTrust(
     @Volatile
     private var projectsKeyCache: String? = null
 
-    internal fun projectsKey(): String = projectsKeyCache ?: keyOf(projectsRoot()).also { projectsKeyCache = it }
+    private val rootCacheGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    internal fun projectsKey(): String = projectsKeyCache ?: run {
+        val gen = rootCacheGeneration.get()
+        val resolved = keyOf(projectsRoot())
+        if (rootCacheGeneration.get() == gen) projectsKeyCache = resolved
+        resolved
+    }
 
     /** Clears cached root canonical spellings after the projects or mirrors directory is recreated. */
     internal fun invalidateRootCaches() {
+        rootCacheGeneration.incrementAndGet()
         projectsKeyCache = null
         mirrorsSpellingsCache = null
+    }
+
+    /**
+     * Re-resolves root canonical spellings off the main thread and swaps them atomically so
+     * UI-thread trust checks never fall back to synchronous disk I/O after directory recreation.
+     */
+    internal fun refreshRootCachesOnIo() {
+        val gen = rootCacheGeneration.incrementAndGet()
+        val root = File(mirrorsRoot())
+        val resolvedMirrors = runCatching {
+            ownSpelling(root.toPath().normalize().toString()) to ownSpelling(root.canonicalPath)
+        }.getOrNull()
+        val resolvedProjects = runCatching { keyOf(projectsRoot()) }.getOrNull()
+        if (rootCacheGeneration.get() == gen) {
+            if (resolvedMirrors != null) mirrorsSpellingsCache = resolvedMirrors
+            if (resolvedProjects != null) projectsKeyCache = resolvedProjects
+        }
     }
 
     /**

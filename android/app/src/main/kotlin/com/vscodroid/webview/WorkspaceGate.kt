@@ -34,8 +34,10 @@ internal class WorkspaceQuestion(
     /** Stable signature of the dialog's visible content so refreshed details update the dialog. */
     fun dialogSignature(): String = buildString {
         append(key).append('\u0000')
+        append(name).append('\u0000')
         append(readable).append('\u0000')
         append(workspace).append('\u0000')
+        append(untrusted.joinToString("\u0001")).append('\u0000')
         append(members.joinToString("\u0001")).append('\u0000')
         append(files.joinToString("\u0001")).append('\u0000')
         append(links.joinToString("\u0001")).append('\u0000')

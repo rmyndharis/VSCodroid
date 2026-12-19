@@ -274,12 +274,19 @@ internal fun walkForLinks(
             for (link in links.sortedBy { it.fileName.toString() }) {
                 val name = link.fileName.toString()
                 val inVsCodeDir = directory.below == ".vscode/" || directory.below.endsWith("/.vscode/")
-                if (Files.isDirectory(link) ||
-                    ProjectsConfigFiles.isConfigName(name) ||
+                val isConfigLink = ProjectsConfigFiles.isConfigName(name) ||
                     (inVsCodeDir && ProjectsConfigFiles.isVsCodeConfigName(name))
-                ) {
-                    val target = keyOf(link.toString())
-                    if (target != root && !target.startsWith(inside) && !isTrusted(target)) {
+                if (Files.isDirectory(link) || isConfigLink) {
+                    val resolved = keyOf(link.toString())
+                    val target = if ((resolved == root || resolved.startsWith(inside)) && !Files.exists(link)) {
+                        resolveDanglingLinkTarget(link)?.let(keyOf) ?: run {
+                            complete = false
+                            null
+                        }
+                    } else {
+                        resolved
+                    }
+                    if (target != null && target != root && !target.startsWith(inside) && !isTrusted(target)) {
                         found.putIfAbsent(target, directory.below + name)
                     }
                 }
@@ -301,4 +308,23 @@ internal fun walkForLinks(
         complete = false
     }
     return LinkWalk(found.map { (target, below) -> below to target }, complete, examined)
+}
+
+/**
+ * Resolves a dangling symlink chain (up to 40 hops) to its normalized destination path so a config
+ * symlink pointing outside the workspace root before its target exists cannot appear confined.
+ */
+private fun resolveDanglingLinkTarget(start: Path): String? = try {
+    var current = start.toAbsolutePath().normalize()
+    var resolved: Path? = null
+    repeat(40) {
+        if (!Files.isSymbolicLink(current)) return (resolved ?: current).toString()
+        val rawTarget = Files.readSymbolicLink(current)
+        val next = if (rawTarget.isAbsolute) rawTarget else current.parent?.resolve(rawTarget) ?: return null
+        current = next.toAbsolutePath().normalize()
+        resolved = current
+    }
+    if (!Files.isSymbolicLink(current)) current.toString() else null
+} catch (_: Exception) {
+    null
 }

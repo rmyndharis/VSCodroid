@@ -136,8 +136,14 @@ internal fun MainActivity.askAboutDeviceFolder(copy: String, name: String, open:
                 // Recorded before the open, which the gate checks again, and off the main thread:
                 // recording follows the copy's links, a read of the disk.
                 lifecycleScope.launch {
-                    withContext(Dispatchers.IO) { workspaceTrust.trust(copy) }
-                    open()
+                    try {
+                        withContext(Dispatchers.IO) { workspaceTrust.trust(copy) }
+                        open()
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        Logger.w(tag, "Could not open trusted device folder: ${e.javaClass.simpleName}")
+                        showOwedWorkspaceQuestion()
+                    }
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -180,7 +186,9 @@ internal fun MainActivity.watchProjectsDirectory() {
             override fun onEvent(event: Int, path: String?) {
                 runOnUiThread {
                     // A directory of that name arrived: the projects directory made again, a folder in it, or its .vscode.
-                    if (path == dir.name) workspaceTrust.invalidateRootCaches()
+                    if (path == dir.name) {
+                        lifecycleScope.launch(Dispatchers.IO) { workspaceTrust.refreshRootCachesOnIo() }
+                    }
                     if (path == dir.name || path == ".vscode") projectsWatch?.run { stopWatching(); startWatching() }
                     projectsDirectoryChanged()
                 }
@@ -264,12 +272,14 @@ internal suspend fun checkProjectsUntilSettled(
 private suspend fun MainActivity.reloadIfOpenPageAsks(): Boolean {
     val page = webView?.url ?: return false
     if (!isWorkbenchUrl(page, serverPort) || workspaceGate.isHeldDocument(page)) return false
-    val target = WorkspaceGate.targetOf(runCatching { URI(page).rawQuery }.getOrNull()) ?: return false
+    val rawQuery = page.substringBefore('#').substringAfter('?', "").ifEmpty { null }
+    val target = WorkspaceGate.targetOf(rawQuery) ?: return false
     if (!withContext(Dispatchers.IO) { workspaceGate.asksAbout(page, target) } || webView?.url != page) return false
     if (editorTypedWithin(PROJECTS_IDLE_MS)) {
         Logger.i(tag, "A folder that is not trusted arrived in the projects directory; the reload waits for typing in an editor to pause")
         return webView?.url == page
     }
+    if (webView?.url != page || !isWorkbenchUrl(page, serverPort)) return false
     Logger.i(tag, "A folder that is not trusted arrived in the projects directory the editor has open; reloading, which asks")
     if (serverPort > 0) applyConnectionToken(serverPort)
     projectsReload.mark(SystemClock.elapsedRealtime())

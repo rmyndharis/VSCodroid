@@ -111,4 +111,15 @@ class WorkspaceMembersTest {
             members("{\n// first\u2028\"folders\": [{\"path\": \"u2028\"}, // second\u2029{\"path\": \"u2029\"}]}"),
         )
     }
+
+    @Test
+    fun `single-quoted strings, raw control chars, unterminated strings are rejected and unicode spaces normalize`() {
+        assertNull(members("{'folders': [{'path': 'a'}]}"))
+        assertNull(members("{\"folders\": [{\"path\": \"line1\nline2\"}]}"))
+        assertNull(members("{\"folders\": [{\"path\": \"unterminated"))
+        assertEquals(
+            listOf("$dir/nbsp"),
+            members("\uFEFF{\u00A0\"folders\":\u200B[{\u202F\"path\":\u2007\"nbsp\"}]}"),
+        )
+    }
 }

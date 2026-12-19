@@ -122,4 +122,33 @@ $parked
             assertTrue(updated.startsWith("// leading comment$sep{"))
         }
     }
+
+    @Test
+    fun `raw newline inside string is rejected by structured scanners and unicode whitespace is recognized`() {
+        val multilineString = "{\n" +
+            "  \"broken\": \"line1\nline2\",\n" +
+            "  \"typescript.tsserver.maxTsServerMemory\": 1024,\n" +
+            "  \"vscodroid.antigravity.runEngine\": true\n" +
+            "}"
+        assertTrue(
+            !hasExplicitTsServerMaxMemory(multilineString),
+            "structured settings scanner must reject raw unescaped newlines inside string literals",
+        )
+        assertNull(
+            withEngineConsentWithdrawn(multilineString),
+            "withEngineConsentWithdrawn must reject malformed raw newlines inside string literals",
+        )
+
+        val unicodeSpaced = "\uFEFF{\u00A0\"typescript.tsserver.maxTsServerMemory\"\u202F:\u20071024 }"
+        assertTrue(
+            hasExplicitTsServerMaxMemory(unicodeSpaced),
+            "JSONC Unicode whitespace around key/colon must be recognized",
+        )
+        val unicodeConsent = "\uFEFF{\u00A0\"vscodroid.antigravity.runEngine\"\u202F:\u2007true }"
+        val withdrawn = withEngineConsentWithdrawn(unicodeConsent)
+        assertTrue(
+            withdrawn != null && withdrawn.contains("false"),
+            "withEngineConsentWithdrawn must handle JSONC Unicode whitespace: $withdrawn",
+        )
+    }
 }

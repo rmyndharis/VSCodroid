@@ -162,6 +162,7 @@ internal suspend fun MainActivity.chooseSafFolder(uri: Uri) {
 internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath: String? = null) {
     if (!safManager.claimMirrorOpen(safManager.getMirrorDir(uri))) {
         AppNotices.showNotice(this, R.string.saf_folder_unavailable, Toast.LENGTH_LONG)
+        if (navigate) showOwedWorkspaceQuestion()
         return
     }
     // The mirror's name and never the tree URI. A SAF tree URI spells the
@@ -208,6 +209,7 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
         // the open ahead of this one is what decides which watcher a failure
         // here has to put back.
         val previouslyWatched = watchedSafFolder
+        var navigated = false
         try {
             // An adoption answers a page load, and the page may have moved on
             // while this waited its turn: the open ahead of it navigated (a
@@ -388,10 +390,12 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
                 // it needs; gating the whole branch on the port let the editor
                 // open the folder remembered before this one.
                 if (serverPort > 0 && nodeService?.isServerReady() == true) {
+                    navigated = true
                     navigateToFolder(serverPort, target)
                 } else {
                     Logger.i(tag, "The server is not serving; opening the folder once it is")
                     if (!rememberWorkspaceFolder(target)) return@launch
+                    if (serverPort > 0) navigated = true
                     if (serverPort > 0) retryServerStart()
                 }
             }
@@ -494,6 +498,7 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
             // rather than one to introduce.
             if (syncingFolder == uri) syncingFolder = null
             deviceFolderOpens.unlock()
+            if (navigate && !navigated) showOwedWorkspaceQuestion()
         }
     }
 }
