@@ -616,7 +616,8 @@ class ToolchainActivity : AppCompatActivity() {
         val show = shouldShowCopilotRestartBanner(
             restartNeeded = restartNeeded,
             serverServing = serverServing,
-            setupPending = restartNeeded && serverServing && FirstRunSetup(this).isFirstRun(),
+            setupPending = restartNeeded && serverServing && FirstRunSetup(this).isFirstRun() ||
+                (restartNeeded && serverServing && FirstRunSetup(this).hasInterruptedRepair()),
         )
         copilotRestartBanner.visibility = if (show) View.VISIBLE else View.GONE
     }

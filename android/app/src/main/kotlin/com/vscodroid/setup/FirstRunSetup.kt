@@ -298,10 +298,15 @@ class FirstRunSetup(
         // winner's markSetupComplete() flips isFirstRun() before the lock is
         // released.
         try {
-            if (!isFirstRun() && !(forceRepair && needsInstallRepair())) return@withLock SetupResult.SUCCESS
+            val needsWork = withContext(Dispatchers.IO) {
+                isFirstRun() || (forceRepair && needsInstallRepair())
+            }
+            if (!needsWork) return@withLock SetupResult.SUCCESS
             beforeUnpack()
             setupActive.set(true)
-            ToolchainManager.awaitDerivedFilesBarrier()
+            withContext(Dispatchers.IO) {
+                ToolchainManager.awaitDerivedFilesBarrier()
+            }
             runSetupLocked()
         } finally {
             setupActive.set(false)

@@ -436,15 +436,19 @@ internal class EditorGateway(
     }
 
     override fun close() {
-        val retired = synchronized(lock) {
+        val (channel, retired, acceptor) = synchronized(lock) {
             closed = true
             backend = null
-            connections.toList()
+            Triple(
+                listener.also { listener = null },
+                connections.toList(),
+                acceptThread.also { acceptThread = null },
+            )
         }
-        runCatching { listener?.close() }
+        runCatching { channel?.close() }
         retired.forEach { it.close() }
         workers.shutdownNow()
-        acceptThread?.join(ACCEPT_END_WAIT_MS)
+        if (acceptor !== Thread.currentThread()) acceptor?.join(ACCEPT_END_WAIT_MS)
         workers.awaitTermination(3, TimeUnit.SECONDS)
     }
 

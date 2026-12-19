@@ -291,8 +291,7 @@ class NodeService : Service() {
 
             StartCommand.HOLD_REFUSED -> {
                 Logger.w(tag, "Foreground promotion for first-run setup hold was refused; stopping hold")
-                setupHoldActive = false
-                if (!stopInFlight) stopSelf()
+                if (!setupHoldActive && !stopInFlight) stopSelf()
                 START_NOT_STICKY
             }
 
@@ -341,9 +340,9 @@ class NodeService : Service() {
                 // false: nothing was launched, so `server.log` has nothing from
                 // this episode. See [onServerGaveUp].
                 onServerGaveUp?.invoke(false)
-                // When a stop is already running off-main, stopEnded calls stopSelf once
-                // teardown completes so we do not interrupt shutdown or away-origin release.
-                if (!stopInFlight) stopSelf()
+                // When a stop is already running off-main or a setup hold owns the foreground,
+                // leave lifecycle teardown to that active owner.
+                if (!stopInFlight && !setupHoldActive) stopSelf()
                 START_NOT_STICKY
             }
         }
@@ -668,6 +667,7 @@ class NodeService : Service() {
             return
         }
         if (setupHoldActive) {
+            onServerStopped?.invoke()
             return
         }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -781,12 +781,13 @@ class NodeService : Service() {
         // stale verdict from the previous attempt does not exist.
         startupNotice = null
         launchJob = serviceScope.launch {
+            var launchedEpoch = 0
             val outcome = launchOutcome(
                 start = {
                     withContext(Dispatchers.IO) {
                         startServerAndUpdateCopilotRestart {
                             processManager.startServerOutcome { isActive }
-                        }
+                        }.also { launchedEpoch = processManager.serverEpoch }
                     }
                 },
                 awaitReady = { withContext(Dispatchers.IO) { processManager.waitForReady() } },
@@ -805,7 +806,11 @@ class NodeService : Service() {
                     reportFailure(getString(R.string.error_server_start))
                 }
 
-                LaunchOutcome.READY -> announceReady()
+                LaunchOutcome.READY -> {
+                    if (processManager.serverEpoch == launchedEpoch && isServiceRunning && !stopInFlight && !destroyed) {
+                        announceReady()
+                    }
+                }
 
                 // The poll is bounded; the server is not obliged to agree. A
                 // process that is still alive has not failed at anything -- it is
@@ -913,6 +918,7 @@ class NodeService : Service() {
 
     /** Records a ready server and tells whoever is listening. */
     private fun announceReady() {
+        if (!isServiceRunning || stopInFlight || destroyed) return
         // The instant this server became ready, and deliberately not the retry
         // budget with it. What earns a fresh budget is a server that LASTED, and
         // the difference between two readiness announcements is not that: it is
@@ -1028,6 +1034,7 @@ class NodeService : Service() {
             if (processManager.serverEpoch != epoch) return
             val ready = withContext(Dispatchers.IO) { processManager.probeReadiness() }
             if (ready) {
+                if (processManager.serverEpoch != epoch || !isServiceRunning || stopInFlight || destroyed) return
                 Logger.i(tag, "Server answered after the start poll had given up")
                 announceReady()
                 return
