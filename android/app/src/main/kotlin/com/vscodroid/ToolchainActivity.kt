@@ -395,8 +395,8 @@ class ToolchainActivity : AppCompatActivity() {
      * freed. This screen stays under the splash screen, so Back from that refusal returns to it.
      */
     private fun handOffToSetup(): Boolean {
-        if (!FirstRunSetup(this).isFirstRun()) return false
-        Logger.w(tag, "Install asked for before setup had run; handing it to the splash screen")
+        if (!FirstRunSetup(this).isFirstRun() && !FirstRunSetup(this).hasInterruptedRepair()) return false
+        Logger.w(tag, "Install asked for before setup or repair completed; handing it to the splash screen")
         startActivity(Intent(this, SplashActivity::class.java).setAction(ACTION_INSTALL_WAITS_FOR_SETUP))
         return true
     }
@@ -616,7 +616,8 @@ class ToolchainActivity : AppCompatActivity() {
         val show = shouldShowCopilotRestartBanner(
             restartNeeded = restartNeeded,
             serverServing = serverServing,
-            setupPending = restartNeeded && serverServing && FirstRunSetup(this).isFirstRun(),
+            setupPending = restartNeeded && serverServing && FirstRunSetup(this).isFirstRun() ||
+                (restartNeeded && serverServing && FirstRunSetup(this).hasInterruptedRepair()),
         )
         copilotRestartBanner.visibility = if (show) View.VISIBLE else View.GONE
     }

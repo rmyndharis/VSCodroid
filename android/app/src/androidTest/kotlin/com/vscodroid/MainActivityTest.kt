@@ -133,17 +133,18 @@ class MainActivityTest {
                     isAccessible = true
                 }
 
+                val editorUrl = "http://127.0.0.1:13337/"
                 mark.invoke(activity)
-                assertTrue(chrome.onJsBeforeUnload(view, "about:blank", "", null))
+                assertTrue(chrome.onJsBeforeUnload(view, editorUrl, "", null))
                 mark.invoke(activity)
-                client.onPageStarted(view, "about:blank", null)
+                client.onPageStarted(view, editorUrl, null)
                 assertFalse("a new page inherited the previous navigation's consent",
-                    chrome.onJsBeforeUnload(view, "about:blank", "", null))
+                    chrome.onJsBeforeUnload(view, editorUrl, "", null))
 
                 mark.invoke(activity)
-                client.onPageFinished(view, "about:blank")
+                client.onPageFinished(view, editorUrl)
                 assertTrue("an older completion withdrew the next app navigation",
-                    chrome.onJsBeforeUnload(view, "about:blank", "", null))
+                    chrome.onJsBeforeUnload(view, editorUrl, "", null))
             }
         }
     }

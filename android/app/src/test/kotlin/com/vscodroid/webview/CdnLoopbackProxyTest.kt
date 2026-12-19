@@ -159,4 +159,31 @@ class CdnLoopbackProxyTest {
             }
         }
     }
+
+    @Test
+    fun `a failed CDN response does not record a static prefix`() {
+        ServerSocket(0, 0, InetAddress.getByName("127.0.0.1")).use { failing ->
+            val worker = thread(name = "cdn-404-stub", isDaemon = true) {
+                failing.accept().use { client ->
+                    val reader = client.getInputStream().bufferedReader()
+                    while (!reader.readLine().isNullOrEmpty()) { }
+                    client.getOutputStream().apply {
+                        write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        flush()
+                    }
+                }
+            }
+            val recorded = mutableListOf<String>()
+            try {
+                VSCodroidWebViewClient.interceptCdnRequest(
+                    request(), failing.localPort, { token }, emptyList(), emptyList(), { null },
+                    tokenWaitMs = 0,
+                    onStaticSuccess = { recorded += it },
+                )
+            } finally {
+                worker.join(5_000)
+            }
+            assertEquals(emptyList<String>(), recorded)
+        }
+    }
 }

@@ -234,4 +234,52 @@ class ProcessManagerStartOriginTest {
         assertTrue(bindArgs.none { it == 0 }, "gateway.bind must never receive port 0: $bindArgs")
         assertEquals(away, bindArgs.first(), "gateway.bind must receive the captured candidatePort")
     }
+
+    @Test
+    fun `stopServerIfEpoch only stops when expectedEpoch matches readinessEpoch`() {
+        val gateway = EditorGateway().also { gateways += it }
+        val manager = ProcessManager(context, gateway).also { managers += it }
+        val epoch = manager.serverEpoch
+
+        assertFalse(manager.stopServerIfEpoch(epoch - 1))
+        assertFalse(manager.stopServerIfEpoch(epoch + 1))
+        assertTrue(manager.stopServerIfEpoch(epoch))
+    }
+
+    @Test
+    fun `replaced ProcessManager does not withdraw newer run or release newer away origin`() {
+        val home = freePort()
+        storedHome = home
+        hold(home)
+
+        val gateway = spyk(EditorGateway()).also { gateways += it }
+        val older = ProcessManager(context, gateway).also { managers += it }
+        val newer = ProcessManager(context, gateway).also { managers += it }
+
+        val exited = CountDownLatch(1)
+        newer.onServerCrashed = { exited.countDown() }
+        assertTrue(newer.startServer())
+        assertTrue(exited.await(5, TimeUnit.SECONDS))
+
+        val boundAway = gateway.boundPort
+        assertNotEquals(null, boundAway)
+        assertNotEquals(home, boundAway)
+
+        older.releaseAwayOrigin()
+        assertEquals(boundAway, gateway.boundPort, "older ProcessManager released a newer instance's away origin")
+
+        val runIdField = ProcessManager::class.java.getDeclaredField("serverRunId").apply { isAccessible = true }
+        val claimOwner = ProcessManager::class.java.getDeclaredMethod("claimRunOwner", String::class.java)
+            .apply { isAccessible = true }
+        val sharedRunId = "shared-run-id"
+        runIdField.set(older, sharedRunId)
+        runIdField.set(newer, sharedRunId)
+        claimOwner.invoke(newer, sharedRunId)
+
+        older.withdrawOwnedBackend()
+        verify(exactly = 0) { gateway.withdrawBackend(sharedRunId) }
+
+        newer.withdrawOwnedBackend()
+        verify(exactly = 1) { gateway.withdrawBackend(sharedRunId) }
+    }
 }

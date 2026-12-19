@@ -41,6 +41,7 @@ object ServerReadyHelper {
      */
     private const val KEY_SETUP_VERSION_CODE = "setup_version_code"
     private const val KEY_SETUP_PACKAGE_UPDATE_TIME = "setup_package_update_time"
+    private const val KEY_MEDIA_VERIFIED = "setup_media_verified"
     private const val KEY_PICKER_SHOWN = "toolchain_picker_shown"
 
     /**
@@ -70,6 +71,7 @@ object ServerReadyHelper {
             // narrows it, so the two comparands are the same number.
             .putInt(KEY_SETUP_VERSION_CODE, info?.longVersionCode?.toInt() ?: 0)
             .putLong(KEY_SETUP_PACKAGE_UPDATE_TIME, info?.lastUpdateTime ?: 0)
+            .putBoolean(KEY_MEDIA_VERIFIED, true)
             .commit()
         context.getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
             .edit()
@@ -90,6 +92,7 @@ object ServerReadyHelper {
             .remove(KEY_SETUP_VERSION)
             .remove(KEY_SETUP_VERSION_CODE)
             .remove(KEY_SETUP_PACKAGE_UPDATE_TIME)
+            .remove(KEY_MEDIA_VERIFIED)
             .commit()
         context.getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE)
             .edit()

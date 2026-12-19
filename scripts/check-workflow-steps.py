@@ -251,6 +251,9 @@ REQUIRED_STEPS = {
         "Verify the server tarball",
     ),
     "build-vscode-oss.yml": (
+        "Note the asset published before this run",
+        "Guard server-<version> against silent overwrite",
+        "Publish immutable commit-scoped server archive",
         "Point the tag at the commit that was built",
         "Print the line that pins this server",
     ),
@@ -299,6 +302,7 @@ REQUIRED_STEPS = {
         "Refuse a dependency Play Console would block",
         "Compile the instrumented tests",
         "Decode keystore",
+        "Remove the decoded keystore",
         "Verify R8 keep rules against release mapping",
         "Check the documented core sizes against the APK",
         "Check every shipped toolchain library is attributed",
@@ -321,8 +325,12 @@ REQUIRED_STEPS = {
 # job passes a required status check. `continue-on-error` is never allowed.
 ALLOWED_CONDITIONS = {
     "build.yml": {TEST_REPORTS: "${{ !cancelled() }}"},
+    "build-vscode-oss.yml": {
+        "Publish immutable commit-scoped server archive": "steps.before.outputs.immutable_exists != 'true'",
+    },
     "release.yml": {
         "Check the tag matches the app version": "github.event_name == 'push'",
+        "Remove the decoded keystore": "always()",
         # The publishing job, whose gate the fourth rule asks about as well.
         "github-release": "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
     },
@@ -727,6 +735,40 @@ def expanded(text, context: dict):
     return re.sub(r"\$\{\{(.*?)\}\}", one, text)
 
 
+def keystore_cleanup_problems(doc):
+    """Verify the decoded signing keystore is always removed after signing steps."""
+    bad = []
+    decode_job = None
+    decode_index = None
+    cleanup_index = None
+    cleanup_step = None
+    last_signing_index = -1
+    for job_name, i, step in steps_of(doc):
+        name = step.get("name")
+        if name == "Decode keystore":
+            decode_job = job_name
+            decode_index = i
+        elif name == "Remove the decoded keystore" and job_name == decode_job:
+            cleanup_index = i
+            cleanup_step = step
+        if job_name == decode_job and name in ("Build signed APK", "Build signed AAB"):
+            last_signing_index = max(last_signing_index, i)
+    if decode_job is None or decode_index is None:
+        return bad
+    if cleanup_step is None or cleanup_index is None:
+        bad.append(f"release.yml: job {decode_job} decodes the signing keystore without a matching 'Remove the decoded keystore' cleanup step")
+        return bad
+    if cleanup_index <= decode_index or cleanup_index <= last_signing_index:
+        bad.append(f"release.yml: job {decode_job}, step {cleanup_index} ('Remove the decoded keystore') must run after keystore decoding and all signed build steps")
+    cond = str(cleanup_step.get("if", "")).strip()
+    if cond != "always()":
+        bad.append(f"release.yml: job {decode_job}, step {cleanup_index} ('Remove the decoded keystore') carries if: {cond!r} instead of 'always()', so a failed build would leave the keystore on disk")
+    run = str(cleanup_step.get("run", ""))
+    if not re.search(r"\brm\s+-[a-zA-Z]*f[a-zA-Z]*\s+android/keystore\.jks\b", run):
+        bad.append(f"release.yml: job {decode_job}, step {cleanup_index} ('Remove the decoded keystore') does not remove android/keystore.jks")
+    return bad
+
+
 def pushes_to_branches(doc) -> bool:
     """Whether the workflow runs for a push to a branch, not only for a pushed tag."""
     raw = doc.get("on", doc.get(True))
@@ -735,7 +777,11 @@ def pushes_to_branches(doc) -> bool:
     if not isinstance(raw, (dict, list)) or "push" not in raw:
         return False
     config = raw["push"] if isinstance(raw, dict) else None
-    return not isinstance(config, dict) or "branches" in config or "branches-ignore" in config
+    if not isinstance(config, dict):
+        return True
+    if "branches" in config or "branches-ignore" in config:
+        return True
+    return "tags" not in config and "tags-ignore" not in config
 
 
 def concurrency_problems(name, doc):
@@ -1099,6 +1145,9 @@ def self_test() -> int:
             "on": "push", "concurrency": {"group": "x-${{ github.ref }}", "cancel-in-progress": False}, "jobs": {}}),
         ("`on: [push]` written as a list, one group for every commit", {
             "on": ["push"], "concurrency": {"group": "x-${{ github.ref }}", "cancel-in-progress": False}, "jobs": {}}),
+        ("`on: {push: {paths: ['src/**']}}` without tags filter, one group for every commit", {
+            "on": {"push": {"paths": ["src/**"]}},
+            "concurrency": {"group": "x-${{ github.ref }}", "cancel-in-progress": False}, "jobs": {}}),
     )
     for label, doc in admitted_by_design:
         if concurrency_problems("x.yml", doc):
@@ -1108,8 +1157,34 @@ def self_test() -> int:
         if not concurrency_problems("x.yml", doc):
             print(f"  FAIL   self-test: {label} was admitted")
             return 1
+    if keystore_cleanup_problems(every["release.yml"]):
+        print(f"  FAIL   self-test: release.yml keystore cleanup was refused as it stands: {keystore_cleanup_problems(every['release.yml'])[0]}")
+        return 1
+    bad_no_always = copy.deepcopy(every["release.yml"])
+    for step in bad_no_always["jobs"]["build-release"]["steps"]:
+        if step.get("name") == "Remove the decoded keystore":
+            step.pop("if", None)
+    if not keystore_cleanup_problems(bad_no_always):
+        print("  FAIL   self-test: keystore cleanup without if: always() was admitted")
+        return 1
+    bad_wrong_run = copy.deepcopy(every["release.yml"])
+    for step in bad_wrong_run["jobs"]["build-release"]["steps"]:
+        if step.get("name") == "Remove the decoded keystore":
+            step["run"] = "echo noop"
+    if not keystore_cleanup_problems(bad_wrong_run):
+        print("  FAIL   self-test: keystore cleanup with no-op run command was admitted")
+        return 1
+    bad_early_cleanup = copy.deepcopy(every["release.yml"])
+    rel_steps = bad_early_cleanup["jobs"]["build-release"]["steps"]
+    idx_cleanup = next(i for i, s in enumerate(rel_steps) if s.get("name") == "Remove the decoded keystore")
+    idx_apk = next(i for i, s in enumerate(rel_steps) if s.get("name") == "Build signed APK")
+    rel_steps.insert(idx_apk, rel_steps.pop(idx_cleanup))
+    if not keystore_cleanup_problems(bad_early_cleanup):
+        print("  FAIL   self-test: keystore cleanup placed before signing was admitted")
+        return 1
     print(f"  ok     self-test: {len(superseding) + len(refused_by_design)} concurrency blocks that would "
           f"leave a commit with a cancelled run are refused, {len(admitted_by_design)} that cannot are admitted")
+    print("  ok     self-test: release.yml keystore cleanup requires always(), post-signing order, and rm -f android/keystore.jks")
     return 0
 
 
@@ -1137,6 +1212,7 @@ def main() -> int:
         failures.extend(conditioned_steps(path.name, doc, REQUIRED_STEPS.get(path.name, ())))
         if path.name == "release.yml":
             failures.extend(first_gate_problems(doc))
+            failures.extend(keystore_cleanup_problems(doc))
         failures.extend(verification_problems(path.name, doc))
         failures.extend(unbounded_refreshes(path.name, doc))
         failures.extend(concurrency_problems(path.name, doc))

@@ -15,6 +15,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assumptions.assumeFalse
 import org.junit.jupiter.api.Test
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 
 class SafReceiptJournalAndConfirmTest : SafInitialSyncTestBase() {
@@ -231,5 +232,88 @@ class SafReceiptJournalAndConfirmTest : SafInitialSyncTestBase() {
         assertFalse(receiptsFile.exists(), "receipts journal should compact and clear once threshold is exceeded")
         assertTrue(record.readText().contains("notes.txt\t${notes.lastModified()}\t${notes.length()}\t"))
         assertTrue(engine.holdsOnlyVouchedCopies(mirror))
+    }
+
+    @Test
+    fun `symlinked receipts and partial sidecars are refused without touching symlink targets`() {
+        deviceTree(mapOf("root" to listOf(Child("notes.txt", contents = "v1"))))
+        val engine = sync()
+
+        val outside = File(filesDir, "outside-secret.txt").apply { writeText("keep-me") }
+        Files.createSymbolicLink(receiptsFile.toPath(), outside.toPath())
+        val notes = mirrorFile("notes.txt").apply {
+            writeText("v2")
+            assertTrue(setLastModified(DEVICE_TIME + 60_000))
+        }
+        engine.recordDeliveredCopyImpl(notes, mirror, notes.lastModified(), notes.length(), sha256("v2"))
+        assertEquals("keep-me", outside.readText(), "recordDeliveredCopy followed a symlinked .receipts")
+        assertFalse(Files.isSymbolicLink(receiptsFile.toPath()), "symlinked .receipts should be replaced with a regular file")
+        Files.deleteIfExists(receiptsFile.toPath())
+
+        val partial = File(record.path + SafSyncEngine.PARTIAL_SUFFIX)
+        Files.createSymbolicLink(partial.toPath(), outside.toPath())
+        try {
+            assertTrue(engine.writeSyncedRecordImpl(record, listOf("notes.txt\t1\t2")))
+            assertEquals("keep-me", outside.readText(), "writeSyncedRecord followed a symlinked .synced partial")
+            assertFalse(Files.exists(partial.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        } finally {
+            Files.deleteIfExists(partial.toPath())
+        }
+    }
+
+    @Test
+    fun `unterminated or crlf receipt headers and unreadable receipts behave safely`() {
+        deviceTree(mapOf("root" to listOf(Child("notes.txt", contents = "v1"))))
+        val engine = sync()
+        val base = recordBaseToken(record)!!
+        val baseline = listOf(SafSyncEngine.RECORD_HEADER) + record.readLines().drop(1)
+
+        // Header without trailing newline is incomplete and ignored on read, and replaced cleanly on append.
+        receiptsFile.writeText("$RECEIPTS_BASE_PREFIX$base")
+        assertEquals(baseline, engine.readSyncedRecord(record))
+
+        // CRLF header does not match strict LF header and is ignored on read.
+        val notes = mirrorFile("notes.txt").apply {
+            writeText("v2")
+            assertTrue(setLastModified(DEVICE_TIME + 60_000))
+        }
+        val row = SafSyncEngine.recordLine(engine.identityLine("notes.txt", notes), sha256("v2"))
+        receiptsFile.writeText("$RECEIPTS_BASE_PREFIX$base\r\n$row\r\n")
+        assertEquals(baseline, engine.readSyncedRecord(record))
+
+        // Appending over a malformed header replaces it cleanly with a valid LF header + row.
+        engine.recordDeliveredCopyImpl(notes, mirror, notes.lastModified(), notes.length(), sha256("v2"))
+        assertTrue(engine.readSyncedRecord(record)!!.contains(row))
+
+        // Unreadable receipts file must not be overwritten; delivery parks in deliveredDuringSync.
+        val existingBytes = receiptsFile.readBytes()
+        assertTrue(receiptsFile.setReadable(false, false))
+        try {
+            assumeFalse(receiptsFile.canRead(), "This account bypasses file read permissions")
+            val added = mirrorFile("extra.txt").apply {
+                writeText("extra")
+                assertTrue(setLastModified(DEVICE_TIME + 90_000))
+            }
+            engine.recordDeliveredCopyImpl(added, mirror, added.lastModified(), added.length(), sha256("extra"))
+        } finally {
+            receiptsFile.setReadable(true, true)
+        }
+        assertTrue(existingBytes.contentEquals(receiptsFile.readBytes()), "unreadable .receipts was overwritten")
+    }
+
+    @Test
+    fun `recordBaseToken without fileKey distinguishes equal-length same-mtime rewrites`() {
+        val sample = File(filesDir, "base-token.synced")
+        sample.writeText("v1-aaaa")
+        assertTrue(sample.setLastModified(DEVICE_TIME))
+        val first = recordBaseToken(sample, allowFileKey = false)
+
+        sample.writeText("v1-bbbb")
+        assertTrue(sample.setLastModified(DEVICE_TIME))
+        val second = recordBaseToken(sample, allowFileKey = false)
+
+        assertNotNull(first)
+        assertNotNull(second)
+        assertTrue(first != second, "fallback base token must change when content changes at equal size and mtime")
     }
 }

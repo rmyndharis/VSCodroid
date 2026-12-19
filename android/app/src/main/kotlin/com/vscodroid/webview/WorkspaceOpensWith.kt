@@ -116,6 +116,9 @@ internal object ProjectsConfigFiles {
     /** Whether [name], as an entry of a directory, is one of the configuration files. */
     fun isConfigName(name: String): Boolean = name in NAMES || TAILWIND.matches(name)
 
+    /** Whether [name], as an entry inside `.vscode/`, is a workspace configuration file. */
+    fun isVsCodeConfigName(name: String): Boolean = name in VSCODE_FILES
+
     /** Whether [key] is the key of the configuration files item ([keyFor]). */
     fun isKey(key: String): Boolean = key.startsWith(KEY_PREFIX)
 
@@ -270,9 +273,20 @@ internal fun walkForLinks(
             }
             for (link in links.sortedBy { it.fileName.toString() }) {
                 val name = link.fileName.toString()
-                if (Files.isDirectory(link) || ProjectsConfigFiles.isConfigName(name)) {
-                    val target = keyOf(link.toString())
-                    if (target != root && !target.startsWith(inside) && !isTrusted(target)) {
+                val inVsCodeDir = directory.below == ".vscode/" || directory.below.endsWith("/.vscode/")
+                val isConfigLink = ProjectsConfigFiles.isConfigName(name) ||
+                    (inVsCodeDir && ProjectsConfigFiles.isVsCodeConfigName(name))
+                if (Files.isDirectory(link) || isConfigLink) {
+                    val resolved = keyOf(link.toString())
+                    val target = if ((resolved == root || resolved.startsWith(inside)) && !Files.exists(link)) {
+                        resolveDanglingLinkTarget(link)?.let(keyOf) ?: run {
+                            complete = false
+                            null
+                        }
+                    } else {
+                        resolved
+                    }
+                    if (target != null && target != root && !target.startsWith(inside) && !isTrusted(target)) {
                         found.putIfAbsent(target, directory.below + name)
                     }
                 }
@@ -294,4 +308,23 @@ internal fun walkForLinks(
         complete = false
     }
     return LinkWalk(found.map { (target, below) -> below to target }, complete, examined)
+}
+
+/**
+ * Resolves a dangling symlink chain (up to 40 hops) to its normalized destination path so a config
+ * symlink pointing outside the workspace root before its target exists cannot appear confined.
+ */
+private fun resolveDanglingLinkTarget(start: Path): String? = try {
+    var current = start.toAbsolutePath().normalize()
+    var resolved: Path? = null
+    repeat(40) {
+        if (!Files.isSymbolicLink(current)) return (resolved ?: current).toString()
+        val rawTarget = Files.readSymbolicLink(current)
+        val next = if (rawTarget.isAbsolute) rawTarget else current.parent?.resolve(rawTarget) ?: return null
+        current = next.toAbsolutePath().normalize()
+        resolved = current
+    }
+    if (!Files.isSymbolicLink(current)) current.toString() else null
+} catch (_: Exception) {
+    null
 }

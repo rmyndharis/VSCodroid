@@ -187,8 +187,15 @@ class FirstRunSetup(
      * empty, blank/NUL-filled, or fails digest verification against
      * [AssetDigestManifest].
      */
+    /**
+     * Whether a prior setup or repair run marked media unverified ([KEY_MEDIA_VERIFIED] == false)
+     * and never completed. Cheap SharedPreferences check safe for direct-entry handoff guards.
+     */
+    fun hasInterruptedRepair(): Boolean =
+        prefs.contains(KEY_MEDIA_VERIFIED) && !prefs.getBoolean(KEY_MEDIA_VERIFIED, true)
+
     fun needsInstallRepair(): Boolean {
-        if (prefs.contains(KEY_MEDIA_VERIFIED) && !prefs.getBoolean(KEY_MEDIA_VERIFIED, true)) {
+        if (hasInterruptedRepair()) {
             return true
         }
         val bash = File(context.filesDir, "usr/bin/bash")
@@ -291,10 +298,15 @@ class FirstRunSetup(
         // winner's markSetupComplete() flips isFirstRun() before the lock is
         // released.
         try {
-            if (!isFirstRun() && !(forceRepair && needsInstallRepair())) return@withLock SetupResult.SUCCESS
+            val needsWork = withContext(Dispatchers.IO) {
+                isFirstRun() || (forceRepair && needsInstallRepair())
+            }
+            if (!needsWork) return@withLock SetupResult.SUCCESS
             beforeUnpack()
             setupActive.set(true)
-            ToolchainManager.awaitDerivedFilesBarrier()
+            withContext(Dispatchers.IO) {
+                ToolchainManager.awaitDerivedFilesBarrier()
+            }
             runSetupLocked()
         } finally {
             setupActive.set(false)
@@ -2665,6 +2677,9 @@ class FirstRunSetup(
         // Process-wide: each Splash instance builds its own FirstRunSetup, so an
         // instance field would serialize nothing.
         private val setupMutex = Mutex()
+
+        /** Serializes launch-time repairs against an active [runSetup] / [reconcilePythonRuntime]. */
+        internal suspend fun <T> withSetupMutex(block: suspend () -> T): T = setupMutex.withLock { block() }
 
         /**
          * The release that replaces the pre-built VS Code Server with Code - OSS

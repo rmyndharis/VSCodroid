@@ -1,10 +1,12 @@
 # VSCodroid device run record. Written by scripts/device-test.sh --instrumented. Do not edit.
 [run]
-main-tree 390b97da93034f7575d3d944389b65ebc7adfccd
-androidtest-tree 93b6c08c3b9d5d8f8d13faedcc2345d975dd8fa5
+main-tree 4af17c4b863b2aabe2576ce5cb6b699efce281f9
+androidtest-tree 419712fb61c4cf069c28d4e47ae524e06b0a2a1e
 app-build 5a9f429634f7ef8d6d15d6a5fe573030bfba6c8a
 versions c1e9f76ab491d369140f74ab74dd84d2ee968d9d
 scripts-c 9cc88ea7812fef3f42eef19bd5d299b0161d68018f4ea1165cd86a8038bdebea
+exec-table-row-h 9d5524634cc6c9f2327c964f5ea9dec899326304
+termux-exec-patch 2f67b4edd3f3f76b56197b26440b3d45df99e17c
 download-extensions 3b11f71039fa9f6aa7c316e0ebb36242babc7355
 download-npm abc1b77327b8edd486bf64db14d4ea8bf0fe19c3
 wheelhouse 68ccc8bd783ecffb5c2be59568a065e841911416
@@ -18,14 +20,16 @@ skipped 2
 api 29
 abi arm64-v8a
 device google/sdk_gphone64_arm64/emulator64_arm64:10/QSR1.211112.011/13135432:userdebug/dev-keys
-date 2026-12-18T22:56:19Z
-commit c7ce693c5280
+date 2026-12-19T11:06:27Z
+commit ab3d24660509
 [run]
-main-tree 390b97da93034f7575d3d944389b65ebc7adfccd
-androidtest-tree 93b6c08c3b9d5d8f8d13faedcc2345d975dd8fa5
+main-tree 4af17c4b863b2aabe2576ce5cb6b699efce281f9
+androidtest-tree 419712fb61c4cf069c28d4e47ae524e06b0a2a1e
 app-build 5a9f429634f7ef8d6d15d6a5fe573030bfba6c8a
 versions c1e9f76ab491d369140f74ab74dd84d2ee968d9d
 scripts-c 9cc88ea7812fef3f42eef19bd5d299b0161d68018f4ea1165cd86a8038bdebea
+exec-table-row-h 9d5524634cc6c9f2327c964f5ea9dec899326304
+termux-exec-patch 2f67b4edd3f3f76b56197b26440b3d45df99e17c
 download-extensions 3b11f71039fa9f6aa7c316e0ebb36242babc7355
 download-npm abc1b77327b8edd486bf64db14d4ea8bf0fe19c3
 wheelhouse 68ccc8bd783ecffb5c2be59568a065e841911416
@@ -39,6 +43,6 @@ skipped 2
 api 36
 abi arm64-v8a
 device google/sdk_gphone64_arm64/emu64a:16/BE4B.251210.005/14574095:user/release-keys
-date 2026-12-18T22:54:29Z
-commit c7ce693c5280
-digest ada44daf3d1b1394a105bae794990e289cad119c33cc23c4149663eb0f317caa
+date 2026-12-19T11:09:36Z
+commit ab3d24660509
+digest 52ad7db93fc52e22515cd3330fc84377c0f6a411f7e2906251f4a34b4723a424

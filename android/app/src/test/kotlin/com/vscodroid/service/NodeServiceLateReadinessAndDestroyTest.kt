@@ -74,7 +74,7 @@ class NodeServiceLateReadinessAndDestroyTest {
         every { service.lastStartupNotice() } answers { callOriginal() }
         every { service["reportFailure"](any<String>()) } answers { callOriginal() }
         every { service["reportStartupNotice"](any<String>(), any<Boolean>(), any<String>()) } answers { callOriginal() }
-        coEvery { service["failLateReadiness"]() } coAnswers { callOriginal() }
+        coEvery { service["failLateReadiness"](any<Int>()) } coAnswers { callOriginal() }
         every { service["announceReady"]() } returns Unit
         service.onServerError = { errors += it }
     }
@@ -107,9 +107,9 @@ class NodeServiceLateReadinessAndDestroyTest {
         every { processes.hasLiveServer() } returns true
         every { processes.probeReadiness() } returns false
         val stopThreads = mutableListOf<String>()
-        every { processes.stopServer() } answers {
+        every { processes.stopServerIfEpoch(any()) } answers {
             stopThreads += Thread.currentThread().name
-            Unit
+            true
         }
         val retried = CountDownLatch(1)
         coEvery { service["retryOrGiveUp"]() } answers {
@@ -146,6 +146,7 @@ class NodeServiceLateReadinessAndDestroyTest {
 
         verify(exactly = 1) { service["announceReady"]() }
         verify(exactly = 0) { processes.stopServer() }
+        verify(exactly = 0) { processes.stopServerIfEpoch(any()) }
         coVerify(exactly = 0) { service["retryOrGiveUp"]() }
         assertTrue(errors.isEmpty())
     }
@@ -158,9 +159,9 @@ class NodeServiceLateReadinessAndDestroyTest {
             if (clockCalls[0]++ == 0) 0L else LATE_READY_MAX_WAIT_MS
         }
         every { processes.hasLiveServer() } returns true
-        every { processes.stopServer() } answers {
+        every { processes.stopServerIfEpoch(any()) } answers {
             setField("stopInFlight", true)
-            Unit
+            true
         }
         coEvery { service["retryOrGiveUp"]() } returns Unit
 
@@ -168,7 +169,7 @@ class NodeServiceLateReadinessAndDestroyTest {
             runAwaitLateReadiness()
         }
 
-        verify(exactly = 1) { processes.stopServer() }
+        verify(exactly = 1) { processes.stopServerIfEpoch(any()) }
         coVerify(exactly = 0) { service["retryOrGiveUp"]() }
         assertTrue(errors.isEmpty())
         assertNull(service.lastStartupNotice())
@@ -223,10 +224,28 @@ class NodeServiceLateReadinessAndDestroyTest {
             assertTrue(stopStarted.await(5, TimeUnit.SECONDS), "onDestroy never invoked processManager.stopServer()")
             assertEquals("server-destroy", stopThreadName.get())
             assertTrue(stopThreadDaemon.get(), "onDestroy worker thread must be a daemon thread")
+            verify(exactly = 1) { processes.withdrawOwnedBackend() }
         } finally {
             releaseStop.countDown()
             caller.join(5_000)
             Thread.getAllStackTraces().keys.filter { it.name == "server-destroy" }.forEach { it.join(5_000) }
         }
+    }
+
+    @Test
+    fun `onDestroy skips duplicate server-destroy thread when stopInFlight is already active`() {
+        every { service.onDestroy() } answers { callOriginal() }
+        setField("stopInFlight", true)
+
+        try {
+            service.onDestroy()
+            fail("expected super.onDestroy() stub exception")
+        } catch (e: RuntimeException) {
+            val cause = if (e is MockKException) e.cause ?: e else e
+            assertTrue(cause?.message?.startsWith("Method onDestroy in android.app.Service not mocked.") == true)
+        }
+
+        verify(exactly = 1) { processes.withdrawOwnedBackend() }
+        verify(exactly = 0) { processes.stopServer() }
     }
 }

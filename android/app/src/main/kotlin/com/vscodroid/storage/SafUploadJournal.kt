@@ -329,11 +329,16 @@ internal fun SafSyncEngine.renameUploadsUnderImpl(from: File, to: File) {
  * the journal could not follow: the next open finishes the move from the rows where they were. False where the rows
  * were to move and the record could not be rewritten.
  */
-internal fun SafSyncEngine.renameDeviceMemoryUnder(from: File, to: File, rows: Boolean = true): Boolean {
+internal fun SafSyncEngine.renameDeviceMemoryUnder(
+    from: File,
+    to: File,
+    rows: Boolean = true,
+    directory: Boolean = Files.isDirectory(to.toPath(), NOFOLLOW_LINKS),
+): Boolean {
     val old = from.absolutePath
     val new = to.absolutePath
     if (old == new) return true
-    val followed = !rows || moveRecordedUnder(from, to)
+    val followed = !rows || moveRecordedUnder(from, to, directory = directory)
     fun movedTo(path: String): String? = when {
         path == old -> new
         path.startsWith(old + File.separator) -> new + path.removePrefix(old)

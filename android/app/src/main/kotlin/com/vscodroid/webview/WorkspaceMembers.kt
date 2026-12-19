@@ -134,20 +134,35 @@ internal fun jsonOfJsonc(text: String): String {
         if (c == '"') {
             val end = stringEnd(blanked, i)
             if (end < 0) {
-                out.append(blanked, i, blanked.length)
-                break
+                throw IllegalArgumentException("Unterminated JSON string")
             }
             out.append(blanked, i, end + 1)
             i = end + 1
             continue
         }
-        if (c == ',') {
+        if (c == ',' ) {
             var next = i + 1
-            while (next < blanked.length && blanked[next].isWhitespace()) next++
+            while (next < blanked.length && isJsoncSpace(blanked[next])) next++
             if (next < blanked.length && (blanked[next] == '}' || blanked[next] == ']')) {
                 i++
                 continue
             }
+        }
+        if (c == '\u2028' || c == '\u2029') {
+            out.append('\n')
+            i++
+            continue
+        }
+        if (isJsoncSpace(c)) {
+            out.append(if (c == '\n' || c == '\r' || c == '\t') c else ' ')
+            i++
+            continue
+        }
+        if (c !in "{}[]:,.-+0123456789eEtrufalsn") {
+            // Android's org.json.JSONTokener accepts single-quoted strings ('...'), `#` line
+            // comments, and `;`/`=` separators that VS Code's JSONC parser rejects/skips differently.
+            // Fail closed on any token outside strict RFC 8259 JSON so folders cannot be hidden.
+            throw IllegalArgumentException("Unexpected character outside JSON string")
         }
         out.append(c)
         i++
@@ -155,12 +170,27 @@ internal fun jsonOfJsonc(text: String): String {
     return out.toString()
 }
 
+private fun isJsoncSpace(c: Char): Boolean =
+    c.isWhitespace() || c == '\u00A0' || c == '\u2007' || c == '\u200B' || c == '\u202F' || c == '\uFEFF'
+
 /** The offset of the quote that closes the string opening at [start], or -1 when it never does. */
 private fun stringEnd(text: String, start: Int): Int {
     var i = start + 1
     while (i < text.length) {
-        when (text[i]) {
-            '\\' -> i++
+        val c = text[i]
+        if (c.code < 0x20) {
+            // RFC 8259 forbids unescaped control characters (including CR/LF) inside strings;
+            // VS Code's JSONC scanner terminates strings at CR/LF while org.json spans lines.
+            throw IllegalArgumentException("Unescaped control character inside JSON string")
+        }
+        when (c) {
+            '\\' -> {
+                if (i + 1 >= text.length) return -1
+                if (text[i + 1].code < 0x20) {
+                    throw IllegalArgumentException("Unescaped control character in JSON escape")
+                }
+                i++
+            }
             '"' -> return i
         }
         i++

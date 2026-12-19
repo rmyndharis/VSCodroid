@@ -180,6 +180,37 @@ class MirrorLookupTest {
         )
     }
 
+    @Test
+    fun `adoptWorkbenchFolder and restoreWatcherAfterFailure resolve mirrors root off the main thread`() {
+        val text = com.vscodroid.SourceScan.withoutComments(
+            com.vscodroid.SourceScan.read("src/main/kotlin/com/vscodroid/MainActivitySafCoordinator.kt"),
+        )
+        for (header in listOf(
+            "internal fun MainActivity.adoptWorkbenchFolder(",
+            "internal suspend fun MainActivity.restoreWatcherAfterFailure(",
+        )) {
+            val body = com.vscodroid.SourceScan.body(text, header)
+            val ioBlocks = mutableListOf<String>()
+            var remaining = body
+            while (remaining.contains("withContext(Dispatchers.IO)")) {
+                val block = com.vscodroid.SourceScan.body(remaining, "withContext(Dispatchers.IO)")
+                ioBlocks += block
+                val start = remaining.indexOf("withContext(Dispatchers.IO)")
+                val after = remaining.indexOf(block, start) + block.length
+                remaining = remaining.substring(0, start) + remaining.substring(after)
+            }
+            assertTrue(
+                ioBlocks.any { it.contains("Environment.getSafMirrorsDir(") },
+                "$header must resolve Environment.getSafMirrorsDir inside withContext(Dispatchers.IO) " +
+                    "to avoid main-thread StrictMode DiskReadViolation on context.filesDir",
+            )
+            assertTrue(
+                !remaining.contains("Environment.getSafMirrorsDir("),
+                "$header still calls Environment.getSafMirrorsDir outside withContext(Dispatchers.IO)",
+            )
+        }
+    }
+
     /**
      * The recent list is trimmed and the grants are not, which left every folder
      * past the tenth holding a permission for ever. The reclaim pass judges a

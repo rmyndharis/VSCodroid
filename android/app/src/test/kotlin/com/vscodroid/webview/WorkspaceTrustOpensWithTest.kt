@@ -808,4 +808,42 @@ class WorkspaceTrustOpensWithTest {
         assertEquals(listOf(Opened("where", UncheckedFolder.keyFor("/some/where"), OpenedKind.UNCHECKED)), items)
         assertFalse(broken.opensWithoutQuestion("/some/where"))
     }
+
+    @Test
+    fun `symlinked vscode config files inside a trusted folder are reported`() {
+        val outside = dir(base, "outside-vscode")
+        for (name in listOf("settings.json", "tasks.json", "launch.json")) {
+            val app = trustedFolder(projects, "app-$name")
+            val vscodeDir = dir(app, ".vscode")
+            val target = file(outside, name, "{}")
+            link(File(vscodeDir, name), target)
+
+            val items = opensWith(app, "app-$name")
+            assertTrue(
+                items.any {
+                    it.name == "app-$name/.vscode/$name" &&
+                        it.key == ExactFolder.keyFor(target.path) &&
+                        it.kind == OpenedKind.LINK
+                },
+                "symlinked .vscode/$name was not flagged: $items",
+            )
+        }
+    }
+
+    @Test
+    fun `dangling symlink pointing outside a trusted folder is reported`() {
+        val app = trustedFolder(projects, "app-dangling")
+        val vscodeDir = dir(app, ".vscode")
+        val missingOutside = File(dir(base, "outside-dangling"), "settings.json")
+        link(File(vscodeDir, "settings.json"), missingOutside)
+
+        val items = opensWith(app, "app-dangling")
+        assertTrue(
+            items.any {
+                it.name == "app-dangling/.vscode/settings.json" &&
+                    it.kind == OpenedKind.LINK
+            },
+            "dangling symlink pointing outside root must be flagged: $items",
+        )
+    }
 }

@@ -1156,6 +1156,61 @@ class ServiceLifecycleHardeningTest {
         )
     }
 
+    @Test
+    fun `ACTION_RESTART arriving during ACTION_STOP keeps the away origin`() {
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+
+        service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 2)
+        release.countDown()
+        runEnd()
+
+        verify(exactly = 0) { processes.releaseAwayOrigin() }
+        assertTrue("launchServer" in events)
+        assertFalse("stopSelf" in events)
+    }
+
+    @Test
+    fun `ACTION_HOLD during off-main stop keeps foreground service alive across stopEnded`() {
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+
+        service.onStartCommand(command(NodeService.ACTION_HOLD), 0, 2)
+        release.countDown()
+        runEnd()
+
+        assertFalse("stopSelf" in events, "setup hold must survive stopEnded: $events")
+        assertFalse("removeNotification" in events, "setup hold notification must remain active: $events")
+        assertFalse(events.any { it.startsWith("stopForeground") }, "setup hold must not drop foreground: $events")
+        assertTrue("told" in events, "stopEnded must still notify onServerStopped when a setup hold keeps the service alive: $events")
+    }
+
+    @Test
+    fun `refused start or hold does not tear down an already-active setup hold`() {
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+        service.onStartCommand(command(NodeService.ACTION_HOLD), 0, 2)
+        release.countDown()
+        runEnd()
+        events.clear()
+
+        // Simulate foreground promotion refusal on a subsequent ACTION_HOLD or ACTION_START while setupHoldActive is true.
+        every { service["promoteToForeground"](any<Boolean>()) } returns false
+        service.onStartCommand(command(NodeService.ACTION_HOLD), 0, 3)
+        service.onStartCommand(command(null), 0, 4)
+
+        assertFalse("stopSelf" in events, "refused follow-up start/hold must not stopSelf while an active setup hold owns the service: $events")
+    }
+
+    @Test
+    fun `stopServerIfEpoch rejects a mismatched epoch without withdrawing or stopping`() {
+        val gateway = mockEditorGateway()
+        val manager = ProcessManager(context, gateway).also { managers += it }
+        val currentEpoch = manager.serverEpoch
+        assertFalse(manager.stopServerIfEpoch(currentEpoch + 99))
+        assertEquals(currentEpoch, manager.serverEpoch)
+    }
+
     private class FallbackStats {
         var chmodAttempts = 0
         var deleteCalls = 0

@@ -16,6 +16,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
 import java.io.Reader
+import java.lang.ref.WeakReference
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -34,6 +35,7 @@ import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.WeakHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -198,8 +200,24 @@ class ProcessManager internal constructor(
         // last look at the note and its removal are one step under this, so only one of them takes
         // it and signals. Held for that step alone: a stop must not wait out another reap's SIGTERM.
         val noteLock = Any()
+
+        // Tracks which ProcessManager instance currently owns each live backend runId so a retiring
+        // instance's background destroy/reap cannot withdraw, unlink, or signal a run adopted by a
+        // replacement service instance. Guarded by runOwnerLock (leaf lock ordered after
+        // readinessLock and before gateway.lock) so ownership checks and gateway select/withdraw
+        // transitions stay atomic.
+        val runOwnerLock = Any()
+        val activeRunOwners = HashMap<String, WeakReference<ProcessManager>>()
+
+        // Tracks which ProcessManager instance bound or inherited each gateway's current listener
+        // (keyed per EditorGateway and its listenersOpened count) so an outgoing instance's
+        // releaseAwayOrigin cannot tear down a temporary origin claimed by a replacement instance.
+        val originOwnerLock = Any()
+        val activeOriginOwners = WeakHashMap<EditorGateway, Pair<Long, WeakReference<ProcessManager>>>()
     }
     private var stopGeneration = 0L
+    @Volatile
+    private var ownedOriginListeners = -1L
 
     /**
      * Whether the server being served is one this instance found rather than
@@ -324,14 +342,99 @@ class ProcessManager internal constructor(
      */
     fun releaseAwayOrigin() {
         val gateway = editorGateway
-        val bound = gateway.boundPort ?: return
         val home = PortFinder.rememberedPort(context)
-        if (home <= 0 || bound == home) return
-        if (gateway.release(bound)) {
-            _port = 0
-            Logger.i(tag, "Released the temporary origin $bound; the next start tries $home again")
+        if (home <= 0) return
+        synchronized(originOwnerLock) {
+            val bound = gateway.boundPort ?: return
+            if (bound == home) return
+            val listeners = gateway.listenersOpened
+            val owner = activeOriginOwners[gateway]
+            val ownedByOther = owner != null && owner.first == listeners &&
+                owner.second.get().let { it != null && it !== this }
+            if (ownedByOther) return
+            val expected = ownedOriginListeners
+            if (expected > 0L && listeners != expected) return
+            if (gateway.release(bound)) {
+                _port = 0
+                if (ownedOriginListeners == listeners) ownedOriginListeners = -1L
+                if (owner != null && owner.first == listeners && owner.second.get() === this) {
+                    activeOriginOwners.remove(gateway)
+                }
+                Logger.i(tag, "Released the temporary origin $bound; the next start tries $home again")
+            }
         }
     }
+
+    private fun isRunOwnedByOtherLocked(runId: String?): Boolean {
+        if (runId == null) return false
+        val owner = activeRunOwners[runId]?.get()
+        return owner != null && owner !== this
+    }
+
+    private fun isRunOwnedByOther(runId: String?): Boolean = synchronized(runOwnerLock) {
+        isRunOwnedByOtherLocked(runId)
+    }
+
+    private fun claimRunOwnerLocked(runId: String) {
+        activeRunOwners.entries.removeIf { it.value.get() == null }
+        activeRunOwners[runId] = WeakReference(this)
+    }
+
+    private fun claimRunOwner(runId: String) = synchronized(runOwnerLock) {
+        claimRunOwnerLocked(runId)
+    }
+
+    private fun releaseRunOwnerIfOursLocked(runId: String?) {
+        if (runId == null) return
+        val existing = activeRunOwners[runId] ?: return
+        val owner = existing.get()
+        if (owner == null || owner === this) {
+            activeRunOwners.remove(runId)
+        }
+    }
+
+    private fun releaseRunOwnerIfOurs(runId: String?) = synchronized(runOwnerLock) {
+        releaseRunOwnerIfOursLocked(runId)
+    }
+
+    private fun claimRunAndSelectBackend(gateway: EditorGateway, socket: File, runId: String) {
+        synchronized(runOwnerLock) {
+            claimRunOwnerLocked(runId)
+            gateway.selectBackend(socket, runId)
+        }
+    }
+
+    private fun withdrawBackendIfOwned(gateway: EditorGateway, runId: String) {
+        synchronized(runOwnerLock) {
+            if (!isRunOwnedByOtherLocked(runId)) {
+                gateway.withdrawBackend(runId)
+            }
+        }
+    }
+
+    private fun releaseAndWithdrawBackendIfOwned(gateway: EditorGateway, runId: String) {
+        synchronized(runOwnerLock) {
+            if (!isRunOwnedByOtherLocked(runId)) {
+                releaseRunOwnerIfOursLocked(runId)
+                gateway.withdrawBackend(runId)
+            }
+        }
+    }
+
+    /**
+     * Immediately withdraws this instance's backend from the gateway if no replacement
+     * [ProcessManager] has taken ownership of the same run. Non-blocking; safe on main thread.
+     */
+    internal fun withdrawOwnedBackend() {
+        val runId = synchronized(readinessLock) { serverRunId } ?: return
+        withdrawBackendIfOwned(editorGateway, runId)
+    }
+
+    /**
+     * Stops the server only if [readinessEpoch] still matches [expectedEpoch] atomically under
+     * [readinessLock]. Returns `true` when this call claimed and stopped that epoch's server.
+     */
+    internal fun stopServerIfEpoch(expectedEpoch: Int): Boolean = stopServerInternal(expectedEpoch)
 
     /**
      * Gives back a temporary origin that a start refused by a stop bound itself.
@@ -351,13 +454,36 @@ class ProcessManager internal constructor(
         gateway: EditorGateway,
         listenersAtStart: Long,
         reason: String = "A stop refused this start",
+        previousOriginOwner: Pair<Long, WeakReference<ProcessManager>>? = null,
     ) {
-        if (gateway.listenersOpened == listenersAtStart) return
-        val bound = gateway.boundPort ?: return
-        if (bound == PortFinder.rememberedPort(context)) return
-        if (gateway.release(bound)) {
-            _port = 0
-            Logger.i(tag, "$reason; released the temporary origin $bound it had bound")
+        val home = PortFinder.rememberedPort(context)
+        synchronized(originOwnerLock) {
+            val listeners = gateway.listenersOpened
+            if (listeners == listenersAtStart) {
+                val owner = activeOriginOwners[gateway]
+                if (ownedOriginListeners == listeners) ownedOriginListeners = -1L
+                if (owner != null && owner.first == listeners && owner.second.get() === this) {
+                    if (previousOriginOwner != null && previousOriginOwner.first == listeners &&
+                        previousOriginOwner.second.get() != null
+                    ) {
+                        activeOriginOwners[gateway] = previousOriginOwner
+                    } else {
+                        activeOriginOwners.remove(gateway)
+                    }
+                }
+                return
+            }
+            val bound = gateway.boundPort ?: return
+            if (bound == home) return
+            if (gateway.release(bound)) {
+                _port = 0
+                if (ownedOriginListeners == listeners) ownedOriginListeners = -1L
+                val owner = activeOriginOwners[gateway]
+                if (owner != null && owner.first == listeners && owner.second.get() === this) {
+                    activeOriginOwners.remove(gateway)
+                }
+                Logger.i(tag, "$reason; released the temporary origin $bound it had bound")
+            }
         }
     }
 
@@ -375,6 +501,13 @@ class ProcessManager internal constructor(
      */
     private fun rebindAfterUnadoptedSurvivor(gateway: EditorGateway, home: Int, away: Int): Int {
         if (home <= 0 || away == home || !PortFinder.isPortAvailable(home) || !gateway.release(away)) return away
+        synchronized(originOwnerLock) {
+            val owner = activeOriginOwners[gateway]
+            if (owner != null && owner.second.get() === this) {
+                activeOriginOwners.remove(gateway)
+            }
+            ownedOriginListeners = -1L
+        }
         _port = 0
         var rebound = 0
         for (port in listOf(home, away)) {
@@ -393,6 +526,13 @@ class ProcessManager internal constructor(
                 Logger.e(tag, "Could not reserve the editor origin again", e)
                 serverLog.append("Could not reserve the editor origin: ${e.javaClass.simpleName}: ${e.message}")
                 return 0
+            }
+        }
+        synchronized(originOwnerLock) {
+            if (gateway.boundPort == rebound) {
+                val listeners = gateway.listenersOpened
+                activeOriginOwners[gateway] = listeners to WeakReference(this)
+                ownedOriginListeners = listeners
             }
         }
         gateway.noteAwayFromHome(if (rebound != home) home else 0)
@@ -998,6 +1138,16 @@ class ProcessManager internal constructor(
         // notification's Stop clears that field under a running start, and the survivor's
         // note names this port and no other.
         var origin = 0
+        var previousOriginOwner: Pair<Long, WeakReference<ProcessManager>>? = null
+        if (inheritedPort != null) {
+            synchronized(originOwnerLock) {
+                if (gateway.boundPort == inheritedPort && gateway.listenersOpened == listenersAtStart) {
+                    previousOriginOwner = activeOriginOwners[gateway]
+                    activeOriginOwners[gateway] = listenersAtStart to WeakReference(this)
+                    ownedOriginListeners = listenersAtStart
+                }
+            }
+        }
         repeat(5) {
             if (origin > 0) return@repeat
             try {
@@ -1007,6 +1157,12 @@ class ProcessManager internal constructor(
                 if (inheritedPort != null || it == 4) {
                     Logger.e(tag, "Could not reserve the editor origin", e)
                     serverLog.append("Could not reserve the editor origin: ${e.javaClass.simpleName}: ${e.message}")
+                    releaseOriginOfRefusedStart(
+                        gateway,
+                        listenersAtStart,
+                        "Could not reserve the editor origin",
+                        previousOriginOwner,
+                    )
                     return ServerStartOutcome.NOT_STARTED
                 }
                 if (recordedSocket != null) {
@@ -1016,6 +1172,16 @@ class ProcessManager internal constructor(
             }
         }
         if (origin == 0) return ServerStartOutcome.NOT_STARTED
+        synchronized(originOwnerLock) {
+            if (gateway.boundPort == origin) {
+                val listeners = gateway.listenersOpened
+                if (activeOriginOwners[gateway]?.second?.get() !== this || activeOriginOwners[gateway]?.first != listeners) {
+                    previousOriginOwner = activeOriginOwners[gateway]
+                    activeOriginOwners[gateway] = listeners to WeakReference(this)
+                }
+                ownedOriginListeners = listeners
+            }
+        }
         if (inheritedPort == null) {
             // The first port an install binds is its home. A start that bound
             // another because home was busy keeps it for this process only, and
@@ -1031,7 +1197,7 @@ class ProcessManager internal constructor(
             if (readTokenFile() == null) {
                 reapRecordedEditorServer("the connection token is unreadable", editorNote, origin)
                 if (synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }) {
-                    releaseOriginOfRefusedStart(gateway, listenersAtStart)
+                    releaseOriginOfRefusedStart(gateway, listenersAtStart, previousOriginOwner = previousOriginOwner)
                     return ServerStartOutcome.NOT_STARTED
                 }
             } else {
@@ -1039,56 +1205,70 @@ class ProcessManager internal constructor(
                 // The reaps below run outside the lock, which [stopServer] takes, on the main thread
                 // when `Service.onDestroy` calls it: each gives the editor up to REAP_TERM_GRACE_MS to
                 // leave on its SIGTERM before it escalates.
-                val stoppedBeforeAdoption = synchronized(readinessLock) {
-                    val stopped = isShuttingDown || generation != stopGeneration || !canStart()
-                    if (!stopped) {
-                        // Stop must be able to withdraw routing while the adoption proof is in flight.
-                        serverRunId = owner
-                        gateway.selectBackend(recordedSocket, owner)
-                    }
-                    stopped
-                }
-                if (stoppedBeforeAdoption) {
-                    reapRecordedEditorServer("a stop landed before adoption", editorNote, origin)
-                    releaseOriginOfRefusedStart(gateway, listenersAtStart)
-                    return ServerStartOutcome.NOT_STARTED
-                }
-                val stopped = {
-                    synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }
-                }
-                if (recordedServerIsServing(editorNote, origin, stopped) && readTokenFile() != null) {
+                val claimStatus = synchronized(noteLock) {
                     synchronized(readinessLock) {
-                        if (isShuttingDown || generation != stopGeneration || !canStart()) {
-                            gateway.withdrawBackend(owner)
-                        } else {
-                            adopted = true
-                            adoptedAnnouncedServer = recordedEditorNote().let {
-                                it == editorNote && it == announcedEditorNote
+                        val stopped = isShuttingDown || generation != stopGeneration || !canStart()
+                        when {
+                            stopped -> -1
+                            runCatching {
+                                File(Environment.getServerDir(context), EDITOR_PID_FILE).readText()
+                            }.getOrNull() != editorNote -> 0
+                            else -> {
+                                // Stop must be able to withdraw routing while the adoption proof is in flight.
+                                val previousRunId = serverRunId
+                                if (previousRunId != null && previousRunId != owner) {
+                                    releaseRunOwnerIfOurs(previousRunId)
+                                }
+                                claimRunAndSelectBackend(gateway, recordedSocket, owner)
+                                serverRunId = owner
+                                1
                             }
-                            clearReadiness()
-                            serverProcess = null
-                            serverRunId = owner
-                            serverEditorNote = editorNote
-                            listenUnreported = false
-                            heapOverrideActive = false
-                            heapOverrideSuspendedNow = false
-                            startAdoptionWatch(editorNote)
-                            return ServerStartOutcome.ADOPTED
                         }
                     }
-                    reapRecordedEditorServer("a stop landed while it was being adopted", editorNote, origin)
-                    releaseOriginOfRefusedStart(gateway, listenersAtStart)
+                }
+                if (claimStatus < 0) {
+                    reapRecordedEditorServer("a stop landed before adoption", editorNote, origin)
+                    releaseOriginOfRefusedStart(gateway, listenersAtStart, previousOriginOwner = previousOriginOwner)
                     return ServerStartOutcome.NOT_STARTED
                 }
-                gateway.withdrawBackend(owner)
-                synchronized(readinessLock) {
-                    if (serverRunId == owner) serverRunId = null
-                }
-                reapRecordedEditorServer("the private backend could not be adopted", editorNote, origin)
-                // A stop inside the adoption round trips also fails them; nothing is bound or spawned after it.
-                if (synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }) {
-                    releaseOriginOfRefusedStart(gateway, listenersAtStart)
-                    return ServerStartOutcome.NOT_STARTED
+                if (claimStatus == 1) {
+                    val stopped = {
+                        synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }
+                    }
+                    if (recordedServerIsServing(editorNote, origin, stopped) && readTokenFile() != null) {
+                        synchronized(readinessLock) {
+                            if (isShuttingDown || generation != stopGeneration || !canStart()) {
+                                releaseAndWithdrawBackendIfOwned(gateway, owner)
+                            } else {
+                                adopted = true
+                                adoptedAnnouncedServer = recordedEditorNote().let {
+                                    it == editorNote && it == announcedEditorNote
+                                }
+                                clearReadiness()
+                                serverProcess = null
+                                serverRunId = owner
+                                serverEditorNote = editorNote
+                                listenUnreported = false
+                                heapOverrideActive = false
+                                heapOverrideSuspendedNow = false
+                                startAdoptionWatch(editorNote)
+                                return ServerStartOutcome.ADOPTED
+                            }
+                        }
+                        reapRecordedEditorServer("a stop landed while it was being adopted", editorNote, origin)
+                        releaseOriginOfRefusedStart(gateway, listenersAtStart, previousOriginOwner = previousOriginOwner)
+                        return ServerStartOutcome.NOT_STARTED
+                    }
+                    releaseAndWithdrawBackendIfOwned(gateway, owner)
+                    synchronized(readinessLock) {
+                        if (serverRunId == owner) serverRunId = null
+                    }
+                    reapRecordedEditorServer("the private backend could not be adopted", editorNote, origin)
+                    // A stop inside the adoption round trips also fails them; nothing is bound or spawned after it.
+                    if (synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }) {
+                        releaseOriginOfRefusedStart(gateway, listenersAtStart, previousOriginOwner = previousOriginOwner)
+                        return ServerStartOutcome.NOT_STARTED
+                    }
                 }
             }
         } else if (recorded != null && recordedSocket != null && recorded.optInt("pid", 0) > 0 &&
@@ -1114,7 +1294,12 @@ class ProcessManager internal constructor(
         if (!rotateConnectionToken()) {
             Logger.e(tag, "Could not write a readable connection token")
             serverLog.append("Could not write a readable connection token")
-            releaseOriginOfRefusedStart(gateway, listenersAtStart, "Could not write a readable connection token")
+            releaseOriginOfRefusedStart(
+                gateway,
+                listenersAtStart,
+                "Could not write a readable connection token",
+                previousOriginOwner,
+            )
             return ServerStartOutcome.NOT_STARTED
         }
         Logger.i(tag, "Starting server on port $origin")
@@ -1176,7 +1361,7 @@ class ProcessManager internal constructor(
                 directory(context.filesDir)
             }
             if (synchronized(readinessLock) { isShuttingDown || generation != stopGeneration || !canStart() }) {
-                releaseOriginOfRefusedStart(gateway, listenersAtStart)
+                releaseOriginOfRefusedStart(gateway, listenersAtStart, previousOriginOwner = previousOriginOwner)
                 return ServerStartOutcome.NOT_STARTED
             }
             val spawned = processBuilder.start()
@@ -1204,7 +1389,11 @@ class ProcessManager internal constructor(
                 if (isShuttingDown || generation != stopGeneration || !canStart()) {
                     false
                 } else {
-                    gateway.selectBackend(backendSocket, runId)
+                    val previousRunId = serverRunId
+                    if (previousRunId != null && previousRunId != runId) {
+                        releaseRunOwnerIfOurs(previousRunId)
+                    }
+                    claimRunAndSelectBackend(gateway, backendSocket, runId)
                     serverRunId = runId
                     serverProcess = spawned
                     // Publish the owner and its readers together so Stop captures one run.
@@ -1217,7 +1406,7 @@ class ProcessManager internal constructor(
             if (!accepted) {
                 Logger.i(tag, "A stop landed while the server was spawning; ending it again")
                 stopOwnedProcess(spawned, runId, origin)
-                releaseOriginOfRefusedStart(gateway, listenersAtStart)
+                releaseOriginOfRefusedStart(gateway, listenersAtStart, previousOriginOwner = previousOriginOwner)
                 return ServerStartOutcome.NOT_STARTED
             }
             // The source is named, not only the number. A ceiling in a bug report
@@ -1264,7 +1453,7 @@ class ProcessManager internal constructor(
             // server: null", which names nothing and looks like a bug in this
             // line rather than a report about the one above it.
             serverLog.append("Failed to start server: ${e.javaClass.simpleName}: ${e.message}")
-            releaseOriginOfRefusedStart(gateway, listenersAtStart, "Failed to start server")
+            releaseOriginOfRefusedStart(gateway, listenersAtStart, "Failed to start server", previousOriginOwner)
             ServerStartOutcome.NOT_STARTED
         }
     }
@@ -1471,7 +1660,9 @@ class ProcessManager internal constructor(
         } catch (e: Exception) {
             null
         }
+        val recordedRunId = recorded.optString("runId", "").takeIf { it.isNotEmpty() }
         synchronized(noteLock) {
+            if (isRunOwnedByOther(recordedRunId)) return false
             if (capturedNote != null && runCatching { note.readText() }.getOrNull() != capturedNote) return false
             note.delete()
         }
@@ -1759,7 +1950,7 @@ class ProcessManager internal constructor(
             isShuttingDown = true
             stoppingProcess = serverProcess
             stoppingRunId = serverRunId
-            stoppingRunId?.let { editorGateway.withdrawBackend(it) }
+            stoppingRunId?.let { withdrawBackendIfOwned(editorGateway, it) }
             stoppingWatchdog = watchdogThread
             stoppingHealthWatch = healthWatchThread
             stoppingAdopted = adopted
@@ -1779,22 +1970,28 @@ class ProcessManager internal constructor(
         if (stoppingProcess == null && !stoppingAdopted && stoppingRunId == null) return null
         return {
             synchronized(startLock) {
-                // If Retry started before this cleanup ran and adopted the same run, leave it alone.
-                val adoptedByReplacement = stoppingRunId != null && synchronized(readinessLock) {
-                    adopted && serverRunId == stoppingRunId
-                }
+                // If Retry or a replacement service instance adopted the same run before this
+                // cleanup ran, leave the live backend and its PID note untouched.
+                val adoptedByReplacement = stoppingRunId != null && (
+                    isRunOwnedByOther(stoppingRunId) ||
+                        synchronized(readinessLock) { adopted && serverRunId == stoppingRunId }
+                    )
                 if (adoptedByReplacement) return@synchronized
-                if (stoppingAdopted) {
-                    val reaped = stoppingEditorNote != null &&
-                        reapRecordedEditorServer("server entered terminal state", stoppingEditorNote, stoppingPort)
-                    if (!reaped) {
+                try {
+                    if (stoppingAdopted) {
+                        val reaped = stoppingEditorNote != null &&
+                            reapRecordedEditorServer("server entered terminal state", stoppingEditorNote, stoppingPort)
+                        if (!reaped && !isRunOwnedByOther(stoppingRunId)) {
+                            reapOwnedEditor(stoppingRunId, stoppingPort)
+                        }
+                    }
+                    if (stoppingProcess != null && !isRunOwnedByOther(stoppingRunId)) {
+                        stopOwnedProcess(stoppingProcess, stoppingRunId, stoppingPort)
+                    } else if (!stoppingAdopted && stoppingRunId != null && !isRunOwnedByOther(stoppingRunId)) {
                         reapOwnedEditor(stoppingRunId, stoppingPort)
                     }
-                }
-                if (stoppingProcess != null) {
-                    stopOwnedProcess(stoppingProcess, stoppingRunId, stoppingPort)
-                } else if (!stoppingAdopted && stoppingRunId != null) {
-                    reapOwnedEditor(stoppingRunId, stoppingPort)
+                } finally {
+                    releaseRunOwnerIfOurs(stoppingRunId)
                 }
             }
         }
@@ -1854,6 +2051,10 @@ class ProcessManager internal constructor(
      * succeed while its editor child is still alive.
      */
     fun stopServer() {
+        stopServerInternal(expectedEpoch = null)
+    }
+
+    private fun stopServerInternal(expectedEpoch: Int?): Boolean {
         val stoppingProcess: Process?
         val stoppingRunId: String?
         val stoppingWatchdog: Thread?
@@ -1862,11 +2063,12 @@ class ProcessManager internal constructor(
         val stoppingEditorNote: String?
         val stoppingPort: Int
         synchronized(readinessLock) {
+            if (expectedEpoch != null && readinessEpoch.get() != expectedEpoch) return false
             stopGeneration++
             isShuttingDown = true
             stoppingProcess = serverProcess
             stoppingRunId = serverRunId
-            stoppingRunId?.let { editorGateway.withdrawBackend(it) }
+            stoppingRunId?.let { withdrawBackendIfOwned(editorGateway, it) }
             stoppingWatchdog = watchdogThread
             stoppingHealthWatch = healthWatchThread
             stoppingAdopted = adopted
@@ -1885,41 +2087,42 @@ class ProcessManager internal constructor(
         // first card of a start carries whatever the previous one left here.
         // Cleared at the stop, a start after one reports nothing until
         // `announceReady` rebuilds the card from a value this start actually read.
-        if (stoppingAdopted) {
-            // No `Process` handle exists for a server this class did not spawn, which is
-            // why this used to be a log line saying the stop could not end it. The note
-            // the bootstrap wrote is the way in: it names the pid, and killing by pid is
-            // what [reapRecordedEditorServer] bounds. Leaving it running cost an idle Node
-            // process for the life of the app, holding its heap and one of the 32 slots
-            // the phantom-process limit allows.
-            //
-            // Still reported when it cannot be ended, because that outcome has not gone
-            // away: a note that has been consumed, a pid already recycled, or a kill the
-            // kernel refuses all land here, and a silent return would leave the caller
-            // believing the stop succeeded.
-            if (stoppingEditorNote == null ||
-                !reapRecordedEditorServer("service stopping", stoppingEditorNote, stoppingPort)
-            ) {
-                Logger.w(
-                    tag,
-                    "The server on port $stoppingPort was adopted, not started here, and could " +
-                        "not be ended from its recorded pid. It keeps running until the " +
-                        "system reclaims it.",
-                )
-            }
-        }
         Logger.i(tag, "Stopping server...")
         // The health watch is told first: a wedged editor is what it is waiting to end, and it need not
         // be the one to find the process already going.
         stoppingHealthWatch?.interrupt()
-        if (stoppingProcess != null) {
-            stopOwnedProcess(stoppingProcess, stoppingRunId, stoppingPort)
-        } else if (!stoppingAdopted && stoppingRunId != null) {
-            // An adopted editor the watch declared lost keeps its run id and no longer counts as
-            // adopted: a Stop that lands in the restart backoff finds nothing above to end, and the
-            // editor, which stopped answering rather than died, kept running with its socket and its
-            // slot among the phantom processes.
-            reapOwnedEditor(stoppingRunId, stoppingPort)
+        if (isRunOwnedByOther(stoppingRunId)) {
+            Logger.i(tag, "Skipping stop/reap: a replacement server manager now owns this backend")
+        } else {
+            try {
+                if (stoppingAdopted) {
+                    val reaped = stoppingEditorNote != null &&
+                        reapRecordedEditorServer("service stopping", stoppingEditorNote, stoppingPort)
+                    if (!reaped && !isRunOwnedByOther(stoppingRunId)) {
+                        if (stoppingRunId != null) {
+                            reapOwnedEditor(stoppingRunId, stoppingPort)
+                        } else {
+                            Logger.w(
+                                tag,
+                                "The server on port $stoppingPort was adopted, not started here, and could " +
+                                    "not be ended from its recorded pid. It keeps running until the " +
+                                    "system reclaims it.",
+                            )
+                        }
+                    }
+                }
+                if (stoppingProcess != null && !isRunOwnedByOther(stoppingRunId)) {
+                    stopOwnedProcess(stoppingProcess, stoppingRunId, stoppingPort)
+                } else if (!stoppingAdopted && stoppingRunId != null && !isRunOwnedByOther(stoppingRunId)) {
+                    // An adopted editor the watch declared lost keeps its run id and no longer counts as
+                    // adopted: a Stop that lands in the restart backoff finds nothing above to end, and the
+                    // editor, which stopped answering rather than died, kept running with its socket and its
+                    // slot among the phantom processes.
+                    reapOwnedEditor(stoppingRunId, stoppingPort)
+                }
+            } finally {
+                releaseRunOwnerIfOurs(stoppingRunId)
+            }
         }
         synchronized(readinessLock) {
             if (serverProcess === stoppingProcess && serverRunId == stoppingRunId) {
@@ -1930,6 +2133,7 @@ class ProcessManager internal constructor(
             if (healthWatchThread === stoppingHealthWatch) healthWatchThread = null
         }
         stoppingWatchdog?.interrupt()
+        return true
     }
 
     private fun stopOwnedProcess(process: Process, runId: String?, origin: Int = _port) {
@@ -2006,7 +2210,7 @@ class ProcessManager internal constructor(
             // Ended after the scan, so the wait each one gets is not taken from the scan's limit,
             // and each asked again whether it is this run's editor, since the scan.
             for (pid in owned) {
-                if (!editorStillRuns(pid, runId)) continue
+                if (isRunOwnedByOther(runId) || !editorStillRuns(pid, runId)) continue
                 endEditorProcess(pid, runId)
                 editorBackendSocket(context, runId)?.let { socket ->
                     StorageManager.deleteFile(socket, context.filesDir.parentFile)
@@ -2033,12 +2237,15 @@ class ProcessManager internal constructor(
      * kept for the caller rather than cutting the wait short, which is bounded anyway.
      */
     private fun endEditorProcess(pid: Int, runId: String) {
+        if (runId.isNotEmpty() && isRunOwnedByOther(runId)) return
         terminateRecordedProcess(pid)
         val started = nanoClock()
         var interrupted = false
         try {
             while (editorStillRuns(pid, runId)) {
+                if (runId.isNotEmpty() && isRunOwnedByOther(runId)) return
                 if (nanoClock() - started >= TimeUnit.MILLISECONDS.toNanos(REAP_TERM_GRACE_MS)) {
+                    if (runId.isNotEmpty() && isRunOwnedByOther(runId)) return
                     killRecordedProcess(pid)
                     return
                 }
@@ -2546,7 +2753,8 @@ class ProcessManager internal constructor(
                 clearReadiness()
                 adopted = false
                 runCatching { JSONObject(editorNote).optString("runId", "") }.getOrNull()
-                    ?.let { editorGateway.withdrawBackend(it) }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { withdrawBackendIfOwned(editorGateway, it) }
                 readinessEpoch.get()
             }
             Logger.w(tag, "Adopted editor is gone or stopped answering; treating it as lost")
@@ -2588,8 +2796,10 @@ class ProcessManager internal constructor(
             endedWhenSilent = process
             Logger.w(tag, "The server stopped answering while its process is alive; ending it so that it restarts")
             serverLog.append("Server stopped answering; ending it")
-            editorGateway.withdrawBackend(runId)
-            stopOwnedProcess(process, runId)
+            withdrawBackendIfOwned(editorGateway, runId)
+            if (!isRunOwnedByOther(runId)) {
+                stopOwnedProcess(process, runId)
+            }
         }
     }
 

@@ -4,6 +4,8 @@ import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import com.vscodroid.isWorkbenchUrl
+import com.vscodroid.parseServerPathPrefix
 import com.vscodroid.service.EditorGateway
 import com.vscodroid.service.mockEditorGateway
 import com.vscodroid.util.Logger
@@ -247,5 +249,21 @@ class FrameDocumentGateTest {
         assertFalse(document(mapOf("Accept" to "*/*")))
         assertFalse(document(emptyMap()))
         assertFalse(document(null))
+    }
+
+    @Test
+    fun `non-main-frame prefixed root path is refused and root path does not throw`() {
+        assertEquals("FORBIDDEN", intercepted(request("/stable-abc/", emptyMap()))?.reasonPhrase)
+        assertNull(intercepted(request("/", emptyMap())))
+    }
+
+    @Test
+    fun `https loopback URLs are not treated as workbench URLs and null product fields do not become literal null`() {
+        assertFalse(isWorkbenchUrl("https://127.0.0.1:$port/", port))
+        assertTrue(isWorkbenchUrl("http://127.0.0.1:$port/", port))
+        assertEquals("oss-abc123", parseServerPathPrefix("""{"quality": null, "commit": "abc123"}"""))
+        assertEquals("stable-dev", parseServerPathPrefix("""{"quality": "stable", "commit": null}"""))
+        assertEquals("oss-dev", parseServerPathPrefix("""{"quality": null, "commit": null}"""))
+        assertEquals("stable-abc123", parseServerPathPrefix("""{"quality": "stable", "commit": "abc123"}"""))
     }
 }

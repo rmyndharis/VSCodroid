@@ -858,4 +858,63 @@ class SafLandedRenameCarryTest {
         nextOpenWatching()
         assertTrue(device.find("fresh")?.isDirectory == true, "the empty folder made in the editor never reached the device")
     }
+
+    @Test
+    fun `nested and multi-hop landed renames preserve inner file rows and folder tags`() {
+        device.addFile("a/b/file.txt", "F")
+        device.addDir("a/empty")
+        watching()
+
+        // Inner rename a/b -> a/c followed by outer rename a -> d, plus a two-hop empty folder rename.
+        renamedUnsent("a/b", "a/c")
+        renamedUnsent("a", "d")
+        renamedUnsent("d/empty", "d/mid")
+        renamedUnsent("d/mid", "d/end")
+
+        // Let the device take the renames while the app files stay at pre-carry state (process killed mid-carry).
+        val snapshot = appFiles()
+        first.session.releaseLiveJobs()
+        first.dispatched()
+        sentOut()
+        assertTrue(device.exists("d/c/file.txt"))
+        assertTrue(device.find("d/end")?.isDirectory == true)
+
+        putBack(snapshot)
+        nextOpenWatching()
+
+        assertEquals("F", device.text("d/c/file.txt"))
+        assertEquals("F", File(mirror, "d/c/file.txt").readText())
+        assertTrue(device.find("d/end")?.isDirectory == true, "multi-hop renamed empty folder lost its tag or disappeared")
+        assertTrue(File(mirror, "d/end").isDirectory)
+        assertFalse(device.exists("a"))
+    }
+
+    @Test
+    fun `rescanMirror preserves a pending delete whose path is tracked in renamedDocIds`() {
+        device.addFile("orig.txt", "O")
+        watching(holding = false)
+
+        val renamedPath = File(mirror, "moved.txt")
+        val stalePath = File(mirror, "ghost.txt")
+        synchronized(first.docIdCache) {
+            first.renamedDocIds["moved.txt"] = "doc:orig.txt"
+        }
+        first.writeDeletesPending(
+            listOf(
+                PendingDelete(path = renamedPath.absolutePath, isDirectory = false, seenAt = 10_000L, tries = 0, key = null),
+                PendingDelete(path = stalePath.absolutePath, isDirectory = false, seenAt = 10_000L, tries = 0, key = null),
+            ),
+        )
+        assertEquals(setOf("moved.txt", "ghost.txt"), pending())
+
+        deliveries.getValue(mirror.absolutePath)(SafSyncEngine.IN_Q_OVERFLOW, null)
+        assertTrue(
+            awaitTrue { "ghost.txt" !in pending() },
+            "precondition: rescanMirror did not run to clear an untracked pending delete",
+        )
+        assertTrue(
+            "moved.txt" in pending(),
+            "rescanMirror cleared a pending delete tracked in renamedDocIds",
+        )
+    }
 }

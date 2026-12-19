@@ -54,9 +54,11 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
 
     fun clearPackReleaseMarker(packName: String, dropPendingRelease: Boolean = false) {
         synchronized(ToolchainManager.packOperationLock) {
-            ToolchainManager.packReleaseGenerations[packName] =
-                ToolchainManager.nextPackReleaseGeneration.incrementAndGet()
-            if (dropPendingRelease) ToolchainManager.pendingPackReleases.remove(packName)
+            if (dropPendingRelease) {
+                ToolchainManager.packReleaseGenerations[packName] =
+                    ToolchainManager.nextPackReleaseGeneration.incrementAndGet()
+                ToolchainManager.pendingPackReleases.remove(packName)
+            }
             deletePackReleaseMarkerLocked(packName)
         }
     }
@@ -111,6 +113,12 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
      * Accepts either name form (`ruby` or `toolchain_ruby`), takes the process-wide pack claim,
      * and removes the toolchain under [ToolchainManager.stateLock].
      */
+    data class UninstallOutcome(
+        val packName: String,
+        val releaseGeneration: Long?,
+        val dispatch: () -> Unit,
+    )
+
     fun uninstallSync(nameOrPack: String) {
         val name = toolchainShortName(nameOrPack)
         val packName = "toolchain_$name"
@@ -123,20 +131,29 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             manager.reportState(packName, AssetPackStatus.UNKNOWN, 0)
             return
         }
-        try {
+        val outcome = try {
             synchronized(ToolchainManager.stateLock) { uninstallLocked(name) }
         } finally {
             manager.releasePackClaimInternal(packName)
         }
+        try {
+            outcome.dispatch()
+        } finally {
+            outcome.releaseGeneration?.let { gen ->
+                manager.releasePackInternal(outcome.packName, expectedGeneration = gen)
+            }
+        }
     }
 
     /**
-     * Caller must hold [ToolchainManager.stateLock].
+     * Caller must hold [ToolchainManager.stateLock]. Returns the final status dispatch
+     * and optional Play pack release generation so callers invoke [ToolchainManager.onStateChange]
+     * after releasing locks and pack claims, and only release the pack if no immediate reinstall intervened.
      */
-    fun uninstallLocked(name: String) {
-        val state = manager.readableStateFile() ?: run {
-            manager.failRemovalOfUnreadableRecord("toolchain_$name")
-            return
+    fun uninstallLocked(name: String): UninstallOutcome {
+        val packName = "toolchain_$name"
+        val state = manager.readableStateFile() ?: return UninstallOutcome(packName, null) {
+            manager.failRemovalOfUnreadableRecord(packName)
         }
         var manifestObj: JSONObject? = null
         var idx = -1
@@ -150,17 +167,16 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             }
         }
 
-        val packName = "toolchain_$name"
         if (manifestObj == null) {
             Logger.w(manager.tag, "Toolchain ${redactToken(name)} not found in state")
-            manager.reportState(packName, AssetPackStatus.NOT_INSTALLED, 0)
-            return
+            return UninstallOutcome(packName, null) {
+                manager.reportState(packName, AssetPackStatus.NOT_INSTALLED, 0)
+            }
         }
 
         val outcome = removeToolchainFiles(name, manifestObj, state, requireBaseLibListing = true)
         if (outcome == RemovalOutcome.UNCHANGED) {
-            manager.failRemovalState(packName)
-            return
+            return UninstallOutcome(packName, null) { manager.failRemovalState(packName) }
         }
 
         val viaPlay = !manager.usesHttpFallback()
@@ -187,8 +203,9 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                         manager.tag,
                         "Keeping $packName record: prior pending marker could not be settled during partial removal",
                     )
-                    manager.failState(packName, ToolchainFailure.REMOVAL)
-                    return
+                    return UninstallOutcome(packName, null) {
+                        manager.failState(packName, ToolchainFailure.REMOVAL)
+                    }
                 }
             }
             if (!ensureUnredirectedDir(manager.context.filesDir, manager.installMarkerDir)) {
@@ -196,22 +213,25 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                     manager.tag,
                     "Could not prepare home/.vscodroid/toolchain-installing for partially removed $packName; keeping state record",
                 )
-                manager.failState(packName, ToolchainFailure.STORAGE)
-                return
+                return UninstallOutcome(packName, null) {
+                    manager.failState(packName, ToolchainFailure.STORAGE)
+                }
             }
             // Durable, as the marker an install writes is: the record is about to forget these files.
             if (!writeAtomically(pendingMarker, durable = true) { it.write(manifestObj.toString().toByteArray()) }) {
                 Logger.e(manager.tag, "Could not record cleanup marker for partially removed $packName; keeping state record")
-                manager.failState(packName, ToolchainFailure.STORAGE)
-                return
+                return UninstallOutcome(packName, null) {
+                    manager.failState(packName, ToolchainFailure.STORAGE)
+                }
             }
             val releaseGen = if (viaPlay) markPackReleasePending(packName) else null
             state.remove(idx)
             if (!manager.writeStateFile(state)) {
                 if (!priorMarkerExisted) manager.deleteInstallMarker(packName)
                 if (viaPlay) clearPackReleaseMarker(packName, dropPendingRelease = true)
-                manager.failState(packName, ToolchainFailure.STORAGE)
-                return
+                return UninstallOutcome(packName, null) {
+                    manager.failState(packName, ToolchainFailure.STORAGE)
+                }
             }
             manager.regenerateDerivedFilesInternal()
             if (packName == ToolchainManager.COPILOT_PACK_NAME) {
@@ -220,9 +240,9 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             if (priorMarkerExisted) {
                 manager.cancel(packName)
             }
-            if (viaPlay) manager.releasePackInternal(packName, expectedGeneration = releaseGen)
-            manager.failState(packName, ToolchainFailure.REMOVAL)
-            return
+            return UninstallOutcome(packName, releaseGen) {
+                manager.failState(packName, ToolchainFailure.REMOVAL)
+            }
         }
 
         val releaseGen = if (viaPlay) markPackReleasePending(packName) else null
@@ -230,8 +250,9 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
         state.remove(idx)
         if (!manager.writeStateFile(state)) {
             if (viaPlay) clearPackReleaseMarker(packName, dropPendingRelease = true)
-            manager.failState(packName, ToolchainFailure.STORAGE)
-            return
+            return UninstallOutcome(packName, null) {
+                manager.failState(packName, ToolchainFailure.STORAGE)
+            }
         }
         manager.regenerateDerivedFilesInternal()
 
@@ -249,15 +270,14 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             }
             manager.cancel(packName)
         }
-        if (viaPlay) {
-            manager.releasePackInternal(packName, expectedGeneration = releaseGen)
-        }
 
         if (packName == ToolchainManager.COPILOT_PACK_NAME) {
             ToolchainManager.markCopilotRestartNeeded()
         }
         Logger.i(manager.tag, "Uninstalled toolchain: $name")
-        manager.reportState(packName, AssetPackStatus.NOT_INSTALLED, 0)
+        return UninstallOutcome(packName, releaseGen) {
+            manager.reportState(packName, AssetPackStatus.NOT_INSTALLED, 0)
+        }
     }
 
     /**
@@ -826,18 +846,29 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
     /**
      * Removes a toolchain the app no longer offers.
      */
-    fun removeRetiredToolchainsSync() = synchronized(ToolchainManager.stateLock) {
-        val installed = manager.readStateFile()
-        val present = mutableListOf<String>()
-        for (i in 0 until installed.length()) {
-            val name = installed.optJSONObject(i)?.optString("name").orEmpty()
-            if (name.isNotEmpty() && toolchainShortName(name) in RETIRED_TOOLCHAINS) {
-                present.add(name)
+    fun removeRetiredToolchainsSync() {
+        val outcomes = synchronized(ToolchainManager.stateLock) {
+            val installed = manager.readStateFile()
+            val present = mutableListOf<String>()
+            for (i in 0 until installed.length()) {
+                val name = installed.optJSONObject(i)?.optString("name").orEmpty()
+                if (name.isNotEmpty() && toolchainShortName(name) in RETIRED_TOOLCHAINS) {
+                    present.add(name)
+                }
+            }
+            present.map { name ->
+                Logger.i(manager.tag, "Removing $name: this build no longer offers it")
+                uninstallLocked(name)
             }
         }
-        for (name in present) {
-            Logger.i(manager.tag, "Removing $name: this build no longer offers it")
-            uninstallLocked(name)
+        outcomes.forEach { outcome ->
+            try {
+                outcome.dispatch()
+            } finally {
+                outcome.releaseGeneration?.let { gen ->
+                    manager.releasePackInternal(outcome.packName, expectedGeneration = gen)
+                }
+            }
         }
     }
 }

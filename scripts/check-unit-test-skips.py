@@ -43,9 +43,17 @@ def main():
             suite = ET.parse(report).getroot()
             cases = suite.findall("testcase")
             actual_skips = sum(case.find("skipped") is not None for case in cases)
+            actual_failures = sum(case.find("failure") is not None for case in cases)
+            actual_errors = sum(case.find("error") is not None for case in cases)
+            stated_failures = int(suite.get("failures", "0"))
+            stated_errors = int(suite.get("errors", "0"))
             if (suite.tag != "testsuite" or int(suite.get("tests", "-1")) != len(cases)
-                    or int(suite.get("skipped", "-1")) != actual_skips):
-                raise ValueError("expected a Gradle testsuite with matching tests/skipped counts")
+                    or int(suite.get("skipped", "-1")) != actual_skips
+                    or stated_failures != actual_failures
+                    or stated_errors != actual_errors):
+                raise ValueError("expected a Gradle testsuite with matching tests/skipped/failures/errors counts")
+            if stated_failures > 0 or stated_errors > 0:
+                raise ValueError(f"testsuite reported {stated_failures} failure(s) and {stated_errors} error(s)")
             if any(not case.get("classname") or not case.get("name") for case in cases):
                 raise ValueError("a testcase has no classname or name")
         except (OSError, ET.ParseError, ValueError) as error:

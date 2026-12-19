@@ -601,4 +601,25 @@ class SafMirrorReclamationTest {
         assertTrue(manager.reclaimMirror(staleDir.name, force = true) >= 0)
         assertFalse(retainedReceipts.exists(), "reclaimMirror left behind the removed mirror's receipt journal")
     }
+
+    @Test
+    fun `dangling symlink sidecars are reclaimed while directory sidecars are left alone`() {
+        val (staleDir, _) = mirrorFor(revokedUri)
+        val danglingSynced = File(mirrorsDir, "deadbeef1234" + SafSyncEngine.SYNCED_RECORD_SUFFIX)
+        java.nio.file.Files.createSymbolicLink(danglingSynced.toPath(), File(mirrorsDir, "does-not-exist").toPath())
+        val partialSynced = File(mirrorsDir, staleDir.name + SafSyncEngine.SYNCED_RECORD_SUFFIX + SafSyncEngine.PARTIAL_SUFFIX)
+            .apply { writeText("partial") }
+        val dirReceipts = File(mirrorsDir, staleDir.name + RECEIPTS_RECORD_SUFFIX).apply { mkdirs() }
+        every { resolver.persistedUriPermissions } returns emptyList()
+
+        manager.reclaimRevokedMirrorsSync()
+        assertFalse(
+            java.nio.file.Files.exists(danglingSynced.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS),
+            "dangling symlink .synced was not cleaned up",
+        )
+
+        assertTrue(manager.reclaimMirror(staleDir.name, force = true) >= 0)
+        assertFalse(partialSynced.exists(), "reclaimMirror left behind .synced partial sidecar")
+        assertTrue(dirReceipts.isDirectory, "non-regular directory sidecar must not be removed as a file")
+    }
 }

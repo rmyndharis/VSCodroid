@@ -323,15 +323,20 @@ internal fun heardDestination(line: PendingDelete, lines: List<PendingDelete>): 
  * Every name the folder of [line] was heard to take, in order, from the one the departure went to to the one it is at
  * now ([heardDestination]); null where [heardDestination] is.
  */
-internal fun heardNames(line: PendingDelete, lines: List<PendingDelete>): List<String>? {
+internal fun heardNames(line: PendingDelete, lines: List<PendingDelete>): List<String>? =
+    heardHops(line, lines)?.map { it.to }
+
+private data class HeardHop(val from: String, val to: String, val causePath: String, val causeKey: String?)
+
+private fun heardHops(line: PendingDelete, lines: List<PendingDelete>): List<HeardHop>? {
     var at = line.movedTo ?: return null
-    val names = arrayListOf(at)
+    val hops = arrayListOf(HeardHop(line.path, at, line.path, line.key))
     for (later in lines.subList(lines.indexOfFirst { it === line } + 1, lines.size)) {
         val now = whereAfter(at, line.key, later) ?: return null
-        if (now != at) names += now
+        if (now != at) hops += HeardHop(at, now, later.path, later.key)
         at = now
     }
-    return names
+    return hops
 }
 
 /** Where the folder of identity [key], at [at] until the departure [line] was written, is after it; null where that is not told. */
@@ -1142,31 +1147,61 @@ private fun SafSyncEngine.carryToLandedRenames(
 ): Boolean {
     val prefix = mirrorDir.absolutePath + File.separator
     val record = File(mirrorDir.path + SYNCED_RECORD_SUFFIX)
+    var current = lines
     var tried = false
-    for (line in lines) {
-        if (!line.isDirectory || line.kept || !line.path.startsWith(prefix)) continue
-        val names = heardNames(line, lines)?.takeIf { names -> names.all { it.startsWith(prefix) } } ?: continue
-        val old = line.path.removePrefix(prefix)
-        // The folder is in the mirror where the renames written down leave it, which is the last of its names.
-        if (directoryKeyOf(File(names.last()))?.toString() != line.key) continue
-        // The hops up to the first the device holds a folder at: it took those renames and not the ones after.
-        val passed = ArrayList<Pair<String, String>>()
-        var from = line.path
-        for (to in names) {
-            val fromName = from.removePrefix(prefix)
-            if (!known(fromName) || fromName in listed) break
-            passed += from to to
-            if (listed[to.removePrefix(prefix)]?.isDirectory == true) break
-            from = to
+    val carried = HashSet<Pair<String, String?>>()
+    data class LandedCandidate(
+        val line: PendingDelete,
+        val passed: List<HeardHop>,
+        val finalDest: String,
+    )
+    repeat(lines.size) {
+        val candidates = ArrayList<LandedCandidate>()
+        for (line in current) {
+            if (!line.isDirectory || line.kept || !line.path.startsWith(prefix)) continue
+            if (line.path to line.key in carried) continue
+            val hops = heardHops(line, current)
+                ?.takeIf { list -> list.all { it.from.startsWith(prefix) && it.to.startsWith(prefix) } }
+                ?: continue
+            val old = line.path.removePrefix(prefix)
+            // The folder is in the mirror where the renames written down leave it, which is the last of its names.
+            if (directoryKeyOf(File(hops.last().to))?.toString() != line.key) continue
+            // The hops up to the first the device holds a folder at: it took those renames and not the ones after.
+            val passed = ArrayList<HeardHop>()
+            for (hop in hops) {
+                val fromName = hop.from.removePrefix(prefix)
+                if (!known(fromName) || fromName in listed) break
+                passed += hop
+                if (listed[hop.to.removePrefix(prefix)]?.isDirectory == true) break
+            }
+            val finalDest = passed.lastOrNull()?.to?.removePrefix(prefix) ?: continue
+            if (listed[finalDest]?.isDirectory != true) continue
+            if (!heldFolderAt(record, old, File(hops.last().to))) continue
+            candidates += LandedCandidate(line, passed, finalDest)
         }
-        if (passed.isEmpty() || listed[passed.last().second.removePrefix(prefix)]?.isDirectory != true) continue
-        if (!heldFolderAt(record, old, File(names.last()))) continue
-        for ((hopFrom, hopTo) in passed) {
-            if (!carryDeletesUnder(hopFrom, line.key, hopFrom, hopTo) || !moveRecordedUnder(File(hopFrom), File(hopTo))) {
+        if (candidates.isEmpty()) return tried
+        // Carry an enclosing landed rename before any rename whose destination or hop target lies inside it,
+        // otherwise the enclosing rename's moveRecordedUnder drops rows already carried into its subtree.
+        fun enclosesDest(outer: LandedCandidate, inner: LandedCandidate): Boolean {
+            val outerTargets = outer.passed.map { it.to.removePrefix(prefix) }
+            return inner.passed.any { hop ->
+                val target = hop.to.removePrefix(prefix)
+                outerTargets.any { root -> target.startsWith("$root/") }
+            }
+        }
+        val chosen = candidates.firstOrNull { candidate ->
+            candidates.none { other -> other !== candidate && enclosesDest(other, candidate) }
+        } ?: candidates.minBy { it.finalDest.count { ch -> ch == '/' } }
+        carried += chosen.line.path to chosen.line.key
+        for (hop in chosen.passed) {
+            if (!carryDeletesUnder(hop.causePath, hop.causeKey, hop.from, hop.to) ||
+                !moveRecordedUnder(File(hop.from), File(hop.to), directory = true)
+            ) {
                 throw PendingRemovalsUnsavedException()
             }
             tried = true
         }
+        current = pendingRemovals()
     }
     return tried
 }

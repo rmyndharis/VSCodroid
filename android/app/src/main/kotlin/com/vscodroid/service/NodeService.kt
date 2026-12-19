@@ -159,6 +159,8 @@ class NodeService : Service() {
     @Volatile
     private var stopInFlight = false
 
+    private var setupHoldActive = false
+
     @Volatile
     private var destroyed = false
 
@@ -241,12 +243,14 @@ class NodeService : Service() {
         }) {
             StartCommand.STOP_REQUESTED -> {
                 Logger.i(tag, "Stop requested from the notification")
+                setupHoldActive = false
                 shutdown()
                 START_NOT_STICKY
             }
 
             StartCommand.RESTART_REQUESTED -> {
                 Logger.i(tag, "Restart requested; stopping current server before launching a fresh one")
+                setupHoldActive = false
                 shutdown(keepOrigin = true)
                 isServiceRunning = true
                 servingProcessWide = true
@@ -256,6 +260,7 @@ class NodeService : Service() {
             StartCommand.ALREADY_SERVING -> START_STICKY
 
             StartCommand.SERVE -> {
+                setupHoldActive = false
                 isServiceRunning = true
                 servingProcessWide = true
                 // A stop still ending the last server would have this start refused as one
@@ -277,6 +282,7 @@ class NodeService : Service() {
             // recover from one.
             StartCommand.HOLD -> {
                 Logger.i(tag, "Holding the process for first-run setup")
+                setupHoldActive = true
                 // NOT sticky. A hold exists only for the run that asked for it,
                 // and a process the system restarts has no setup behind it: it
                 // would come back holding itself open over nothing.
@@ -285,11 +291,12 @@ class NodeService : Service() {
 
             StartCommand.HOLD_REFUSED -> {
                 Logger.w(tag, "Foreground promotion for first-run setup hold was refused; stopping hold")
-                if (!stopInFlight) stopSelf()
+                if (!setupHoldActive && !stopInFlight) stopSelf()
                 START_NOT_STICKY
             }
 
             StartCommand.RELEASE_HOLD -> {
+                setupHoldActive = false
                 if (isServiceRunning) {
                     // A server took over while setup ran, which is the ordinary
                     // path: the hold is already irrelevant and the card is the
@@ -333,9 +340,9 @@ class NodeService : Service() {
                 // false: nothing was launched, so `server.log` has nothing from
                 // this episode. See [onServerGaveUp].
                 onServerGaveUp?.invoke(false)
-                // When a stop is already running off-main, stopEnded calls stopSelf once
-                // teardown completes so we do not interrupt shutdown or away-origin release.
-                if (!stopInFlight) stopSelf()
+                // When a stop is already running off-main or a setup hold owns the foreground,
+                // leave lifecycle teardown to that active owner.
+                if (!stopInFlight && !setupHoldActive) stopSelf()
                 START_NOT_STICKY
             }
         }
@@ -343,11 +350,13 @@ class NodeService : Service() {
 
     override fun onDestroy() {
         Logger.i(tag, "Service destroying")
+        val wasStopInFlight = stopInFlight
         destroyed = true
         isServiceRunning = false
         servingProcessWide = false
         stopInFlight = false
         stopInFlightProcessWide = false
+        setupHoldActive = false
         releaseOriginOnStop?.set(false)
         // Scope first, then the process (the same order [shutdown] uses), for the
         // reason it writes down: a coroutine still inside the readiness poll
@@ -357,7 +366,12 @@ class NodeService : Service() {
         // is how the next reader learns the wrong order.
         serviceScope.cancel()
         val processes = if (::processManager.isInitialized) processManager else null
-        processes?.let(::stopOnDestroyOffMainThread)
+        if (processes != null) {
+            processes.withdrawOwnedBackend()
+            if (!wasStopInFlight) {
+                stopOnDestroyOffMainThread(processes)
+            }
+        }
         // Deliberately does NOT call [removeNotification]. Reaching here after
         // [shutdown] there is nothing left to remove, and reaching here any other
         // way means the system destroyed a service that was in the terminal state,
@@ -600,7 +614,7 @@ class NodeService : Service() {
         val releaseFlag = releaseOriginOnStop ?: synchronized(this) {
             releaseOriginOnStop ?: AtomicBoolean(false).also { releaseOriginOnStop = it }
         }
-        if (!keepOrigin) releaseFlag.set(true)
+        releaseFlag.set(!keepOrigin)
         // A second Stop while the first is still ending the server: that one finishes the job.
         if (stopInFlight) return
         stopInFlight = true
@@ -650,6 +664,10 @@ class NodeService : Service() {
         stopInFlightProcessWide = false
         if (isServiceRunning) {
             launchServer()
+            return
+        }
+        if (setupHoldActive) {
+            onServerStopped?.invoke()
             return
         }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -763,12 +781,13 @@ class NodeService : Service() {
         // stale verdict from the previous attempt does not exist.
         startupNotice = null
         launchJob = serviceScope.launch {
+            var launchedEpoch = 0
             val outcome = launchOutcome(
                 start = {
                     withContext(Dispatchers.IO) {
                         startServerAndUpdateCopilotRestart {
                             processManager.startServerOutcome { isActive }
-                        }
+                        }.also { launchedEpoch = processManager.serverEpoch }
                     }
                 },
                 awaitReady = { withContext(Dispatchers.IO) { processManager.waitForReady() } },
@@ -787,7 +806,11 @@ class NodeService : Service() {
                     reportFailure(getString(R.string.error_server_start))
                 }
 
-                LaunchOutcome.READY -> announceReady()
+                LaunchOutcome.READY -> {
+                    if (processManager.serverEpoch == launchedEpoch && isServiceRunning && !stopInFlight && !destroyed) {
+                        announceReady()
+                    }
+                }
 
                 // The poll is bounded; the server is not obliged to agree. A
                 // process that is still alive has not failed at anything -- it is
@@ -895,6 +918,7 @@ class NodeService : Service() {
 
     /** Records a ready server and tells whoever is listening. */
     private fun announceReady() {
+        if (!isServiceRunning || stopInFlight || destroyed) return
         // The instant this server became ready, and deliberately not the retry
         // budget with it. What earns a fresh budget is a server that LASTED, and
         // the difference between two readiness announcements is not that: it is
@@ -988,6 +1012,7 @@ class NodeService : Service() {
      */
     private suspend fun awaitLateReadiness() {
         val startedAt = SystemClock.elapsedRealtime()
+        val epoch = processManager.serverEpoch
         var noticed = false
 
         // The same question the launch outcome asks, and for the same reason: an
@@ -996,18 +1021,20 @@ class NodeService : Service() {
         // moment later. The adoption watch inside [ProcessManager] is what bounds
         // the adopted half, reporting through the crash path, which cancels this
         // job.
-        while (processManager.hasLiveServer()) {
+        while (processManager.hasLiveServer() && processManager.serverEpoch == epoch) {
             val elapsedBeforeDelay = SystemClock.elapsedRealtime() - startedAt
             if (elapsedBeforeDelay >= LATE_READY_MAX_WAIT_MS) {
-                failLateReadiness()
+                failLateReadiness(epoch)
                 return
             }
             val pollDelay = lateReadinessPollMs(elapsedBeforeDelay)
                 .coerceAtMost((LATE_READY_MAX_WAIT_MS - elapsedBeforeDelay).coerceAtLeast(1L))
             delay(pollDelay)
 
+            if (processManager.serverEpoch != epoch) return
             val ready = withContext(Dispatchers.IO) { processManager.probeReadiness() }
             if (ready) {
+                if (processManager.serverEpoch != epoch || !isServiceRunning || stopInFlight || destroyed) return
                 Logger.i(tag, "Server answered after the start poll had given up")
                 announceReady()
                 return
@@ -1015,7 +1042,7 @@ class NodeService : Service() {
 
             val elapsed = SystemClock.elapsedRealtime() - startedAt
             if (elapsed >= LATE_READY_MAX_WAIT_MS) {
-                failLateReadiness()
+                failLateReadiness(epoch)
                 return
             }
             if (!noticed && elapsed >= LATE_READY_NOTICE_MS) {
@@ -1037,10 +1064,10 @@ class NodeService : Service() {
         Logger.w(tag, "No server of ours is left to answer; nothing more to ask")
     }
 
-    private suspend fun failLateReadiness() {
+    private suspend fun failLateReadiness(expectedEpoch: Int) {
         Logger.e(tag, "Server did not become ready within ${LATE_READY_MAX_WAIT_MS / 1000}s; stopping wedged server")
-        withContext(Dispatchers.IO) { processManager.stopServer() }
-        if (!isServiceRunning || stopInFlight || destroyed) return
+        val stopped = withContext(Dispatchers.IO) { processManager.stopServerIfEpoch(expectedEpoch) }
+        if (!stopped || !isServiceRunning || stopInFlight || destroyed) return
         reportFailure(getString(R.string.error_server_timeout))
         serviceScope.launch { retryOrGiveUp() }
     }

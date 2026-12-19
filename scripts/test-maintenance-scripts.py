@@ -424,6 +424,22 @@ class MaintenanceScriptsTest(unittest.TestCase):
                                ([("Example", "runs()", False)], 1)]:
             with self.subTest(kind="invalid counts", cases=cases, skipped=skipped):
                 self.assertEqual(1, check(cases, skipped=skipped)["status"])
+        for kind, attrs, child in [
+            ("failure element", {"tests": "1", "skipped": "0", "failures": "1", "errors": "0"}, "failure"),
+            ("error element", {"tests": "1", "skipped": "0", "failures": "0", "errors": "1"}, "error"),
+            ("stated failure without element", {"tests": "1", "skipped": "0", "failures": "1", "errors": "0"}, None),
+            ("stated error without element", {"tests": "1", "skipped": "0", "failures": "0", "errors": "1"}, None),
+            ("unstated failure element", {"tests": "1", "skipped": "0", "failures": "0", "errors": "0"}, "failure"),
+            ("unstated error element", {"tests": "1", "skipped": "0", "failures": "0", "errors": "0"}, "error"),
+        ]:
+            with self.subTest(kind=kind):
+                suite = ET.Element("testsuite", **attrs)
+                case = ET.SubElement(suite, "testcase", classname="Example", name="fails()")
+                if child is not None:
+                    ET.SubElement(case, child, message="boom")
+                ET.ElementTree(suite).write(report, encoding="utf-8")
+                res = run([sys.executable, "-I", str(checker), str(results), "--min-tests", "1"], self.root)
+                self.assertEqual(1, res["status"], res)
         report.write_text("<broken>")
         self.assertEqual(1, run([sys.executable, "-I", str(checker), str(results)], self.root)["status"])
         report.unlink()
@@ -3425,6 +3441,8 @@ esac
         write(root / "android/app/src/androidTest/kotlin/ATest.kt",
               "class ATest {\n    @Test fun one() {}\n    @Test fun two() {}\n}\n")
         write(root / "scripts/shim.c", "int main(void) { return 0; }\n")
+        write(root / "scripts/exec-table-row.h", "#define EXEC_TABLE_ROW_H 1\n")
+        write(root / "scripts/termux-exec.patch", "diff --git a/a b/a\n")
         write(root / "scripts/download-extensions.sh", "#!/bin/bash\nexit 0\n", executable=True)
         write(root / "scripts/download-npm.sh", "#!/bin/bash\nexit 0\n", executable=True)
         write(root / "wheelhouse.json", '{"wheels": []}\n')
@@ -3985,6 +4003,14 @@ esac
             self.assertTrue(probs, f"{field} mutation unexpectedly passed --tag")
             self.assertTrue(any(expected_msg in p for p in probs), (field, probs))
         rec_path.write_text(orig_record, encoding="utf-8")
+
+    def test_device_test_requires_values_for_device_and_timeout_flags(self):
+        script = SOURCE / "scripts/device-test.sh"
+        for flag in ("--device", "--timeout", "--apk"):
+            res = run(["bash", str(script), flag], SOURCE)
+            self.assertNotEqual(0, res["status"], (flag, res))
+            self.assertIn(flag, res["stdout"] + res["stderr"])
+            self.assertNotIn("unbound variable", res["stderr"])
 
 
 if __name__ == "__main__":

@@ -213,6 +213,7 @@ class SecretKeyInterceptorResponseTest {
         uriHost: String = "127.0.0.1",
     ): WebResourceRequest {
         val uri = mockk<Uri>(relaxed = true)
+        every { uri.scheme } returns "http"
         every { uri.host } returns uriHost
         every { uri.port } returns uriPort
         every { uri.path } returns path

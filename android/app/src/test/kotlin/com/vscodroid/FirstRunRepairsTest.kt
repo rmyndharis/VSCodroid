@@ -1,5 +1,9 @@
 package com.vscodroid
 
+import com.vscodroid.setup.FirstRunSetup
+import com.vscodroid.webview.InMemoryPreferences
+import io.mockk.every
+import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
@@ -121,5 +125,19 @@ class FirstRunRepairsTest {
         assertTrue(SetupHolds.givenBack(), "a release beyond the holds kept the count from zero")
         SetupHolds.taken()
         assertTrue(SetupHolds.givenBack(), "an extra release left the count below zero, so a later hold never ended")
+    }
+
+    @Test
+    fun `hasInterruptedRepair detects an unverified repair flag`() {
+        val prefs = InMemoryPreferences()
+        val ctx = mockk<android.content.Context>(relaxed = true)
+        every { ctx.getSharedPreferences(any(), any()) } returns prefs
+        val setup = FirstRunSetup(ctx)
+
+        assertFalse(setup.hasInterruptedRepair())
+        prefs.edit().putBoolean("setup_media_verified", false).apply()
+        assertTrue(setup.hasInterruptedRepair())
+        prefs.edit().putBoolean("setup_media_verified", true).apply()
+        assertFalse(setup.hasInterruptedRepair())
     }
 }

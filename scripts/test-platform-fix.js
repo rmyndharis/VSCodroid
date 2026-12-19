@@ -2683,5 +2683,241 @@ for (const [label, file, args] of KEEP) {
     checked += 4;
 }
 
+// Line comments in Machine/settings.json also end at Unicode line/paragraph separators (U+2028, U+2029).
+for (const [label, sep] of [['U+2028', '\u2028'], ['U+2029', '\u2029']]) {
+    const home = homeWith(`{\n    // comment${sep}    "vscodroid.antigravity.runEngine": true\n}\n`);
+    const got = spawnedUnder([engineIn(home), HUB_ARGS, SPAWN_OPTIONS], { home });
+    assert.strictEqual(got[0], BIONIC_LINKER, `${label} line-comment terminator in settings.json was not recognized`);
+    checked++;
+}
+
+// Throw-once getters/toString in sync and shell argv, and stateful getters on options (shell, cwd, env,
+// fake URL cwd) cannot bypass the gate on pass-through.
+{
+    const FREEZE_HARDENING_DRIVER = path.join(tmp, 'freeze-hardening-driver.js');
+    fs.writeFileSync(FREEZE_HARDENING_DRIVER, `
+const cp = require('child_process');
+const path = require('path');
+const [offEngine, offBin, engine, safeDir] = JSON.parse(process.argv[2]);
+const out = {};
+
+// 1. Throw-once getter on sync/shell calls must rethrow instead of falling back to raw arguments.
+for (const [label, fn] of [
+    ['spawnSync-throwOnce-arg', () => {
+        let n = 0;
+        const bad = { toString() { if (n++ === 0) throw new Error('once'); return offEngine; } };
+        return cp.spawnSync('/system/bin/linker64', [bad, '--hub']);
+    }],
+    ['execFileSync-throwOnce-getter', () => {
+        let n = 0;
+        const arr = [];
+        Object.defineProperty(arr, 0, { enumerable: true, get() { if (n++ === 0) throw new Error('once'); return offEngine; } });
+        arr[1] = '--hub';
+        return cp.execFileSync('/system/bin/linker64', arr);
+    }],
+    ['shell-throwOnce-arg', () => {
+        let n = 0;
+        const bad = { toString() { if (n++ === 0) throw new Error('once'); return offEngine; } };
+        return cp.spawn('/system/bin/linker64', [bad, '--hub'], { shell: true });
+    }],
+]) {
+    let threw = null;
+    try { fn(); } catch (e) { threw = e.message; }
+    out[label] = threw;
+}
+
+// 2. Stateful options.shell getter flipping false -> true on pass-through stays frozen at false.
+{
+    let n = 0;
+    const opts = { get shell() { return n++ > 0; } };
+    globalThis.__last = null;
+    cp.spawn('/bin/echo', ['hi'], opts);
+    out.shellFlipReadCount = n;
+    out.shellFlipPassed = globalThis.__last;
+}
+
+// 3. Stateful options.env getter / env.PATH getter flipping safe -> offBin stays frozen.
+{
+    let n = 0;
+    const opts = {
+        env: {
+            get PATH() { return n++ === 0 ? '/usr/bin' : offBin; },
+        },
+    };
+    globalThis.__last = null;
+    cp.spawn('agy', ['--hub'], opts);
+    out.envPathReadCount = n;
+    out.envPathPassed = globalThis.__last;
+}
+
+// 4. Stateful options.cwd getter in execSync stays frozen on pass-through.
+{
+    let n = 0;
+    const opts = { get cwd() { return n++ === 0 ? safeDir : offBin; } };
+    globalThis.__last = null;
+    cp.execSync('echo ok', opts);
+    out.execSyncCwdReadCount = n;
+    out.execSyncCwdPassed = globalThis.__last;
+}
+
+// 5. Stateful fake URL cwd with flipping pathname is frozen to its first path.
+{
+    let n = 0;
+    const fakeUrl = {
+        href: require('url').pathToFileURL(safeDir).href,
+        protocol: 'file:',
+        hostname: '',
+        get pathname() { return n++ === 0 ? safeDir : offBin; },
+    };
+    globalThis.__last = null;
+    cp.spawn('/system/bin/linker64', ['./agy', '--hub'], { cwd: fakeUrl });
+    out.fakeUrlCwdPassed = globalThis.__last;
+}
+
+console.log(JSON.stringify(out));
+`);
+    const RECORD_LAST = path.join(tmp, 'record-last.js');
+    fs.writeFileSync(
+        RECORD_LAST,
+        "const cp = require('child_process');\n" +
+            "['spawn', 'spawnSync', 'execFile', 'execFileSync', 'execSync'].forEach((how) => {\n" +
+            "    cp[how] = function () { globalThis.__last = [how].concat(Array.prototype.slice.call(arguments)); return 'child'; };\n" +
+            "});\n",
+    );
+    const safeDir = path.join(tmp, 'safe-cwd');
+    fs.mkdirSync(safeDir, { recursive: true });
+    const res = JSON.parse(execFileSync(
+        process.execPath,
+        ['--require', FAKE_ANDROID, '--require', SET_PRELOAD, '--require', RECORD_LAST, '--require', FIX,
+            FREEZE_HARDENING_DRIVER, JSON.stringify([OFF_ENGINE, OFF_BIN, ENGINE, safeDir])],
+        { env: childEnv({ home: OFF_HOME }), encoding: 'utf8', timeout: 10000 },
+    ).trim().split('\n').pop());
+    assert.strictEqual(res['spawnSync-throwOnce-arg'], 'once', 'spawnSync throw-once arg fell back to raw arguments');
+    assert.strictEqual(res['execFileSync-throwOnce-getter'], 'once', 'execFileSync throw-once getter fell back to raw arguments');
+    assert.strictEqual(res['shell-throwOnce-arg'], 'once', 'shell throw-once arg fell back to raw arguments');
+    assert.strictEqual(res.shellFlipReadCount, 1, 'options.shell getter was read more than once');
+    assert.strictEqual(res.shellFlipPassed[3].shell, false, 'options.shell was not frozen on pass-through');
+    assert.strictEqual(res.envPathReadCount, 1, 'options.env.PATH getter was read more than once');
+    assert.strictEqual(res.envPathPassed[3].env.PATH, '/usr/bin', 'options.env.PATH was not frozen on pass-through');
+    assert.strictEqual(res.execSyncCwdReadCount, 1, 'execSync options.cwd getter was read more than once');
+    assert.strictEqual(res.execSyncCwdPassed[2].cwd, safeDir, 'execSync options.cwd was not frozen on pass-through');
+    assert.strictEqual(res.fakeUrlCwdPassed[3].cwd, require('url').pathToFileURL(safeDir).href, 'fake URL cwd was not frozen to its first path');
+    checked += 10;
+}
+
+// HUB_NOTE symlink is unlinked and replaced with a regular 0600 file without modifying its target,
+// and relayHub destroys refused 403 upgrade sockets promptly even when the peer never sends FIN.
+{
+    const LINK_NOTE_DRIVER = path.join(tmp, 'link-note-driver.js');
+    fs.writeFileSync(LINK_NOTE_DRIVER, `
+const fs = require('fs');
+const net = require('net');
+const [engine, note, sentinel] = JSON.parse(process.argv[2]);
+fs.mkdirSync(require('path').dirname(note), { recursive: true });
+fs.writeFileSync(sentinel, 'sentinel-untouched');
+fs.chmodSync(sentinel, 0o644);
+fs.symlinkSync(sentinel, note);
+const s = net.createServer().listen(0, '127.0.0.1', () => {
+    const front = s.address().port;
+    s.close(() => {
+        const child = require('child_process').spawn(engine, ['--hub', '--hub-port=' + front]);
+        // Wait for relayHub to bind and test 403 upgrade socket closure without client FIN.
+        setTimeout(() => {
+            const client = net.connect(front, '127.0.0.1', () => {
+                client.write('GET /ws HTTP/1.1\\r\\nHost: evil.example:' + front + '\\r\\nConnection: Upgrade\\r\\nUpgrade: websocket\\r\\n\\r\\n');
+            });
+            let resp = '';
+            client.on('data', (d) => { resp += d.toString(); });
+            client.on('close', () => {
+                const sentinelText = fs.readFileSync(sentinel, 'utf8');
+                const sentinelMode = fs.statSync(sentinel).mode & 0o777;
+                const noteIsLink = fs.lstatSync(note).isSymbolicLink();
+                child.emit('exit', 0);
+                setTimeout(() => {
+                    console.log(JSON.stringify({
+                        resp403: resp.startsWith('HTTP/1.1 403 '),
+                        sentinelText,
+                        sentinelMode,
+                        noteIsLink,
+                        noteExistsAfterExit: fs.existsSync(note),
+                    }));
+                    process.exit(0);
+                }, 100);
+            });
+            client.setTimeout(3000, () => { console.error('403 upgrade socket never closed'); process.exit(1); });
+        }, 150);
+    });
+});
+`);
+    const linkHome = homeWith(SETTING_ON);
+    const linkNote = path.join(linkHome, '.vscodroid/antigravity-hub.json');
+    const sentinel = path.join(tmp, 'outside/hub-note-sentinel.txt');
+    const out = JSON.parse(execFileSync(
+        process.execPath,
+        ['--require', FAKE_ANDROID, '--require', SET_PRELOAD, '--require', RECORD_HUB, '--require', FIX,
+            LINK_NOTE_DRIVER, JSON.stringify([engineIn(linkHome), linkNote, sentinel])],
+        { env: childEnv({ home: linkHome }), encoding: 'utf8', timeout: 10000 },
+    ).trim().split('\n').pop());
+    assert.strictEqual(out.resp403, true, '403 upgrade did not return 403');
+    assert.strictEqual(out.sentinelText, 'sentinel-untouched', 'keepHubNote wrote through a symlink to the sentinel file');
+    assert.strictEqual(out.sentinelMode, 0o644, 'keepHubNote chmodded the symlink target');
+    assert.strictEqual(out.noteIsLink, false, 'keepHubNote left a symlink at HUB_NOTE');
+    assert.strictEqual(out.noteExistsAfterExit, false, 'regular HUB_NOTE was not cleaned up on exit');
+    checked += 5;
+}
+
+// freezeEnv handles function-typed env and __proto__ keys without prototype mutation; falsy options.env
+// falls back to process.env; async throwing array getter propagates; non-file URL cwd rethrows ERR_INVALID_URL_SCHEME.
+{
+    const EDGE_DRIVER = path.join(tmp, 'edge-freeze-driver.js');
+    fs.writeFileSync(EDGE_DRIVER, `
+const cp = require('child_process');
+const out = {};
+
+// 1. Function-typed env with __proto__ own property stays null-prototype with own __proto__ string.
+{
+    const fnEnv = function () {};
+    fnEnv.PATH = '/custom/bin';
+    Object.defineProperty(fnEnv, '__proto__', { value: 'polluted', enumerable: true });
+    globalThis.__last = null;
+    cp.spawn('/bin/echo', ['hi'], { env: fnEnv });
+    const passedEnv = globalThis.__last[3].env;
+    out.fnEnvPath = passedEnv.PATH;
+    out.fnEnvNullProto = Object.getPrototypeOf(passedEnv) === null;
+    out.fnEnvProtoOwn = Object.prototype.hasOwnProperty.call(passedEnv, '__proto__') ? passedEnv['__proto__'] : null;
+}
+
+// 2. Async spawn with throwing array-element getter propagates synchronously.
+{
+    const arr = [];
+    Object.defineProperty(arr, 0, { enumerable: true, get() { throw new Error('async-getter-boom'); } });
+    let err = null;
+    try { cp.spawn('/bin/echo', arr); } catch (e) { err = e.message; }
+    out.asyncGetterErr = err;
+}
+
+// 3. Non-file URL cwd rethrows ERR_INVALID_URL_SCHEME instead of silently turning into {}.
+{
+    let code = null;
+    try { cp.spawn('/bin/echo', ['hi'], { cwd: new URL('http://example.com/') }); } catch (e) { code = e.code; }
+    out.badUrlCwdCode = code;
+}
+
+console.log(JSON.stringify(out));
+`);
+    const RECORD_LAST = path.join(tmp, 'record-last.js');
+    const res = JSON.parse(execFileSync(
+        process.execPath,
+        ['--require', FAKE_ANDROID, '--require', SET_PRELOAD, '--require', RECORD_LAST, '--require', FIX, EDGE_DRIVER],
+        { env: childEnv({ home: OFF_HOME }), encoding: 'utf8', timeout: 10000 },
+    ).trim().split('\n').pop());
+    assert.strictEqual(res.fnEnvPath, '/custom/bin', 'function-typed options.env was not frozen');
+    assert.strictEqual(res.fnEnvNullProto, true, 'frozen env did not use null prototype');
+    assert.strictEqual(res.fnEnvProtoOwn, 'polluted', 'frozen env dropped or mutated __proto__ key');
+    assert.strictEqual(res.asyncGetterErr, 'async-getter-boom', 'async spawn swallowed throwing array-element getter');
+    assert.strictEqual(res.badUrlCwdCode, 'ERR_INVALID_URL_SCHEME', 'non-file URL cwd did not rethrow ERR_INVALID_URL_SCHEME');
+    checked += 5;
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`ok -- ${checked} invocations checked, the override engaged for ${cases.filter((c) => c[4] === 'linux').length}`);

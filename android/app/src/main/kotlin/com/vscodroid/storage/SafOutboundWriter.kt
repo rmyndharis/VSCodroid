@@ -556,7 +556,13 @@ internal fun SafSyncEngine.deviceIsTruncatedMirror(safDocUri: Uri, localFile: Fi
  * lets phase 2 carry the line the previous record held for a copy nobody has touched
  * since, which says no more than it said before.
  */
-internal fun SafSyncEngine.deviceMatchesMirror(safDocUri: Uri, localFile: File, deviceSize: Long, selected: OutboundSource): Boolean {
+internal fun SafSyncEngine.deviceMatchesMirror(
+    safDocUri: Uri,
+    localFile: File,
+    deviceSize: Long,
+    selected: OutboundSource,
+    digest: MessageDigest? = null,
+): Boolean {
     if (deviceSize != 0L && deviceSize != selected.attributes.size()) return false
     return try {
         withStableDocumentRead(safDocUri) {
@@ -572,6 +578,7 @@ internal fun SafSyncEngine.deviceMatchesMirror(safDocUri: Uri, localFile: File, 
                         // Only the bytes this chunk filled. Comparing the whole buffer
                         // would drag in the previous, longer chunk's tail.
                         if (!java.util.Arrays.equals(a, 0, read, b, 0, read)) return@use false
+                        digest?.update(b, 0, read)
                     }
                     @Suppress("UNREACHABLE_CODE") false
                 }
@@ -615,18 +622,18 @@ internal fun SafSyncEngine.deviceMatchesUnchangedMirror(
     localFile: File,
     deviceSize: Long,
     mirrorRoot: File,
-    onMatched: (OutboundPath, BasicFileAttributes) -> Unit = { _, _ -> },
+    onMatched: (OutboundPath, BasicFileAttributes, ByteArray) -> Boolean = { _, _, _ -> true },
 ): Boolean {
     if (anotherMirrorWritesDocument(safDocUri, mirrorRoot)) return false
     return try {
         openOutboundSource(localFile, mirrorRoot).use { selected ->
-            if (!deviceMatchesMirror(safDocUri, localFile, deviceSize, selected)) return@use false
+            val compared = MessageDigest.getInstance("SHA-256")
+            if (!deviceMatchesMirror(safDocUri, localFile, deviceSize, selected, compared)) return@use false
             val after = selected.path.attributes()
             if (!sameInboundAttributes(selected.attributes, after) ||
                 !parentIsCurrent(selected.path, localFile, mirrorRoot)
             ) return@use false
-            onMatched(selected.path, after)
-            true
+            onMatched(selected.path, after, compared.digest())
         }
     } catch (_: Exception) {
         false
@@ -884,8 +891,11 @@ internal fun SafSyncEngine.writeLocalToSafHoldingDocument(
                                 copied == after.attributes.size() && written.contentEquals(after.digest)
                             ) {
                                 requireCurrentParent(destination, delivered, mirrorRoot)
+                                // Record under localFile (where safDocUri lives on the device) rather than delivered:
+                                // if an ancestor directory was renamed in the mirror mid-stream, the queued RENAME
+                                // job has not landed on the device yet and will carry this row via renameRecordRowsUnder.
                                 recordDeliveredCopyImpl(
-                                    delivered, mirrorRoot, after.attributes.lastModifiedTime().toMillis(), copied, written,
+                                    localFile, mirrorRoot, after.attributes.lastModifiedTime().toMillis(), copied, written,
                                 )
                             }
                         }
@@ -1294,7 +1304,11 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                 val line = queued.linePath ?: queued.localPath
                 val keptFolder = declined && job.isDirectory
                 // The device holds no folder there now, nor under it, which the record of its folders says.
-                if (job.isDirectory && !keptFolder && !replacedLocally) mirrorRoot?.let { noteDeviceFolderGone(it, File(job.localPath)) }
+                if (job.isDirectory && !keptFolder && !replacedLocally) {
+                    withCurrentMemory(access) {
+                        mirrorRoot?.let { noteDeviceFolderGone(it, File(job.localPath)) }
+                    }
+                }
                 if (keptFolder) keepDeletePending(line, queued.lineKey, job.localPath)
                 if (replacedLocally || markDone(session, queued.localPath, job.localPath)) {
                     if (!keptFolder) clearDeletePending(line, queued.isDirectory, queued.lineKey)
@@ -1497,7 +1511,7 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                 val actualFile = File(localFile.parentFile, storedName)
                                 val actualMirror = mirrorNamedAsStoredImpl(storedUri, localFile, storedName, mirrorRoot)
                                 val rowsFollowed = job.previousPath?.let {
-                                    renameDeviceMemoryUnder(File(it), actualFile, rows = carried)
+                                    renameDeviceMemoryUnder(File(it), actualFile, rows = carried, directory = job.isDirectory)
                                 } ?: true
                                 val followed = carried && rowsFollowed
                                 job.mirrorRoot?.let { markHeld(it, actualMirror) }

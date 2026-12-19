@@ -174,4 +174,46 @@ class BeforeUnloadTest {
                 "the renderer's navigation with it",
         )
     }
+
+    @Test
+    fun `foreign origin beforeunload does not consume app navigation marks or fire prompt callback`() {
+        var oursChecked = 0
+        var reloadChecked = 0
+        var prompts = 0
+        val result = mockk<JsResult>(relaxed = true)
+        val chrome = VSCodroidWebChromeClient(
+            navigationIsOurs = { oursChecked++; true },
+            reloadWaits = { reloadChecked++; true },
+            onBeforeUnloadPrompt = { prompts++ },
+            editorPort = { 13337 },
+        ) { true }
+
+        val handled = chrome.onJsBeforeUnload(null, "https://example.com/page", "", result)
+
+        assertFalse(handled)
+        assertTrue(oursChecked == 0, "foreign origin consumed navigationIsOurs")
+        assertTrue(reloadChecked == 0, "foreign origin consumed reloadWaits")
+        assertTrue(prompts == 0, "foreign origin triggered editor prompt callback")
+        verify(exactly = 0) { result.confirm() }
+        verify(exactly = 0) { result.cancel() }
+    }
+
+    @Test
+    fun `empty url is declined when editor port is active and previousEditorPort matches port transitions`() {
+        var oursChecked = 0
+        val result = mockk<JsResult>(relaxed = true)
+        val chrome = VSCodroidWebChromeClient(
+            navigationIsOurs = { oursChecked++; true },
+            editorPort = { 24444 },
+            previousEditorPort = { 13337 },
+        ) { true }
+
+        assertFalse(chrome.onJsBeforeUnload(null, "", "", result))
+        assertFalse(chrome.onJsBeforeUnload(null, null, "", result))
+        assertTrue(oursChecked == 0, "null/empty url must not consume editor marks when port is active")
+
+        assertTrue(chrome.onJsBeforeUnload(null, "http://127.0.0.1:13337/", "", result))
+        assertTrue(oursChecked == 1, "previousEditorPort must allow beforeunload from retiring workbench")
+        verify(exactly = 1) { result.confirm() }
+    }
 }

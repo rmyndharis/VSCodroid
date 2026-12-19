@@ -653,6 +653,42 @@ class CrossPortLoopbackIsolationTest {
             ),
             "direct helper localhost",
         )
+        assertForbidden(
+            VSCodroidWebViewClient.interceptCrossPortLoopback(
+                request(scheme = "https", host = "127.0.0.1", port = EDITOR_PORT), EDITOR_PORT,
+            ),
+            "https on active editor port must fail closed",
+        )
+    }
+
+    @Test
+    fun `ServiceWorkerClient refuses prefixed root path and trustedAuthOrigin rejects userinfo and handles WHATWG queries`() {
+        val sw = serviceWorkerClient(port = EDITOR_PORT)
+        assertForbidden(
+            sw.shouldInterceptRequest(
+                request(
+                    scheme = "http",
+                    host = "127.0.0.1",
+                    port = EDITOR_PORT,
+                    encodedPath = "/code-12345/",
+                    method = "GET",
+                ),
+            ),
+            "SW prefixed root path must be refused",
+        )
+        val authOriginMethod = VSCodroidWebViewClient::class.java
+            .getDeclaredMethod("trustedAuthOrigin", String::class.java)
+            .apply { isAccessible = true }
+        val c = client(port = EDITOR_PORT)
+        assertEquals(
+            "http://127.0.0.1:$EDITOR_PORT",
+            authOriginMethod.invoke(c, "http://127.0.0.1:$EDITOR_PORT/?a=[1]&b=%20#frag[0]"),
+            "valid editor origin with WHATWG query/fragment chars must be trusted",
+        )
+        assertNull(
+            authOriginMethod.invoke(c, "http://user@127.0.0.1:$EDITOR_PORT/"),
+            "editor URL carrying userinfo must not be trusted",
+        )
     }
 
     private companion object {

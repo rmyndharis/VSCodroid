@@ -325,7 +325,7 @@ derive_wrapper_line_samples() {
 # Auto-detect adb if not in PATH
 if ! command -v adb &>/dev/null; then
     for candidate in \
-        "$HOME/Library/Android/sdk/platform-tools/adb" \
+        "${HOME:-__none__}/Library/Android/sdk/platform-tools/adb" \
         "${ANDROID_HOME:-__none__}/platform-tools/adb" \
         "${ANDROID_SDK_ROOT:-__none__}/platform-tools/adb"; do
         if [ -x "$candidate" ]; then
@@ -351,9 +351,13 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --skip-build)  SKIP_BUILD=true ;;
         --skip-install) SKIP_INSTALL=true ;;
-        --device)      DEVICE="$2"; shift ;;
+        --device)
+            [ $# -ge 2 ] || { echo "--device requires a device serial"; exit 1; }
+            DEVICE="$2"; shift ;;
         --verbose)     VERBOSE=true ;;
-        --timeout)     TIMEOUT="$2"; shift ;;
+        --timeout)
+            [ $# -ge 2 ] || { echo "--timeout requires a number of seconds"; exit 1; }
+            TIMEOUT="$2"; shift ;;
         --self-check)  SELF_CHECK=true ;;
         --instrumented) INSTRUMENTED=true ;;
         --minified)    MINIFIED=true ;;

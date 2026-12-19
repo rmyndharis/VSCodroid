@@ -92,13 +92,13 @@ internal fun MainActivity.adoptWorkbenchFolder(folderPath: String, pagePath: Str
         //
         // The note is disk work beside it: a page on the copy's named path is
         // recorded, and a page on its hash path gets a named path to move to.
-        val folder = withContext(Dispatchers.IO) {
-            safManager.folderForOpenedPath(folderPath)
+        val (folder, mirror) = withContext(Dispatchers.IO) {
+            val found = safManager.folderForOpenedPath(folderPath)
                 ?.also { safManager.noteOpened(folderPath, it) }
+            found to SafStorageManager.mirrorNameFor(
+                folderPath, Environment.getSafMirrorsDir(this@adoptWorkbenchFolder),
+            )
         }
-        val mirror = SafStorageManager.mirrorNameFor(
-            folderPath, Environment.getSafMirrorsDir(this@adoptWorkbenchFolder),
-        )
         if (folder == null) {
             if (mirror != null && mirror != ungrantedMirrorNoticed) {
                 Logger.w(
@@ -162,6 +162,7 @@ internal suspend fun MainActivity.chooseSafFolder(uri: Uri) {
 internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath: String? = null) {
     if (!safManager.claimMirrorOpen(safManager.getMirrorDir(uri))) {
         AppNotices.showNotice(this, R.string.saf_folder_unavailable, Toast.LENGTH_LONG)
+        if (navigate) showOwedWorkspaceQuestion()
         return
     }
     // The mirror's name and never the tree URI. A SAF tree URI spells the
@@ -208,6 +209,7 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
         // the open ahead of this one is what decides which watcher a failure
         // here has to put back.
         val previouslyWatched = watchedSafFolder
+        var navigated = false
         try {
             // An adoption answers a page load, and the page may have moved on
             // while this waited its turn: the open ahead of it navigated (a
@@ -388,10 +390,12 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
                 // it needs; gating the whole branch on the port let the editor
                 // open the folder remembered before this one.
                 if (serverPort > 0 && nodeService?.isServerReady() == true) {
+                    navigated = true
                     navigateToFolder(serverPort, target)
                 } else {
                     Logger.i(tag, "The server is not serving; opening the folder once it is")
                     if (!rememberWorkspaceFolder(target)) return@launch
+                    if (serverPort > 0) navigated = true
                     if (serverPort > 0) retryServerStart()
                 }
             }
@@ -494,6 +498,7 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
             // rather than one to introduce.
             if (syncingFolder == uri) syncingFolder = null
             deviceFolderOpens.unlock()
+            if (navigate && !navigated) showOwedWorkspaceQuestion()
         }
     }
 }
@@ -540,12 +545,15 @@ internal suspend fun MainActivity.restoreWatcherAfterFailure(
         withContext(Dispatchers.IO) { safManager.dropStoppedFolderRecording() }
         return false
     }
-    withContext(Dispatchers.IO) { safManager.startFileWatcher(mirrorDir, uri) }
+    val mirrorsRoot = withContext(Dispatchers.IO) {
+        safManager.startFileWatcher(mirrorDir, uri)
+        Environment.getSafMirrorsDir(this@restoreWatcherAfterFailure)
+    }
     beginWatching(mirrorDir, uri)
     Logger.i(tag, "Restored the previous folder's watcher after a failed switch")
     // An adoption fails for the folder the page is already on, and the watcher that goes back is on the one it
     // left: the page's folder has none then, and the caller must not call it unaffected.
-    val pageMirror = SafStorageManager.mirrorNameFor(openWorkspaceFolder, Environment.getSafMirrorsDir(this))
+    val pageMirror = SafStorageManager.mirrorNameFor(openWorkspaceFolder, mirrorsRoot)
     if (!writeBackCoversPage(mirrorDir.name, pageMirror)) {
         Logger.w(tag, "The page shows another device folder copy than the one watched again; nothing syncs it")
         return false

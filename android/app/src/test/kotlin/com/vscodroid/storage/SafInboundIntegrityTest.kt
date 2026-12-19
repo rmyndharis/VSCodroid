@@ -453,6 +453,34 @@ class SafInboundIntegrityTest : SafInitialSyncTestBase() {
         assertEquals(listOf("notes.txt"), lost)
     }
 
+    @Test
+    fun `restampUnchangedMirror detects same-length concurrent edit and restores mtime forward`() {
+        val engine = SafSyncEngine(context)
+        val local = mirrorFile("notes.txt").apply {
+            writeText("aaaa")
+            assertTrue(setLastModified(DEVICE_TIME + 5_000L))
+        }
+        val expectedDigest = java.security.MessageDigest.getInstance("SHA-256").digest("aaaa".toByteArray())
+        engine.openOutboundPath(local, mirror).use { destination ->
+            val before = destination.attributes()
+            // Concurrent same-length edit lands before restamp completes.
+            local.writeText("bbbb")
+            val result = engine.restampUnchangedMirror(
+                destination,
+                local,
+                mirror,
+                before,
+                expectedDigest,
+                DEVICE_TIME,
+            )
+            assertEquals(null, result, "concurrent same-length edit must not pass restamp verification")
+            assertTrue(
+                local.lastModified() >= DEVICE_TIME + 1_000L,
+                "mtime must be restored forward past targetModified so newer bytes are not masked: ${local.lastModified()}",
+            )
+        }
+    }
+
     private fun write(engine: SafSyncEngine, file: File, relative: String) {
         val method = SafSyncEngine::class.java.getDeclaredMethod(
             "processWriteBack", WatchSession::class.java, SyncJob::class.java,

@@ -320,10 +320,21 @@ internal fun isWorkbenchUrl(url: String?, port: Int): Boolean {
     // written as a type is a seed there too, so `val uri: Uri` is the same
     // mistake spelled differently. The conservatism is the point, so the alias
     // is what has to go.
-    val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+    val base = url.substringBefore('#').substringBefore('?')
+    val parsed = runCatching { java.net.URI(base) }.getOrNull() ?: return false
+    if (!parsed.scheme.equals("http", ignoreCase = true) || parsed.rawUserInfo != null) return false
     val hostName = parsed.host ?: return false
     return hostName == "127.0.0.1" && parsed.port == port &&
         isWorkbenchPath(parsed.path)
+}
+
+internal fun workbenchUrlPort(url: String?): Int {
+    if (url.isNullOrEmpty()) return 0
+    val base = url.substringBefore('#').substringBefore('?')
+    val parsed = runCatching { java.net.URI(base) }.getOrNull() ?: return 0
+    if (!parsed.scheme.equals("http", ignoreCase = true) || parsed.rawUserInfo != null) return 0
+    if (parsed.host != "127.0.0.1" || parsed.port <= 0 || !isWorkbenchPath(parsed.path)) return 0
+    return parsed.port
 }
 
 /**

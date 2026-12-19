@@ -313,11 +313,11 @@ class PackReleaseOutcomeTest {
     @Test
     fun `a pack that throws does not stop the packs behind it`() {
         plentyOfRoom()
-        // Ruby comes first in ToolchainRegistry.available, and its manifest is
-        // not JSON, so JSONObject throws out of the middle of its install.
-        playHolds("toolchain_ruby")
-        File(filesDir, "delivered/toolchain_ruby").mkdirs()
-        File(filesDir, "delivered/toolchain_ruby/toolchain_ruby.json").writeText("not json at all")
+        // Ruby comes first in ToolchainRegistry.available; simulate an unexpected failure
+        // reading its delivered location so reconcileOnePack throws into the per-pack catch.
+        val brokenLocation = mockk<AssetPackLocation>()
+        every { brokenLocation.assetsPath() } throws IllegalStateException("broken pack location")
+        every { packManager.getPackLocation("toolchain_ruby") } returns brokenLocation
         // Java is behind it and is pure duplicate storage: already recorded as
         // installed, with a delivery nobody released.
         recordInstalled("java")
@@ -328,7 +328,7 @@ class PackReleaseOutcomeTest {
 
         drained(manager)
         // The premise, without which the case passes whatever the catch wraps:
-        // Ruby's install threw out of the reconcile, into the catch for that pack.
+        // Ruby's reconcile threw into the catch for that pack.
         verify { Logger.w(any(), match { it.startsWith("Could not reconcile toolchain_ruby:") }, any()) }
         verify(exactly = 1) { packManager.removePack("toolchain_java") }
     }

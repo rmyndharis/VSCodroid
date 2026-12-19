@@ -30,7 +30,20 @@ internal class WorkspaceQuestion(
     val files: List<String> = emptyList(),
     val links: List<String> = emptyList(),
     val unchecked: List<String> = emptyList(),
-)
+) {
+    /** Stable signature of the dialog's visible content so refreshed details update the dialog. */
+    fun dialogSignature(): String = buildString {
+        append(key).append('\u0000')
+        append(name).append('\u0000')
+        append(readable).append('\u0000')
+        append(workspace).append('\u0000')
+        append(untrusted.joinToString("\u0001")).append('\u0000')
+        append(members.joinToString("\u0001")).append('\u0000')
+        append(files.joinToString("\u0001")).append('\u0000')
+        append(links.joinToString("\u0001")).append('\u0000')
+        append(unchecked.joinToString("\u0001"))
+    }
+}
 
 /**
  * Holds the load of a folder the person has not trusted, asks, and acts on the answer.
@@ -275,11 +288,12 @@ internal fun questionAction(
     canShow: Boolean,
     shownKey: String?,
     otherDialogUp: Boolean = false,
+    shownSignature: String? = null,
 ): QuestionAction = when {
     question == null -> if (shownKey != null) QuestionAction.DROP else QuestionAction.NOTHING
     trusted -> QuestionAction.PROCEED
     !canShow || otherDialogUp -> QuestionAction.NOTHING
-    shownKey == question.key -> QuestionAction.NOTHING
+    shownKey == question.key && (shownSignature == null || shownSignature == question.dialogSignature()) -> QuestionAction.NOTHING
     else -> QuestionAction.SHOW
 }
 

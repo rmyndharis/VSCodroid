@@ -141,6 +141,9 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
             val zipFile = File(tempDir, "$packName.zip")
             val extractDir = File(tempDir, packName)
             var stagingCreated = false
+            var failureToReport: ToolchainFailure? = null
+            var pendingDispatch: (() -> Unit)? = null
+            var unexpectedError: Throwable? = null
 
             try {
                 if (download.cancelled) {
@@ -161,7 +164,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                         "Not enough disk space: ${availableBytes / 1_000_000} MB available, " +
                             "${requiredBytes / 1_000_000} MB required",
                     )
-                    manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
+                    failureToReport = ToolchainFailure.STORAGE
                     return@execute
                 }
 
@@ -172,7 +175,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                         manager.tag,
                         "Could not prepare ${stagingBase.name}/toolchain-download for $packName; path is redirected or not a directory",
                     )
-                    manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
+                    failureToReport = ToolchainFailure.STORAGE
                     return@execute
                 }
                 stagingCreated = true
@@ -211,7 +214,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                         "Digest mismatch for $packName: the release publishes $expectedDigest, " +
                             "the download hashes to $actualDigest. Not installing it.",
                     )
-                    manager.failState(packName, ToolchainFailure.DIGEST, download.transferId)
+                    failureToReport = ToolchainFailure.DIGEST
                     return@execute
                 }
                 Logger.i(manager.tag, "$packName matches the digest the release publishes")
@@ -227,27 +230,27 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                 if (!ensureUnredirectedDir(stagingBase, downloadRoot) ||
                     !hasUnredirectedParent(stagingBase, extractDir)
                 ) {
-                    manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
+                    failureToReport = ToolchainFailure.STORAGE
                     return@execute
                 }
                 StorageManager.deleteRecursive(extractDir, stagingAppRoot)
                 if (pathExistsNoFollow(extractDir)) {
-                    manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
+                    failureToReport = ToolchainFailure.STORAGE
                     return@execute
                 }
                 if (!ensureUnredirectedDir(stagingBase, extractDir)) {
-                    manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
+                    failureToReport = ToolchainFailure.STORAGE
                     return@execute
                 }
                 try {
-                    extractZip(zipFile, extractDir, isCancelled = { download.cancelled })
+                    extractZip(zipFile, extractDir, stagingAppRoot, isCancelled = { download.cancelled })
                 } catch (e: IOException) {
                     if (download.cancelled) {
                         Logger.i(manager.tag, "HTTP download cancelled for $packName")
                         return@execute
                     }
                     Logger.e(manager.tag, "Could not unpack $packName", e)
-                    manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
+                    failureToReport = ToolchainFailure.STORAGE
                     return@execute
                 }
                 zipFile.delete()
@@ -267,46 +270,46 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                             "Not enough disk space to replace $packName: " +
                                 "${free / 1_000_000} MB available, ${needed / 1_000_000} MB required",
                         )
-                        manager.failState(packName, ToolchainFailure.STORAGE, download.transferId)
+                        failureToReport = ToolchainFailure.STORAGE
                         return@execute
                     }
                 }
 
-                manager.installFromStaging(packName, extractDir, download.transferId)
+                pendingDispatch = manager.installFromStagingOutcome(packName, extractDir, download).second
             } catch (e: ManifestSignatureInvalid) {
                 if (download.cancelled) {
                     Logger.i(manager.tag, "HTTP download cancelled for $packName")
                 } else {
                     Logger.e(manager.tag, "Digest manifest signature check failed for $packName", e)
-                    manager.failState(packName, ToolchainFailure.DIGEST, download.transferId)
+                    failureToReport = ToolchainFailure.DIGEST
                 }
             } catch (e: ReleaseMismatch) {
                 if (download.cancelled) {
                     Logger.i(manager.tag, "HTTP download cancelled for $packName")
                 } else {
                     Logger.e(manager.tag, "Digest manifest is not from the release $packName was pinned to", e)
-                    manager.failState(packName, ToolchainFailure.WRONG_RELEASE, download.transferId)
+                    failureToReport = ToolchainFailure.WRONG_RELEASE
                 }
             } catch (e: MissingFromRelease) {
                 if (download.cancelled) {
                     Logger.i(manager.tag, "HTTP download cancelled for $packName")
                 } else {
                     Logger.e(manager.tag, "Not published in the release: $packName", e)
-                    manager.failState(packName, ToolchainFailure.NOT_PUBLISHED, download.transferId)
+                    failureToReport = ToolchainFailure.NOT_PUBLISHED
                 }
             } catch (e: IOException) {
                 if (download.cancelled) {
                     Logger.i(manager.tag, "HTTP download cancelled for $packName")
                 } else {
                     Logger.e(manager.tag, "HTTP download failed for $packName", e)
-                    manager.failState(packName, ToolchainFailure.NETWORK, download.transferId)
+                    failureToReport = ToolchainFailure.NETWORK
                 }
             } catch (e: SecurityException) {
                 if (download.cancelled) {
                     Logger.i(manager.tag, "HTTP download cancelled for $packName")
                 } else {
                     Logger.e(manager.tag, "Zip security violation for $packName", e)
-                    manager.failState(packName, ToolchainFailure.CORRUPT, download.transferId)
+                    failureToReport = ToolchainFailure.CORRUPT
                 }
             } catch (e: Exception) {
                 // Concurrent HttpURLConnection.disconnect() on cancel can surface non-IOException
@@ -315,15 +318,33 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                     Logger.i(manager.tag, "HTTP download cancelled for $packName")
                 } else {
                     Logger.e(manager.tag, "Unexpected error downloading $packName", e)
-                    manager.failState(packName, ToolchainFailure.INTERNAL, download.transferId)
+                    failureToReport = ToolchainFailure.INTERNAL
                 }
+            } catch (t: Throwable) {
+                unexpectedError = t
+                throw t
             } finally {
-                val heldThePack = synchronized(download) { ToolchainManager.httpDownloads.remove(packName, download) }
                 if (stagingCreated && hasUnredirectedParent(stagingBase, tempDir)) {
                     StorageManager.deleteRecursive(tempDir, stagingAppRoot)
                 }
-                if (heldThePack && download.cancelled) {
-                    manager.reportState(packName, AssetPackStatus.CANCELED, 0, download.transferId)
+                val (heldThePack, cancelled, alreadyReported) = synchronized(download) {
+                    val held = ToolchainManager.httpDownloads.remove(packName, download)
+                    val wasReported = download.terminalReported
+                    if (held && !wasReported && (pendingDispatch != null || download.cancelled || failureToReport != null || unexpectedError != null)) {
+                        download.terminalReported = true
+                    }
+                    Triple(held, download.cancelled, wasReported)
+                }
+                if (pendingDispatch != null) {
+                    pendingDispatch.invoke()
+                } else if (heldThePack && !alreadyReported) {
+                    if (cancelled) {
+                        manager.reportState(packName, AssetPackStatus.CANCELED, 0, download.transferId)
+                    } else if (failureToReport != null) {
+                        manager.failState(packName, failureToReport, download.transferId)
+                    } else if (unexpectedError != null) {
+                        manager.failState(packName, ToolchainFailure.INTERNAL, download.transferId)
+                    }
                 }
             }
         }
@@ -754,6 +775,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
     private fun extractZip(
         zipFile: File,
         destDir: File,
+        appRoot: File?,
         isCancelled: () -> Boolean = { false },
         maxBytes: Long = MAX_EXTRACT_BYTES,
         maxEntries: Int = MAX_EXTRACT_ENTRIES,
@@ -761,7 +783,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
         extractToolchainZip(
             zipFile = zipFile,
             destDir = destDir,
-            appRoot = manager.context.filesDir.parentFile,
+            appRoot = appRoot,
             isCancelled = isCancelled,
             maxBytes = maxBytes,
             maxEntries = maxEntries,

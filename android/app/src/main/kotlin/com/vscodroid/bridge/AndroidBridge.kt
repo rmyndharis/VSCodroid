@@ -1894,10 +1894,17 @@ class AndroidBridge(
                 // The type only, the first word of the first line, so the comment that follows
                 // it is never reported.
                 val content = readPublicKeyFile(pubFile) ?: continue
-                val parts = content.trim().lineSequence().first().split(" ", limit = 2)
+                val keyType = content.trim()
+                    .lineSequence()
+                    .firstOrNull()
+                    ?.trim()
+                    ?.split(Regex("\\s+"), limit = 2)
+                    ?.firstOrNull()
+                    ?.ifEmpty { null }
+                    ?: "unknown"
                 keys.put(JSONObject().apply {
                     put("name", pubFile.name.removeSuffix(".pub"))
-                    put("type", if (parts.isNotEmpty()) parts[0] else "unknown")
+                    put("type", keyType)
                 })
             } catch (e: Exception) {
                 Logger.d(tag, "Failed to read SSH key ${pubFile.name}: ${e.message}")
