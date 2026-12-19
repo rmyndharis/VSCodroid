@@ -17,7 +17,7 @@ resolved-termux-tools.tsv	bash	pool/main/b/bash/bash_5.3.20_aarch64.deb	26b5b3ab
 resolved-termux-tools.tsv	c-ares	pool/main/c/c-ares/c-ares_1.34.9_aarch64.deb	623d84855e176f3f2a415d24c0e1d2f529356f4b5439bb3313e6d7ff0da4585c
 resolved-termux-tools.tsv	findutils	pool/main/f/findutils/findutils_4.11.0_aarch64.deb	6922198895b41394aad417b9793c3bc9b336a4d83bae310346fc1a2ca97abbd3
 resolved-termux-tools.tsv	git	pool/main/g/git/git_2.56.1-2_aarch64.deb	56ffa6bdaefded94efe076bfa3957c3bc188f812e11a6738546f4a0114a1236f
-resolved-termux-tools.tsv	krb5	pool/main/k/krb5/krb5_1.22.4-1_aarch64.deb	4c06a6cdc8eee6358cfe3b91373df33b8e9d66471973b53ce6c7e485bbb174ee
+resolved-termux-tools.tsv	krb5	pool/main/k/krb5/krb5_1.22.5_aarch64.deb	768a2d00180a2409a896e7bccb847e8edf0bb41c310806bfffc58a081b032a61
 resolved-termux-tools.tsv	ldns	pool/main/l/ldns/ldns_1.9.2-1_aarch64.deb	4033e5ef8a4a1b44f1a250b9a88b0b19ae960b8b5652100f7ac6cfcbef50e8ee
 resolved-termux-tools.tsv	libandroid-glob	pool/main/liba/libandroid-glob/libandroid-glob_0.6-3_aarch64.deb	2276ae8adedf0db76c2f4ffc94cc4cceb2f4f5d78e021b54e2e046d1233e7826
 resolved-termux-tools.tsv	libandroid-support	pool/main/liba/libandroid-support/libandroid-support_29-1_aarch64.deb	f2f145d6135ad4843ac9670153be3e3944dc1e6f1736d46d2306c28f2b86f517

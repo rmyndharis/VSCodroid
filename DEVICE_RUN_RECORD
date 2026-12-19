@@ -12,7 +12,7 @@ download-npm abc1b77327b8edd486bf64db14d4ea8bf0fe19c3
 wheelhouse 68ccc8bd783ecffb5c2be59568a065e841911416
 server-name vscode-reh-web-linux-arm64-1.150.0.tar.gz
 server-sha256 60f01c41a1936dbe997ec8ba0c8c487df9566f49e8729c0b8ed76c71909f3c44
-packages-sha256 f7942c416f41966c8bedeed918e6ba04892b48ef40b897e6dc58e48eec3cb049
+packages-sha256 f1086665b94d329b2e43583815d0641b7055eb1d61fc934f75a6eabe11eb4392
 tests 159
 failures 0
 errors 0
@@ -20,8 +20,8 @@ skipped 2
 api 29
 abi arm64-v8a
 device google/sdk_gphone64_arm64/emulator64_arm64:10/QSR1.211112.011/13135432:userdebug/dev-keys
-date 2026-12-19T12:57:00Z
-commit 86f2c76f9eaf
+date 2026-12-19T15:24:35Z
+commit 0fc12189c178
 [run]
 main-tree 4af17c4b863b2aabe2576ce5cb6b699efce281f9
 androidtest-tree 419712fb61c4cf069c28d4e47ae524e06b0a2a1e
@@ -35,7 +35,7 @@ download-npm abc1b77327b8edd486bf64db14d4ea8bf0fe19c3
 wheelhouse 68ccc8bd783ecffb5c2be59568a065e841911416
 server-name vscode-reh-web-linux-arm64-1.150.0.tar.gz
 server-sha256 60f01c41a1936dbe997ec8ba0c8c487df9566f49e8729c0b8ed76c71909f3c44
-packages-sha256 f7942c416f41966c8bedeed918e6ba04892b48ef40b897e6dc58e48eec3cb049
+packages-sha256 f1086665b94d329b2e43583815d0641b7055eb1d61fc934f75a6eabe11eb4392
 tests 159
 failures 0
 errors 0
@@ -43,6 +43,6 @@ skipped 2
 api 36
 abi arm64-v8a
 device google/sdk_gphone64_arm64/emu64a:16/BE4B.251210.005/14574095:user/release-keys
-date 2026-12-19T13:01:37Z
-commit 86f2c76f9eaf
-digest ee9a28e3936e416b80de4ea8141c1dfc67489a00a15916a5cfdf6730fb8f68b0
+date 2026-12-19T15:28:09Z
+commit 0fc12189c178
+digest 03f8ae1838ae8ade2f8689f23dfcab5dfd92d7810c3770edfea3871ab4dccb3c
