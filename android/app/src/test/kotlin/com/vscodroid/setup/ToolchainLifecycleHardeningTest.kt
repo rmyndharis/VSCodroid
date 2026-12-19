@@ -1675,4 +1675,49 @@ class ToolchainLifecycleHardeningTest {
         assertFalse(usrBinElf.canExecute(), "repair walked a top-level shared usr/bin installRoot")
         assertFalse(linkedTargetElf.canExecute(), "repair followed a symlinked installRoot")
     }
+
+    @Test
+    fun `claimPack for delivered pack refuses while an HTTP download holds the same pack`() {
+        httpDownloadsMap()["toolchain_java"] = newDownloadToken()
+        val mgr = manager()
+        assertFalse(
+            mgr.claimPackInternal("toolchain_java", readsDeliveredPack = true),
+            "delivered pack claim succeeded while an HTTP download held toolchain_java",
+        )
+        httpDownloadsMap().remove("toolchain_java")
+        assertTrue(mgr.claimPackInternal("toolchain_java", readsDeliveredPack = true))
+        mgr.releasePackClaimInternal("toolchain_java")
+    }
+
+    @Test
+    fun `late cancel during HTTP installFromStaging never emits CANCELED after COMPLETED`() {
+        val packDir = File(filesDir, "pack-late-cancel").apply {
+            mkdirs()
+            File(this, "toolchain_java.json").writeText(
+                """{"name":"java","displayName":"Java","installRoot":"usr/opt/java","binaries":["usr/opt/java/bin/java"]}""",
+            )
+            File(this, "usr/opt/java/bin").mkdirs()
+            File(this, "usr/opt/java/bin/java").writeText("java")
+        }
+        val mgr = manager()
+        val download = ToolchainManager.HttpDownload()
+        ToolchainManager.httpDownloads["toolchain_java"] = download
+
+        val statuses = Collections.synchronizedList(mutableListOf<Int>())
+        mgr.onStateChange = { _, status, _, _, _ ->
+            statuses += status
+            if (status == AssetPackStatus.COMPLETED) {
+                assertFalse(
+                    mgr.cancel("toolchain_java"),
+                    "cancel after terminal COMPLETED must not report another pending end",
+                )
+            }
+        }
+
+        val ok = mgr.installFromStaging("toolchain_java", packDir, download)
+        assertTrue(ok)
+        assertEquals(listOf(AssetPackStatus.COMPLETED), statuses)
+        assertFalse(ToolchainManager.httpDownloads.containsKey("toolchain_java"))
+        assertTrue(download.terminalReported)
+    }
 }

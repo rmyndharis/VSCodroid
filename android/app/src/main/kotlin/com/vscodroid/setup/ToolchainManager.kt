@@ -93,10 +93,27 @@ class ToolchainManager(internal val context: Context) {
      */
     var onStateChange: ((String, Int, Int, ToolchainFailure?, Long?) -> Unit)? = null
 
+    /** Marks an active HTTP transfer terminal and drops it from [httpDownloads] before dispatching its final status. */
+    private fun markHttpTransferTerminal(packName: String, transferId: Long?) {
+        if (transferId == null) return
+        val transfer = httpDownloads[packName] ?: return
+        if (transfer.transferId != transferId) return
+        synchronized(transfer) {
+            transfer.terminalReported = true
+            httpDownloads.remove(packName, transfer)
+        }
+    }
+
     /** Progress or success. Never a failure: those go through [fail]. */
     private fun report(packName: String, status: Int, percent: Int, transferId: Long? = null) {
         if (status == AssetPackStatus.COMPLETED || status == AssetPackStatus.CANCELED) {
             synchronized(this) { playRequests.remove(packName) }
+        }
+        if (status == AssetPackStatus.COMPLETED ||
+            status == AssetPackStatus.CANCELED ||
+            status == AssetPackStatus.UNKNOWN
+        ) {
+            markHttpTransferTerminal(packName, transferId)
         }
         onStateChange?.invoke(packName, status, percent, null, transferId)
     }
@@ -108,6 +125,7 @@ class ToolchainManager(internal val context: Context) {
     private fun fail(packName: String, why: ToolchainFailure, transferId: Long? = null) {
         Logger.e(tag, "Toolchain ${redactToken(packName)} failed: $why")
         synchronized(this) { playRequests.remove(packName) }
+        markHttpTransferTerminal(packName, transferId)
         onStateChange?.invoke(packName, AssetPackStatus.FAILED, 0, why, transferId)
     }
 
@@ -144,6 +162,7 @@ class ToolchainManager(internal val context: Context) {
     internal class HttpDownload {
         val transferId = nextHttpTransfer.incrementAndGet()
         @Volatile var cancelled = false
+        @Volatile var terminalReported = false
         @Volatile var percent = 0
         @Volatile var activeConnection: HttpURLConnection? = null
 
@@ -460,11 +479,15 @@ class ToolchainManager(internal val context: Context) {
         val transfer = httpDownloads[info.packName]
         var connToClose: HttpURLConnection? = null
         val transferReportsItsEnd = transfer != null && synchronized(transfer) {
-            transfer.cancelled = true
-            @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-            (transfer as Object).notifyAll()
-            connToClose = transfer.activeConnection
-            httpDownloads[info.packName] === transfer
+            if (transfer.terminalReported) {
+                false
+            } else {
+                transfer.cancelled = true
+                @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+                (transfer as Object).notifyAll()
+                connToClose = transfer.activeConnection
+                httpDownloads[info.packName] === transfer
+            }
         }
         connToClose?.let(httpDownloader::disconnectAsync)
         synchronized(this) { playRequests.remove(info.packName) }
@@ -675,7 +698,7 @@ class ToolchainManager(internal val context: Context) {
 
     private fun claimPack(packName: String, readsDeliveredPack: Boolean = true): Boolean =
         synchronized(packOperationLock) {
-            (!readsDeliveredPack || packName !in packRemovalsInFlight) &&
+            (!readsDeliveredPack || (packName !in packRemovalsInFlight && !httpDownloads.containsKey(packName))) &&
                 installsInFlight.add(packName)
         }
 
@@ -776,6 +799,34 @@ class ToolchainManager(internal val context: Context) {
 
     internal fun installFromStaging(packName: String, extractDir: File, transferId: Long?): Boolean =
         installFromDirectory(packName, extractDir, readsDeliveredPack = false, transferId = transferId)
+
+    /**
+     * Atomically claims [installsInFlight] for an active HTTP [download] while keeping the
+     * transfer visible in [httpDownloads] until its terminal status is reported.
+     */
+    internal fun installFromStaging(
+        packName: String,
+        extractDir: File,
+        download: HttpDownload,
+    ): Boolean {
+        val claimed = synchronized(packOperationLock) {
+            synchronized(download) {
+                !download.cancelled && installsInFlight.add(packName)
+            }
+        }
+        if (!claimed) {
+            if (!download.cancelled) {
+                Logger.i(tag, "Another install already holds $packName; leaving it to that one")
+                report(packName, AssetPackStatus.UNKNOWN, 0, download.transferId)
+            }
+            return false
+        }
+        return try {
+            installFromDirectoryHoldingPack(packName, extractDir, download.transferId)
+        } finally {
+            releasePackClaim(packName)
+        }
+    }
 
     /**
      * The install itself, with the pack already claimed by the caller.

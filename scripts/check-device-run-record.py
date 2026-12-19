@@ -16,7 +16,8 @@ one API level and holds:
 
   * the git TREE/BLOB/glob ids of android/app/src/main, android/app/src/androidTest,
     android/app/build.gradle.kts, android/gradle/libs.versions.toml, scripts/*.c,
-    scripts/download-extensions.sh, scripts/download-npm.sh, and wheelhouse.json. Git object
+    scripts/exec-table-row.h, scripts/termux-exec.patch, scripts/download-extensions.sh,
+    scripts/download-npm.sh, and wheelhouse.json. Git object
     ids, unlike a commit id, survive a squash merge, so a record made on a branch holds on
     main when those inputs did not change;
   * the server the run was made against: the name and sha256 of the tarball in server/, which
@@ -71,6 +72,8 @@ TREES = (
     ("app-build", "android/app/build.gradle.kts"),
     ("versions", "android/gradle/libs.versions.toml"),
     ("scripts-c", "scripts/*.c"),
+    ("exec-table-row-h", "scripts/exec-table-row.h"),
+    ("termux-exec-patch", "scripts/termux-exec.patch"),
     ("download-extensions", "scripts/download-extensions.sh"),
     ("download-npm", "scripts/download-npm.sh"),
     ("wheelhouse", "wheelhouse.json"),
@@ -81,6 +84,8 @@ MINIFIED_TREES = (
     ("versions", "android/gradle/libs.versions.toml"),
     ("keep-rules", KEEP_RULES),
     ("scripts-c", "scripts/*.c"),
+    ("exec-table-row-h", "scripts/exec-table-row.h"),
+    ("termux-exec-patch", "scripts/termux-exec.patch"),
     ("download-extensions", "scripts/download-extensions.sh"),
     ("download-npm", "scripts/download-npm.sh"),
     ("wheelhouse", "wheelhouse.json"),
@@ -93,11 +98,13 @@ BASE_PACKAGE_TSVS = (
 )
 NUMBERS = ("tests", "failures", "errors", "skipped", "api")
 FIELDS = ("main-tree", "androidtest-tree", "app-build", "versions",
-          "scripts-c", "download-extensions", "download-npm", "wheelhouse",
+          "scripts-c", "exec-table-row-h", "termux-exec-patch",
+          "download-extensions", "download-npm", "wheelhouse",
           "server-name", "server-sha256",
           "packages-sha256", "tests", "failures", "errors", "skipped", "api", "abi", "device", "date", "commit")
 MINIFIED_FIELDS = ("main-tree", "app-build", "versions", "keep-rules",
-                   "scripts-c", "download-extensions", "download-npm", "wheelhouse",
+                   "scripts-c", "exec-table-row-h", "termux-exec-patch",
+                   "download-extensions", "download-npm", "wheelhouse",
                    "server-sha256", "packages-sha256",
                    "apk-sha256", "api", "device", "date")
 MINIFIED_NUMBERS = ("api",)
@@ -783,6 +790,8 @@ def self_test() -> int:
         put(root, "android/app/src/main/Main.kt", "class Main\n")
         put(root, "android/app/src/androidTest/kotlin/ATest.kt", ATEST)
         put(root, "scripts/shim.c", "int main(void) { return 0; }\n")
+        put(root, "scripts/exec-table-row.h", "#define EXEC_TABLE_ROW_H 1\n")
+        put(root, "scripts/termux-exec.patch", "diff --git a/a b/a\n")
         put(root, "scripts/download-extensions.sh", "#!/bin/bash\nexit 0\n")
         put(root, "scripts/download-npm.sh", "#!/bin/bash\nexit 0\n")
         put(root, "wheelhouse.json", '{"wheels": []}\n')
@@ -922,6 +931,10 @@ def self_test() -> int:
          lambda r: alter(r, **{"versions": "c" * 40})),
         ("C shims other than the app's", "scripts/*.c is not the tree",
          lambda r: alter(r, **{"scripts-c": "c" * 64})),
+        ("an exec-table-row header other than the app's", "scripts/exec-table-row.h is not the tree",
+         lambda r: alter(r, **{"exec-table-row-h": "c" * 40})),
+        ("a termux-exec patch other than the app's", "scripts/termux-exec.patch is not the tree",
+         lambda r: alter(r, **{"termux-exec-patch": "c" * 40})),
         ("an extension downloader other than the app's", "scripts/download-extensions.sh is not the tree",
          lambda r: alter(r, **{"download-extensions": "c" * 40})),
         ("an npm downloader other than the app's", "scripts/download-npm.sh is not the tree",
@@ -956,6 +969,10 @@ def self_test() -> int:
          moves_on("scripts/shim.c", "int main(void) { return 1; }\n")),
         ("a new C shim under scripts/", "scripts/*.c is not the tree",
          moves_on("scripts/extra-shim.c", "int helper(void) { return 2; }\n")),
+        ("a change to scripts/exec-table-row.h", "scripts/exec-table-row.h is not the tree",
+         moves_on("scripts/exec-table-row.h", "#define EXEC_TABLE_ROW_H 2\n")),
+        ("a change to scripts/termux-exec.patch", "scripts/termux-exec.patch is not the tree",
+         moves_on("scripts/termux-exec.patch", "diff --git a/b b/b\n")),
         ("a change to scripts/download-extensions.sh", "scripts/download-extensions.sh is not the tree",
          moves_on("scripts/download-extensions.sh", "#!/bin/bash\nexit 1\n")),
         ("a change to scripts/download-npm.sh", "scripts/download-npm.sh is not the tree",
@@ -1039,6 +1056,10 @@ def self_test() -> int:
          lambda r: put(r, "VSCODE_VERSION", "9.9.9\n"), {}, 2),
         ("untracked C shim under scripts/", "uncommitted change",
          lambda r: put(r, "scripts/untracked-shim.c", "int x(void) { return 0; }\n"), {}, 2),
+        ("dirty scripts/exec-table-row.h", "uncommitted change",
+         lambda r: put(r, "scripts/exec-table-row.h", "#define EXEC_TABLE_ROW_H 9\n"), {}, 2),
+        ("dirty scripts/termux-exec.patch", "uncommitted change",
+         lambda r: put(r, "scripts/termux-exec.patch", "dirty patch\n"), {}, 2),
         ("dirty scripts/download-extensions.sh", "uncommitted change",
          lambda r: put(r, "scripts/download-extensions.sh", "#!/bin/bash\necho dirty\n"), {}, 2),
         ("dirty scripts/download-npm.sh", "uncommitted change",
@@ -1234,9 +1255,11 @@ def self_test() -> int:
         print(f"  FAIL   self-test: stale [minified] main-tree was not refused by --tag: {check(stale_main, tag=True)[0]}")
         return 1
 
-    # Stale scripts/*.c, download-extensions.sh, download-npm.sh, or wheelhouse.json invalidates [minified] under --tag.
+    # Stale scripts/*.c, exec-table-row.h, termux-exec.patch, download-extensions.sh, download-npm.sh, or wheelhouse.json invalidates [minified] under --tag.
     for changed_path, content in (
         ("scripts/shim.c", "int main(void) { return 2; }\n"),
+        ("scripts/exec-table-row.h", "#define EXEC_TABLE_ROW_H 3\n"),
+        ("scripts/termux-exec.patch", "diff --git a/c b/c\n"),
         ("scripts/download-extensions.sh", "#!/bin/bash\necho changed\n"),
         ("scripts/download-npm.sh", "#!/bin/bash\necho changed\n"),
         ("wheelhouse.json", '{"wheels": ["v2"]}\n'),

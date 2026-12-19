@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Non-root and non-GET main-frame requests on the editor origin are refused before reaching the local server, and stale path-scoped session cookies are cleared before assets load.
 - Live server recovery and retry flows now preserve the workbench's unsaved-change prompt instead of replacing the page silently.
 - Reopening a device folder on a storage provider with coarse modification timestamps no longer rewrites unchanged files already delivered by the app.
-- First-time setup on devices with 4 GB of RAM or less now caps the TypeScript server heap at 512 MB unless configured by the user.
+- Setup on devices with 4 GB of RAM or less now caps the TypeScript server heap at 256 to 512 MB unless configured by the user.
 
 ## [1.14.0] - 2026-12-16
 

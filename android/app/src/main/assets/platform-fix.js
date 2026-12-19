@@ -276,13 +276,16 @@ if (process.platform === 'android') {
     }
   }
 
+  var NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+  var HUB_NOTE_BYTES = 64 * 1024;
+
   /**
    * The text of `file` when the open file is a regular one of at most `limit` bytes, else null; throws when it
    * cannot be opened. O_NONBLOCK, and the open descriptor judged, as bionicInAppData opens a program: a FIFO put
    * at the path, or a link to one, held a plain open until a writer came, and the thread that read it waited for good.
    */
-  function regularFileText(file, limit) {
-    var fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  function regularFileText(file, limit, noFollow) {
+    var fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (noFollow ? NOFOLLOW : 0));
     try {
       var stat = fs.fstatSync(fd);
       return stat.isFile() && stat.size <= limit ? fs.readFileSync(fd, 'utf8') : null;
@@ -442,8 +445,12 @@ if (process.platform === 'android') {
         comma = -1;
         i++;
       } else if (c === '/' && text.charAt(i + 1) === '/') {
-        while (i < text.length && text.charAt(i) !== '\n' && text.charAt(i) !== '\r') i++;
+        while (i < text.length && text.charAt(i) !== '\n' && text.charAt(i) !== '\r' &&
+            text.charAt(i) !== '\u2028' && text.charAt(i) !== '\u2029') i++;
         out.push(' ');
+      } else if (c === '\u2028' || c === '\u2029') {
+        out.push('\n');
+        i++;
       } else if (c === '/' && text.charAt(i + 1) === '*') {
         var close = text.indexOf('*/', i + 2);
         if (close < 0) return null;
@@ -856,7 +863,13 @@ if (process.platform === 'android') {
         // Node takes its own error listener off an upgrade socket, and a client that resets the connection
         // would raise an error nobody listens for.
         socket.on('error', function () {});
-        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+        var drop = setTimeout(function () { socket.destroy(); }, 1000);
+        if (drop.unref) drop.unref();
+        socket.once('close', function () { clearTimeout(drop); });
+        socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n', function () {
+          clearTimeout(drop);
+          socket.destroy();
+        });
         return;
       }
       var up = net.connect(back, '127.0.0.1', function () {
@@ -884,6 +897,9 @@ if (process.platform === 'android') {
         up.pipe(socket);
         socket.pipe(up);
       });
+      sockets.add(up);
+      up.on('close', function () { sockets.delete(up); socket.destroy(); });
+      socket.on('close', function () { up.destroy(); });
       var idle = function () { socket.destroy(); up.destroy(); };
       socket.setTimeout(TUNNEL_IDLE_MS, idle);
       up.setTimeout(TUNNEL_IDLE_MS, idle);
@@ -925,7 +941,7 @@ if (process.platform === 'android') {
   function endEarlierHub() {
     if (!HUB_NOTE) return;
     try {
-      var text = regularFileText(HUB_NOTE, Infinity);
+      var text = regularFileText(HUB_NOTE, HUB_NOTE_BYTES, true);
       if (text === null) return;
       var note = JSON.parse(text);
       var pid = Number(note.pid);
@@ -942,8 +958,11 @@ if (process.platform === 'android') {
   function keepHubNote(child, port) {
     if (!HUB_NOTE) return;
     try {
-      // Into a regular file only, opened without waiting: an open for writing of a FIFO waits for a reader.
-      var fd = fs.openSync(HUB_NOTE, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NONBLOCK, 0o600);
+      try {
+        if (fs.lstatSync(HUB_NOTE).isSymbolicLink()) fs.unlinkSync(HUB_NOTE);
+      } catch (e) { /* absent or unreadable */ }
+      // Into a regular file only, opened without waiting or following links: an open for writing of a FIFO waits for a reader.
+      var fd = fs.openSync(HUB_NOTE, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NONBLOCK | NOFOLLOW, 0o600);
       try {
         if (!fs.fstatSync(fd).isFile()) return;
         fs.fchmodSync(fd, 0o600);
@@ -954,7 +973,7 @@ if (process.platform === 'android') {
     } catch (e) { return; }
     child.once('exit', function () {
       try {
-        var text = regularFileText(HUB_NOTE, Infinity);
+        var text = regularFileText(HUB_NOTE, HUB_NOTE_BYTES, true);
         if (text !== null && JSON.parse(text).pid === child.pid) fs.unlinkSync(HUB_NOTE);
       } catch (e) { /* already replaced or removed */ }
     });
@@ -991,6 +1010,46 @@ if (process.platform === 'android') {
     process.on('exit', endEarlierHub);
   }
 
+  var utilTypes = require('util').types;
+
+  function freezeEnv(rawEnv) {
+    if (rawEnv === null || typeof rawEnv !== 'object') return rawEnv;
+    var env = {};
+    for (var key in rawEnv) {
+      var val = rawEnv[key];
+      if (val === undefined) continue;
+      env[key] = typeof val === 'string' ? val : '' + val;
+    }
+    return env;
+  }
+
+  function freezeCwd(rawCwd) {
+    if (rawCwd == null || typeof rawCwd === 'string') return rawCwd;
+    if (utilTypes && utilTypes.isUint8Array(rawCwd)) {
+      return Buffer.isBuffer(rawCwd) ? Buffer.from(rawCwd) : Uint8Array.from(rawCwd);
+    }
+    if (typeof rawCwd === 'object') {
+      try {
+        return require('url').pathToFileURL(require('url').fileURLToPath(rawCwd));
+      } catch (e) {
+        return {};
+      }
+    }
+    return rawCwd;
+  }
+
+  function freezeOptions(options) {
+    if (options === null || typeof options !== 'object') return options;
+    var copy = Object.assign({}, options);
+    if (Object.prototype.hasOwnProperty.call(copy, 'env')) {
+      copy.env = freezeEnv(copy.env);
+    }
+    if (Object.prototype.hasOwnProperty.call(copy, 'cwd')) {
+      copy.cwd = freezeCwd(copy.cwd);
+    }
+    return copy;
+  }
+
   /**
    * What a child_process call of `file` with `rest` after it becomes, for every start wrapped below: `call`, the
    * arguments to make it with instead, or none when it is made as written; `hub`, the relay to put in front of
@@ -1010,28 +1069,24 @@ if (process.platform === 'android') {
     if (/^spawn/.test(how) && (options === null || callback)) return {};
     if (how === 'execFileSync' && listed && callback) return {};
     // Node acts on the options' own properties alone, an inherited cwd, env or shell ignored, so the call is read,
-    // and made when it is rewritten, from a copy of those.
-    if (options && typeof options === 'object') {
-      tail = [Object.assign({}, options)].concat(tail.slice(1));
+    // and made when forwarded or rewritten, from a frozen copy of those.
+    var optionsFrozen = !!(options && typeof options === 'object');
+    if (optionsFrozen) {
+      tail = [freezeOptions(options)].concat(tail.slice(1));
       rest = (listed ? [rest[0]] : []).concat(tail);
     }
     var cwd = cwdOf(tail[0], how);
-    if (tail[0] && tail[0].shell) return shellCall(file, rest, tail, cwd);
-    return engineCall(file, rest, how === 'spawn', cwd, how === 'spawnSync' || how === 'execFileSync');
+    if (tail[0] && tail[0].shell) return shellCall(file, rest, tail, cwd, optionsFrozen);
+    return engineCall(file, rest, how === 'spawn', cwd, how === 'spawnSync' || how === 'execFileSync', optionsFrozen);
   }
-
-  function argText(value) {
-    try { return '' + value; } catch (e) { return null; }
-  }
-
-  var utilTypes = require('util').types;
 
   /**
    * Freezes an argument array containing any non-string, accessor, sparse, or proxied element into
    * plain strings in a single pass, preventing stateful objects or getters from returning a different
    * value when Node coerces argv later. Returns null when every entry is already an own plain string.
-   * For synchronous and shell calls, where Node throws on uncoercible values, returns undefined so
-   * Node throws; for async non-shell spawn and execFile, substitutes '' to match ProcessWrap::Spawn.
+   * For synchronous and shell calls, where Node throws on uncoercible values, rethrows immediately
+   * so a throw-once getter cannot bypass the gate; for async non-shell spawn and execFile, substitutes
+   * '' to match ProcessWrap::Spawn.
    */
   function freezeArgs(list, throwOnUncoercible) {
     if (!Array.isArray(list)) return null;
@@ -1047,7 +1102,7 @@ if (process.platform === 'android') {
         try {
           elem = list[i];
         } catch (e) {
-          if (throwOnUncoercible) return undefined;
+          if (throwOnUncoercible) throw e;
           elem = '';
         }
       } else {
@@ -1057,12 +1112,12 @@ if (process.platform === 'android') {
         out[i] = elem;
       } else {
         needsCopy = true;
-        var s = argText(elem);
-        if (s === null) {
-          if (throwOnUncoercible) return undefined;
-          s = '';
+        try {
+          out[i] = '' + elem;
+        } catch (e) {
+          if (throwOnUncoercible) throw e;
+          out[i] = '';
         }
-        out[i] = s;
       }
     }
     return needsCopy ? out : null;
@@ -1076,29 +1131,32 @@ if (process.platform === 'android') {
    * command does not end an earlier engine either, which the engine's own start, its version check, and the
    * editor server's start and SIGTERM still do. `cwd` is where the command runs (cwdOf).
    */
-  function shellCall(file, rest, tail, cwd) {
+  function shellCall(file, rest, tail, cwd, optionsFrozen) {
     var frozen = freezeArgs(rest[0], true);
-    if (frozen === undefined) return {};
     var argList = frozen !== null ? frozen : (Array.isArray(rest[0]) ? rest[0] : []);
     // A backslash before a line break joins the two lines, in a word as anywhere else, so the pair goes first.
     var text = [file].concat(argList).join(' ').replace(/\\\n/g, '');
     if (!/linker64/.test(text.replace(/["'\\]/g, ''))) {
-      return frozen !== null ? { call: [file, frozen].concat(tail) } : {};
+      return (frozen !== null || optionsFrozen)
+        ? { call: [file].concat(frozen !== null ? [frozen].concat(tail) : rest) }
+        : {};
     }
     var named = geminiNamed(text.split(/[\s;&|()<>`]+/), tail[0], true, cwd);
     if (!named || engineTurnedOn()) {
-      return frozen !== null ? { call: [file, frozen].concat(tail) } : {};
+      return (frozen !== null || optionsFrozen)
+        ? { call: [file].concat(frozen !== null ? [frozen].concat(tail) : rest) }
+        : {};
     }
     endEarlierHub();
     return { call: [named, []].concat(withOptions(tail, { shell: false })) };
   }
 
   /** startCall for a call made without a shell, from `cwd` (cwdOf). */
-  function engineCall(file, rest, relay, cwd, isSync) {
+  function engineCall(file, rest, relay, cwd, isSync, optionsFrozen) {
     var origFile = file;
+    var rawRest = rest;
     var origRest = rest;
     var frozen = freezeArgs(rest[0], isSync);
-    if (frozen === undefined) return {};
     if (frozen !== null) {
       rest = [frozen].concat(rest.slice(1));
       origRest = rest;
@@ -1127,10 +1185,14 @@ if (process.platform === 'android') {
     // reloading the window leaves none running. The version check that is let through ends it too: the host
     // that started the engine may have ended without a word.
     if (refused || (gemini && !on)) endEarlierHub();
-    if (refused) return linked ? { call: [file].concat(rest) } : {};
+    if (refused) {
+      return linked
+        ? { call: [file].concat(rest) }
+        : (optionsFrozen ? { call: [origFile].concat(rawRest) } : {});
+    }
     if (!relay) hub = null;
     var call = throughLinker(candidate, rest, hub ? function () { return hub.args; } : null, cwd);
-    if (!call && isLinker && frozen !== null) {
+    if (!call && (frozen !== null || optionsFrozen)) {
       return { call: [origFile].concat(origRest) };
     }
     return { call: call, hub: call && hub };
@@ -1196,11 +1258,14 @@ if (process.platform === 'android') {
     return realExecFileSync.apply(this, plainCall(arguments, 'execFileSync'));
   };
   childProcess.execSync = function (command, options) {
+    if (typeof command !== 'string') return realExecSync.apply(this, arguments);
     // Node runs the command whatever stands in place of the options: it reads their own properties, and a string,
     // a number or a function has none it uses. So the command is read as it runs, never handed on unread.
-    var read = options !== null && typeof options === 'object' ? Object.assign({}, options) : {};
+    var hasObjOptions = options !== null && typeof options === 'object';
+    var read = hasObjOptions ? freezeOptions(options) : {};
     // A refusal is a start of what the command names without a shell, which execSync cannot make.
-    var gate = shellCall(command, [read], [read], cwdOf(read, 'execSync'));
-    return gate.call ? realExecFileSync.apply(this, gate.call) : realExecSync.apply(this, arguments);
+    var gate = shellCall(command, [read], [read], cwdOf(read, 'execSync'), false);
+    if (gate.call) return realExecFileSync.apply(this, gate.call);
+    return hasObjOptions ? realExecSync.call(this, command, read) : realExecSync.apply(this, arguments);
   };
 }

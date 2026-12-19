@@ -251,6 +251,9 @@ REQUIRED_STEPS = {
         "Verify the server tarball",
     ),
     "build-vscode-oss.yml": (
+        "Note the asset published before this run",
+        "Guard server-<version> against silent overwrite",
+        "Publish immutable commit-scoped server archive",
         "Point the tag at the commit that was built",
         "Print the line that pins this server",
     ),
@@ -299,6 +302,7 @@ REQUIRED_STEPS = {
         "Refuse a dependency Play Console would block",
         "Compile the instrumented tests",
         "Decode keystore",
+        "Remove the decoded keystore",
         "Verify R8 keep rules against release mapping",
         "Check the documented core sizes against the APK",
         "Check every shipped toolchain library is attributed",
@@ -321,8 +325,12 @@ REQUIRED_STEPS = {
 # job passes a required status check. `continue-on-error` is never allowed.
 ALLOWED_CONDITIONS = {
     "build.yml": {TEST_REPORTS: "${{ !cancelled() }}"},
+    "build-vscode-oss.yml": {
+        "Publish immutable commit-scoped server archive": "steps.before.outputs.immutable_exists != 'true'",
+    },
     "release.yml": {
         "Check the tag matches the app version": "github.event_name == 'push'",
+        "Remove the decoded keystore": "always()",
         # The publishing job, whose gate the fourth rule asks about as well.
         "github-release": "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
     },

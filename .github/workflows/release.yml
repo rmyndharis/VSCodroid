@@ -995,6 +995,7 @@ jobs:
               exit 1
             fi
           done
+          umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > android/keystore.jks
           if [ ! -s android/keystore.jks ]; then
             echo "::error::KEYSTORE_BASE64 decoded to nothing. The 'release'" \

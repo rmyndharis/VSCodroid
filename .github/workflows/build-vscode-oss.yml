@@ -106,6 +106,25 @@ jobs:
 
           err=$(mktemp)
           trap 'rm -f "$err"' EXIT
+          resolve_tag_commit() {
+            local tag="$1"
+            local obj_type obj_sha
+            if ! read -r obj_type obj_sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '[.object.type, .object.sha] | @tsv' 2>"$err"); then
+              if grep -qiE "404|Not Found" "$err"; then
+                printf ''
+                return 0
+              fi
+              echo "::error::Failed to query tag $tag: $(cat "$err")" >&2
+              return 1
+            fi
+            while [ "$obj_type" = "tag" ]; do
+              if ! read -r obj_type obj_sha < <(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj_sha" --jq '[.object.type, .object.sha] | @tsv' 2>"$err"); then
+                echo "::error::Failed to peel annotated tag $tag ($obj_sha): $(cat "$err")" >&2
+                return 1
+              fi
+            done
+            printf '%s' "$obj_sha"
+          }
           if previous=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets \
               --jq ".assets[] | select(.name == \"$ASSET\") | [.size, .digest] | @tsv" 2>"$err"); then
             :
@@ -115,22 +134,8 @@ jobs:
             echo "::error::Failed to query release $TAG: $(cat "$err")"
             exit 1
           fi
-          if previous_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha 2>"$err"); then
-            :
-          elif grep -qiE "404|Not Found" "$err"; then
-            previous_sha=""
-          else
-            echo "::error::Failed to query tag $TAG: $(cat "$err")"
-            exit 1
-          fi
-          if immutable_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$immutable_tag" --jq .object.sha 2>"$err"); then
-            :
-          elif grep -qiE "404|Not Found" "$err"; then
-            immutable_sha=""
-          else
-            echo "::error::Failed to query immutable tag $immutable_tag: $(cat "$err")"
-            exit 1
-          fi
+          previous_sha=$(resolve_tag_commit "$TAG") || exit 1
+          immutable_sha=$(resolve_tag_commit "$immutable_tag") || exit 1
           if immutable_asset=$(gh release view "$immutable_tag" --repo "$GITHUB_REPOSITORY" --json assets \
               --jq ".assets[] | select(.name == \"$ASSET\") | .digest" 2>"$err"); then
             :
@@ -148,10 +153,11 @@ jobs:
             fi
             if [ "$immutable_asset" = "sha256:$digest" ]; then
               immutable_exists=true
-            elif [ -n "$immutable_asset" ]; then
-              # A fresh rebuild on the same commit can differ byte-for-byte; keep the earlier
-              # immutable archive intact and archive this build under a run-scoped immutable tag.
-              immutable_tag="${immutable_tag}-r${GITHUB_RUN_ID}"
+            else
+              # A fresh rebuild on the same commit can differ byte-for-byte, or an existing tag
+              # may lack a matching asset digest; keep the earlier tag untouched and archive this
+              # build under a run-and-attempt-scoped immutable tag.
+              immutable_tag="${immutable_tag}-r${GITHUB_RUN_ID}-a${GITHUB_RUN_ATTEMPT}"
             fi
           fi
 
@@ -198,8 +204,8 @@ jobs:
 
       # Every published build permanently archives its exact tarball under an
       # immutable commit-scoped release/tag (`server-<version>-<short_sha>`, or
-      # `-r<run_id>` on a fresh rebuild of the same commit) with commit SHA and
-      # SHA-256 digest in its notes, never force-moving tags.
+      # `-r<run_id>-a<attempt>` on a fresh rebuild of the same commit) with
+      # commit SHA and SHA-256 digest in its notes, never force-moving tags.
       - name: Publish immutable commit-scoped server archive
         if: steps.before.outputs.immutable_exists != 'true'
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
@@ -276,7 +282,10 @@ jobs:
           TAG: server-${{ needs.build.outputs.version }}
           ALLOW_REPUBLISH: ${{ inputs.allow_republish }}
         run: |
-          at=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+          read -r obj_type at < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '[.object.type, .object.sha] | @tsv')
+          while [ "$obj_type" = "tag" ]; do
+            read -r obj_type at < <(gh api "repos/$GITHUB_REPOSITORY/git/tags/$at" --jq '[.object.type, .object.sha] | @tsv')
+          done
           [ "$at" = "$GITHUB_SHA" ] && exit 0
           if [ "${ALLOW_REPUBLISH:-false}" != "true" ]; then
             echo "::error::$TAG points to $at instead of $GITHUB_SHA and allow_republish is not true."
