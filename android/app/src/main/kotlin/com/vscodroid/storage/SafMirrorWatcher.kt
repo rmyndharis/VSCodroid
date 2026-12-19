@@ -1065,7 +1065,9 @@ private fun SafSyncEngine.rescanMirror(
     clearDeletesUnder(rootDir) { entry ->
         val relative = entry.path.removePrefix(rootDir.absolutePath + File.separator)
         !entry.isDirectory && relative !in recorded && entry.path !in acting && deliveredDuringSync[entry.path] == null &&
-            synchronized(docIdCache) { cacheTree == safTreeUri && docIdCache[relative] == null } && nothingAt(File(entry.path))
+            synchronized(docIdCache) {
+                cacheTree == safTreeUri && docIdCache[relative] == null && renamedDocIds[relative] == null
+            } && nothingAt(File(entry.path))
     }
 
     // What is new or changed: no cap, and no byte read. The walk keeps only the entries the record does not vouch

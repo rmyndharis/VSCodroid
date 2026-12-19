@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
+import java.nio.file.Files
 
 /**
  * The folders the sorted mark keeps for what the device held at the last complete listing: written with the tag of
@@ -283,5 +284,28 @@ class SafFolderRecordTest : SafInitialSyncTestBase() {
         sortedMark.writeText("src\n")
 
         assertNull(engine.folderLogEnd(record))
+    }
+
+    @Test
+    fun `symlinked sorted mark is refused without reading or overwriting its target`() {
+        deviceTree(sourceTree)
+        val engine = sync()
+        val outside = File(filesDir, "outside-sorted.txt").apply { writeText("sentinel\n") }
+        sortedMark.delete()
+        Files.createSymbolicLink(sortedMark.toPath(), outside.toPath())
+        try {
+            assertNull(engine.readDeviceFolders(record))
+            assertNull(engine.folderLogEnd(record))
+            File(mirror, "fresh").mkdirs()
+            engine.noteDeviceFolder(mirror, File(mirror, "fresh"))
+            assertTrue(Files.isSymbolicLink(sortedMark.toPath()), "read or append must leave symlink untouched")
+            assertEquals("sentinel\n", outside.readText(), "folder record followed a symlinked .sorted mark")
+
+            engine.writeDeviceFolders(record, mirror, emptyList())
+            assertEquals("sentinel\n", outside.readText(), "writeDeviceFolders wrote through symlinked .sorted mark")
+            assertFalse(Files.isSymbolicLink(sortedMark.toPath()), "writeDeviceFolders should replace symlink with regular file")
+        } finally {
+            Files.deleteIfExists(sortedMark.toPath())
+        }
     }
 }

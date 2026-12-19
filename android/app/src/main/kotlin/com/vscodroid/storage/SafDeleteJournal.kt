@@ -1142,31 +1142,56 @@ private fun SafSyncEngine.carryToLandedRenames(
 ): Boolean {
     val prefix = mirrorDir.absolutePath + File.separator
     val record = File(mirrorDir.path + SYNCED_RECORD_SUFFIX)
+    var current = lines
     var tried = false
-    for (line in lines) {
-        if (!line.isDirectory || line.kept || !line.path.startsWith(prefix)) continue
-        val names = heardNames(line, lines)?.takeIf { names -> names.all { it.startsWith(prefix) } } ?: continue
-        val old = line.path.removePrefix(prefix)
-        // The folder is in the mirror where the renames written down leave it, which is the last of its names.
-        if (directoryKeyOf(File(names.last()))?.toString() != line.key) continue
-        // The hops up to the first the device holds a folder at: it took those renames and not the ones after.
-        val passed = ArrayList<Pair<String, String>>()
-        var from = line.path
-        for (to in names) {
-            val fromName = from.removePrefix(prefix)
-            if (!known(fromName) || fromName in listed) break
-            passed += from to to
-            if (listed[to.removePrefix(prefix)]?.isDirectory == true) break
-            from = to
+    val carried = HashSet<Pair<String, String?>>()
+    data class LandedCandidate(
+        val line: PendingDelete,
+        val passed: List<Pair<String, String>>,
+        val finalDest: String,
+    )
+    repeat(lines.size) {
+        val candidates = ArrayList<LandedCandidate>()
+        for (line in current) {
+            if (!line.isDirectory || line.kept || !line.path.startsWith(prefix)) continue
+            if (line.path to line.key in carried) continue
+            val names = heardNames(line, current)?.takeIf { names -> names.all { it.startsWith(prefix) } } ?: continue
+            val old = line.path.removePrefix(prefix)
+            // The folder is in the mirror where the renames written down leave it, which is the last of its names.
+            if (directoryKeyOf(File(names.last()))?.toString() != line.key) continue
+            // The hops up to the first the device holds a folder at: it took those renames and not the ones after.
+            val passed = ArrayList<Pair<String, String>>()
+            var from = line.path
+            for (to in names) {
+                val fromName = from.removePrefix(prefix)
+                if (!known(fromName) || fromName in listed) break
+                passed += from to to
+                if (listed[to.removePrefix(prefix)]?.isDirectory == true) break
+                from = to
+            }
+            val finalDest = passed.lastOrNull()?.second?.removePrefix(prefix) ?: continue
+            if (listed[finalDest]?.isDirectory != true) continue
+            if (!heldFolderAt(record, old, File(names.last()))) continue
+            candidates += LandedCandidate(line, passed, finalDest)
         }
-        if (passed.isEmpty() || listed[passed.last().second.removePrefix(prefix)]?.isDirectory != true) continue
-        if (!heldFolderAt(record, old, File(names.last()))) continue
-        for ((hopFrom, hopTo) in passed) {
-            if (!carryDeletesUnder(hopFrom, line.key, hopFrom, hopTo) || !moveRecordedUnder(File(hopFrom), File(hopTo))) {
+        if (candidates.isEmpty()) return tried
+        // Carry an enclosing landed rename before any rename whose final destination lies inside it,
+        // otherwise the enclosing rename's moveRecordedUnder drops rows already carried into its subtree.
+        val chosen = candidates.firstOrNull { candidate ->
+            candidates.none { other ->
+                other !== candidate && candidate.finalDest.startsWith(other.finalDest + "/")
+            }
+        } ?: candidates.minBy { it.finalDest.count { ch -> ch == '/' } }
+        carried += chosen.line.path to chosen.line.key
+        for ((hopFrom, hopTo) in chosen.passed) {
+            if (!carryDeletesUnder(hopFrom, chosen.line.key, hopFrom, hopTo) ||
+                !moveRecordedUnder(File(hopFrom), File(hopTo), directory = true)
+            ) {
                 throw PendingRemovalsUnsavedException()
             }
             tried = true
         }
+        current = pendingRemovals()
     }
     return tried
 }

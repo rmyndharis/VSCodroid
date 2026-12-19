@@ -359,8 +359,41 @@ class SafStorageManager(context: Context) {
     fun mirrorNamesForWorkspacePaths(paths: List<String>): Set<String> =
         mirrorNamesForPaths(paths, com.vscodroid.util.Environment.getSafMirrorsDir(context))
 
+    internal class PreparedMirrorPaths(
+        val mirrors: Set<String>?,
+        val reclaimGeneration: Long,
+    )
+
+    /**
+     * Resolves and validates mirror directories touched by [paths] on an I/O thread without
+     * irreversibly claiming them yet. Captures [mirrorReclaimGeneration] before stating disk so
+     * [claimWorkspacePaths] can claim purely in memory unless a mirror removal raced in between.
+     */
+    internal fun resolveWorkspaceMirrorsOnIo(paths: List<String>): PreparedMirrorPaths {
+        val generation = synchronized(mirrorUsageLock) { mirrorReclaimGeneration }
+        val root = com.vscodroid.util.Environment.getSafMirrorsDir(context)
+        val mirrors = mirrorNamesForPaths(paths, root).map { File(root, it).absolutePath }.toSet()
+        if (mirrors.any { !File(it).isDirectory }) return PreparedMirrorPaths(null, generation)
+        return PreparedMirrorPaths(mirrors, generation)
+    }
+
     /** Claims paths before workspace publication or a remote filesystem request. */
     fun claimWorkspacePaths(paths: List<String>): Boolean {
+        val prepared = preparedWorkspacePaths.get()?.takeIf { it.first == paths }?.second
+        if (prepared != null) {
+            val resolvedMirrors = prepared.mirrors ?: return false
+            val fastResult = synchronized(mirrorUsageLock) {
+                if (prepared.reclaimGeneration != mirrorReclaimGeneration) {
+                    null
+                } else if (resolvedMirrors.any { it in mirrorsBeingRemoved }) {
+                    false
+                } else {
+                    mirrorsUsedThisProcess.addAll(resolvedMirrors)
+                    true
+                }
+            }
+            if (fastResult != null) return fastResult
+        }
         val root = com.vscodroid.util.Environment.getSafMirrorsDir(context)
         val mirrors = mirrorNamesForPaths(paths, root).map { File(root, it).absolutePath }.toSet()
         return synchronized(mirrorUsageLock) {
@@ -630,7 +663,7 @@ class SafStorageManager(context: Context) {
                 name.endsWith(SafSyncEngine.SYNCED_RECORD_SUFFIX)
             if (!partial && !mark && !receipts && !record) return@forEach
             // A directory with a record's name is not a record this app writes.
-            if (entry.isDirectory && !Files.isSymbolicLink(entry.toPath())) return@forEach
+            if (Files.isDirectory(entry.toPath(), LinkOption.NOFOLLOW_LINKS)) return@forEach
             val hash = name.substringBefore('.')
             // A mark or receipt journal is decided with its record, in the one pass that reads the grants for the pair,
             // so the order the directory lists them in changes nothing; one whose record has gone is decided on its own.
@@ -655,8 +688,8 @@ class SafStorageManager(context: Context) {
                     syncEngine.dropWatchMarks(File(root, hash))
                     // The mark and receipts go once the record is out of the way, so a record that could not be set aside keeps them.
                     setAside(root, name)?.also {
-                        File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX).delete()
-                        File(root, hash + RECEIPTS_RECORD_SUFFIX).delete()
+                        deleteNonDirectorySidecar(File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX))
+                        deleteNonDirectorySidecar(File(root, hash + RECEIPTS_RECORD_SUFFIX))
                     }
                 }
             }
@@ -685,7 +718,10 @@ class SafStorageManager(context: Context) {
                     val entry = File(names, listed.fileName.toString())
                     val hash = entry.name.removeSuffix(SHOWN_SUFFIX)
                     synchronized(grantLifecycleLock) {
-                        if (!isMirrorDirectoryName(hash) || File(root, hash).exists() || hash in liveMirrorNames()) {
+                        if (!isMirrorDirectoryName(hash) ||
+                            Files.exists(File(root, hash).toPath(), LinkOption.NOFOLLOW_LINKS) ||
+                            hash in liveMirrorNames()
+                        ) {
                             return@synchronized
                         }
                         syncEngine.openOutboundPath(entry, root).use { selected ->
@@ -759,10 +795,19 @@ class SafStorageManager(context: Context) {
      *   rename failed. An entry already carrying [DISCARD_PREFIX] is returned as it
      *   stands: an earlier pass reached this same point and its verdict still holds.
      */
+    private fun deleteNonDirectorySidecar(file: File) {
+        val path = file.toPath()
+        if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
+            runCatching { Files.deleteIfExists(path) }
+        }
+    }
+
     private fun renameAside(root: File, name: String): File? {
-        if (name.startsWith(DISCARD_PREFIX)) return File(root, name).takeIf { it.exists() }
+        if (name.startsWith(DISCARD_PREFIX)) {
+            return File(root, name).takeIf { Files.exists(it.toPath(), LinkOption.NOFOLLOW_LINKS) }
+        }
         val entry = File(root, name)
-        if (!entry.exists()) return null
+        if (!Files.exists(entry.toPath(), LinkOption.NOFOLLOW_LINKS)) return null
         val target = File(root, DISCARD_PREFIX + name)
         if (!entry.renameTo(target)) {
             Logger.w(tag, "Could not set $name aside; leaving it in place")
@@ -811,7 +856,7 @@ class SafStorageManager(context: Context) {
      */
     private fun finishOff(discarded: File, originalPath: File): Boolean {
         StorageManager.deleteRecursive(discarded, context.filesDir.parentFile)
-        if (discarded.exists()) {
+        if (Files.exists(discarded.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             Logger.w(tag, "Could not finish removing ${discarded.name}; the next launch retries")
             return false
         }
@@ -958,7 +1003,10 @@ class SafStorageManager(context: Context) {
             val path = dir.absolutePath
             val discarded = synchronized(mirrorUsageLock) {
                 if (path in mirrorsUsedThisProcess || path in mirrorsBeingRemoved) return@grant RECLAIM_IN_USE
-                renameAside(root, hash)?.also { mirrorsBeingRemoved.add(path) }
+                renameAside(root, hash)?.also {
+                    mirrorsBeingRemoved.add(path)
+                    mirrorReclaimGeneration++
+                }
             } ?: return@grant RECLAIM_FAILED
             try {
                 // A removal not yet sent has no folder left to go to, and the path is the one a grant of the same
@@ -970,9 +1018,10 @@ class SafStorageManager(context: Context) {
                 // while its record stays, as the launch pass keeps it: deleted beside a record that could not be set
                 // aside, it left that record reading as an earlier build's, and the next open sorted its files again.
                 val record = File(root, hash + SafSyncEngine.SYNCED_RECORD_SUFFIX)
-                if (setAside(root, record.name) != null || !record.exists()) {
-                    File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX).delete()
-                    File(root, hash + RECEIPTS_RECORD_SUFFIX).delete()
+                if (setAside(root, record.name) != null || !Files.exists(record.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                    deleteNonDirectorySidecar(File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX))
+                    deleteNonDirectorySidecar(File(root, hash + RECEIPTS_RECORD_SUFFIX))
+                    deleteNonDirectorySidecar(File(root, hash + SafSyncEngine.SYNCED_RECORD_SUFFIX + SafSyncEngine.PARTIAL_SUFFIX))
                 }
                 releaseGrantFor(hash)
                 Logger.i(tag, "Set a device folder's local copy aside at the user's request")
@@ -1385,6 +1434,7 @@ class SafStorageManager(context: Context) {
         private val mirrorUsageLock = Any()
         private val mirrorsUsedThisProcess = mutableSetOf<String>()
         private val mirrorsBeingRemoved = mutableSetOf<String>()
+        private var mirrorReclaimGeneration = 0L
 
         /**
          * Serialises every read-modify-write of the recent list.
@@ -1832,3 +1882,24 @@ data class MirrorInfo(
     val lastOpened: Long,
     val granted: Boolean,
 )
+
+private val preparedWorkspacePaths = ThreadLocal<Pair<List<String>, SafStorageManager.PreparedMirrorPaths>?>()
+
+internal inline fun <T> withPreparedWorkspacePaths(
+    paths: List<String>,
+    prepared: SafStorageManager.PreparedMirrorPaths?,
+    block: () -> T,
+): T {
+    if (prepared == null) return block()
+    val previous = preparedWorkspacePaths.get()
+    preparedWorkspacePaths.set(paths to prepared)
+    return try {
+        block()
+    } finally {
+        if (previous == null) {
+            preparedWorkspacePaths.remove()
+        } else {
+            preparedWorkspacePaths.set(previous)
+        }
+    }
+}

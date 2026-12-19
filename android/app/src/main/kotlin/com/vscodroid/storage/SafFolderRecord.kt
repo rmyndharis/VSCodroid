@@ -2,10 +2,17 @@ package com.vscodroid.storage
 
 import android.net.Uri
 import com.vscodroid.util.Logger
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.SeekableByteChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.NoSuchFileException
+import java.nio.file.OpenOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 import com.vscodroid.storage.SafSyncEngine.Companion.MAX_UPLOAD_ENTRIES
 import com.vscodroid.storage.SafSyncEngine.Companion.directoryKeyOf
 import com.vscodroid.storage.SafSyncEngine.Companion.escapeRecordPath
@@ -27,9 +34,57 @@ internal class DeviceFolders(val names: Set<String>, val tags: Map<String, Strin
 internal const val FOLDERS_HEADER = "#vscodroid-saf-folders 1"
 
 private const val FOLDERS_END = "#end "
+private const val MAX_FOLDER_RECORD_BYTES = 8L * 1024 * 1024
 
 /** Guards the mark's read, rewrite and appends, which the open and the write-back reach from different threads. */
 private val folderRecordLock = Any()
+
+private fun writeAll(channel: SeekableByteChannel, bytes: ByteArray) {
+    val buffer = ByteBuffer.wrap(bytes)
+    while (buffer.hasRemaining()) {
+        channel.write(buffer)
+    }
+}
+
+private fun readRegularMarkBytes(mark: File, upTo: Long? = null, maxBytes: Long = MAX_FOLDER_RECORD_BYTES): ByteArray? {
+    val path = mark.toPath()
+    val attrs = try {
+        Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    } catch (_: NoSuchFileException) {
+        return null
+    }
+    if (!attrs.isRegularFile) return null
+    val cap = if (upTo == null) maxBytes else minOf(upTo.coerceAtLeast(0L), maxBytes)
+    if (upTo == null && attrs.size() > maxBytes) {
+        throw IOException("Folder mark exceeds size limit")
+    }
+    return Files.newByteChannel(
+        path,
+        setOf<OpenOption>(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS),
+    ).use { ch ->
+        if (upTo == null && ch.size() > maxBytes) {
+            throw IOException("Folder mark exceeds size limit")
+        }
+        val out = ByteArrayOutputStream(minOf(ch.size(), cap, 64 * 1024L).toInt().coerceAtLeast(0))
+        val buf = ByteBuffer.allocate(8192)
+        var total = 0L
+        while (total < cap) {
+            buf.clear()
+            val want = minOf(buf.capacity().toLong(), cap - total).toInt()
+            buf.limit(want)
+            val n = ch.read(buf)
+            if (n < 0) break
+            out.write(buf.array(), 0, n)
+            total += n
+        }
+        if (upTo == null) {
+            buf.clear()
+            buf.limit(1)
+            if (ch.read(buf) > 0) throw IOException("Folder mark exceeds size limit")
+        }
+        out.toByteArray()
+    }
+}
 
 /**
  * [text] as the mark holds it, or null where it is a mark of this build that was cut short.
@@ -87,10 +142,9 @@ private fun moveFolderRows(tags: MutableMap<String, String>, from: String, to: S
  */
 internal fun SafSyncEngine.readDeviceFolders(record: File, upTo: Long? = null): DeviceFolders? = synchronized(folderRecordLock) {
     val mark = sortedMark(record)
-    if (!mark.isFile) return@synchronized null
     try {
-        val bytes = mark.readBytes()
-        parseDeviceFolders(String(bytes, 0, if (upTo == null) bytes.size else minOf(upTo, bytes.size.toLong()).toInt(), Charsets.UTF_8))
+        val bytes = readRegularMarkBytes(mark, upTo) ?: return@synchronized null
+        parseDeviceFolders(String(bytes, Charsets.UTF_8))
     } catch (e: IOException) {
         Logger.w(tag, "Could not read the folders ${mark.name.substringBefore('.')} had: ${e.javaClass.simpleName}")
         null
@@ -103,7 +157,12 @@ internal fun SafSyncEngine.readDeviceFolders(record: File, upTo: Long? = null): 
  * listing, with the notes after it being those of what the open does next.
  */
 internal fun SafSyncEngine.folderLogEnd(record: File): Long? = synchronized(folderRecordLock) {
-    if (readDeviceFolders(record)?.tags != null) sortedMark(record).length() else null
+    if (readDeviceFolders(record)?.tags == null) return@synchronized null
+    runCatching {
+        Files.readAttributes(sortedMark(record).toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            .takeIf { it.isRegularFile }
+            ?.size()
+    }.getOrNull()
 }
 
 /**
@@ -144,12 +203,26 @@ internal fun SafSyncEngine.writeDeviceFolders(
     synchronized(folderRecordLock) {
         try {
             val mark = sortedMark(record)
-            val notes = notesFrom?.takeIf { mark.isFile }?.let { from ->
-                val bytes = mark.readBytes()
+            val markPath = mark.toPath()
+            val notes = notesFrom?.let { from ->
+                val bytes = readRegularMarkBytes(mark) ?: return@let ""
                 val since = if (from < bytes.size) String(bytes, from.toInt(), bytes.size - from.toInt(), Charsets.UTF_8) else ""
                 since.substring(0, since.lastIndexOf('\n') + 1)
             }.orEmpty()
-            mark.writeText(text + notes)
+            if (Files.isSymbolicLink(markPath)) {
+                Files.deleteIfExists(markPath)
+            }
+            Files.newByteChannel(
+                markPath,
+                setOf<OpenOption>(
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.TRUNCATE_EXISTING,
+                    LinkOption.NOFOLLOW_LINKS,
+                ),
+            ).use { ch ->
+                writeAll(ch, (text + notes).toByteArray(Charsets.UTF_8))
+            }
         } catch (e: IOException) {
             Logger.w(tag, "Could not record the folders of the synced set: ${e.javaClass.simpleName}")
         }
@@ -169,9 +242,19 @@ private fun SafSyncEngine.appendFolderLine(
 ) = synchronized(folderRecordLock) {
     val mark = sortedMark(record)
     try {
-        val text = if (mark.isFile) mark.readText() else ""
+        val bytes = readRegularMarkBytes(mark) ?: return@synchronized
+        val text = String(bytes, Charsets.UTF_8)
         if (text.startsWith(FOLDERS_HEADER + "\n") && (worthNoting == null || parseDeviceFolders(text)?.tags?.let(worthNoting) == true)) {
-            mark.appendText(line + "\n")
+            Files.newByteChannel(
+                mark.toPath(),
+                setOf<OpenOption>(
+                    StandardOpenOption.WRITE,
+                    StandardOpenOption.APPEND,
+                    LinkOption.NOFOLLOW_LINKS,
+                ),
+            ).use { ch ->
+                writeAll(ch, (line + "\n").toByteArray(Charsets.UTF_8))
+            }
         }
     } catch (e: IOException) {
         Logger.w(tag, "Could not note a change to the folders of the synced set: ${e.javaClass.simpleName}")
@@ -204,9 +287,13 @@ private fun SafSyncEngine.mirrorRootOf(path: String): File? =
  * rename of that folder has landed on the device. False where the rows could not be rewritten: they stay under [from],
  * and the folders with them.
  */
-internal fun SafSyncEngine.moveRecordedUnder(from: File, to: File): Boolean {
+internal fun SafSyncEngine.moveRecordedUnder(
+    from: File,
+    to: File,
+    directory: Boolean = Files.isDirectory(to.toPath(), LinkOption.NOFOLLOW_LINKS),
+): Boolean {
     if (!renameRecordRowsUnder(from.absolutePath, to.absolutePath)) return false
-    if (Files.isDirectory(to.toPath(), LinkOption.NOFOLLOW_LINKS)) mirrorRootOf(from.absolutePath)?.let { noteDeviceFolderMoved(it, from, to) }
+    if (directory) mirrorRootOf(from.absolutePath)?.let { noteDeviceFolderMoved(it, from, to) }
     return true
 }
 

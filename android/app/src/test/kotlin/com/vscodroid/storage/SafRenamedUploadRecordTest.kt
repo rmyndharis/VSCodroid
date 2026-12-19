@@ -652,4 +652,45 @@ class SafRenamedUploadRecordTest {
             "a completed write left a record under this mirror's journal prefix",
         )
     }
+
+    @Test
+    fun `a write that lands during a directory rename records its receipt under the pre-rename path`() {
+        deviceTree(
+            mapOf(
+                "root" to listOf(Child("src", isDirectory = true)),
+                "doc:src" to listOf(Child("App.kt")),
+            )
+        )
+        val record = File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX)
+        record.writeText(SafSyncEngine.RECORD_HEADER + "\n")
+
+        val writer = startHeldWrite("src/App.kt")
+
+        observe(FileObserver.MOVED_FROM or isDirFlag, "src")
+        observe(FileObserver.MOVED_TO or isDirFlag, "lib")
+        assertTrue(File(mirror, "src").renameTo(File(mirror, "lib")))
+
+        releaseWrite.countDown()
+        writer.join(5_000)
+
+        val rowsBeforeRenameJob = engine.readSyncedRecord(record)!!
+        assertTrue(
+            rowsBeforeRenameJob.any { it.startsWith("src/App.kt\t") },
+            "receipt must be keyed under pre-rename device path until RENAME lands: $rowsBeforeRenameJob",
+        )
+        assertFalse(
+            rowsBeforeRenameJob.any { it.startsWith("lib/App.kt\t") },
+            "receipt must not be keyed under post-rename path before RENAME runs: $rowsBeforeRenameJob",
+        )
+
+        assertTrue(
+            engine.renameRecordRowsUnder(File(mirror, "src").absolutePath, File(mirror, "lib").absolutePath),
+        )
+        val rowsAfterRenameJob = engine.readSyncedRecord(record)!!
+        assertTrue(
+            rowsAfterRenameJob.any { it.startsWith("lib/App.kt\t") },
+            "renameRecordRowsUnder must carry the receipt to the renamed path: $rowsAfterRenameJob",
+        )
+        assertFalse(rowsAfterRenameJob.any { it.startsWith("src/App.kt\t") })
+    }
 }

@@ -387,7 +387,8 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         // [copyDocumentToLocal] stages its bytes and renames, and a
         // rename replaces a link. What carries bytes out of the mirror is a link
         // above the file, which is exactly what this resolves.
-        if (!resolvesInside(localPath.parentFile, confine) ||
+        if (isLink(mirrorDir) ||
+            !resolvesInside(localPath.parentFile, confine) ||
             localPath.parentFile?.let { hasSymlinkSegmentUnder(it, mirrorDir) } == true ||
             (doc.isDirectory && hasSymlinkSegmentUnder(localPath, mirrorDir))
         ) {
@@ -412,7 +413,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
 
         if (doc.isDirectory) {
             clearKindConflict(doc, localPath, mirrorDir, { previousRecord }) { unplaced += it }
-            localPath.mkdirs()
+            if (!isLink(mirrorDir) && !hasSymlinkSegmentUnder(localPath, mirrorDir)) {
+                localPath.mkdirs()
+            }
             // Remember even a partial fetch, without marking a new occupant of the listed name as sent.
             tagListedFolder(localPath)
             // Before anything is put in it: a folder the device gained since the last open is new to the mirror,
@@ -666,8 +669,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 if (doc.lastModified > 0L && localPath.lastModified() == doc.lastModified) {
                     recordIdentity(recorded, doc.relativePath, localPath, mirrorDir)
                 } else if (doc.lastModified == 0L &&
-                    deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { _, attributes ->
+                    deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { _, attributes, _ ->
                         recordIdentity(recorded, doc.relativePath, attributes)
+                        true
                     }
                 ) {
                     // No clock, the mirror no longer matches the record, and yet the
@@ -808,9 +812,12 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                             // both sides already match the previous record, so restamp and record without rewriting.
                         } else if (deviceCopy == DeviceCopyOutcome.UNAVAILABLE &&
                             usableSpaceOf(mirrorDir) < OPEN_SPACE_FLOOR_BYTES &&
-                            deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { destination, _ ->
-                                runCatching { destination.modified(doc.lastModified) }
-                                recordIdentity(recorded, doc.relativePath, destination.attributes())
+                            deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { destination, before, matchedDigest ->
+                                val stamped = restampUnchangedMirror(
+                                    destination, localPath, mirrorDir, before, matchedDigest, doc.lastModified,
+                                ) ?: return@deviceMatchesUnchangedMirror false
+                                recordIdentity(recorded, doc.relativePath, stamped)
+                                true
                             }
                         ) {
                             // The floor held back the fetch the set-aside needed, and a
@@ -904,7 +911,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 onProgress(filesDone, totalFiles)
                 continue
             }
-            localPath.parentFile?.takeUnless { hasSymlinkSegmentUnder(it, mirrorDir) }?.mkdirs()
+            if (!isLink(mirrorDir)) {
+                localPath.parentFile?.takeUnless { hasSymlinkSegmentUnder(it, mirrorDir) }?.mkdirs()
+            }
             // One sync at a time per mirror file, and the loser walks away rather
             // than waiting, which is the shape [documentAccess] already
             // uses on the outbound side and for the same measured reason: a
@@ -996,9 +1005,16 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 changes?.let { markFetched(it, doc.relativePath, fetched, copied.length) }
             } else if (localPath.isFile &&
                 usableSpaceOf(mirrorDir) < OPEN_SPACE_FLOOR_BYTES &&
-                deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { destination, _ ->
-                    if (doc.lastModified > 0) runCatching { destination.modified(doc.lastModified) }
-                    recordIdentity(recorded, doc.relativePath, destination.attributes())
+                deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { destination, before, matchedDigest ->
+                    val settled = if (doc.lastModified > 0) {
+                        restampUnchangedMirror(
+                            destination, localPath, mirrorDir, before, matchedDigest, doc.lastModified,
+                        ) ?: return@deviceMatchesUnchangedMirror false
+                    } else {
+                        before
+                    }
+                    recordIdentity(recorded, doc.relativePath, settled)
+                    true
                 }
             ) {
                 // Held back by the floor, and nothing was missed by it: the device
@@ -1606,6 +1622,38 @@ private fun SafSyncEngine.deviceMatchesPreviousRecord(
     return true
 }
 
+internal fun SafSyncEngine.restampUnchangedMirror(
+    destination: OutboundPath,
+    localPath: File,
+    mirrorDir: File,
+    before: BasicFileAttributes,
+    expectedDigest: ByteArray,
+    targetModified: Long,
+): BasicFileAttributes? {
+    runCatching { destination.modified(targetModified) }
+    val stamped = inboundEntry(destination)
+    val unchanged = stamped != null &&
+        stamped.attributes.isRegularFile &&
+        stamped.attributes.fileKey() == before.fileKey() &&
+        stamped.attributes.size() == before.size() &&
+        parentIsCurrent(destination, localPath, mirrorDir) &&
+        stamped.digest?.contentEquals(expectedDigest) == true
+    if (unchanged) return stamped!!.attributes
+    // A concurrent edit or replacement landed before or during the restamp; push mtime forward
+    // so the backdated stamp cannot mask the newer bytes as an unchanged copy.
+    runCatching {
+        if (parentIsCurrent(destination, localPath, mirrorDir) && destination.attributes().isRegularFile) {
+            val restored = maxOf(
+                System.currentTimeMillis(),
+                targetModified + 1000L,
+                before.lastModifiedTime().toMillis(),
+            )
+            destination.modified(restored)
+        }
+    }
+    return null
+}
+
 private fun SafSyncEngine.matchesDeliveredCoarseClockCopy(
     doc: DocumentInfo,
     localPath: File,
@@ -1626,12 +1674,9 @@ private fun SafSyncEngine.matchesDeliveredCoarseClockCopy(
             if (!sameInboundAttributes(before, afterRead) ||
                 !parentIsCurrent(destination, localPath, mirrorDir)
             ) return@use false
-            runCatching { destination.modified(doc.lastModified) }
-            val attributes = destination.attributes()
-            if (!attributes.isRegularFile ||
-                attributes.size() != before.size() ||
-                !parentIsCurrent(destination, localPath, mirrorDir)
-            ) return@use false
+            val attributes = restampUnchangedMirror(
+                destination, localPath, mirrorDir, before, digest, doc.lastModified,
+            ) ?: return@use false
             val line = identityLine(doc.relativePath, attributes.lastModifiedTime().toMillis(), attributes.size())
             recorded += line
             digests[line] = digest
