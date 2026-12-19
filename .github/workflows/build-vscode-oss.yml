@@ -108,8 +108,8 @@ jobs:
           trap 'rm -f "$err"' EXIT
           resolve_tag_commit() {
             local tag="$1"
-            local obj_type obj_sha
-            if ! read -r obj_type obj_sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '[.object.type, .object.sha] | @tsv' 2>"$err"); then
+            local out obj_type obj_sha prev_sha
+            if ! out=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '[.object.type, .object.sha] | @tsv' 2>"$err"); then
               if grep -qiE "404|Not Found" "$err"; then
                 printf ''
                 return 0
@@ -117,11 +117,14 @@ jobs:
               echo "::error::Failed to query tag $tag: $(cat "$err")" >&2
               return 1
             fi
+            IFS=$'\t' read -r obj_type obj_sha <<< "$out"
             while [ "$obj_type" = "tag" ]; do
-              if ! read -r obj_type obj_sha < <(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj_sha" --jq '[.object.type, .object.sha] | @tsv' 2>"$err"); then
-                echo "::error::Failed to peel annotated tag $tag ($obj_sha): $(cat "$err")" >&2
+              prev_sha="$obj_sha"
+              if ! out=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$prev_sha" --jq '[.object.type, .object.sha] | @tsv' 2>"$err"); then
+                echo "::error::Failed to peel annotated tag $tag ($prev_sha): $(cat "$err")" >&2
                 return 1
               fi
+              IFS=$'\t' read -r obj_type obj_sha <<< "$out"
             done
             printf '%s' "$obj_sha"
           }

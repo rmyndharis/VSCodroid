@@ -4004,6 +4004,14 @@ esac
             self.assertTrue(any(expected_msg in p for p in probs), (field, probs))
         rec_path.write_text(orig_record, encoding="utf-8")
 
+    def test_device_test_requires_values_for_device_and_timeout_flags(self):
+        script = SOURCE / "scripts/device-test.sh"
+        for flag in ("--device", "--timeout", "--apk"):
+            res = run(["bash", str(script), flag], SOURCE)
+            self.assertNotEqual(0, res["status"], (flag, res))
+            self.assertIn(flag, res["stdout"] + res["stderr"])
+            self.assertNotIn("unbound variable", res["stderr"])
+
 
 if __name__ == "__main__":
     unittest.main()

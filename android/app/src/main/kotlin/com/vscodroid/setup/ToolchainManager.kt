@@ -494,7 +494,12 @@ class ToolchainManager(internal val context: Context) {
         val answer = assetPackManager.cancel(listOf(info.packName))
         val viaPlay = !shouldUseHttpFallback()
         if (viaPlay) {
-            ioExecutor.execute { releasePack(info.packName) }
+            val cancelGen = synchronized(packOperationLock) {
+                nextPackReleaseGeneration.incrementAndGet().also {
+                    packReleaseGenerations[info.packName] = it
+                }
+            }
+            ioExecutor.execute { releasePack(info.packName, expectedGeneration = cancelGen) }
         }
         Logger.i(tag, "Cancelled download of ${info.packName}")
         return transferReportsItsEnd ||
@@ -778,6 +783,8 @@ class ToolchainManager(internal val context: Context) {
         readsDeliveredPack: Boolean,
     ): Boolean = installFromDirectory(packName, assetsDir, readsDeliveredPack, null)
 
+    private data class InstallOutcome(val releasePack: Boolean, val dispatch: () -> Unit)
+
     private fun installFromDirectory(
         packName: String,
         assetsDir: File,
@@ -790,11 +797,13 @@ class ToolchainManager(internal val context: Context) {
             report(packName, AssetPackStatus.UNKNOWN, 0, transferId)
             return false
         }
-        return try {
+        val outcome = try {
             installFromDirectoryHoldingPack(packName, assetsDir, transferId)
         } finally {
             releasePackClaim(packName)
         }
+        outcome.dispatch()
+        return outcome.releasePack
     }
 
     internal fun installFromStaging(packName: String, extractDir: File, transferId: Long?): Boolean =
@@ -802,156 +811,218 @@ class ToolchainManager(internal val context: Context) {
 
     /**
      * Atomically claims [installsInFlight] for an active HTTP [download] while keeping the
-     * transfer visible in [httpDownloads] until its terminal status is reported.
+     * transfer visible in [httpDownloads] until staging cleanup and terminal dispatch complete.
      */
-    internal fun installFromStaging(
+    internal fun installFromStagingOutcome(
         packName: String,
         extractDir: File,
         download: HttpDownload,
-    ): Boolean {
+    ): Pair<Boolean, (() -> Unit)?> {
         val claimed = synchronized(packOperationLock) {
             synchronized(download) {
                 !download.cancelled && installsInFlight.add(packName)
             }
         }
         if (!claimed) {
-            if (!download.cancelled) {
+            return if (!download.cancelled) {
                 Logger.i(tag, "Another install already holds $packName; leaving it to that one")
-                report(packName, AssetPackStatus.UNKNOWN, 0, download.transferId)
+                false to { report(packName, AssetPackStatus.UNKNOWN, 0, download.transferId) }
+            } else {
+                false to null
             }
-            return false
         }
-        return try {
+        val outcome = try {
             installFromDirectoryHoldingPack(packName, extractDir, download.transferId)
         } finally {
             releasePackClaim(packName)
         }
+        return outcome.releasePack to outcome.dispatch
+    }
+
+    internal fun installFromStaging(
+        packName: String,
+        extractDir: File,
+        download: HttpDownload,
+    ): Boolean {
+        val (releasePack, dispatch) = installFromStagingOutcome(packName, extractDir, download)
+        dispatch?.invoke()
+        return releasePack
     }
 
     /**
      * The install itself, with the pack already claimed by the caller.
      * Flushes writes to media before recording completion in `toolchains.json`.
+     * Returns the deferred status callback so callers always dispatch outside locks and pack claims.
      */
     private fun installFromDirectoryHoldingPack(
         packName: String,
         assetsDir: File,
         transferId: Long?,
-    ): Boolean {
+    ): InstallOutcome {
         val manifestFile = File(assetsDir, "$packName.json")
         if (!manifestFile.isFile || Files.isSymbolicLink(manifestFile.toPath())) {
             Logger.e(tag, "No $packName.json in asset pack $packName")
-            fail(packName, ToolchainFailure.CORRUPT, transferId)
-            return true
+            return InstallOutcome(true) {
+                fail(packName, ToolchainFailure.CORRUPT, transferId)
+            }
         }
 
-        val manifest = JSONObject(manifestFile.readText())
+        val manifest = try {
+            JSONObject(manifestFile.readText())
+        } catch (e: Exception) {
+            Logger.e(tag, "Malformed manifest.json in $packName: ${e.message}")
+            return InstallOutcome(true) {
+                fail(packName, ToolchainFailure.CORRUPT, transferId)
+            }
+        }
         val name = manifest.optString("name", "")
         if (name.isEmpty()) {
             Logger.e(tag, "Invalid manifest.json in $packName: missing 'name'")
-            fail(packName, ToolchainFailure.CORRUPT, transferId)
-            return true
+            return InstallOutcome(true) {
+                fail(packName, ToolchainFailure.CORRUPT, transferId)
+            }
         }
         val usrSrc = File(assetsDir, "usr")
         if (!usrSrc.isDirectory) {
             Logger.e(tag, "No usr/ payload in asset pack $packName")
-            fail(packName, ToolchainFailure.CORRUPT, transferId)
-            return true
+            return InstallOutcome(true) {
+                fail(packName, ToolchainFailure.CORRUPT, transferId)
+            }
         }
         val installRoot = manifest.optString("installRoot", "")
         if (installRoot.isNotEmpty()) {
             if (!isToolchainPath(ManifestPath.ROOT, installRoot)) {
                 Logger.e(tag, "Refusing installRoot outside managed usr/ subtree in $packName: ${redactToken(installRoot)}")
-                fail(packName, ToolchainFailure.CORRUPT, transferId)
-                return true
+                return InstallOutcome(true) {
+                    fail(packName, ToolchainFailure.CORRUPT, transferId)
+                }
             }
             if (confinedUsrPath(context.filesDir, installRoot) == null) {
                 Logger.e(tag, "Refusing installRoot with redirected ancestor in $packName: ${redactToken(installRoot)}")
-                fail(packName, ToolchainFailure.INTERNAL, transferId)
-                return false
+                return InstallOutcome(false) {
+                    fail(packName, ToolchainFailure.INTERNAL, transferId)
+                }
             }
         }
         val manifestLibs = manifest.optJSONArray("libs")
         if (manifestLibs != null) {
             for (i in 0 until manifestLibs.length()) {
-                val libName = manifestLibs.getString(i)
+                val libName = try {
+                    manifestLibs.getString(i)
+                } catch (e: Exception) {
+                    Logger.e(tag, "Malformed libs entry in $packName: ${e.message}")
+                    return InstallOutcome(true) {
+                        fail(packName, ToolchainFailure.CORRUPT, transferId)
+                    }
+                }
                 if (!isToolchainPath(ManifestPath.LIB, libName)) {
                     Logger.e(tag, "Refusing lib entry outside usr/lib/ in $packName: ${redactToken(libName)}")
-                    fail(packName, ToolchainFailure.CORRUPT, transferId)
-                    return true
+                    return InstallOutcome(true) {
+                        fail(packName, ToolchainFailure.CORRUPT, transferId)
+                    }
                 }
                 if (confinedUsrPath(context.filesDir, "usr/lib/$libName") == null) {
                     Logger.e(tag, "Refusing lib entry with redirected ancestor in $packName: ${redactToken(libName)}")
-                    fail(packName, ToolchainFailure.INTERNAL, transferId)
-                    return false
+                    return InstallOutcome(false) {
+                        fail(packName, ToolchainFailure.INTERNAL, transferId)
+                    }
                 }
             }
         }
         val binaries = manifest.optJSONArray("binaries")
         if (binaries != null) {
             for (i in 0 until binaries.length()) {
-                val path = binaries.getString(i)
+                val path = try {
+                    binaries.getString(i)
+                } catch (e: Exception) {
+                    Logger.e(tag, "Malformed binaries entry in $packName: ${e.message}")
+                    return InstallOutcome(true) {
+                        fail(packName, ToolchainFailure.CORRUPT, transferId)
+                    }
+                }
                 if (!isToolchainPath(ManifestPath.BINARY, path)) {
                     Logger.e(tag, "Refusing binary path outside usr/ in $packName: ${redactToken(path)}")
-                    fail(packName, ToolchainFailure.CORRUPT, transferId)
-                    return true
+                    return InstallOutcome(true) {
+                        fail(packName, ToolchainFailure.CORRUPT, transferId)
+                    }
                 }
                 if (confinedUsrPath(context.filesDir, path) == null) {
                     Logger.e(tag, "Refusing binary path with redirected ancestor in $packName: ${redactToken(path)}")
-                    fail(packName, ToolchainFailure.INTERNAL, transferId)
-                    return false
+                    return InstallOutcome(false) {
+                        fail(packName, ToolchainFailure.INTERNAL, transferId)
+                    }
                 }
                 if (!File(assetsDir, path).isFile) {
                     Logger.e(tag, "Missing required binary $path in asset pack $packName")
-                    fail(packName, ToolchainFailure.CORRUPT, transferId)
-                    return true
+                    return InstallOutcome(true) {
+                        fail(packName, ToolchainFailure.CORRUPT, transferId)
+                    }
                 }
             }
         }
         val manifestSymlinks = manifest.optJSONObject("symlinks")
         if (manifestSymlinks != null) {
             for (linkName in manifestSymlinks.keys()) {
-                val target = manifestSymlinks.getString(linkName)
+                val target = try {
+                    manifestSymlinks.getString(linkName)
+                } catch (e: Exception) {
+                    Logger.e(tag, "Malformed symlinks entry in $packName: ${e.message}")
+                    return InstallOutcome(true) {
+                        fail(packName, ToolchainFailure.CORRUPT, transferId)
+                    }
+                }
                 if (!isToolchainPath(ManifestPath.LINK, linkName) || !isToolchainPath(ManifestPath.LINK_TARGET, target)) {
                     Logger.e(tag, "Refusing symlink outside usr/ in $packName: ${redactToken(linkName)} -> ${redactToken(target)}")
-                    fail(packName, ToolchainFailure.CORRUPT, transferId)
-                    return true
+                    return InstallOutcome(true) {
+                        fail(packName, ToolchainFailure.CORRUPT, transferId)
+                    }
                 }
                 if (confinedUsrPath(context.filesDir, "usr/bin/$linkName") == null ||
                     !isConfinedUsrTarget(context.filesDir, target)
                 ) {
                     Logger.e(tag, "Refusing symlink with redirected ancestor in $packName: ${redactToken(linkName)}")
-                    fail(packName, ToolchainFailure.INTERNAL, transferId)
-                    return false
+                    return InstallOutcome(false) {
+                        fail(packName, ToolchainFailure.INTERNAL, transferId)
+                    }
                 }
             }
         }
         val manifestLibSymlinks = manifest.optJSONObject("libSymlinks")
         if (manifestLibSymlinks != null) {
             for (linkName in manifestLibSymlinks.keys()) {
-                val targetName = manifestLibSymlinks.getString(linkName)
+                val targetName = try {
+                    manifestLibSymlinks.getString(linkName)
+                } catch (e: Exception) {
+                    Logger.e(tag, "Malformed libSymlinks entry in $packName: ${e.message}")
+                    return InstallOutcome(true) {
+                        fail(packName, ToolchainFailure.CORRUPT, transferId)
+                    }
+                }
                 if (!isToolchainPath(ManifestPath.LIB_LINK, linkName) || !isToolchainPath(ManifestPath.LIB_LINK_TARGET, targetName)) {
                     Logger.e(tag, "Refusing lib symlink outside usr/ in $packName: ${redactToken(linkName)} -> ${redactToken(targetName)}")
-                    fail(packName, ToolchainFailure.CORRUPT, transferId)
-                    return true
+                    return InstallOutcome(true) {
+                        fail(packName, ToolchainFailure.CORRUPT, transferId)
+                    }
                 }
                 if (confinedUsrPath(context.filesDir, "usr/lib/$linkName") == null ||
                     !isConfinedUsrTarget(context.filesDir, "usr/lib/$targetName")
                 ) {
                     Logger.e(tag, "Refusing lib symlink with redirected ancestor in $packName: ${redactToken(linkName)}")
-                    fail(packName, ToolchainFailure.INTERNAL, transferId)
-                    return false
+                    return InstallOutcome(false) {
+                        fail(packName, ToolchainFailure.INTERNAL, transferId)
+                    }
                 }
             }
         }
         firstPathInTheWay(usrSrc, File(context.filesDir, "usr"))?.let { blocked ->
             Logger.e(tag, "Not installing $packName: ${blocked.message}")
-            fail(packName, ToolchainFailure.INTERNAL, transferId)
-            return false
+            return InstallOutcome(false) {
+                fail(packName, ToolchainFailure.INTERNAL, transferId)
+            }
         }
-        synchronized(stateLock) {
+        val preflightFailure: InstallOutcome? = synchronized(stateLock) {
             if (readableState() == null) {
-                failUnreadableRecord(packName, transferId)
-                return false
+                return@synchronized InstallOutcome(false) { failUnreadableRecord(packName, transferId) }
             }
             val previousMarker = installMarkerFile(packName)
             if (hasUnredirectedParent(context.filesDir, previousMarker) &&
@@ -967,26 +1038,31 @@ class ToolchainManager(internal val context: Context) {
                     !uninstaller.reclaimPartialCopy(name, previous, reclaimSameRootOrphans = true)
                 ) {
                     Logger.w(tag, "Keeping the previous install record for $packName until its files are settled")
-                    fail(packName, ToolchainFailure.INTERNAL, transferId)
-                    return false
+                    return@synchronized InstallOutcome(false) {
+                        fail(packName, ToolchainFailure.INTERNAL, transferId)
+                    }
                 }
             }
+            null
         }
+        if (preflightFailure != null) return preflightFailure
         if (!ensureUnredirectedDir(context.filesDir, installMarkerDir)) {
             Logger.e(
                 tag,
                 "Could not prepare home/.vscodroid/toolchain-installing for $packName; path is redirected or not a directory",
             )
-            fail(packName, ToolchainFailure.STORAGE, transferId)
-            return false
+            return InstallOutcome(false) {
+                fail(packName, ToolchainFailure.STORAGE, transferId)
+            }
         }
         manifest.put(KEY_INSTALL_ID, UUID.randomUUID().toString())
         // Durable, and before the first byte of the copy: this is what the launch repair finds to give back a
         // tree an install did not finish, and a marker that a power loss undid leaves that tree with no owner.
         if (!writeAtomically(installMarkerFile(packName), durable = true) { it.write(manifest.toString().toByteArray()) }) {
             Logger.e(tag, "Could not record the pending install of $packName; leaving its files unchanged")
-            fail(packName, ToolchainFailure.STORAGE, transferId)
-            return false
+            return InstallOutcome(false) {
+                fail(packName, ToolchainFailure.STORAGE, transferId)
+            }
         }
         Logger.i(tag, "Installing toolchain: $name (from $packName)")
 
@@ -996,8 +1072,10 @@ class ToolchainManager(internal val context: Context) {
         } catch (e: IOException) {
             Logger.e(tag, "Could not copy $packName into usr/", e)
             if (uninstaller.reclaimPartialCopy(name, manifest)) deleteInstallMarker(packName)
-            fail(packName, if (e is PathOccupied) ToolchainFailure.INTERNAL else ToolchainFailure.STORAGE, transferId)
-            return false
+            val reason = if (e is PathOccupied) ToolchainFailure.INTERNAL else ToolchainFailure.STORAGE
+            return InstallOutcome(false) {
+                fail(packName, reason, transferId)
+            }
         }
 
         val binariesConfined = binaries == null || (0 until binaries.length()).all { i ->
@@ -1007,8 +1085,9 @@ class ToolchainManager(internal val context: Context) {
         if (!binariesConfined) {
             Logger.e(tag, "Refusing $packName: binary path escaped usr/ during install")
             if (uninstaller.reclaimPartialCopy(name, manifest)) deleteInstallMarker(packName)
-            fail(packName, ToolchainFailure.INTERNAL, transferId)
-            return false
+            return InstallOutcome(false) {
+                fail(packName, ToolchainFailure.INTERNAL, transferId)
+            }
         }
 
         val execBitsSet = applyManifestExecBits(manifest)
@@ -1077,17 +1156,17 @@ class ToolchainManager(internal val context: Context) {
         failedLink?.let { why ->
             Logger.e(tag, "Could not link $packName into usr/")
             if (uninstaller.reclaimPartialCopy(name, manifest)) deleteInstallMarker(packName)
-            fail(packName, why, transferId)
-            return false
+            return InstallOutcome(false) {
+                fail(packName, why, transferId)
+            }
         }
 
         flushWritesToMedia()
 
         var replaced: JSONObject? = null
-        synchronized(stateLock) {
-            val state = readableState() ?: run {
+        val commitFailure: InstallOutcome? = synchronized(stateLock) {
+            val state = readableState() ?: return@synchronized InstallOutcome(false) {
                 failUnreadableRecord(packName, transferId)
-                return false
             }
             for (i in state.length() - 1 downTo 0) {
                 val entry = state.optJSONObject(i)
@@ -1101,20 +1180,24 @@ class ToolchainManager(internal val context: Context) {
             backfillToolchainEnv(state)
             if (!writeState(state)) {
                 if (uninstaller.reclaimPartialCopy(name, manifest)) deleteInstallMarker(packName)
-                fail(packName, ToolchainFailure.STORAGE, transferId)
-                return false
+                return@synchronized InstallOutcome(false) {
+                    fail(packName, ToolchainFailure.STORAGE, transferId)
+                }
             }
             derivedFiles.regenerateDerivedFilesLocked()
             uninstaller.clearPackReleaseMarker(packName)
+            null
         }
+        if (commitFailure != null) return commitFailure
 
         uninstaller.removeSupersededTree(replaced, manifest)
 
         deleteInstallMarker(packName)
         if (packName == COPILOT_PACK_NAME) markCopilotRestartNeeded()
         Logger.i(tag, "Toolchain $name installed successfully")
-        report(packName, AssetPackStatus.COMPLETED, 100, transferId)
-        return true
+        return InstallOutcome(true) {
+            report(packName, AssetPackStatus.COMPLETED, 100, transferId)
+        }
     }
 
     /**

@@ -1103,6 +1103,8 @@ if (!fs.existsSync(rehEntryPoint)) {
     // option it stays an option, and the row names server-main.js again.
     const childEnv = { ...process.env };
     const execArgv = [...process.execArgv];
+    delete process.env.VSCODROID_DNS_PROXY;
+    delete childEnv.VSCODROID_DNS_PROXY;
     const dnsProxyPath = path.join(SERVER_DIR, 'dns-proxy.js');
     try {
         require(dnsProxyPath);

@@ -1720,4 +1720,74 @@ class ToolchainLifecycleHardeningTest {
         assertFalse(ToolchainManager.httpDownloads.containsKey("toolchain_java"))
         assertTrue(download.terminalReported)
     }
+
+    @Test
+    fun `malformed manifest json fails with CORRUPT and requests pack release without throwing`() {
+        val badJsonPack = File(filesDir, "pack-bad-json").apply {
+            mkdirs()
+            File(this, "toolchain_java.json").writeText("{not valid json")
+            File(this, "usr").mkdirs()
+        }
+        val m = manager()
+        val release = ToolchainManager::class.java.getDeclaredMethod(
+            "installFromDirectory", String::class.java, File::class.java,
+        ).apply { isAccessible = true }.invoke(m, "toolchain_java", badJsonPack) as Boolean
+
+        assertTrue(release, "corrupt manifest should return true so Play releases the broken pack")
+        assertEquals(listOf(AssetPackStatus.FAILED to ToolchainFailure.CORRUPT), reports)
+    }
+
+    @Test
+    fun `install and uninstall dispatch onStateChange after releasing stateLock and pack claim`() {
+        val packDir = File(filesDir, "pack-callback-order").apply {
+            mkdirs()
+            File(this, "toolchain_java.json").writeText(
+                """{"name":"java","displayName":"Java","installRoot":"usr/opt/java","binaries":["usr/opt/java/bin/java"]}""",
+            )
+            File(this, "usr/opt/java/bin").mkdirs()
+            File(this, "usr/opt/java/bin/java").writeText("java")
+        }
+        val m = manager()
+        val observed = mutableListOf<Triple<Int, Boolean, Boolean>>()
+        m.onStateChange = { packName, status, _, _, _ ->
+            observed += Triple(
+                status,
+                Thread.holdsLock(ToolchainManager.stateLock),
+                ToolchainManager.packIsBeingInstalled(packName),
+            )
+        }
+        installFromDirectory(m, "toolchain_java", packDir)
+        uninstallSync("java", m)
+
+        assertEquals(
+            listOf(
+                Triple(AssetPackStatus.COMPLETED, false, false),
+                Triple(AssetPackStatus.NOT_INSTALLED, false, false),
+            ),
+            observed,
+            "callbacks must fire only after stateLock and pack claim are released",
+        )
+    }
+
+    @Test
+    fun `immediate install after cancel suppresses cancel's queued Play removePack`() {
+        every { packManager.fetch(any()) } returns mockk(relaxed = true)
+        val m = manager()
+        val executor = ioExecutorOf(m)
+        val gate = CountDownLatch(1)
+        val entered = CountDownLatch(1)
+        executor.execute {
+            entered.countDown()
+            gate.await(5, TimeUnit.SECONDS)
+        }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+
+        m.cancel("toolchain_java")
+        m.install("toolchain_java")
+        gate.countDown()
+        executor.submit {}.get(5, TimeUnit.SECONDS)
+
+        verify(exactly = 1) { packManager.fetch(listOf("toolchain_java")) }
+        verify(exactly = 0) { packManager.removePack("toolchain_java") }
+    }
 }

@@ -2866,5 +2866,58 @@ const s = net.createServer().listen(0, '127.0.0.1', () => {
     checked += 5;
 }
 
+// freezeEnv handles function-typed env and __proto__ keys without prototype mutation; falsy options.env
+// falls back to process.env; async throwing array getter propagates; non-file URL cwd rethrows ERR_INVALID_URL_SCHEME.
+{
+    const EDGE_DRIVER = path.join(tmp, 'edge-freeze-driver.js');
+    fs.writeFileSync(EDGE_DRIVER, `
+const cp = require('child_process');
+const out = {};
+
+// 1. Function-typed env with __proto__ own property stays null-prototype with own __proto__ string.
+{
+    const fnEnv = function () {};
+    fnEnv.PATH = '/custom/bin';
+    Object.defineProperty(fnEnv, '__proto__', { value: 'polluted', enumerable: true });
+    globalThis.__last = null;
+    cp.spawn('/bin/echo', ['hi'], { env: fnEnv });
+    const passedEnv = globalThis.__last[3].env;
+    out.fnEnvPath = passedEnv.PATH;
+    out.fnEnvNullProto = Object.getPrototypeOf(passedEnv) === null;
+    out.fnEnvProtoOwn = Object.prototype.hasOwnProperty.call(passedEnv, '__proto__') ? passedEnv['__proto__'] : null;
+}
+
+// 2. Async spawn with throwing array-element getter propagates synchronously.
+{
+    const arr = [];
+    Object.defineProperty(arr, 0, { enumerable: true, get() { throw new Error('async-getter-boom'); } });
+    let err = null;
+    try { cp.spawn('/bin/echo', arr); } catch (e) { err = e.message; }
+    out.asyncGetterErr = err;
+}
+
+// 3. Non-file URL cwd rethrows ERR_INVALID_URL_SCHEME instead of silently turning into {}.
+{
+    let code = null;
+    try { cp.spawn('/bin/echo', ['hi'], { cwd: new URL('http://example.com/') }); } catch (e) { code = e.code; }
+    out.badUrlCwdCode = code;
+}
+
+console.log(JSON.stringify(out));
+`);
+    const RECORD_LAST = path.join(tmp, 'record-last.js');
+    const res = JSON.parse(execFileSync(
+        process.execPath,
+        ['--require', FAKE_ANDROID, '--require', SET_PRELOAD, '--require', RECORD_LAST, '--require', FIX, EDGE_DRIVER],
+        { env: childEnv({ home: OFF_HOME }), encoding: 'utf8', timeout: 10000 },
+    ).trim().split('\n').pop());
+    assert.strictEqual(res.fnEnvPath, '/custom/bin', 'function-typed options.env was not frozen');
+    assert.strictEqual(res.fnEnvNullProto, true, 'frozen env did not use null prototype');
+    assert.strictEqual(res.fnEnvProtoOwn, 'polluted', 'frozen env dropped or mutated __proto__ key');
+    assert.strictEqual(res.asyncGetterErr, 'async-getter-boom', 'async spawn swallowed throwing array-element getter');
+    assert.strictEqual(res.badUrlCwdCode, 'ERR_INVALID_URL_SCHEME', 'non-file URL cwd did not rethrow ERR_INVALID_URL_SCHEME');
+    checked += 5;
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`ok -- ${checked} invocations checked, the override engaged for ${cases.filter((c) => c[4] === 'linux').length}`);

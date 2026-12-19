@@ -195,14 +195,14 @@ if (process.platform === 'android') {
    * Object.create(process.env) with its own changes, and a copy of the own keys alone left the program no PATH.
    */
   function interceptorEnv(base, self) {
-    if (!EXEC_PRELOAD || INTERCEPTED || (base != null && typeof base !== 'object')) return null;
+    if (!EXEC_PRELOAD || INTERCEPTED || (base && typeof base !== 'object' && typeof base !== 'function')) return null;
     try {
       if (!fs.statSync(EXEC_PRELOAD).isFile()) return null;
     } catch (e) {
       return null;
     }
     var from = base || process.env;
-    var env = {};
+    var env = Object.create(null);
     for (var key in from) env[key] = from[key];
     var preloads = typeof env.LD_PRELOAD === 'string' ? env.LD_PRELOAD : '';
     if (preloads.split(/[:\s]+/).indexOf(EXEC_PRELOAD) < 0) env.LD_PRELOAD = preloads ? EXEC_PRELOAD + ':' + preloads : EXEC_PRELOAD;
@@ -304,7 +304,8 @@ if (process.platform === 'android') {
     if (cwd === null) return file;
     var base = canonicalPath(cwd);
     if (file.indexOf('/') >= 0) return path.resolve(base, file);
-    var pathEnv = (options && options.env != null) ? options.env.PATH : process.env.PATH;
+    var envSource = (options && options.env) ? options.env : process.env;
+    var pathEnv = (typeof envSource === 'object' || typeof envSource === 'function') ? envSource.PATH : undefined;
     if (typeof pathEnv !== 'string') return file;
     var dirs = pathEnv.split(':');
     for (var i = 0; i < dirs.length; i++) {
@@ -872,7 +873,9 @@ if (process.platform === 'android') {
         });
         return;
       }
+      if (socket.destroyed) return;
       var up = net.connect(back, '127.0.0.1', function () {
+        if (socket.destroyed) { up.destroy(); return; }
         var originCount = 0;
         var refererCount = 0;
         for (var j = 0; j < req.rawHeaders.length; j += 2) {
@@ -892,7 +895,7 @@ if (process.platform === 'android') {
           }
           lines.push(rawName + ': ' + rawValue);
         }
-        up.write(lines.join('\r\n') + '\r\n\r\n');
+        up.write(lines.join('\r\n') + '\r\n\r\n', 'latin1');
         if (head && head.length) up.write(head);
         up.pipe(socket);
         socket.pipe(up);
@@ -1013,8 +1016,8 @@ if (process.platform === 'android') {
   var utilTypes = require('util').types;
 
   function freezeEnv(rawEnv) {
-    if (rawEnv === null || typeof rawEnv !== 'object') return rawEnv;
-    var env = {};
+    if (!rawEnv || (typeof rawEnv !== 'object' && typeof rawEnv !== 'function')) return rawEnv;
+    var env = Object.create(null);
     for (var key in rawEnv) {
       var val = rawEnv[key];
       if (val === undefined) continue;
@@ -1032,6 +1035,9 @@ if (process.platform === 'android') {
       try {
         return require('url').pathToFileURL(require('url').fileURLToPath(rawCwd));
       } catch (e) {
+        if (e && (e.code === 'ERR_INVALID_URL_SCHEME' || e.code === 'ERR_INVALID_FILE_URL_HOST' || e.code === 'ERR_INVALID_FILE_URL_PATH')) {
+          throw e;
+        }
         return {};
       }
     }
@@ -1099,12 +1105,7 @@ if (process.platform === 'android') {
       var desc = isProxy ? null : Object.getOwnPropertyDescriptor(list, i);
       if (!desc || 'get' in desc || 'set' in desc) {
         needsCopy = true;
-        try {
-          elem = list[i];
-        } catch (e) {
-          if (throwOnUncoercible) throw e;
-          elem = '';
-        }
+        elem = list[i];
       } else {
         elem = desc.value;
       }

@@ -142,6 +142,8 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
             val extractDir = File(tempDir, packName)
             var stagingCreated = false
             var failureToReport: ToolchainFailure? = null
+            var pendingDispatch: (() -> Unit)? = null
+            var unexpectedError: Throwable? = null
 
             try {
                 if (download.cancelled) {
@@ -273,7 +275,7 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                     }
                 }
 
-                manager.installFromStaging(packName, extractDir, download)
+                pendingDispatch = manager.installFromStagingOutcome(packName, extractDir, download).second
             } catch (e: ManifestSignatureInvalid) {
                 if (download.cancelled) {
                     Logger.i(manager.tag, "HTTP download cancelled for $packName")
@@ -318,23 +320,30 @@ internal class ToolchainHttpDownloader(private val manager: ToolchainManager) {
                     Logger.e(manager.tag, "Unexpected error downloading $packName", e)
                     failureToReport = ToolchainFailure.INTERNAL
                 }
+            } catch (t: Throwable) {
+                unexpectedError = t
+                throw t
             } finally {
+                if (stagingCreated && hasUnredirectedParent(stagingBase, tempDir)) {
+                    StorageManager.deleteRecursive(tempDir, stagingAppRoot)
+                }
                 val (heldThePack, cancelled, alreadyReported) = synchronized(download) {
                     val held = ToolchainManager.httpDownloads.remove(packName, download)
                     val wasReported = download.terminalReported
-                    if (held && !wasReported && (download.cancelled || failureToReport != null)) {
+                    if (held && !wasReported && (pendingDispatch != null || download.cancelled || failureToReport != null || unexpectedError != null)) {
                         download.terminalReported = true
                     }
                     Triple(held, download.cancelled, wasReported)
                 }
-                if (stagingCreated && hasUnredirectedParent(stagingBase, tempDir)) {
-                    StorageManager.deleteRecursive(tempDir, stagingAppRoot)
-                }
-                if (heldThePack && !alreadyReported) {
+                if (pendingDispatch != null) {
+                    pendingDispatch.invoke()
+                } else if (heldThePack && !alreadyReported) {
                     if (cancelled) {
                         manager.reportState(packName, AssetPackStatus.CANCELED, 0, download.transferId)
                     } else if (failureToReport != null) {
                         manager.failState(packName, failureToReport, download.transferId)
+                    } else if (unexpectedError != null) {
+                        manager.failState(packName, ToolchainFailure.INTERNAL, download.transferId)
                     }
                 }
             }
