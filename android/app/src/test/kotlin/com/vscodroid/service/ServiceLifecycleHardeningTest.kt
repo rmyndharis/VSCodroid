@@ -1156,6 +1156,34 @@ class ServiceLifecycleHardeningTest {
         )
     }
 
+    @Test
+    fun `ACTION_RESTART arriving during ACTION_STOP keeps the away origin`() {
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+
+        service.onStartCommand(command(NodeService.ACTION_RESTART), 0, 2)
+        release.countDown()
+        runEnd()
+
+        verify(exactly = 0) { processes.releaseAwayOrigin() }
+        assertTrue("launchServer" in events)
+        assertFalse("stopSelf" in events)
+    }
+
+    @Test
+    fun `ACTION_HOLD during off-main stop keeps foreground service alive across stopEnded`() {
+        service.onStartCommand(command(NodeService.ACTION_STOP), 0, 1)
+        assertTrue(stopping.await(5, TimeUnit.SECONDS))
+
+        service.onStartCommand(command(NodeService.ACTION_HOLD), 0, 2)
+        release.countDown()
+        runEnd()
+
+        assertFalse("stopSelf" in events, "setup hold must survive stopEnded: $events")
+        assertFalse("removeNotification" in events, "setup hold notification must remain active: $events")
+        assertFalse(events.any { it.startsWith("stopForeground") }, "setup hold must not drop foreground: $events")
+    }
+
     private class FallbackStats {
         var chmodAttempts = 0
         var deleteCalls = 0

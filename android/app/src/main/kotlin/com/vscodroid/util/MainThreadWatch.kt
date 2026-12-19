@@ -45,10 +45,9 @@ import com.vscodroid.BuildConfig
  * What a cold launch historically produced on an API 33 emulator, and what remains
  * expected so any new main-thread disk I/O stands out against it:
  *
- *  - `NodeService` (`onCreate`, `launchServer` on `Dispatchers.Main`, and
- *    `ProcessManager.markReadyAnnounced` from `announceReady`) calls
- *    `Environment.get*Dir` (each call stats `context.filesDir`) and updates
- *    `files/server/editor-server.pid`.
+ *  - `NodeService` (`onCreate` and `launchServer` on `Dispatchers.Main`) calls
+ *    `Environment.get*Dir` (each call stats `context.filesDir`). `ProcessManager`
+ *    captures `files/server/editor-server.pid` off the main thread in `probeReadiness`.
  *  - `MainActivity.folderFromUrl` no longer performs disk I/O: query extraction is
  *    pure string parsing, and `MainActivity` validates existence/directory status
  *    on `Dispatchers.IO` in `loadVSCode`, `onPageLoaded`, `loadTrustedWorkspace`,
