@@ -1304,7 +1304,11 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                 val line = queued.linePath ?: queued.localPath
                 val keptFolder = declined && job.isDirectory
                 // The device holds no folder there now, nor under it, which the record of its folders says.
-                if (job.isDirectory && !keptFolder && !replacedLocally) mirrorRoot?.let { noteDeviceFolderGone(it, File(job.localPath)) }
+                if (job.isDirectory && !keptFolder && !replacedLocally) {
+                    withCurrentMemory(access) {
+                        mirrorRoot?.let { noteDeviceFolderGone(it, File(job.localPath)) }
+                    }
+                }
                 if (keptFolder) keepDeletePending(line, queued.lineKey, job.localPath)
                 if (replacedLocally || markDone(session, queued.localPath, job.localPath)) {
                     if (!keptFolder) clearDeletePending(line, queued.isDirectory, queued.lineKey)
@@ -1507,7 +1511,7 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                 val actualFile = File(localFile.parentFile, storedName)
                                 val actualMirror = mirrorNamedAsStoredImpl(storedUri, localFile, storedName, mirrorRoot)
                                 val rowsFollowed = job.previousPath?.let {
-                                    renameDeviceMemoryUnder(File(it), actualFile, rows = carried)
+                                    renameDeviceMemoryUnder(File(it), actualFile, rows = carried, directory = job.isDirectory)
                                 } ?: true
                                 val followed = carried && rowsFollowed
                                 job.mirrorRoot?.let { markHeld(it, actualMirror) }

@@ -968,7 +968,7 @@ private fun SafSyncEngine.rescanMirror(
     // first half of a rename, or a delete the loop sends when the window has closed ([expireVanished]); a rename
     // already queued has not yet moved the device's own folder. Their rows read as missing, and deleting them
     // ahead of the rename left the rename nothing to move and the folder to be made again from the mirror.
-    val leaving = owner.underway().filter { it.type == SyncType.RENAME }.map { it.localPath } +
+    val leaving = owner.underway().filter { it.type == SyncType.RENAME }.mapNotNull { it.previousPath } +
         synchronized(vanishedLock) { vanishedDirectories.map { it.localPath } + unclaimedDepartures.map { it.localPath } }
     fun movingAway(file: File) = leaving.any { file.absolutePath == it || file.absolutePath.startsWith(it + File.separator) }
     val gone = HashMap<String, Boolean>()
@@ -1060,11 +1060,17 @@ private fun SafSyncEngine.rescanMirror(
     // as it finds nothing to send. A folder's line is kept: a folder in one an open could not list is in no cache.
     val recorded = known.mapTo(HashSet()) { unescapeRecordPath(it.substringBefore('\t')) }.apply { addAll(missingFiles) }
     val (beingSent, waiting) = owner.beingSentAndPending()
-    val acting = (listOfNotNull(beingSent) + waiting.filter { it.type == SyncType.DELETE || it.type == SyncType.RENAME })
-        .flatMapTo(HashSet()) { listOfNotNull(it.localPath, it.previousPath) }
+    val deleteAndRenameJobs = listOfNotNull(beingSent) + waiting.filter { it.type == SyncType.DELETE || it.type == SyncType.RENAME }
+    val acting = deleteAndRenameJobs.flatMapTo(HashSet()) { listOfNotNull(it.localPath, it.previousPath) }
+    val renamingRoots = deleteAndRenameJobs
+        .filter { it.type == SyncType.RENAME }
+        .flatMap { listOfNotNull(it.localPath, it.previousPath) }
     clearDeletesUnder(rootDir) { entry ->
         val relative = entry.path.removePrefix(rootDir.absolutePath + File.separator)
-        !entry.isDirectory && relative !in recorded && entry.path !in acting && deliveredDuringSync[entry.path] == null &&
+        !entry.isDirectory && relative !in recorded && entry.path !in acting &&
+            renamingRoots.none { entry.path.startsWith(it + File.separator) } &&
+            owner.forgottenDocIds[relative] == null &&
+            deliveredDuringSync[entry.path] == null &&
             synchronized(docIdCache) {
                 cacheTree == safTreeUri && docIdCache[relative] == null && renamedDocIds[relative] == null
             } && nothingAt(File(entry.path))

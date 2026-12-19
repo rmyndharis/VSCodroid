@@ -921,4 +921,92 @@ class SafSyncHardeningTest {
         assertFalse(freshEngine.canTakeOut(fileJob, File(mirror, "link/a.txt"), null))
         assertTrue(freshEngine.canTakeOut(fileJob, File(mirror, "real/a.txt"), null))
     }
+
+    @Test
+    fun `readSyncedRecord decodes malformed UTF-8 leniently and renameRecordRowsUnder fails closed on unreadable record`() {
+        addDeviceFile("ok.txt", "hello")
+        open()
+
+        val record = File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX)
+        // Corrupt a byte in a filename row with invalid UTF-8 (0xFF); lenient decoder must still read the header and rows.
+        val validBytes = record.readBytes()
+        val withBadUtf8 = validBytes + byteArrayOf('\n'.code.toByte(), 0xFF.toByte(), '\t'.code.toByte(), '1'.code.toByte(), '\t'.code.toByte(), '1'.code.toByte())
+        record.writeBytes(withBadUtf8)
+        val decoded = engine.readSyncedRecord(record)
+        assertNotNull(decoded, "malformed UTF-8 byte in .synced must not brick readSyncedRecord")
+        assertEquals(SafSyncEngine.RECORD_HEADER, decoded!!.firstOrNull())
+
+        // Replace .synced with a symlink so readSyncedRecord returns null -> renameRecordRowsUnder must return false.
+        val target = File(filesDir, "outside-record").apply { writeText("x") }
+        assertTrue(record.delete())
+        Files.createSymbolicLink(record.toPath(), target.toPath())
+        assertFalse(
+            engine.renameRecordRowsUnder(File(mirror, "a").absolutePath, File(mirror, "b").absolutePath),
+            "unreadable synced record must return false from renameRecordRowsUnder",
+        )
+        assertTrue(record.delete())
+    }
+
+    @Test
+    fun `folder record trims incomplete trailing line on append and MIRROR_RECORD_PARTIAL matches sorted partial`() {
+        val record = File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX)
+        val mark = File(mirror.path + SafSyncEngine.SORTED_RECORD_SUFFIX)
+        val sub = File(mirror, "sub").apply { mkdirs() }
+        val doc = DocumentInfo(
+            uri = device.treeUri,
+            docId = "doc-sub",
+            relativePath = "sub",
+            isDirectory = true,
+            size = 0L,
+            lastModified = 1000L,
+        )
+        engine.writeDeviceFolders(record, mirror, listOf(doc))
+        assertFalse(File(mark.parentFile, mark.name + SafSyncEngine.PARTIAL_SUFFIX).exists())
+
+        // Simulate a torn trailing append without a trailing newline.
+        mark.appendText("+\tpartial-without-newline")
+        val endBefore = engine.folderLogEnd(record)
+        assertNotNull(endBefore)
+        assertTrue(endBefore!! < mark.length(), "folderLogEnd must stop at the last complete newline")
+
+        val added = File(mirror, "added").apply { mkdirs() }
+        engine.noteDeviceFolder(mirror, added)
+        val parsed = engine.recordedFolders(mirror)
+        assertNotNull(parsed)
+        assertTrue("sub" in parsed!! && "added" in parsed, "trimmed append must preserve complete rows and add new folder: $parsed")
+        assertFalse("partial-without-newline" in parsed, "torn trailing line must not survive append")
+
+        assertTrue(
+            SafStorageManager.MIRROR_RECORD_PARTIAL.matches("0123456789ab.sorted.vscodroid-partial"),
+            "MIRROR_RECORD_PARTIAL must match staged .sorted partial sidecar",
+        )
+        assertTrue(
+            SafStorageManager.MIRROR_RECORD_PARTIAL.matches("0123456789ab.synced.vscodroid-partial"),
+            "MIRROR_RECORD_PARTIAL must still match staged .synced partial sidecar",
+        )
+    }
+
+    @Test
+    fun `restampUnchangedMirror advances mtime past before plus one second when a concurrent edit lands`() {
+        addDeviceFile("race.txt", "before")
+        open()
+
+        val local = File(mirror, "race.txt")
+        val futureMtime = System.currentTimeMillis() + 60_000L
+        assertTrue(local.setLastModified(futureMtime))
+        val targetModified = futureMtime - 30_000L
+
+        engine.openOutboundPath(local, mirror).use { dest ->
+            val before = dest.attributes()
+            // Overwrite with different bytes so digest check fails and triggers restoration.
+            local.writeText("edited-during-restamp")
+            val wrongDigest = MessageDigest.getInstance("SHA-256").digest("before".toByteArray())
+            val res = engine.restampUnchangedMirror(dest, local, mirror, before, wrongDigest, targetModified)
+            assertNull(res)
+            assertTrue(
+                local.lastModified() >= before.lastModifiedTime().toMillis() + 1000L,
+                "concurrent edit restoration must advance mtime strictly past before (${before.lastModifiedTime().toMillis()}), got ${local.lastModified()}",
+            )
+        }
+    }
 }

@@ -7,6 +7,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
 import java.nio.channels.SeekableByteChannel
+import java.nio.charset.CodingErrorAction
 import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -145,9 +146,13 @@ private fun inspectReceiptHeader(receipts: File, expectedHeaderBytes: ByteArray)
                 if (n < 0) return ReceiptHeaderInspection(ReceiptHeaderState.STALE, ch.size())
             }
             val matches = buf.array().contentEquals(expectedHeaderBytes)
+            val size = ch.size()
+            if (matches && size > MAX_RECEIPTS_BYTES) {
+                return ReceiptHeaderInspection(ReceiptHeaderState.UNREADABLE, size)
+            }
             ReceiptHeaderInspection(
                 if (matches) ReceiptHeaderState.MATCHES else ReceiptHeaderState.STALE,
-                ch.size(),
+                size,
             )
         }
     } catch (_: Exception) {
@@ -1149,16 +1154,18 @@ internal fun SafSyncEngine.writeSyncedRecordImpl(record: File, recorded: List<St
         val recordPath = record.toPath()
         val mark = sortedMark(record)
         val markPath = mark.toPath()
-        if (unsorted && Files.exists(markPath, LinkOption.NOFOLLOW_LINKS)) {
-            if (Files.isDirectory(markPath, LinkOption.NOFOLLOW_LINKS) ||
-                runCatching { Files.deleteIfExists(markPath) }.isFailure
-            ) {
-                Logger.w(tag, "Could not take the sorted mark from the synced set; leaving it as it is")
-                return@synchronized false
+        val hasMark = synchronized(folderRecordLock) {
+            if (unsorted && Files.exists(markPath, LinkOption.NOFOLLOW_LINKS)) {
+                if (Files.isDirectory(markPath, LinkOption.NOFOLLOW_LINKS) ||
+                    runCatching { Files.deleteIfExists(markPath) }.isFailure
+                ) {
+                    Logger.w(tag, "Could not take the sorted mark from the synced set; leaving it as it is")
+                    return@synchronized null
+                }
             }
-        }
+            Files.isRegularFile(markPath, LinkOption.NOFOLLOW_LINKS)
+        } ?: return@synchronized false
         val made = !Files.exists(recordPath, LinkOption.NOFOLLOW_LINKS)
-        val hasMark = Files.exists(markPath, LinkOption.NOFOLLOW_LINKS)
         val earlier = if (sorted || made || hasMark) 0L else {
             runCatching {
                 Files.readAttributes(recordPath, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
@@ -1216,22 +1223,24 @@ internal fun SafSyncEngine.writeSyncedRecordImpl(record: File, recorded: List<St
             }
         }
         if ((sorted || made) && !unsorted) {
-            try {
-                if (!Files.isRegularFile(markPath, LinkOption.NOFOLLOW_LINKS)) {
-                    if (Files.isSymbolicLink(markPath)) {
-                        Files.deleteIfExists(markPath)
+            synchronized(folderRecordLock) {
+                try {
+                    if (!Files.isRegularFile(markPath, LinkOption.NOFOLLOW_LINKS)) {
+                        if (Files.isSymbolicLink(markPath)) {
+                            Files.deleteIfExists(markPath)
+                        }
+                        Files.newByteChannel(
+                            markPath,
+                            setOf<OpenOption>(
+                                StandardOpenOption.CREATE_NEW,
+                                StandardOpenOption.WRITE,
+                                LinkOption.NOFOLLOW_LINKS,
+                            ),
+                        ).close()
                     }
-                    Files.newByteChannel(
-                        markPath,
-                        setOf<OpenOption>(
-                            StandardOpenOption.CREATE_NEW,
-                            StandardOpenOption.WRITE,
-                            LinkOption.NOFOLLOW_LINKS,
-                        ),
-                    ).close()
+                } catch (e: Exception) {
+                    Logger.w(tag, "Could not mark the synced set as sorted: ${e.message}")
                 }
-            } catch (e: Exception) {
-                Logger.w(tag, "Could not mark the synced set as sorted: ${e.message}")
             }
         }
         true
@@ -1294,7 +1303,10 @@ internal fun SafSyncEngine.recordDeliveredCopyImpl(
                 recordPath,
                 setOf<OpenOption>(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS),
             ).use { ch ->
-                Channels.newReader(ch, Charsets.UTF_8.newDecoder(), -1).buffered().readLine()
+                val decoder = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPLACE)
+                    .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                Channels.newReader(ch, decoder, -1).buffered().readLine()
             }
         } catch (_: Exception) {
             deliveredDuringSync[localFile.absolutePath] = receipt
@@ -1340,6 +1352,11 @@ internal fun SafSyncEngine.recordDeliveredCopyImpl(
                 }
                 append(receipt).append('\n')
             }.toByteArray(Charsets.UTF_8)
+            val baseSize = if (headerMatches) headerInspection.size else 0L
+            if (baseSize + payload.size > MAX_RECEIPTS_BYTES) {
+                deliveredDuringSync[localFile.absolutePath] = receipt
+                return@synchronized
+            }
             val receiptsPath = receipts.toPath()
             if (headerMatches) {
                 trimIncompleteReceiptTail(receipts, expectedHeaderBytes.size.toLong())
@@ -1443,8 +1460,8 @@ internal fun SafSyncEngine.renameRecordRowsUnder(old: String, new: String): Bool
         line.substringBefore('\t').let { it == path || it.startsWith("$path/") }
     val record = File(root + SYNCED_RECORD_SUFFIX)
     val markedPaths = synchronized(recordLockFor(record)) {
-        // A record that cannot be read is left as it is, as every other writer of it leaves it.
-        val lines = readSyncedRecord(record) ?: return true
+        // A record that cannot be read leaves rows unmoved so the caller retains pending state.
+        val lines = readSyncedRecord(record) ?: return false
         if (lines.firstOrNull() != RECORD_HEADER) return true
         // Receipts still waiting go in first, so the rows of saves under the old name move with the rest.
         val (rows, taken) = withPendingReceipts(root, lines.drop(1))
@@ -1627,7 +1644,10 @@ internal fun SafSyncEngine.readSyncedRecord(record: File): List<String>? =
                 recordPath,
                 setOf<OpenOption>(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS),
             ).use { ch ->
-                Channels.newReader(ch, Charsets.UTF_8.newDecoder(), -1).buffered().readLines()
+                val decoder = Charsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPLACE)
+                    .onUnmappableCharacter(CodingErrorAction.REPLACE)
+                Channels.newReader(ch, decoder, -1).buffered().readLines()
             }
         } catch (e: Exception) {
             Logger.w(tag, "Could not read the synced record: ${e.message}")

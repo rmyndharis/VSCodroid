@@ -37,7 +37,7 @@ private const val FOLDERS_END = "#end "
 private const val MAX_FOLDER_RECORD_BYTES = 8L * 1024 * 1024
 
 /** Guards the mark's read, rewrite and appends, which the open and the write-back reach from different threads. */
-private val folderRecordLock = Any()
+internal val folderRecordLock = Any()
 
 private fun writeAll(channel: SeekableByteChannel, bytes: ByteArray) {
     val buffer = ByteBuffer.wrap(bytes)
@@ -157,12 +157,13 @@ internal fun SafSyncEngine.readDeviceFolders(record: File, upTo: Long? = null): 
  * listing, with the notes after it being those of what the open does next.
  */
 internal fun SafSyncEngine.folderLogEnd(record: File): Long? = synchronized(folderRecordLock) {
-    if (readDeviceFolders(record)?.tags == null) return@synchronized null
-    runCatching {
-        Files.readAttributes(sortedMark(record).toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-            .takeIf { it.isRegularFile }
-            ?.size()
-    }.getOrNull()
+    val bytes = try {
+        readRegularMarkBytes(sortedMark(record))
+    } catch (_: IOException) {
+        null
+    } ?: return@synchronized null
+    if (parseDeviceFolders(String(bytes, Charsets.UTF_8))?.tags == null) return@synchronized null
+    (bytes.lastIndexOf('\n'.code.toByte()) + 1).toLong()
 }
 
 /**
@@ -201,29 +202,40 @@ internal fun SafSyncEngine.writeDeviceFolders(
         append(FOLDERS_END).append(folders.size).append('\n')
     }
     synchronized(folderRecordLock) {
+        val mark = sortedMark(record)
+        val markPath = mark.toPath()
+        val tmp = File(mark.parentFile, mark.name + SafSyncEngine.PARTIAL_SUFFIX)
+        val tmpPath = tmp.toPath()
         try {
-            val mark = sortedMark(record)
-            val markPath = mark.toPath()
+            if (Files.isDirectory(markPath, LinkOption.NOFOLLOW_LINKS)) {
+                throw IOException("Folder mark path is a directory")
+            }
             val notes = notesFrom?.let { from ->
                 val bytes = readRegularMarkBytes(mark) ?: return@let ""
                 val since = if (from < bytes.size) String(bytes, from.toInt(), bytes.size - from.toInt(), Charsets.UTF_8) else ""
                 since.substring(0, since.lastIndexOf('\n') + 1)
             }.orEmpty()
-            if (Files.isSymbolicLink(markPath)) {
-                Files.deleteIfExists(markPath)
+            if (Files.isDirectory(tmpPath, LinkOption.NOFOLLOW_LINKS)) {
+                throw IOException("Temporary folder mark path is a directory")
             }
+            Files.deleteIfExists(tmpPath)
             Files.newByteChannel(
-                markPath,
+                tmpPath,
                 setOf<OpenOption>(
-                    StandardOpenOption.CREATE,
+                    StandardOpenOption.CREATE_NEW,
                     StandardOpenOption.WRITE,
-                    StandardOpenOption.TRUNCATE_EXISTING,
                     LinkOption.NOFOLLOW_LINKS,
                 ),
             ).use { ch ->
                 writeAll(ch, (text + notes).toByteArray(Charsets.UTF_8))
             }
+            if (!tmp.renameTo(mark)) {
+                throw IOException("Could not replace the folder mark")
+            }
         } catch (e: IOException) {
+            if (!Files.isDirectory(tmpPath, LinkOption.NOFOLLOW_LINKS)) {
+                runCatching { Files.deleteIfExists(tmpPath) }
+            }
             Logger.w(tag, "Could not record the folders of the synced set: ${e.javaClass.simpleName}")
         }
     }
@@ -243,17 +255,23 @@ private fun SafSyncEngine.appendFolderLine(
     val mark = sortedMark(record)
     try {
         val bytes = readRegularMarkBytes(mark) ?: return@synchronized
-        val text = String(bytes, Charsets.UTF_8)
-        if (text.startsWith(FOLDERS_HEADER + "\n") && (worthNoting == null || parseDeviceFolders(text)?.tags?.let(worthNoting) == true)) {
+        val trimmedEnd = (bytes.lastIndexOf('\n'.code.toByte()) + 1).toLong()
+        if (trimmedEnd <= 0L) return@synchronized
+        val text = String(bytes, 0, trimmedEnd.toInt(), Charsets.UTF_8)
+        val parsed = parseDeviceFolders(text)?.tags ?: return@synchronized
+        val payload = (line + "\n").toByteArray(Charsets.UTF_8)
+        if (trimmedEnd + payload.size > MAX_FOLDER_RECORD_BYTES) return@synchronized
+        if (text.startsWith(FOLDERS_HEADER + "\n") && (worthNoting == null || worthNoting(parsed))) {
             Files.newByteChannel(
                 mark.toPath(),
                 setOf<OpenOption>(
                     StandardOpenOption.WRITE,
-                    StandardOpenOption.APPEND,
                     LinkOption.NOFOLLOW_LINKS,
                 ),
             ).use { ch ->
-                writeAll(ch, (line + "\n").toByteArray(Charsets.UTF_8))
+                if (ch.size() > trimmedEnd) ch.truncate(trimmedEnd)
+                ch.position(trimmedEnd)
+                writeAll(ch, payload)
             }
         }
     } catch (e: IOException) {

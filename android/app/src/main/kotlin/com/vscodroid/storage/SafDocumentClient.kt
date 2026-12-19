@@ -1024,7 +1024,7 @@ internal fun SafSyncEngine.mirrorNamedAsStoredImpl(
     }
     if (isDir) {
         renameUploadsUnder(localFile, renamed!!)
-        renameDeviceMemoryUnder(localFile, renamed)
+        renameDeviceMemoryUnder(localFile, renamed, directory = true)
     } else consumeStaleUploadRecordImpl(localFile.absolutePath)
     Logger.i(
         tag,

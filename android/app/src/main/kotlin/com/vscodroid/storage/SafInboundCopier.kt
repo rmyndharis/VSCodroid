@@ -117,9 +117,6 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // What the walk could not read or leave in, which the open says at its end ([announceOpenLeftOut]).
     val listingGaps = ListingGaps()
     val enumerationComplete = walkTreeImpl(safUri, rootDocId, "", documents, skippedDirs, gaps = listingGaps)
-    // The mark of the device's folders as this listing leaves it: what the open notes of them after this is of what it
-    // does next, and is kept when the mark is written anew ([writeDeviceFolders]).
-    val folderNotesFrom = folderLogEnd(File(mirrorDir.path + SYNCED_RECORD_SUFFIX))
     // Device content this sync deliberately did not read, which is what
     // `unfetched` means. An unread directory guards its descendants as well
     // as deletion of itself or an ancestor. Scrubbed with the rest of the mirror's
@@ -256,7 +253,8 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // writes the record anew with the mark, once. An open that wrote the record in place of one it could not
     // read, over a listing that missed some folders, leaves it unmarked too: the copies under those folders
     // have no row yet ([reconcileDeletions]).
-    val earlierBuildRecord = recordWrittenAt > 0L && !File(mirrorDir.path + SORTED_RECORD_SUFFIX).exists()
+    val earlierBuildRecord = recordWrittenAt > 0L &&
+        !Files.isRegularFile(File(mirrorDir.path + SORTED_RECORD_SUFFIX).toPath(), LinkOption.NOFOLLOW_LINKS)
     // Rows without a digest for the files this open keeps inside the app because it cannot place them: a
     // copy a kind conflict sets aside where the record names it without a digest, and over an earlier
     // build's record the older files only the mirror holds. Phase 2b leaves them out and phase 3 writes them.
@@ -303,6 +301,9 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
             unsafeNameFolders = listingGaps.unsafeNameFolders,
         )
     }
+    // Captured after carryToLandedRenames inside feedPendingDeletes so notes already incorporated
+    // into carried folder rows are not replayed a second time when writeDeviceFolders rewrites the mark.
+    val folderNotesFrom = folderLogEnd(File(mirrorDir.path + SYNCED_RECORD_SUFFIX))
 
     // Phase 2: Create directories and copy files
     var goneUnheard = 0
@@ -1631,7 +1632,7 @@ internal fun SafSyncEngine.restampUnchangedMirror(
     targetModified: Long,
 ): BasicFileAttributes? {
     runCatching { destination.modified(targetModified) }
-    val stamped = inboundEntry(destination)
+    val stamped = runCatching { inboundEntry(destination) }.getOrNull()
     val unchanged = stamped != null &&
         stamped.attributes.isRegularFile &&
         stamped.attributes.fileKey() == before.fileKey() &&
@@ -1646,7 +1647,7 @@ internal fun SafSyncEngine.restampUnchangedMirror(
             val restored = maxOf(
                 System.currentTimeMillis(),
                 targetModified + 1000L,
-                before.lastModifiedTime().toMillis(),
+                before.lastModifiedTime().toMillis() + 1000L,
             )
             destination.modified(restored)
         }

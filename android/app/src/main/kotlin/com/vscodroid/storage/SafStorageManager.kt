@@ -381,18 +381,20 @@ class SafStorageManager(context: Context) {
     fun claimWorkspacePaths(paths: List<String>): Boolean {
         val prepared = preparedWorkspacePaths.get()?.takeIf { it.first == paths }?.second
         if (prepared != null) {
-            val resolvedMirrors = prepared.mirrors ?: return false
-            val fastResult = synchronized(mirrorUsageLock) {
-                if (prepared.reclaimGeneration != mirrorReclaimGeneration) {
-                    null
-                } else if (resolvedMirrors.any { it in mirrorsBeingRemoved }) {
-                    false
-                } else {
-                    mirrorsUsedThisProcess.addAll(resolvedMirrors)
-                    true
+            val resolvedMirrors = prepared.mirrors
+            if (resolvedMirrors != null) {
+                val fastResult = synchronized(mirrorUsageLock) {
+                    if (prepared.reclaimGeneration != mirrorReclaimGeneration) {
+                        null
+                    } else if (resolvedMirrors.any { it in mirrorsBeingRemoved }) {
+                        false
+                    } else {
+                        mirrorsUsedThisProcess.addAll(resolvedMirrors)
+                        true
+                    }
                 }
+                if (fastResult != null) return fastResult
             }
-            if (fastResult != null) return fastResult
         }
         val root = com.vscodroid.util.Environment.getSafMirrorsDir(context)
         val mirrors = mirrorNamesForPaths(paths, root).map { File(root, it).absolutePath }.toSet()
@@ -689,6 +691,7 @@ class SafStorageManager(context: Context) {
                     // The mark and receipts go once the record is out of the way, so a record that could not be set aside keeps them.
                     setAside(root, name)?.also {
                         deleteNonDirectorySidecar(File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX))
+                        deleteNonDirectorySidecar(File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX + SafSyncEngine.PARTIAL_SUFFIX))
                         deleteNonDirectorySidecar(File(root, hash + RECEIPTS_RECORD_SUFFIX))
                     }
                 }
@@ -1018,8 +1021,13 @@ class SafStorageManager(context: Context) {
                 // while its record stays, as the launch pass keeps it: deleted beside a record that could not be set
                 // aside, it left that record reading as an earlier build's, and the next open sorted its files again.
                 val record = File(root, hash + SafSyncEngine.SYNCED_RECORD_SUFFIX)
-                if (setAside(root, record.name) != null || !Files.exists(record.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                val recordPath = record.toPath()
+                val recordAbsentOrMoved = (!Files.isDirectory(recordPath, LinkOption.NOFOLLOW_LINKS) &&
+                    setAside(root, record.name) != null) ||
+                    !Files.exists(recordPath, LinkOption.NOFOLLOW_LINKS)
+                if (recordAbsentOrMoved) {
                     deleteNonDirectorySidecar(File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX))
+                    deleteNonDirectorySidecar(File(root, hash + SafSyncEngine.SORTED_RECORD_SUFFIX + SafSyncEngine.PARTIAL_SUFFIX))
                     deleteNonDirectorySidecar(File(root, hash + RECEIPTS_RECORD_SUFFIX))
                     deleteNonDirectorySidecar(File(root, hash + SafSyncEngine.SYNCED_RECORD_SUFFIX + SafSyncEngine.PARTIAL_SUFFIX))
                 }
@@ -1755,8 +1763,10 @@ class SafStorageManager(context: Context) {
          * cleared away once the mirror it belonged to has gone.
          */
         internal val MIRROR_RECORD_PARTIAL = Regex(
-            "^[0-9a-f]{12}" +
-                Regex.escape(SafSyncEngine.SYNCED_RECORD_SUFFIX + SafSyncEngine.PARTIAL_SUFFIX) +
+            "^[0-9a-f]{12}(?:" +
+                Regex.escape(SafSyncEngine.SYNCED_RECORD_SUFFIX) + "|" +
+                Regex.escape(SafSyncEngine.SORTED_RECORD_SUFFIX) + ")" +
+                Regex.escape(SafSyncEngine.PARTIAL_SUFFIX) +
                 "$"
         )
 
