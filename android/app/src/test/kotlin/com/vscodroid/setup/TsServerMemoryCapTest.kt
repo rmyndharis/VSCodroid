@@ -183,5 +183,31 @@ class TsServerMemoryCapTest {
             768,
             parsedPartial.getJSONObject("typescript.tsserver").getInt("maxTsServerMemory"),
         )
+
+        val splitNested = """
+            {
+                "typescript": {
+                    "tsserver.maxTsServerMemory": 896
+                },
+                "vscodroid.layout.compactScreen": true
+            }
+        """.trimIndent()
+        settingsFile.writeText(splitNested)
+        FirstRunSetup(context).refreshSettings(settingsFile, tsServerMaxMemoryMb = 384)
+        val parsedSplit = JSONObject(settingsFile.readText())
+        assertFalse(parsedSplit.has(TS_SERVER_MAX_MEMORY_KEY))
+        assertEquals(896, parsedSplit.getJSONObject("typescript").getInt("tsserver.maxTsServerMemory"))
+
+        for (jsTsVariant in listOf(
+            """{"js/ts.tsserver.maxMemory": 1024, "vscodroid.layout.compactScreen": true}""",
+            """{"js/ts": {"tsserver": {"maxMemory": 1024}}, "vscodroid.layout.compactScreen": true}""",
+            """{"js/ts.tsserver": {"maxMemory": 1024}, "vscodroid.layout.compactScreen": true}""",
+            """{"js/ts": {"tsserver.maxMemory": 1024}, "vscodroid.layout.compactScreen": true}""",
+        )) {
+            settingsFile.writeText(jsTsVariant)
+            FirstRunSetup(context).refreshSettings(settingsFile, tsServerMaxMemoryMb = 384)
+            val parsed = JSONObject(settingsFile.readText())
+            assertFalse(parsed.has(TS_SERVER_MAX_MEMORY_KEY), "unexpected backfill for $jsTsVariant")
+        }
     }
 }

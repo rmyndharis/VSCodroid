@@ -116,6 +116,9 @@ internal object ProjectsConfigFiles {
     /** Whether [name], as an entry of a directory, is one of the configuration files. */
     fun isConfigName(name: String): Boolean = name in NAMES || TAILWIND.matches(name)
 
+    /** Whether [name], as an entry inside `.vscode/`, is a workspace configuration file. */
+    fun isVsCodeConfigName(name: String): Boolean = name in VSCODE_FILES
+
     /** Whether [key] is the key of the configuration files item ([keyFor]). */
     fun isKey(key: String): Boolean = key.startsWith(KEY_PREFIX)
 
@@ -270,7 +273,11 @@ internal fun walkForLinks(
             }
             for (link in links.sortedBy { it.fileName.toString() }) {
                 val name = link.fileName.toString()
-                if (Files.isDirectory(link) || ProjectsConfigFiles.isConfigName(name)) {
+                val inVsCodeDir = directory.below == ".vscode/" || directory.below.endsWith("/.vscode/")
+                if (Files.isDirectory(link) ||
+                    ProjectsConfigFiles.isConfigName(name) ||
+                    (inVsCodeDir && ProjectsConfigFiles.isVsCodeConfigName(name))
+                ) {
                     val target = keyOf(link.toString())
                     if (target != root && !target.startsWith(inside) && !isTrusted(target)) {
                         found.putIfAbsent(target, directory.below + name)

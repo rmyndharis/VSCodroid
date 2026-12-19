@@ -321,9 +321,18 @@ internal fun isWorkbenchUrl(url: String?, port: Int): Boolean {
     // mistake spelled differently. The conservatism is the point, so the alias
     // is what has to go.
     val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+    if (!parsed.scheme.equals("http", ignoreCase = true)) return false
     val hostName = parsed.host ?: return false
     return hostName == "127.0.0.1" && parsed.port == port &&
         isWorkbenchPath(parsed.path)
+}
+
+internal fun workbenchUrlPort(url: String?): Int {
+    if (url.isNullOrEmpty()) return 0
+    val parsed = runCatching { java.net.URI(url) }.getOrNull() ?: return 0
+    if (!parsed.scheme.equals("http", ignoreCase = true)) return 0
+    if (parsed.host != "127.0.0.1" || parsed.port <= 0 || !isWorkbenchPath(parsed.path)) return 0
+    return parsed.port
 }
 
 /**

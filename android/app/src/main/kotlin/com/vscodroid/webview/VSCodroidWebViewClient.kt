@@ -1532,6 +1532,12 @@ class VSCodroidWebViewClient(
                 val encodedPath = request.url.encodedPath
                 if (isStaticPath(encodedPath)) {
                     staticPathPrefix(encodedPath)?.let(::recordStaticPrefix)
+                } else if (isPrefixedRootPath(encodedPath)) {
+                    // Node's root handler answers `/<quality>-<commit>/` with a `Set-Cookie`
+                    // lacking `Path`, which would plant a shadowing path-scoped `vscode-tkn`
+                    // cookie if a subresource fetch reached it.
+                    Logger.d(tag, "Refused a non-main-frame request to a prefixed workbench root path")
+                    return emptyResponse(403, "Forbidden")
                 } else if (isDocumentRequest(headers)) {
                     Logger.d(tag, "Refused a frame document on the editor origin outside the static path")
                     return emptyResponse(403, "Forbidden")
@@ -1576,17 +1582,12 @@ class VSCodroidWebViewClient(
             return interfaceBundleResponse(requested)
         }
         interceptCrossPortLoopback(request, port)?.let { return it }
-        val cdnHost = request.url.host
-        if (cdnHost != null && cdnHost.endsWith(".vscode-cdn.net") &&
-            cdnHost != "main.vscode-cdn.net" && !cdnHost.endsWith(".$RESOURCE_AUTHORITY")
-        ) {
-            cdnPathPrefix(request.url.path)?.let(::recordStaticPrefix)
-        }
         val rules = resourceRules.current()
         return interceptCdnRequest(
             request, port, tokenWhileBound(port, connectionToken), rules.roots,
             rules.sensitive, openFolder, workspaceMembers = workspaceMembers,
             staticResourceRoots = rules.staticRoots,
+            onStaticSuccess = ::recordStaticPrefix,
         )
     }
 
@@ -1610,11 +1611,6 @@ class VSCodroidWebViewClient(
             mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(key)
         )
     }
-
-    private fun emptyResponse(status: Int, reason: String) = WebResourceResponse(
-        "text/plain", "utf-8", status, reason,
-        mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0))
-    )
 
     /**
      * What a held folder is answered with: the page this app shows while it starts, in the editor's
@@ -1874,8 +1870,18 @@ class VSCodroidWebViewClient(
 
     private fun isLocalhost(uri: Uri, port: Int): Boolean {
         if (port <= 0) return false
+        if (!uri.scheme.equals("http", ignoreCase = true)) return false
         val host = uri.host ?: return false
         return host == "127.0.0.1" && uri.port == port
+    }
+
+    private fun isPrefixedRootPath(encodedPath: String?): Boolean {
+        // server-main.js only strips `_serverProductPath` when followed by `/`, so only
+        // `/<quality>-<commit>/` (trailing slash, single segment) reaches `_handleRoot`.
+        if (encodedPath == null || encodedPath.length < 3 || !encodedPath.startsWith("/") || !encodedPath.endsWith("/")) return false
+        val trimmed = encodedPath.substring(1, encodedPath.length - 1)
+        if (trimmed.isEmpty() || '/' in trimmed) return false
+        return isValidServerPathPrefix(trimmed) && '-' in trimmed
     }
 
     private fun isCdnRedirect(uri: Uri): Boolean {
@@ -2065,6 +2071,11 @@ class VSCodroidWebViewClient(
          * [workspaceResourceRootsInForce] rather than each doing it, so there is one
          * rule and not two copies of one.
          */
+        private fun emptyResponse(status: Int, reason: String) = WebResourceResponse(
+            "text/plain", "utf-8", status, reason,
+            mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0))
+        )
+
         fun setupServiceWorkerInterception(
             allowedPort: () -> Int?,
             resourceRoots: () -> List<String>?,
@@ -2095,6 +2106,13 @@ class VSCodroidWebViewClient(
                 swController.setServiceWorkerClient(object : ServiceWorkerClient() {
                     override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
                         val port = allowedPort() ?: 0
+                        val uri = request.url
+                        if (port > 0 && uri.scheme.equals("http", ignoreCase = true) &&
+                            uri.host == "127.0.0.1" && uri.port == port &&
+                            !EditorGateway.instance.isBound(port)
+                        ) {
+                            return emptyResponse(503, "Service Unavailable")
+                        }
                         interceptCrossPortLoopback(request, port, allowDocumentRedirect = false)?.let { return it }
                         // Null once the screen these are read through is gone. No set to judge a folder
                         // by publishes no folder, rather than every folder.
@@ -2482,6 +2500,7 @@ class VSCodroidWebViewClient(
             tokenWaitMs: Long = TOKEN_WAIT_MS,
             workspaceMembers: () -> List<String>? = { null },
             staticResourceRoots: List<String> = resourceRoots,
+            onStaticSuccess: ((String) -> Unit)? = null,
         ): WebResourceResponse? {
             val uri = request.url
             val host = uri.host ?: return null
@@ -2642,8 +2661,14 @@ class VSCodroidWebViewClient(
             // readiness: the connection is refused. The asset is lost
             // either way, so 404 costs nothing that null did not, and null would
             // send the page out to the real CDN for it.
-            return proxyToLocalhost(withToken(localUrl, token), method, "$host${uri.path}")
-                ?: notFound("the local server did not answer")
+            return proxyToLocalhost(
+                withToken(localUrl, token),
+                method,
+                "$host${uri.path}",
+                onSuccess = onStaticSuccess?.let { record ->
+                    { cdnPathPrefix(path)?.let(record) }
+                },
+            ) ?: notFound("the local server did not answer")
         }
 
         /**
@@ -3074,7 +3099,12 @@ class VSCodroidWebViewClient(
             ByteArrayInputStream(ByteArray(0)),
         )
 
-        private fun proxyToLocalhost(url: String, method: String, logTag: String): WebResourceResponse? {
+        private fun proxyToLocalhost(
+            url: String,
+            method: String,
+            logTag: String,
+            onSuccess: (() -> Unit)? = null,
+        ): WebResourceResponse? {
             val normalizedMethod = method.uppercase()
             if (normalizedMethod != "GET" && normalizedMethod != "HEAD") {
                 Logger.d(TAG, "Proxy refused unsupported method $normalizedMethod for $logTag")
@@ -3094,6 +3124,7 @@ class VSCodroidWebViewClient(
                 conn.requestMethod = normalizedMethod
 
                 val responseCode = conn.responseCode
+                if (responseCode in 200..299) onSuccess?.invoke()
                 val contentType = conn.contentType ?: guessMimeType(url)
 
                 // `url` has been through withToken() when it names our own server.

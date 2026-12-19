@@ -100,4 +100,26 @@ $parked
 
         assertNull(refreshManagedPaths(before, shell, git, wrapper))
     }
+
+    @Test
+    fun `unicode line and paragraph separators terminate single line comments`() {
+        for (sep in listOf("\u2028", "\u2029")) {
+            val before = "// leading comment$sep{\n" +
+                "  // \"git.path\": \"/data/app/old/libgit.so\",$sep" +
+                "  \"git.path\": \"/custom/git\",\n" +
+                "  \"claudeCode.claudeProcessWrapper\": \"/custom/wrapper\",\n" +
+                "  \"extensions.verifySignature\": true,\n" +
+                "  \"terminal.integrated.profiles.linux\": { \"bash\": { \"path\": \"/custom/bash\", \"args\": [\"-i\"] } },\n" +
+                "  \"terminal.integrated.shellIntegration.enabled\": false,\n" +
+                "  \"python.locator\": \"js\",\n" +
+                "  \"python.useEnvironmentsExtension\": false\n" +
+                "}"
+            assertNull(refreshManagedPaths(before, shell, git, wrapper))
+
+            val needsInsert = "// leading comment$sep{\"git.path\": \"/custom/git\"}"
+            val updated = requireNotNull(settingsWithLayoutDefaults(needsInsert, compactScreen = true))
+            assertTrue(updated.contains("\"vscodroid.layout.compactScreen\": true"))
+            assertTrue(updated.startsWith("// leading comment$sep{"))
+        }
+    }
 }

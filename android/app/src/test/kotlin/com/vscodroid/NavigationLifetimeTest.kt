@@ -116,17 +116,18 @@ class NavigationLifetimeTest {
         MainActivity::class.java.getDeclaredMethod("initBridge", Int::class.javaPrimitiveType)
             .apply { isAccessible = true }.invoke(activity, 13337)
         val mark = MainActivity::class.java.getDeclaredMethod("markAppNavigation").apply { isAccessible = true }
+        val editorUrl = "http://127.0.0.1:13337/"
         mark.invoke(activity)
-        assertTrue(chrome.onJsBeforeUnload(view, "about:blank", "", null))
+        assertTrue(chrome.onJsBeforeUnload(view, editorUrl, "", null))
         mark.invoke(activity)
 
-        client.onPageStarted(view, "about:blank", null)
+        client.onPageStarted(view, editorUrl, null)
 
-        assertFalse(chrome.onJsBeforeUnload(view, "about:blank", "", null),
+        assertFalse(chrome.onJsBeforeUnload(view, editorUrl, "", null),
             "the new document inherited an unused navigation consent")
         mark.invoke(activity)
-        client.onPageFinished(view, "about:blank")
-        assertTrue(chrome.onJsBeforeUnload(view, "about:blank", "", null),
+        client.onPageFinished(view, editorUrl)
+        assertTrue(chrome.onJsBeforeUnload(view, editorUrl, "", null),
             "an older completion withdrew the next app navigation")
     }
 
@@ -183,6 +184,31 @@ class NavigationLifetimeTest {
         }
 
         assertEquals(emptyList<String>(), loads, "the lookup loaded a server that was no longer ready")
+    }
+
+    @Test
+    fun `showErrorPage preserves deferred commit when pendingGaveUpLiveWorkbench was captured earlier`() {
+        set("workbenchLoaded", false)
+        set("pendingGaveUpWorkbenchLoaded", true)
+        set("pendingGaveUpLiveWorkbench", true)
+        every { view.url } returns null
+        every { activity["showErrorPage"](any<String>(), any<String>(), any<String>()) } answers { callOriginal() }
+        every {
+            activity["replaceLiveWorkbench"](any<Boolean>(), any<() -> Unit>(), any<(Boolean) -> Unit>())
+        } answers {
+            thirdArg<(Boolean) -> Unit>().invoke(true)
+        }
+
+        MainActivity::class.java.getDeclaredMethod("showErrorPage", String::class.java, String::class.java, String::class.java)
+            .apply { isAccessible = true }
+            .invoke(activity, "Server stopped", "vscodroid://retry-server", "")
+
+        val deferredCommit = MainActivity::class.java.getDeclaredField("pendingLiveReplacementCommit")
+            .apply { isAccessible = true }.get(activity)
+        val deferredPrefix = MainActivity::class.java.getDeclaredField("pendingLiveReplacementUrlPrefix")
+            .apply { isAccessible = true }.get(activity)
+        assertTrue(deferredCommit != null, "showErrorPage committed immediately instead of deferring live replacement")
+        assertEquals("about:blank", deferredPrefix)
     }
 
     private fun prepareLookup(context: CoroutineContext, beforeRead: () -> Unit = {}) {

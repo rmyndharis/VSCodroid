@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.URI
 import kotlin.coroutines.resume
@@ -51,6 +52,7 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
             canShow = canShow,
             shownKey = workspaceDialogKey.takeIf { workspaceDialog?.isShowing == true },
             otherDialogUp = deviceFolderDialog?.isShowing == true,
+            shownSignature = workspaceDialogSignature.takeIf { workspaceDialog?.isShowing == true },
         )
     ) {
         QuestionAction.NOTHING -> return
@@ -66,6 +68,7 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
     dismissWorkspaceDialog()
     val key = question.key
     workspaceDialogKey = key
+    workspaceDialogSignature = question.dialogSignature()
     val builder = AlertDialog.Builder(this)
         .setTitle(
             getString(
@@ -123,11 +126,13 @@ internal fun MainActivity.askAboutDeviceFolder(copy: String, name: String, open:
     }
     dismissWorkspaceDialog()
     deviceFolderDialog?.takeIf { it.isShowing }?.dismiss()
+    var opening = false
     val dialog = showWithReachableButtons(
         AlertDialog.Builder(this)
             .setTitle(getString(R.string.workspace_trust_title, questionName(name, name)))
             .setMessage(getString(R.string.workspace_trust_message))
             .setPositiveButton(R.string.workspace_trust_open) { _, _ ->
+                opening = true
                 // Recorded before the open, which the gate checks again, and off the main thread:
                 // recording follows the copy's links, a read of the disk.
                 lifecycleScope.launch {
@@ -143,7 +148,7 @@ internal fun MainActivity.askAboutDeviceFolder(copy: String, name: String, open:
     // listener off before it dismisses this one.
     trackDialog(dialog) {
         if (deviceFolderDialog === dialog) deviceFolderDialog = null
-        showOwedWorkspaceQuestion()
+        if (!opening) showOwedWorkspaceQuestion()
     }
 }
 
@@ -175,6 +180,7 @@ internal fun MainActivity.watchProjectsDirectory() {
             override fun onEvent(event: Int, path: String?) {
                 runOnUiThread {
                     // A directory of that name arrived: the projects directory made again, a folder in it, or its .vscode.
+                    if (path == dir.name) workspaceTrust.invalidateRootCaches()
                     if (path == dir.name || path == ".vscode") projectsWatch?.run { stopWatching(); startWatching() }
                     projectsDirectoryChanged()
                 }
@@ -265,6 +271,7 @@ private suspend fun MainActivity.reloadIfOpenPageAsks(): Boolean {
         return webView?.url == page
     }
     Logger.i(tag, "A folder that is not trusted arrived in the projects directory the editor has open; reloading, which asks")
+    if (serverPort > 0) applyConnectionToken(serverPort)
     projectsReload.mark(SystemClock.elapsedRealtime())
     webView?.reload()
     return true
@@ -272,21 +279,27 @@ private suspend fun MainActivity.reloadIfOpenPageAsks(): Boolean {
 
 /**
  * Whether a key was pressed in one of the page's editors within [ms], as the leave curtain notes it
- * (`window.__vscodroidEditorKeyAt`, [injectLeaveCurtain]). A page that noted none or gives no answer reads
- * as not typing, and a veto still keeps it.
+ * (`window.__vscodroidEditorKeyAt`, [injectLeaveCurtain]). A page that noted none or gives no answer
+ * within [EDITOR_TYPING_PROBE_TIMEOUT_MS] reads as not typing, and a veto still keeps it.
  */
-private suspend fun MainActivity.editorTypedWithin(ms: Long): Boolean = suspendCancellableCoroutine { asked ->
-    val wv = webView ?: return@suspendCancellableCoroutine asked.resume(false)
-    wv.evaluateJavascript(
-        "(function() { var at = window.__vscodroidEditorKeyAt; " +
-            "return typeof at === 'number' ? performance.now() - at : -1; })()",
-    ) { answer ->
-        val since = answer?.toDoubleOrNull()
-        if (asked.isActive) asked.resume(since != null && since >= 0 && since < ms)
-    }
-}
+private suspend fun MainActivity.editorTypedWithin(ms: Long): Boolean =
+    withTimeoutOrNull(EDITOR_TYPING_PROBE_TIMEOUT_MS) {
+        suspendCancellableCoroutine { asked ->
+            val wv = webView ?: return@suspendCancellableCoroutine asked.resume(false)
+            wv.evaluateJavascript(
+                "(function() { var at = window.__vscodroidEditorKeyAt; " +
+                    "return typeof at === 'number' ? performance.now() - at : -1; })()",
+            ) { answer ->
+                val since = answer?.toDoubleOrNull()
+                if (asked.isActive) asked.resume(since != null && since >= 0 && since < ms)
+            }
+        }
+    } ?: false
 
 internal suspend fun MainActivity.isEditorTypingRecent(ms: Long): Boolean = editorTypedWithin(ms)
+
+/** Bounds the typing probe so a frozen or wedged renderer cannot stall reloads or recovery. */
+private const val EDITOR_TYPING_PROBE_TIMEOUT_MS = 500L
 
 /** How long arrivals in the projects directory settle before the open page is checked. */
 internal const val PROJECTS_SETTLE_MS = 300L
@@ -317,6 +330,7 @@ private fun MainActivity.dismissWorkspaceDialog() {
     val shown = workspaceDialog ?: return
     workspaceDialog = null
     workspaceDialogKey = null
+    workspaceDialogSignature = null
     shown.setOnCancelListener(null)
     // Not guarded on the screen: a dialog whose window has gone is a no-op to dismiss, and one whose
     // screen is only finishing still has its window and has to come down.

@@ -781,7 +781,12 @@ internal const val TS_SERVER_MAX_MEMORY_KEY = "typescript.tsserver.maxTsServerMe
 private val TS_SERVER_MAX_MEMORY_PATHS = listOf(
     listOf("typescript.tsserver.maxTsServerMemory"),
     listOf("typescript.tsserver", "maxTsServerMemory"),
+    listOf("typescript", "tsserver.maxTsServerMemory"),
     listOf("typescript", "tsserver", "maxTsServerMemory"),
+    listOf("js/ts.tsserver.maxMemory"),
+    listOf("js/ts.tsserver", "maxMemory"),
+    listOf("js/ts", "tsserver.maxMemory"),
+    listOf("js/ts", "tsserver", "maxMemory"),
 )
 
 /**
@@ -1037,10 +1042,10 @@ internal fun commentsBlanked(content: String): String {
                 continue
             }
         } else if (content.startsWith("//", i)) {
-            // To the first CR or LF, as VS Code's scanner and platform-fix.js end it: a file whose
-            // lines end in a bare CR has its next line read as a comment otherwise, and a setting on
-            // that line is neither seen here nor turned off.
-            end = content.indexOfAny(charArrayOf('\r', '\n'), i).let { if (it < 0) content.length else it }
+            // To the first CR, LF, or Unicode line/paragraph separator, matching VS Code's JSONC
+            // scanner so a `//` comment containing U+2028/U+2029 cannot hide later JSON keys.
+            end = content.indexOfAny(charArrayOf('\r', '\n', '\u2028', '\u2029'), i)
+                .let { if (it < 0) content.length else it }
         } else if (content.startsWith("/*", i)) {
             end = content.indexOf("*/", i + 2).let { if (it < 0) -1 else it + 2 }
         }
@@ -1344,8 +1349,8 @@ private fun rootBraceIndex(content: String): Int {
             c == '{' -> return i
             c.isWhitespace() -> i++
             content.startsWith("//", i) -> {
-                // To the first CR or LF, as [commentsBlanked] ends it.
-                val newline = content.indexOfAny(charArrayOf('\r', '\n'), i)
+                // To the first CR, LF, or Unicode line/paragraph separator, as [commentsBlanked] ends it.
+                val newline = content.indexOfAny(charArrayOf('\r', '\n', '\u2028', '\u2029'), i)
                 if (newline < 0) return -1
                 i = newline + 1
             }

@@ -379,6 +379,12 @@ internal class WorkspaceTrust(
 
     internal fun projectsKey(): String = projectsKeyCache ?: keyOf(projectsRoot()).also { projectsKeyCache = it }
 
+    /** Clears cached root canonical spellings after the projects or mirrors directory is recreated. */
+    internal fun invalidateRootCaches() {
+        projectsKeyCache = null
+        mirrorsSpellingsCache = null
+    }
+
     /**
      * Puts in what an earlier release already had in use, once, so that an update asks about nothing
      * the person was working in: the folders directly under the projects directory (and workspace

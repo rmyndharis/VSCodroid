@@ -98,4 +98,17 @@ class WorkspaceMembersTest {
         val ok = File(temp, "ok.code-workspace").apply { writeText("""{"folders": [{"path": "sub"}]}""") }
         assertEquals(listOf(File(temp, "sub").path), workspaceMemberPaths(ok.path))
     }
+
+    @Test
+    fun `unquoted hash is rejected and unicode line separators terminate comments`() {
+        assertNull(members("{\n# not a jsonc comment\n\"folders\": [{\"path\": \"a\"}]}"))
+        assertEquals(
+            listOf("$dir/a#b"),
+            members("""{"folders": [{"path": "a#b"}]}"""),
+        )
+        assertEquals(
+            listOf("$dir/u2028", "$dir/u2029"),
+            members("{\n// first\u2028\"folders\": [{\"path\": \"u2028\"}, // second\u2029{\"path\": \"u2029\"}]}"),
+        )
+    }
 }

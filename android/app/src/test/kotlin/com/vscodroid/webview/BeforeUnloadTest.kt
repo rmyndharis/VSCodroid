@@ -174,4 +174,27 @@ class BeforeUnloadTest {
                 "the renderer's navigation with it",
         )
     }
+
+    @Test
+    fun `foreign origin beforeunload does not consume app navigation marks or fire prompt callback`() {
+        var oursChecked = 0
+        var reloadChecked = 0
+        var prompts = 0
+        val result = mockk<JsResult>(relaxed = true)
+        val chrome = VSCodroidWebChromeClient(
+            navigationIsOurs = { oursChecked++; true },
+            reloadWaits = { reloadChecked++; true },
+            onBeforeUnloadPrompt = { prompts++ },
+            editorPort = { 13337 },
+        ) { true }
+
+        val handled = chrome.onJsBeforeUnload(null, "https://example.com/page", "", result)
+
+        assertFalse(handled)
+        assertTrue(oursChecked == 0, "foreign origin consumed navigationIsOurs")
+        assertTrue(reloadChecked == 0, "foreign origin consumed reloadWaits")
+        assertTrue(prompts == 0, "foreign origin triggered editor prompt callback")
+        verify(exactly = 0) { result.confirm() }
+        verify(exactly = 0) { result.cancel() }
+    }
 }

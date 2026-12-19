@@ -138,6 +138,7 @@ class EditorOriginOwnershipTest {
             ).reasonPhrase
         } returns "KEY"
         val uri = mockk<Uri>(relaxed = true)
+        every { uri.scheme } returns "http"
         every { uri.host } returns "127.0.0.1"
         every { uri.port } returns server.localPort
         every { uri.path } returns "/_vscodroid/secret-key"
@@ -181,6 +182,7 @@ class EditorOriginOwnershipTest {
             ).reasonPhrase
         } returns "KEY"
         val uri = mockk<Uri>(relaxed = true)
+        every { uri.scheme } returns "http"
         every { uri.host } returns "127.0.0.1"
         every { uri.port } returns port
         every { uri.path } returns "/_vscodroid/secret-key"

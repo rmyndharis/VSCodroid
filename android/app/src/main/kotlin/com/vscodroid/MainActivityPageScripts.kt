@@ -243,12 +243,13 @@ private val productPrefixLock = Any()
 private val cachedProductPrefixes = WeakHashMap<Context, String>()
 private val loadingProductThreads = WeakHashMap<Context, Thread>()
 private val pendingProductPrefixPorts = WeakHashMap<Context, Int>()
+private val pendingProductPrefixActivities = WeakHashMap<Context, WeakReference<MainActivity>>()
 
 internal fun parseServerPathPrefix(productJson: String): String? {
     return try {
         val obj = JSONObject(productJson)
-        val quality = obj.optString("quality", "").ifBlank { "oss" }
-        val commit = obj.optString("commit", "").ifBlank { "dev" }
+        val quality = (if (obj.isNull("quality")) "" else obj.optString("quality", "")).ifBlank { "oss" }
+        val commit = (if (obj.isNull("commit")) "" else obj.optString("commit", "")).ifBlank { "dev" }
         "$quality-$commit".takeIf { VSCodroidWebViewClient.isValidServerPathPrefix(it) }
     } catch (_: Exception) {
         null
@@ -290,6 +291,11 @@ private fun expireShadowingConnectionTokenCookies(cookieManager: CookieManager, 
 internal fun activeProductPrefixLoader(contextKey: Context): Thread? =
     synchronized(productPrefixLock) { loadingProductThreads[contextKey] }
 
+internal fun cachedProductPathPrefix(context: Context): String? {
+    val contextKey = runCatching { context.applicationContext }.getOrNull() ?: context
+    return synchronized(productPrefixLock) { cachedProductPrefixes[contextKey] }
+}
+
 /**
  * Resolves and caches the server's `<quality>-<commit>` path prefix on an I/O thread so
  * cold-start [applyConnectionToken] calls can expire any shadowing path-scoped cookies
@@ -316,27 +322,38 @@ internal fun warmProductPathPrefixOnIo(context: Context): String? {
 internal fun MainActivity.scheduleProductPrefixLoad(contextKey: Context, port: Int): Thread? {
     val activityRef = WeakReference(this)
     val loader = synchronized(productPrefixLock) {
+        if (contextKey in cachedProductPrefixes) {
+            return null
+        }
         if (port > 0) {
             pendingProductPrefixPorts[contextKey] = port
         }
-        if (contextKey in cachedProductPrefixes || contextKey in loadingProductThreads) {
+        pendingProductPrefixActivities[contextKey] = activityRef
+        if (contextKey in loadingProductThreads) {
             return null
         }
         val worker = thread(start = false, isDaemon = true, name = "vscodroid-product-prefix") {
-            val prefix = try {
-                readProductPathPrefixOffMainThread(contextKey)
-            } catch (_: Exception) {
-                null
-            }
-            val pendingPort = synchronized(productPrefixLock) {
-                loadingProductThreads.remove(contextKey)
-                if (prefix != null) {
-                    cachedProductPrefixes[contextKey] = prefix
+            var prefix: String? = null
+            var pendingPort = 0
+            var latestActivity: MainActivity? = null
+            try {
+                prefix = try {
+                    readProductPathPrefixOffMainThread(contextKey)
+                } catch (_: Exception) {
+                    null
                 }
-                pendingProductPrefixPorts.remove(contextKey) ?: 0
+            } finally {
+                synchronized(productPrefixLock) {
+                    loadingProductThreads.remove(contextKey)
+                    if (prefix != null) {
+                        cachedProductPrefixes[contextKey] = prefix
+                    }
+                    pendingPort = pendingProductPrefixPorts.remove(contextKey) ?: 0
+                    latestActivity = pendingProductPrefixActivities.remove(contextKey)?.get()
+                }
             }
             val effectivePort = if (pendingPort > 0) pendingPort else port
-            val activity = activityRef.get()
+            val activity = latestActivity ?: activityRef.get()
             if (prefix != null && effectivePort > 0 && activity != null &&
                 VSCodroidWebViewClient.connectionTokenCookie(effectivePort) { activity.nodeService?.getConnectionToken() } != null
             ) {
@@ -353,7 +370,16 @@ internal fun MainActivity.scheduleProductPrefixLoad(contextKey: Context, port: I
         loadingProductThreads[contextKey] = worker
         worker
     }
-    loader.start()
+    try {
+        loader.start()
+    } catch (t: Throwable) {
+        synchronized(productPrefixLock) {
+            if (loadingProductThreads[contextKey] === loader) {
+                loadingProductThreads.remove(contextKey)
+            }
+        }
+        throw t
+    }
     return loader
 }
 

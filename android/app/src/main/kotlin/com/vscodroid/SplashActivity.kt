@@ -276,6 +276,10 @@ class SplashActivity : AppCompatActivity() {
                         startInstallRepair(setup)
                         return@launch
                     }
+                    if (heldThroughRepairs) {
+                        heldThroughRepairs = false
+                        releaseSetupHold()
+                    }
                     // The interpreter ships in the APK and every install replaces it,
                     // while its runtime and stdlib are extracted only when [isFirstRun]
                     // sees a changed versionName, versionCode, or lastUpdateTime. If the
@@ -297,6 +301,7 @@ class SplashActivity : AppCompatActivity() {
                             if (needsPython) setup.reconcilePythonRuntime()
                             ToolchainManager(applicationContext).flushDerivedFilesIfNeeded()
                         }
+                        if (isFinishing || isDestroyed) return@launch
                         continueAfterSetup()
                         return@launch
                     }
@@ -364,6 +369,9 @@ class SplashActivity : AppCompatActivity() {
      * splash, then [after] on this one, as on a first run.
      */
     private fun startLaunchRepairs(files: () -> Unit, after: () -> Unit) {
+        if (FirstRunSetup(this).hasInterruptedRepair()) {
+            heldThroughRepairs = holdProcessForSetup()
+        }
         lifecycleScope.launch {
             repairFilesOffMain(Dispatchers.IO, files, after) { !isFinishing && !isDestroyed }
         }
@@ -746,6 +754,10 @@ class SplashActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (heldThroughRepairs) {
+            heldThroughRepairs = false
+            releaseSetupHold()
+        }
         // A question kept for a start this screen will not have. The platform marks the screen
         // destroyed before it calls this, so handleDownloadState reads the question as one it
         // cannot put, ends the pack and moves the queue on; left waiting, the queue stopped on it
@@ -1585,7 +1597,9 @@ internal suspend fun repairFilesOffMain(
     after: () -> Unit,
     alive: () -> Boolean,
 ) {
-    withContext(io) { oneLaunchRepairAtATime(files) }
+    FirstRunSetup.withSetupMutex {
+        withContext(io) { oneLaunchRepairAtATime(files) }
+    }
     if (alive()) after()
 }
 

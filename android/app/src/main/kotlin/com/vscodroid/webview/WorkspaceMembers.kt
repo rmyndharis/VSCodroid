@@ -141,6 +141,12 @@ internal fun jsonOfJsonc(text: String): String {
             i = end + 1
             continue
         }
+        if (c == '#') {
+            // Android's org.json.JSONTokener skips `#` as a line comment, whereas VS Code's
+            // JSONC parser discards `#` as an invalid token and still parses the rest of the line.
+            // Refuse unquoted `#` so a workspace file cannot hide folders behind it.
+            throw IllegalArgumentException("Unexpected '#' outside JSON string")
+        }
         if (c == ',') {
             var next = i + 1
             while (next < blanked.length && blanked[next].isWhitespace()) next++
@@ -148,6 +154,11 @@ internal fun jsonOfJsonc(text: String): String {
                 i++
                 continue
             }
+        }
+        if (c == '\u2028' || c == '\u2029') {
+            out.append('\n')
+            i++
+            continue
         }
         out.append(c)
         i++

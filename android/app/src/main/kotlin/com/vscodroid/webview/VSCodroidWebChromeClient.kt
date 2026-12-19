@@ -109,6 +109,10 @@ class VSCodroidWebChromeClient(
         message: String?,
         result: android.webkit.JsResult?,
     ): Boolean {
+        val port = editorPort()
+        if (port > 0 && !url.isNullOrEmpty() && !consoleSourceIsEditor(url, port)) {
+            return false
+        }
         if (navigationIsOurs()) {
             result?.confirm()
             return true

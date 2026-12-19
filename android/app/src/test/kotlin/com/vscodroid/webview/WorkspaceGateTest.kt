@@ -1185,6 +1185,45 @@ class WorkspaceGateTest {
     }
 
     @Test
+    fun `a question for the same folder with updated items replaces the shown dialog`() {
+        val initial = WorkspaceQuestion(
+            key = "/k/site",
+            path = "/p/site",
+            name = "site",
+            url = "http://x/?folder=/p/site",
+            members = listOf("a"),
+        )
+        val expanded = WorkspaceQuestion(
+            key = "/k/site",
+            path = "/p/site",
+            name = "site",
+            url = "http://x/?folder=/p/site",
+            members = listOf("a"),
+            files = listOf(".eslintrc.json"),
+        )
+        assertEquals(
+            QuestionAction.NOTHING,
+            questionAction(
+                initial,
+                trusted = false,
+                canShow = true,
+                shownKey = initial.key,
+                shownSignature = initial.dialogSignature(),
+            ),
+        )
+        assertEquals(
+            QuestionAction.SHOW,
+            questionAction(
+                expanded,
+                trusted = false,
+                canShow = true,
+                shownKey = initial.key,
+                shownSignature = initial.dialogSignature(),
+            ),
+        )
+    }
+
+    @Test
     fun `a question waits while the screen is stopped or leaving`() {
         assertEquals(
             QuestionAction.NOTHING,
