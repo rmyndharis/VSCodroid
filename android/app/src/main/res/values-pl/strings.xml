@@ -720,6 +720,10 @@
     <string name="key_desc_end">Klawisz End</string>
     <string name="key_desc_page_up">Strona w górę</string>
     <string name="key_desc_page_down">Strona w dół</string>
+    <string name="key_desc_arrow_left">Klawisz strzałki w lewo</string>
+    <string name="key_desc_arrow_up">Klawisz strzałki w górę</string>
+    <string name="key_desc_arrow_down">Klawisz strzałki w dół</string>
+    <string name="key_desc_arrow_right">Klawisz strzałki w prawo</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

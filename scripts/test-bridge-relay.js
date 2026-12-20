@@ -194,6 +194,9 @@ const breakdownCalls = [];
 // saved, true meaning hidden.
 let toggleAnswer = false;
 const toggleCalls = [];
+let separateArrowAnswer = false;
+let separateArrowSetResult = true;
+const separateArrowCalls = [];
 
 // The bug report is answered inline too, with the report, or with the empty
 // string when the session token was refused.
@@ -235,6 +238,16 @@ const AndroidBridge = {
     toggleExtraKeyRow(token) {
         toggleCalls.push({ token });
         return toggleAnswer;
+    },
+    isSeparateArrowKeys(token) {
+        separateArrowCalls.push(['isSeparateArrowKeys', token]);
+        return separateArrowAnswer;
+    },
+    setSeparateArrowKeys(token, separate) {
+        separateArrowCalls.push(['setSeparateArrowKeys', token, separate]);
+        if (!separateArrowSetResult) return false;
+        separateArrowAnswer = separate;
+        return true;
     },
     generateBugReport(token) {
         reportCalls.push({ token });
@@ -354,7 +367,7 @@ const vscodeStub = {
             warnings.push({ message, options, items: rest });
             return rest.includes(warningChoice) ? warningChoice : undefined;
         },
-        showQuickPick: async (items) => (quickPickChoice ? quickPickChoice(items) : undefined),
+        showQuickPick: async (items, options) => (quickPickChoice ? quickPickChoice(items, options) : undefined),
         showOpenDialog: async (options) => { openDialogs.push(options); return openDialogAnswer; },
         createStatusBarItem: (...args) => {
             const item = { args, shown: false, show() { this.shown = true; }, hide() { this.shown = false; }, dispose() {} };
@@ -1520,6 +1533,79 @@ async function main() {
         'a toggle that brought the row back did not say so: ' + JSON.stringify(restored),
     );
 
+    const arrowKeyLayout = commands.get('vscodroid.arrowKeyLayout');
+    assert.ok(arrowKeyLayout, 'the bundled extension no longer registers vscodroid.arrowKeyLayout');
+    {
+        separateArrowAnswer = false;
+        separateArrowCalls.length = 0;
+        shown.info.length = 0;
+        shown.error.length = 0;
+        let seenItems = null;
+        let seenOptions = null;
+        quickPickChoice = (items, options) => {
+            seenItems = items;
+            seenOptions = options;
+            return items[1];
+        };
+        await arrowKeyLayout();
+        quickPickChoice = null;
+        assert.strictEqual(seenItems.length, 2, 'arrowKeyLayout must offer 2 choices');
+        assert.strictEqual(seenItems[0].separate, false);
+        assert.strictEqual(seenItems[0].description, 'current');
+        assert.strictEqual(seenItems[1].separate, true);
+        assert.strictEqual(seenItems[1].description, undefined);
+        assert.ok(seenOptions && seenOptions.placeHolder, 'arrowKeyLayout QuickPick missing placeHolder');
+        assert.deepStrictEqual(
+            separateArrowCalls,
+            [['isSeparateArrowKeys', 'test-token'], ['setSeparateArrowKeys', 'test-token', true]],
+            'arrowKeyLayout did not query and persist separate arrow keys via relay: ' + JSON.stringify(separateArrowCalls),
+        );
+        assert.strictEqual(separateArrowAnswer, true);
+        assert.deepStrictEqual(shown.error, []);
+        assert.strictEqual(shown.info.length, 1);
+        assert.match(shown.info[0], /separate arrow keys/i);
+
+        separateArrowCalls.length = 0;
+        shown.info.length = 0;
+        quickPickChoice = (items) => {
+            seenItems = items;
+            return items[0];
+        };
+        await arrowKeyLayout();
+        quickPickChoice = null;
+        assert.strictEqual(seenItems[0].description, undefined);
+        assert.strictEqual(seenItems[1].description, 'current');
+        assert.deepStrictEqual(
+            separateArrowCalls,
+            [['isSeparateArrowKeys', 'test-token'], ['setSeparateArrowKeys', 'test-token', false]],
+        );
+        assert.strictEqual(separateArrowAnswer, false);
+        assert.strictEqual(shown.info.length, 1);
+        assert.match(shown.info[0], /trackpad/i);
+
+        separateArrowCalls.length = 0;
+        shown.info.length = 0;
+        quickPickChoice = () => undefined;
+        await arrowKeyLayout();
+        quickPickChoice = null;
+        assert.deepStrictEqual(separateArrowCalls, [['isSeparateArrowKeys', 'test-token']]);
+        assert.deepStrictEqual(shown.info, []);
+
+        // Refused bridge call must report an error rather than claiming the layout changed.
+        separateArrowCalls.length = 0;
+        shown.info.length = 0;
+        shown.error.length = 0;
+        separateArrowSetResult = false;
+        quickPickChoice = (items) => items[1];
+        await arrowKeyLayout();
+        quickPickChoice = null;
+        separateArrowSetResult = true;
+        assert.strictEqual(separateArrowAnswer, false);
+        assert.deepStrictEqual(shown.info, []);
+        assert.strictEqual(shown.error.length, 1);
+        assert.match(shown.error[0], /Bridge call refused/i);
+    }
+
     // ---- clearing the caches --------------------------------------------
     //
     // It answers by reply id like the storage walk, because deleting the cache
@@ -2439,6 +2525,27 @@ async function main() {
                 warnings[0].items, [deOpenBtn, deBundle['Allow All Files Access'], deDontShowBtn],
             );
             assert.deepStrictEqual(executed, ['vscodroid.openFolderFromDevice']);
+
+            // 4. arrowKeyLayout renders QuickPick labels, current badge, and confirmation in German.
+            separateArrowAnswer = false;
+            separateArrowCalls.length = 0;
+            shown.info.length = 0;
+            shown.error.length = 0;
+            let deArrowItems = null;
+            let deArrowOptions = null;
+            quickPickChoice = (items, options) => {
+                deArrowItems = items;
+                deArrowOptions = options;
+                return items[1];
+            };
+            await arrowKeyLayout();
+            quickPickChoice = null;
+            assert.strictEqual(deArrowItems[0].label, deBundle['Trackpad']);
+            assert.strictEqual(deArrowItems[0].description, deBundle['current']);
+            assert.strictEqual(deArrowItems[1].label, deBundle['Separate Arrow Keys']);
+            assert.strictEqual(deArrowOptions.placeHolder, deBundle['Choose how arrow keys appear in the extra key row']);
+            assert.strictEqual(shown.info[0], deBundle['Arrow key layout set to separate arrow keys.']);
+            separateArrowAnswer = false;
         } finally {
             bridgeLocale = 'en';
             warningChoice = null;

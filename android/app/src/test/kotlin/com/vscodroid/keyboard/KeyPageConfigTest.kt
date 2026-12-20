@@ -1,7 +1,9 @@
 package com.vscodroid.keyboard
 
+import com.vscodroid.R
 import com.vscodroid.SourceScan
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNotSame
@@ -47,6 +49,15 @@ class KeyPageConfigTest {
         fun `contains exactly one GesturePad`() {
             val pads = page.items.filterIsInstance<KeyItem.GesturePad>()
             assertEquals(1, pads.size, "Page 1 should have exactly 1 GesturePad")
+        }
+
+        @Test
+        fun `GesturePad carries the four directional indicators in order`() {
+            assertEquals(
+                listOf("←", "↑", "↓", "→"),
+                KeyItem.GesturePad.directionIndicators,
+                "GesturePad should expose left, up, down, right indicators in order",
+            )
         }
 
         @Test
@@ -169,7 +180,7 @@ class KeyPageConfigTest {
             // their values are the keys of chords, and a letter is correctly
             // derived by getKeyDefOrLetter without a row of its own.
             val modifiers = setOf("Ctrl", "Alt", "Shift")
-            val sent = KeyPages.defaults.flatMap { it.items }
+            val sent = (KeyPages.defaults.flatMap { it.items } + KeyPages.separateArrowButtons)
                 .filterIsInstance<KeyItem.Button>()
                 .filter { it.fixedModifiers == null }
                 .flatMap { button -> listOf(button.value) + button.alternates.map { it.value } }
@@ -391,7 +402,8 @@ class KeyPageConfigTest {
 
             // The control. A scan that stopped matching would find no pairs and
             // report every key described, which reads exactly like a clean tree.
-            val buttons = KeyPages.defaults.flatMap { it.items }.filterIsInstance<KeyItem.Button>()
+            val buttons = KeyPages.defaults.flatMap { it.items }.filterIsInstance<KeyItem.Button>() +
+                KeyPages.separateArrowButtons
             assertEquals(
                 buttons.size, declared.size,
                 "the scan found ${declared.size} button declarations in KeyPageConfig.kt, " +
@@ -452,7 +464,8 @@ class KeyPageConfigTest {
             val innerWidthDp = MIN_TOUCH_TARGET_DP - 2 * (KEY_HORIZONTAL_PADDING_DP + KEY_GAP_DP)
             val minTextDpAtMaxScale = KEY_MIN_TEXT_SP * 2.0
             val monospaceAdvanceDp = minTextDpAtMaxScale * 0.6
-            for (button in KeyPages.defaults.flatMap { it.items }.filterIsInstance<KeyItem.Button>()) {
+            for (button in KeyPages.defaults.flatMap { it.items }.filterIsInstance<KeyItem.Button>() +
+                KeyPages.separateArrowButtons) {
                 val neededDp = button.label.length * monospaceAdvanceDp
                 assertTrue(
                     neededDp <= innerWidthDp,
@@ -460,6 +473,113 @@ class KeyPageConfigTest {
                         "${KEY_MIN_TEXT_SP}sp (font scale 2.0), exceeding ${innerWidthDp}dp inner width",
                 )
             }
+        }
+    }
+
+    @Nested
+    inner class SeparateArrowKeysTest {
+
+        private val expectedArrows = listOf(
+            Triple("←", "ArrowLeft", R.string.key_desc_arrow_left),
+            Triple("↑", "ArrowUp", R.string.key_desc_arrow_up),
+            Triple("↓", "ArrowDown", R.string.key_desc_arrow_down),
+            Triple("→", "ArrowRight", R.string.key_desc_arrow_right),
+        )
+
+        @Test
+        fun `pages with separateArrows false matches defaults`() {
+            assertEquals(KeyPages.defaults, KeyPages.pages(separateArrows = false))
+            assertEquals(KeyPages.forSmallestWidthDp(360), KeyPages.forSmallestWidthDp(360, separateArrows = false))
+        }
+
+        @Test
+        fun `pages with separateArrows true replaces GesturePad with dedicated arrow page`() {
+            val pages = KeyPages.pages(separateArrows = true)
+            assertEquals(KeyPages.defaults.size + 1, pages.size)
+            assertFalse(pages.flatMap { it.items }.any { it is KeyItem.GesturePad })
+            assertEquals(
+                KeyPages.defaults[0].items.filterNot { it is KeyItem.GesturePad },
+                pages[0].items,
+            )
+            val arrowButtons = pages[1].items.filterIsInstance<KeyItem.Button>()
+            assertEquals(4, pages[1].items.size)
+            assertEquals(
+                expectedArrows,
+                arrowButtons.map { Triple(it.label, it.value, it.contentDescriptionRes) },
+            )
+            assertEquals(KeyPages.defaults.drop(1), pages.drop(2))
+        }
+
+        @Test
+        fun `separate arrow buttons stay together on one page and meet touch target across widths 220 to 600`() {
+            val expectedWithoutPad = KeyPages.defaults.flatMap { it.items }.filterNot { it is KeyItem.GesturePad }
+            for (widthDp in 220..600) {
+                val pages = KeyPages.forSmallestWidthDp(widthDp, separateArrows = true)
+                val items = pages.flatMap { it.items }
+                assertFalse(
+                    items.any { it is KeyItem.GesturePad },
+                    "at ${widthDp}dp separate-arrows layout must not contain GesturePad",
+                )
+
+                val arrowPages = pages.filter { page ->
+                    page.items.any { it is KeyItem.Button && it.value.startsWith("Arrow") }
+                }
+                assertEquals(
+                    1,
+                    arrowPages.size,
+                    "at ${widthDp}dp all four arrow keys must stay together on a single page",
+                )
+                assertEquals(
+                    pages[1],
+                    arrowPages.single(),
+                    "at ${widthDp}dp the dedicated arrow page must stay on page 2",
+                )
+                assertEquals(
+                    expectedArrows.map { it.first to it.second },
+                    arrowPages.single().items.filterIsInstance<KeyItem.Button>().map { it.label to it.value },
+                    "at ${widthDp}dp the arrow page must hold ← ↑ ↓ → in order with nothing else",
+                )
+                assertEquals(
+                    4,
+                    arrowPages.single().items.size,
+                    "at ${widthDp}dp the arrow page must contain only the 4 arrow buttons",
+                )
+                if (widthDp >= 320) {
+                    assertTrue(
+                        pages.all { it.items.size >= 2 },
+                        "at ${widthDp}dp separate-arrows packing must not leave a 1-key orphan page: ${pages.map { it.items.size }}",
+                    )
+                }
+
+                for ((index, page) in pages.withIndex()) {
+                    val shares = page.items.sumOf { item ->
+                        when (item) {
+                            is KeyItem.Button -> KEY_WEIGHT_TENTHS
+                            is KeyItem.GesturePad -> PAD_WEIGHT_TENTHS
+                        }
+                    } / 10.0
+                    val keyDp = widthDp / shares
+                    assertTrue(
+                        keyDp >= MIN_TOUCH_TARGET_DP,
+                        "at ${widthDp}dp, page ${index + 1} claims $shares shares (${keyDp}dp < $MIN_TOUCH_TARGET_DP)",
+                    )
+                }
+
+                val nonArrowItems = items.filterNot { it is KeyItem.Button && it.value.startsWith("Arrow") }
+                assertEquals(
+                    expectedWithoutPad,
+                    nonArrowItems,
+                    "at ${widthDp}dp every key from defaults (minus GesturePad) must survive in order",
+                )
+            }
+        }
+
+        @Test
+        fun `unresolved width falls back to 320dp for separate arrows too`() {
+            assertEquals(
+                KeyPages.forSmallestWidthDp(320, separateArrows = true),
+                KeyPages.forSmallestWidthDp(0, separateArrows = true),
+            )
         }
     }
 }

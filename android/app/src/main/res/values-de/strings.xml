@@ -696,6 +696,10 @@
     <string name="key_desc_end">End-Taste</string>
     <string name="key_desc_page_up">Bild auf</string>
     <string name="key_desc_page_down">Bild ab</string>
+    <string name="key_desc_arrow_left">Pfeiltaste links</string>
+    <string name="key_desc_arrow_up">Pfeiltaste oben</string>
+    <string name="key_desc_arrow_down">Pfeiltaste unten</string>
+    <string name="key_desc_arrow_right">Pfeiltaste rechts</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

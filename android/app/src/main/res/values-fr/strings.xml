@@ -708,6 +708,10 @@
     <string name="key_desc_end">Touche Fin</string>
     <string name="key_desc_page_up">Page précédente</string>
     <string name="key_desc_page_down">Page suivante</string>
+    <string name="key_desc_arrow_left">Touche fléchée gauche</string>
+    <string name="key_desc_arrow_up">Touche fléchée haut</string>
+    <string name="key_desc_arrow_down">Touche fléchée bas</string>
+    <string name="key_desc_arrow_right">Touche fléchée droite</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

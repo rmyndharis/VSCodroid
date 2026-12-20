@@ -684,6 +684,10 @@
     <string name="key_desc_end">End キー</string>
     <string name="key_desc_page_up">Page Up キー</string>
     <string name="key_desc_page_down">Page Down キー</string>
+    <string name="key_desc_arrow_left">左矢印キー</string>
+    <string name="key_desc_arrow_up">上矢印キー</string>
+    <string name="key_desc_arrow_down">下矢印キー</string>
+    <string name="key_desc_arrow_right">右矢印キー</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

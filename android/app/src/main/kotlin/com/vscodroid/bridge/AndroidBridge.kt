@@ -609,6 +609,10 @@ class AndroidBridge(
     private val onRequestAllFilesAccess: () -> Unit = {},
     /** Flips and persists whether the Extra Key Row is hidden, answering the new state. */
     private val onToggleExtraKeyRow: () -> Boolean = { false },
+    /** Reads whether the Extra Key Row uses separate arrow buttons instead of the trackpad. */
+    private val onIsSeparateArrowKeys: () -> Boolean = { false },
+    /** Persists and applies whether the Extra Key Row uses separate arrow buttons. */
+    private val onSetSeparateArrowKeys: (Boolean) -> Unit = {},
     /** Records and applies whether the status and navigation bars are hidden. */
     private val onSetFullScreen: (Boolean) -> Unit = {},
     private val safManager: SafStorageManager? = null,
@@ -1592,6 +1596,31 @@ class AndroidBridge(
     fun toggleExtraKeyRow(authToken: String): Boolean {
         if (!security.validateToken(authToken)) return false
         return onToggleExtraKeyRow()
+    }
+
+    /**
+     * Reads whether the Extra Key Row replaces the swipeable trackpad with
+     * separate arrow buttons.
+     *
+     * @return false on a refused token or when the trackpad is active.
+     */
+    @JavascriptInterface
+    fun isSeparateArrowKeys(authToken: String): Boolean {
+        if (!security.validateToken(authToken)) return false
+        return onIsSeparateArrowKeys()
+    }
+
+    /**
+     * Persists and applies whether the Extra Key Row replaces the swipeable
+     * trackpad with separate arrow buttons.
+     *
+     * @return true when applied, false when the session token is refused.
+     */
+    @JavascriptInterface
+    fun setSeparateArrowKeys(authToken: String, separate: Boolean): Boolean {
+        if (!security.validateToken(authToken)) return false
+        onSetSeparateArrowKeys(separate)
+        return true
     }
 
     // -- SSH Key Management --

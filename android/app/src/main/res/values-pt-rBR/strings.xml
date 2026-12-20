@@ -708,6 +708,10 @@
     <string name="key_desc_end">Tecla End</string>
     <string name="key_desc_page_up">Página acima</string>
     <string name="key_desc_page_down">Página abaixo</string>
+    <string name="key_desc_arrow_left">Tecla de seta para a esquerda</string>
+    <string name="key_desc_arrow_up">Tecla de seta para cima</string>
+    <string name="key_desc_arrow_down">Tecla de seta para baixo</string>
+    <string name="key_desc_arrow_right">Tecla de seta para a direita</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

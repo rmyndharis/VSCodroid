@@ -213,14 +213,14 @@ workbench page, so anything running in that page's own realm can call them direc
 extension cannot: it runs in the web extension host, which does not see objects added by
 `addJavascriptInterface`. Extensions reach the bridge over the BroadcastChannel relay
 that `MainActivity.injectBridgeRelay` opens, and that relay dispatches a hand-written
-list of **21** command names. Grep `d.cmd ===` in `MainActivityPageScripts.kt` for the current set:
+list of **23** command names. Grep `d.cmd ===` in `MainActivityPageScripts.kt` for the current set:
 
-> `clearCaches`, `generateBugReport`, `generateSshKey`, `getAllFilesAccessRoot`, `getRecentFolders`,
-> `getSshPublicKey`, `getStorageBreakdown`, `getUiScale`, `listSafMirrors`,
-> `listSshKeys`, `manageTrustedFolders`, `openExternalUrl`, `openFolderPicker`,
-> `openRecentFolder`, `openTermuxCommand`, `openToolchainSettings`,
-> `reclaimSafMirror`, `requestAllFilesAccess`, `setUiScale`, `showAboutDialog`,
-> `toggleExtraKeyRow`
+> `clearCaches`, `generateBugReport`, `generateSshKey`, `getAllFilesAccessRoot`,
+> `getArrowKeyLayout`, `getRecentFolders`, `getSshPublicKey`, `getStorageBreakdown`,
+> `getUiScale`, `listSafMirrors`, `listSshKeys`, `manageTrustedFolders`,
+> `openExternalUrl`, `openFolderPicker`, `openRecentFolder`, `openTermuxCommand`,
+> `openToolchainSettings`, `reclaimSafMirror`, `requestAllFilesAccess`,
+> `setArrowKeyLayout`, `setUiScale`, `showAboutDialog`, `toggleExtraKeyRow`
 
 Two of them reach no bridge method. `getUiScale` and `setUiScale` are answered by the
 page itself, since the UI scale is the page's own viewport kept in its localStorage:
@@ -860,6 +860,20 @@ fun toggleExtraKeyRow(authToken: String): Boolean
 // token is refused, which reads as "shown". Reachable over the relay as
 // `toggleExtraKeyRow`; the bundled saf-bridge extension sends it from
 // VSCodroid: Toggle Extra Key Row.
+
+@JavascriptInterface
+fun isSeparateArrowKeys(authToken: String): Boolean
+// Returns true when the Extra Key Row replaces the swipeable trackpad with
+// separate arrow key buttons, and false for the trackpad or when the session
+// token is refused. Reachable over the relay as `getArrowKeyLayout`.
+
+@JavascriptInterface
+fun setSeparateArrowKeys(authToken: String, separate: Boolean): Boolean
+// Switches the Extra Key Row between the swipeable trackpad (false) and separate
+// arrow key buttons (true) and keeps the choice across restarts. Returns true
+// when applied and false when the session token is refused. Reachable over the
+// relay as `setArrowKeyLayout`; the bundled saf-bridge extension sends both
+// from VSCodroid: Arrow Key Layout.
 ```
 
 ---
@@ -1153,7 +1167,7 @@ flowchart TD
   T --> T3["ms-python.python"]
   T --> T4["dbaeumer.vscode-eslint"]
   T --> T5["bradlc.vscode-tailwindcss"]
-  O --> O1["vscodroid.vscodroid-saf-bridge (the 17 VSCodroid: commands)"]
+  O --> O1["vscodroid.vscodroid-saf-bridge (the 18 VSCodroid: commands)"]
   O --> O2["vscodroid.vscodroid-welcome (Get Started walkthrough)"]
   O --> O3["vscodroid.vscodroid-process-monitor"]
   O --> O4["vscodroid.vscodroid-serve-network (local server browser picker and LAN address of a dev server on this device)"]

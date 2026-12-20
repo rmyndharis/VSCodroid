@@ -696,6 +696,10 @@
     <string name="key_desc_end">End key</string>
     <string name="key_desc_page_up">Page up</string>
     <string name="key_desc_page_down">Page down</string>
+    <string name="key_desc_arrow_left">Left arrow key</string>
+    <string name="key_desc_arrow_up">Up arrow key</string>
+    <string name="key_desc_arrow_down">Down arrow key</string>
+    <string name="key_desc_arrow_right">Right arrow key</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

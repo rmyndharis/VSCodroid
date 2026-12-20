@@ -708,6 +708,10 @@
     <string name="key_desc_end">Tecla Fin</string>
     <string name="key_desc_page_up">Retroceder página</string>
     <string name="key_desc_page_down">Avanzar página</string>
+    <string name="key_desc_arrow_left">Tecla de flecha izquierda</string>
+    <string name="key_desc_arrow_up">Tecla de flecha arriba</string>
+    <string name="key_desc_arrow_down">Tecla de flecha abajo</string>
+    <string name="key_desc_arrow_right">Tecla de flecha derecha</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

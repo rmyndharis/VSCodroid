@@ -940,13 +940,16 @@ tasks.withType<Test> {
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/download-termux-tools.sh"))
         .withPropertyName("termuxToolsDownloadScript")
         .withPathSensitivity(PathSensitivity.RELATIVE)
-    // AuthBootstrapTest and WorkbenchPatchBehavior spawn these two Node self-checks
-    // directly, and test-workbench-layout.js reads the panel-position fixture.
+    // AuthBootstrapTest, WorkbenchPatchBehavior, and ClipboardFallbackWiringTest spawn these
+    // Node self-checks directly, and test-workbench-layout.js reads the panel-position fixture.
     // Declared per file with inputs.file so a directory spelling does not disarm
     // the PackagingDeclarationTest guard for the rest of scripts/ and a rename
     // fails loudly instead of going silent.
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/test-auth-bootstrap.js"))
         .withPropertyName("authBootstrapSelfCheck")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.projectDir.parentFile.resolve("scripts/test-clipboard-fallback.js"))
+        .withPropertyName("clipboardFallbackSelfCheck")
         .withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/test-workbench-layout.js"))
         .withPropertyName("workbenchLayoutSelfCheck")

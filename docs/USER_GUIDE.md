@@ -456,9 +456,10 @@ latched on page 1 and then `B` or `S` on the soft keyboard is a different thing:
 goes to the box that has the focus, so in a terminal it reaches the shell, which
 takes Ctrl+S as a request to pause its output until Ctrl+Q.
 
-#### The trackpad
+#### The trackpad and separate arrow keys
 
-The wide pad on page 1 stands in for the four arrow keys. Drag it and the cursor
+The wide pad on page 1 stands in for the four arrow keys, with subtle `← ↑ ↓ →` cues around its
+crosshair. Drag it and the cursor
 moves, in the editor and the terminal, and a diagonal drag moves on both axes at
 once. Dragging left or right also moves the caret in text boxes such as rename,
 the Command Palette and find, and inside extension panels, and so do `Home` and
@@ -475,6 +476,12 @@ steps character by character. Keep going in the same stroke and the same amount
 of finger travel starts buying more movement, twice over, so one long drag
 crosses lines and then whole screens. Lift your finger and the next drag starts
 in the first gear again.
+
+If you prefer dedicated arrow buttons over the swipeable trackpad, tap the
+remote indicator at the left end of the status bar (or open the Command Palette)
+and run **VSCodroid: Arrow Key Layout**. Choosing **Separate Arrow Keys** removes
+the trackpad from page 1 and places four wide `←`, `↑`, `↓`, `→` buttons on page
+2, and the choice persists across restarts.
 
 #### Long press
 
@@ -579,9 +586,9 @@ The Extra Key Row is especially useful in the terminal:
 - **Ctrl+L**: clear the terminal screen
 - **Tab**: autocomplete file and directory names
 - **Esc**: cancel a prompt, or leave copy mode in tmux
-- **Arrow keys**: navigate command history (Up/Down) and cursor (Left/Right). On a touch device
-  these come from the trackpad on page 1 of the key row, not from buttons; drag it up or down to
-  walk back through history
+- **Arrow keys**: navigate command history (Up/Down) and cursor (Left/Right). By default these
+  come from the trackpad on page 1 of the key row (drag up or down to walk back through history);
+  run **VSCodroid: Arrow Key Layout** to switch to dedicated `← ↑ ↓ →` buttons on page 2 instead.
 
 ### Multiple Terminals
 
@@ -601,8 +608,10 @@ one with an `enum` or an import that leaves out the `.ts` extension stops with
 an error (see the TypeScript note under
 [What You Get For Each Language](#what-you-get-for-each-language)). Ruby, Java and C/C++ need their toolchain from the toolchains screen
 first, and the button offers it when it is missing. A C or C++ file is built
-into a temporary file and run, so a program of several files or one that needs
-build options still belongs in the terminal.
+into a temporary file and run. Extra single-file compiler flags (such as
+`-std=c23 -Wall -O2 -lm` or `-std=c++20 -O2`) can be set in Settings under
+`vscodroid.runFile.cFlags` and `vscodroid.runFile.cppFlags`; multi-file programs
+still belong in the terminal.
 
 ```bash
 # Run a JavaScript file

@@ -127,10 +127,14 @@ class RunFileCommandTest {
      * is given the quoted path and never the raw one.
      */
     @Test
-    fun `the path reaches the shell quoted as one word`() {
+    fun `the path and compiler flags reach the shell quoted`() {
         assertTrue(
-            source.contains("terminal.sendText(runner.command(shellQuote(document.uri.path)));"),
-            "the run line must be built from the quoted path, not document.uri.path itself",
+            source.contains("terminal.sendText(runner.command(shellQuote(document.uri.path), quotedFlags));"),
+            "the run line must be built from the quoted path and quoted compiler flags",
+        )
+        assertTrue(
+            source.contains("const quotedFlags = parsedFlags.tokens.map(shellQuote).join(' ');"),
+            "every compiler flag token must pass through shellQuote before reaching bash",
         )
         val body = source.substringAfter("function shellQuote").substringBefore("\n}")
         assertTrue(
