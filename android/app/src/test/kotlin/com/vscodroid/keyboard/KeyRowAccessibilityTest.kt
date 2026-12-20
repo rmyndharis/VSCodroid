@@ -332,7 +332,7 @@ class KeyRowAccessibilityTest {
         @Test
         fun `the dots are not five silent stops of their own`() {
             val lines = code("ExtraKeyRow.kt")
-            val start = lines.indexOfFirst { it.contains("private fun setupDots()") }
+            val start = lines.indexOfFirst { it.contains("private fun setupDots(") }
             assertTrue(start >= 0, "setupDots is no longer where this test looks")
 
             val body = lines.drop(start).takeWhile { !it.contains("private fun updateDots(") }
