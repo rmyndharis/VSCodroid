@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.2] - 2026-12-20
+
 ### Added
 
 - Added directional `← ↑ ↓ →` indicators around the Extra Key Row trackpad crosshair and a **VSCodroid: Arrow Key Layout** command to switch between the trackpad and a dedicated four-button arrow page with hold-to-repeat support.
@@ -1878,7 +1880,8 @@ This release represents the cumulative work across milestones M0 through M5, bri
 - Health check polling for server readiness
 - Android intent handling for "Open with VSCodroid"
 
-[Unreleased]: https://github.com/rmyndharis/VSCodroid/compare/v1.14.1...HEAD
+[Unreleased]: https://github.com/rmyndharis/VSCodroid/compare/v1.14.2...HEAD
+[1.14.2]: https://github.com/rmyndharis/VSCodroid/compare/v1.14.1...v1.14.2
 [1.14.1]: https://github.com/rmyndharis/VSCodroid/compare/v1.14.0...v1.14.1
 [1.14.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/rmyndharis/VSCodroid/compare/v1.12.0...v1.13.0

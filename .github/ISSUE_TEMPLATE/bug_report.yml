@@ -23,7 +23,7 @@ body:
     attributes:
       label: VSCodroid Version
       description: '"VSCodroid: About" in the Command Palette shows it, and so does Android Settings > Apps > VSCodroid.'
-      placeholder: 1.14.1
+      placeholder: 1.14.2
     validations:
       required: true
   - type: input

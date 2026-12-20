@@ -1,7 +1,5 @@
-What's new in 1.14.1:
-- Faster startup and lower idle battery use: stopped background polling loops and unused webview timers
-- Fixed terminal, file explorer, and extension errors when a project lives on an external/SAF folder
-- Fixed OAuth sign-in callbacks for extensions and custom browser links
-- Improved recovery after app crash or background kill, including cleaner process cleanup
-- Tightened loopback security and crash report redaction
-- General stability and reliability fixes
+What's new in 1.14.2:
+- Extra Key Row: added ^Z Undo button, directional trackpad hints, and an Arrow Key Layout option with a 4-button arrow page (with hold-to-repeat)
+- Added Run File C/C++ compiler flag settings and a Mobile quick tips step in Get Started
+- Added prebuilt Python 3.14 wheels for bcrypt, argon2-cffi, watchfiles, tiktoken, and regex
+- Fixed terminal copy fallback to Android clipboard, Extra Key Row page sync, and Play toolchain install status
