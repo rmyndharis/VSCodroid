@@ -60,15 +60,27 @@ def bundled_openssl_major(lib_dir=None):
 
 def page_problems(manifest, declared):
     """What is wrong with the committed page for this manifest, if anything."""
-    page = REPO / "docs/site/wheels" / page_slot(declared, manifest.get("openssl-major")) / "wheels.html"
+    try:
+        slot = page_slot(declared, manifest.get("openssl-major"))
+    except ValueError as exc:
+        return [str(exc)]
+    page = REPO / "docs/site/wheels" / slot / "wheels.html"
     if not page.is_file():
         return [f"{page.relative_to(REPO)} is missing, so pip on a {declared} device is pointed at nothing"]
     abi = "cp" + declared.replace(".", "")
     tag = f"{abi}-{abi}-android_24_arm64_v8a"
     expected = set()
     problems = []
-    for package in manifest.get("packages", []):
+    packages = manifest.get("packages", [])
+    if not packages:
+        return ["wheelhouse.json lists no packages"]
+    for package in packages:
         url = package["url"]
+        built_from = package.get("built-from")
+        if built_from is not None:
+            script = built_from.get("script")
+            if not script or not (REPO / script).is_file():
+                problems.append(f"{package['name']} built-from.script {script!r} does not exist")
         if url.endswith(".deb"):
             name = re.sub(r"[-_.]+", "_", package["name"]).lower()
             filename = f"{name}-{package['version']}-{tag}.whl"
@@ -81,7 +93,7 @@ def page_problems(manifest, declared):
             # the page, the release and this check all agreeing about a file that
             # is the older wheel.
             prefix = f"{re.sub(r'[-_.]+', '_', package['name']).lower()}-{package['version']}-"
-            if not filename.startswith(prefix):
+            if not filename.endswith(".whl") or not filename.startswith(prefix):
                 problems.append(
                     f"{filename} is not {package['name']} {package['version']}: the manifest's "
                     "version does not name the wheel it pins"
@@ -107,7 +119,7 @@ def page_problems(manifest, declared):
     problems += [f"the page does not list {href} ({(digest or 'no digest')[:12]})"
                  for href, digest in sorted(expected - listed)]
     problems += [f"{href} is not tagged {tag}" for href, _ in sorted(listed)
-                 if href.endswith(".whl") and tag not in href]
+                 if href.endswith(".whl") and tag not in href.rsplit("/", 1)[-1]]
     return problems
 
 
@@ -136,7 +148,10 @@ def document_problems(manifest):
             if relative == "NOTICE.md":
                 if not re.search(rf"^\|\s*{name}\s*\|", text, re.M):
                     problems.append(f"{relative} has no table row for {package['name']}")
-            elif not re.search(rf"(?<![\w-]){name}(?![\w-])[`\s|]*{re.escape(package['version'])}(?!\.?\w)", text):
+            elif not re.search(
+                rf"(?<![\w-]){name}(?![\w-])[`\s|]*{re.escape(package['version'].lower())}(?![\w+-]|\.\w)",
+                text,
+            ):
                 problems.append(f"{relative} does not name {package['name']} {package['version']}")
     return problems
 
@@ -201,7 +216,8 @@ def main() -> int:
         )
         return 1
 
-    declared_openssl = str(manifest.get("openssl-major") or "3")
+    raw_openssl = manifest.get("openssl-major")
+    declared_openssl = str(raw_openssl) if raw_openssl is not None else "3"
     bundled_openssl = bundled_openssl_major()
     if bundled_openssl is None:
         print(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the one wheel the wheelhouse builds itself: cffi.
+"""Compile the cffi wheel that the wheelhouse builds itself.
 
     build-cffi-wheel.py [--dist DIR]    build the wheel into DIR (.build/wheelhouse-built by default)
 
@@ -99,7 +99,9 @@ def members(archive, prefix):
     """The regular files of a tar under `prefix`, as {path below prefix: bytes}. Links are left out."""
     files = {}
     for member in archive.getmembers():
-        path = member.name.lstrip("./")
+        path = member.name
+        while path.startswith("./"):
+            path = path[2:]
         if member.isfile() and path.startswith(prefix):
             files[path[len(prefix):]] = archive.extractfile(member).read()
     return files
@@ -143,6 +145,9 @@ def pack(dest, version, tag, module, package, metadata, licences, points, source
     bytes on any machine, so the digest pinned in wheelhouse.json holds.
     """
     info = f"{NAME}-{version}.dist-info/"
+    for rel in list(package) + list(licences):
+        if not rel or rel.startswith("/") or ".." in pathlib.PurePosixPath(rel).parts:
+            sys.exit(f"FAIL unsafe path {rel!r} in wheel inputs")
     files = {module.name: module.read_bytes()}
     files.update({f"{NAME}/{name}": data for name, data in package.items()})
     files[f"{info}METADATA"] = metadata
@@ -182,6 +187,11 @@ def main():
     if entry is None or "built-from" not in entry:
         sys.exit(f"FAIL wheelhouse.json has no {NAME} entry with a built-from; there is nothing to build")
     version, built = entry["version"], entry["built-from"]
+    if built.get("script") != "scripts/build-cffi-wheel.py":
+        sys.exit(
+            f"FAIL {NAME} in wheelhouse.json names built-from.script={built.get('script')!r}, "
+            "expected 'scripts/build-cffi-wheel.py'"
+        )
     ndk = find_ndk(built["ndk"], os.environ, pathlib.Path.home())
     clang = compiler(ndk)
 
@@ -242,7 +252,7 @@ def main():
         with zipfile.ZipFile(wheel) as archive:
             archive.extractall(unpacked)
         expected_openssl = str(manifest["openssl-major"]) if manifest.get("openssl-major") is not None else "3"
-        checked = wh.check_elves(wheel, unpacked, expected_openssl=expected_openssl)
+        checked = wh.check_elves(wheel, unpacked, expected_openssl=expected_openssl, extra_lib_dirs=(work / "usr/lib",))
 
     print(f"\n{wheel}\n  {wheel.stat().st_size} bytes, {checked} shared object through the ELF gate")
     print(f"  sha256 {wh.digest_of(wheel)}")

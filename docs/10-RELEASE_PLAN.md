@@ -721,11 +721,11 @@ and `build-wheelhouse.py` fetches it from there like any mirrored wheel:
 
 ```bash
 python3 scripts/build-cffi-wheel.py            # or scripts/build-native-wheel.py <package>
-gh release create <release-tag> --prerelease --title "Python wheelhouse <minor>-<n>" \
+gh release create <release-tag> --prerelease --title "Python wheelhouse <release-tag>" \
   --notes "..." .build/wheelhouse-built/*.whl
-# Point the compiled entry's url at that asset and clear its sha256, then:
+# Point each newly compiled entry's url at its asset and clear its sha256, then:
 python3 scripts/build-wheelhouse.py --record
-gh release upload <release-tag> $(ls .build/wheelhouse/* | grep -vE '/(cffi|argon2_cffi_bindings|regex)-')
+gh release upload --clobber <release-tag> .build/wheelhouse/*.whl .build/wheelhouse/*-THIRD-PARTY-NOTICES.txt
 ```
 
 A release where a compiled wheel is unchanged skips building it: the entry keeps naming the asset on

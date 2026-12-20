@@ -99,6 +99,9 @@ def pack(dest, dist_name, version, tag, import_pkg, module_path, package_files, 
     rebuilding from the same inputs produces identical bytes and sha256.
     """
     info = f"{dist_name}-{version}.dist-info/"
+    for rel in list(package_files) + list(licences):
+        if not rel or rel.startswith("/") or ".." in pathlib.PurePosixPath(rel).parts:
+            sys.exit(f"FAIL unsafe path {rel!r} in wheel inputs")
     module_rel = f"{import_pkg}/{module_path.name}"
     files = {module_rel: module_path.read_bytes()}
     files.update({f"{import_pkg}/{rel}": data for rel, data in package_files.items()})
@@ -231,7 +234,7 @@ def build_package(name, dist_dir):
         with zipfile.ZipFile(wheel) as archive:
             archive.extractall(unpacked)
         expected_openssl = str(manifest["openssl-major"]) if manifest.get("openssl-major") is not None else "3"
-        checked = wh.check_elves(wheel, unpacked, expected_openssl=expected_openssl)
+        checked = wh.check_elves(wheel, unpacked, expected_openssl=expected_openssl, extra_lib_dirs=(work / "usr/lib",))
 
     print(f"\n{wheel}\n  {wheel.stat().st_size} bytes, {checked} shared object through the ELF gate")
     print(f"  sha256 {wh.digest_of(wheel)}")
@@ -252,6 +255,9 @@ def main():
         parser.error("pass either a package name or --all")
 
     targets = sorted(RECIPES) if args.all else [args.package]
+    if args.all and args.dist.is_dir():
+        for stale in args.dist.glob("*.whl"):
+            stale.unlink()
     for target in targets:
         build_package(target, args.dist)
     return 0
