@@ -208,6 +208,19 @@ def digest_of(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def strip_dot_slash(path):
+    """Remove only literal leading `./` segments, preserving `..` for traversal checks."""
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def check_safe_relpath(rel, label):
+    parts = pathlib.PurePosixPath(rel).parts
+    if not rel or rel.startswith("/") or ".." in parts:
+        sys.exit(f"FAIL unsafe archive path {rel!r} in {label}")
+
+
 def deb_data_tar(deb):
     """The data.tar member of a .deb, which is an ar archive."""
     blob = deb.read_bytes()
@@ -220,6 +233,20 @@ def deb_data_tar(deb):
         size = int(header[48:58].decode().strip())
         body = blob[offset + 60:offset + 60 + size]
         if member.startswith("data.tar"):
+            if member.endswith(".zst"):
+                try:
+                    return tarfile.open(fileobj=io.BytesIO(body))
+                except tarfile.ReadError:
+                    decompressed = subprocess.run(
+                        ["zstd", "-d", "-q", "-c"],
+                        input=body, capture_output=True,
+                    )
+                    if decompressed.returncode != 0:
+                        sys.exit(
+                            f"FAIL could not decompress {member} from {deb.name} with zstd:\n"
+                            f"{decompressed.stderr.decode(errors='replace')}"
+                        )
+                    return tarfile.open(fileobj=io.BytesIO(decompressed.stdout))
             return tarfile.open(fileobj=io.BytesIO(body))
         offset += 60 + size + (size % 2)
     sys.exit(f"FAIL {deb.name} has no data.tar")
@@ -234,7 +261,7 @@ def termux_index_entry(work, deb_filename):
     """
     index_dir = work / "termux-index"
     result = subprocess.run(
-        ["bash", "-c", f'. "{TERMUX_LIB}" && termux_fetch_index'],
+        ["bash", "-c", '. "$1" && termux_fetch_index', "_", str(TERMUX_LIB)],
         env={**os.environ, "WORK_DIR": str(index_dir)},
         capture_output=True, text=True,
     )
@@ -269,9 +296,11 @@ def repack_termux_deb(deb, name, version, python_version, dest):
     files = {}
     with deb_data_tar(deb) as tar:
         for member in tar.getmembers():
-            path = member.name.lstrip("./")
+            path = strip_dot_slash(member.name)
             if not path.startswith(prefix) or not (member.isfile() or member.issym() or member.islnk()):
                 continue
+            rel = path[len(prefix):]
+            check_safe_relpath(rel, deb.name)
             # A link is carried as the bytes it leads to: a wheel holds no links,
             # and pip installing one writes a copy, which is what the package
             # installed by Termux reads through the link. Dropped, it left the
@@ -283,10 +312,10 @@ def repack_termux_deb(deb, name, version, python_version, dest):
                 content = None
             if content is None:
                 sys.exit(
-                    f"FAIL {deb.name} links {path[len(prefix):]} to {member.linkname}, which it does "
+                    f"FAIL {deb.name} links {rel} to {member.linkname}, which it does "
                     "not carry as a file, so a wheel cannot hold it."
                 )
-            files[path[len(prefix):]] = content.read()
+            files[rel] = content.read()
 
     # Found rather than spelled, since a project's dist-info directory uses
     # whatever capitalisation and separators its build wrote.
@@ -343,9 +372,10 @@ def build_notices(sdist, name, version, paths, dest):
     found = {}
     with tarfile.open(sdist) as tar:
         for member in tar.getmembers():
-            if not member.isfile() or "/" not in member.name:
+            clean_name = strip_dot_slash(member.name)
+            if not member.isfile() or "/" not in clean_name:
                 continue
-            rel = member.name.split("/", 1)[1]
+            rel = clean_name.split("/", 1)[1]
             if any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in paths):
                 found[rel] = tar.extractfile(member).read().decode("utf-8")
     missing = [p for p in paths if not any(rel == p or (p.endswith("/") and rel.startswith(p)) for rel in found)]
@@ -362,6 +392,22 @@ def vendor_dirs(unpacked):
 
 
 OPENSSL_SONAME = re.compile(r"^lib(?:ssl|crypto)\.so\.([0-9]+)$")
+# Node-addon glibc shim stubs placed in assets/usr/lib by build-glibc-shim.sh.
+# They export only symbols scanned from VS Code's Node addons, never Python
+# extensions, so a glibc-linked wheel .so must never resolve against them.
+GLIBC_STUB_SONAMES = frozenset({
+    "libglibc-shim.so",
+    "libc.so.6",
+    "libdl.so.2",
+    "libpthread.so.0",
+    "libm.so.6",
+    "librt.so.1",
+    "libutil.so.1",
+    "libgcc_s.so.1",
+    "libresolv.so.2",
+    "libcrypt.so.1",
+    "ld-linux-aarch64.so.1",
+})
 _elf_reader = None
 
 
@@ -376,18 +422,31 @@ def read_elf_needed(path):
     return needed
 
 
-def check_elves(wheel_path, unpacked, expected_openssl=None):
+def check_elves(wheel_path, unpacked, expected_openssl=None, extra_lib_dirs=()):
     """Every shared object in the wheel, through this repo's own ELF gate.
 
     Returns the number of objects checked, or exits on the first failure.
     """
     lib_args = []
-    for directory in list(DEVICE_LIB_DIRS) + vendor_dirs(unpacked):
+    for directory in list(DEVICE_LIB_DIRS) + list(extra_lib_dirs) + vendor_dirs(unpacked):
         lib_args += ["--lib-dir", str(directory)]
 
     objects = sorted(p for p in unpacked.rglob("*.so*")
                      if re.search(r"\.so(?:\.[0-9]+)*$", p.name))
     for obj in objects:
+        needed = read_elf_needed(obj)
+        glibc_deps = sorted(dep for dep in needed if dep in GLIBC_STUB_SONAMES)
+        if glibc_deps:
+            print(f"  REFUSED {wheel_path.name}", file=sys.stderr)
+            print(f"    {obj.relative_to(unpacked)}", file=sys.stderr)
+            print(
+                f"      links glibc soname(s) {', '.join(glibc_deps)} (not supported for Python wheels on Android)",
+                file=sys.stderr,
+            )
+            sys.exit(
+                f"FAIL that object links glibc ({', '.join(glibc_deps)}) rather than Android Bionic.\n"
+                "     Python wheels cannot rely on the Node-addon glibc shim stubs."
+            )
         result = subprocess.run(
             [sys.executable, str(VERIFY_ELF), str(obj), *lib_args],
             capture_output=True, text=True,
@@ -396,7 +455,7 @@ def check_elves(wheel_path, unpacked, expected_openssl=None):
             print(f"  REFUSED {wheel_path.name}", file=sys.stderr)
             print(f"    {obj.relative_to(unpacked)}", file=sys.stderr)
             for line in (result.stdout + result.stderr).splitlines():
-                if "FAIL" in line:
+                if "FAIL" in line or line.lstrip().startswith("note "):
                     print(f"      {line.strip()}", file=sys.stderr)
             sys.exit(
                 "FAIL that object would be loaded on a user's device and refused there.\n"
@@ -404,7 +463,7 @@ def check_elves(wheel_path, unpacked, expected_openssl=None):
             )
         if expected_openssl is not None:
             mismatched = [
-                dep for dep in read_elf_needed(obj)
+                dep for dep in needed
                 if (m := OPENSSL_SONAME.match(dep)) and m.group(1) != str(expected_openssl)
             ]
             if mismatched:
@@ -520,6 +579,11 @@ def main():
     manifest = load_manifest()
     declared = manifest.get("python-version")
     declared_openssl = str(manifest["openssl-major"]) if manifest.get("openssl-major") is not None else None
+    if not DEVICE_LIB_DIRS[0].is_dir():
+        return fail(
+            f"{DEVICE_LIB_DIRS[0].relative_to(REPO)} does not exist; run scripts/download-termux-tools.sh "
+            "and scripts/download-python.sh so verify-android-elf.py can resolve bundled libraries."
+        )
     bundled = bundled_python_version()
     if bundled and declared != bundled:
         return fail(
@@ -591,6 +655,9 @@ def build(args, manifest, declared, tag, out, work, expected_openssl=None):
             repack_termux_deb(deb, name, version, declared, local)
         else:
             filename = url.rsplit("/", 1)[-1]
+            expected_prefix = f"{normalised(name)}-{version}-"
+            if not filename.endswith(".whl") or not filename.startswith(expected_prefix):
+                return fail(f"{filename} is not a wheel for {name} {version}")
             if tag not in filename:
                 return fail(f"{filename} does not carry {tag}, so this device cannot install it")
             local = staged / filename

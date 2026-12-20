@@ -1487,6 +1487,16 @@ class MaintenanceScriptsTest(unittest.TestCase):
             for member in (n for n in names if n != info + "RECORD"):
                 digest = base64.urlsafe_b64encode(hashlib.sha256(archive.read(member)).digest()).rstrip(b"=").decode()
                 self.assertIn(f"{member},sha256={digest},{len(archive.read(member))}", records)
+        with self.assertRaises(SystemExit):
+            builder.pack(
+                self.root / "bad-pkg.whl", "argon2_cffi_bindings", "26.2.0", tag, "_argon2_cffi_bindings",
+                module, {"../escape.py": b"x"}, b"Metadata-Version: 2.4\n", licences, "s.tar.gz",
+            )
+        with self.assertRaises(SystemExit):
+            builder.pack(
+                self.root / "bad-lic.whl", "argon2_cffi_bindings", "26.2.0", tag, "_argon2_cffi_bindings",
+                module, {"__init__.py": b"x"}, b"Metadata-Version: 2.4\n", {"../LICENSE": b"x"}, "s.tar.gz",
+            )
 
     def test_bridge_spec_gate_reads_an_expression_body_and_refuses_a_commented_method(self):
         source = SOURCE / "scripts/check-bridge-api-spec.py"
@@ -1542,9 +1552,21 @@ class MaintenanceScriptsTest(unittest.TestCase):
         self.assertEqual(["docs/USER_GUIDE.md does not name cryptography 50.0.2"],
                          problems(guide=guide.replace("`cryptography` 50.0.2", "the cryptography module")))
         # A version the manifest no longer pins, or one that only starts like it.
-        for stale in ("cffi 2.1.0", "cffi 2.1.10", "cffi 2.1.1.1", "cffi 2.1.1.post1", "cffi 2.1.1rc1"):
+        for stale in ("cffi 2.1.0", "cffi 2.1.10", "cffi 2.1.1.1", "cffi 2.1.1.post1", "cffi 2.1.1rc1",
+                      "cffi 2.1.1-1", "cffi 2.1.1+local"):
             self.assertEqual(["docs/LEGAL_NOTICES.md does not name cffi 2.1.1"],
                              problems(legal=legal.replace("cffi 2.1.1", stale)), stale)
+        # Mixed-case versions in wheelhouse.json match the lowercased document text.
+        upper_manifest = {"packages": [{"name": "cffi", "version": "2.1.1RC1"}]}
+        self.assertEqual([], gate.document_problems(upper_manifest) if False else (
+            write(repo / "docs/USER_GUIDE.md", "- `cffi` 2.1.1RC1\n")
+            or write(repo / "NOTICE.md", "| cffi | MIT-0 |\n")
+            or write(repo / "docs/LEGAL_NOTICES.md", "| cffi 2.1.1RC1 | x |\n")
+            or gate.document_problems(upper_manifest)
+        ))
+        write(repo / "docs/USER_GUIDE.md", guide)
+        write(repo / "NOTICE.md", notice)
+        write(repo / "docs/LEGAL_NOTICES.md", legal)
         # Another package whose name ends in this one's.
         self.assertEqual(["docs/LEGAL_NOTICES.md does not name cffi 2.1.1"],
                          problems(legal=legal.replace("| cffi 2.1.1", "| pycffi 2.1.1")))
@@ -1610,6 +1632,12 @@ class MaintenanceScriptsTest(unittest.TestCase):
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             self.assertEqual(1, gate.main())
         self.assertIn("pinned to OpenSSL 4 and the APK carries OpenSSL 5", stderr.getvalue())
+
+        # Empty package lists, missing built-from.script, and malformed openssl-major fail cleanly.
+        self.assertTrue(gate.page_problems({**manifest, "packages": []}, "3.14"))
+        bad_script = {**manifest, "packages": [{**manifest["packages"][0], "built-from": {"script": "scripts/missing.py"}}]}
+        self.assertTrue(any("built-from.script" in p for p in gate.page_problems(bad_script, "3.14")))
+        self.assertTrue(any("openssl-major" in p for p in gate.page_problems({**manifest, "openssl-major": "abc"}, "3.14")))
 
     def test_guide_tool_versions_follow_the_build_manifest(self):
         source = SOURCE / "scripts/check-guide-versions.py"
@@ -1754,6 +1782,34 @@ class MaintenanceScriptsTest(unittest.TestCase):
 
         mod.write_bytes(good_stub)
         self.assertEqual(3, builder.check_elves(wheel, tree, expected_openssl="4"))
+
+        # A glibc-linked wheel .so must be refused even when glibc shim stubs exist in DEVICE_LIB_DIRS.
+        (vendor / "libc.so.6").write_bytes(good_stub)
+        mod.write_bytes(make_so("libc.so.6"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            builder.check_elves(wheel, tree, expected_openssl="4")
+        self.assertIn("libc.so.6", err.getvalue())
+        self.assertIn("glibc", err.getvalue())
+        (vendor / "libc.so.6").unlink()
+
+        # extra_lib_dirs lets native builders verify against Termux .deb libs on a bare checkout.
+        extra = self.root / "extra-libs"
+        extra.mkdir()
+        (extra / "libpython3.15.so").write_bytes(good_stub)
+        bare_tree = self.root / "unpacked-bare"
+        bare_tree.mkdir()
+        (bare_tree / "_mod.so").write_bytes(make_so("libpython3.15.so"))
+        orig_device_dirs = builder.DEVICE_LIB_DIRS
+        try:
+            builder.DEVICE_LIB_DIRS = (self.root / "missing-assets-lib",)
+            self.assertEqual(1, builder.check_elves(wheel, bare_tree, extra_lib_dirs=(extra,)))
+        finally:
+            builder.DEVICE_LIB_DIRS = orig_device_dirs
+
+        # strip_dot_slash removes only literal `./` prefixes and never strips `..`.
+        self.assertEqual("a/b", builder.strip_dot_slash("././a/b"))
+        self.assertEqual("../escape", builder.strip_dot_slash("../escape"))
 
     def test_verify_rejects_a_tree_containing_only_unsupported_addons(self):
         self.assert_contract(forwarders(SOURCE / "scripts/gen-glibc-forwarders.py", self.root / "addons"))
