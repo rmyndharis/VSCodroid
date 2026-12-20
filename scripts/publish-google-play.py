@@ -13,6 +13,7 @@ upload protocol before updating the target track and committing the edit.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.client
 import importlib.util
 import json
@@ -96,6 +97,17 @@ def validate_service_account(raw: str) -> str:
     if not SERVICE_ACCOUNT_RE.fullmatch(cleaned):
         raise PlayUploadError("GCP_PLAY_SERVICE_ACCOUNT must be a valid service account email address")
     return cleaned
+
+
+def _sha256_file(path: pathlib.Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            block = fh.read(1024 * 1024)
+            if not block:
+                break
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def read_gradle_version(path: pathlib.Path) -> tuple[str, int]:
@@ -607,6 +619,7 @@ def _write_step_summary(summary_data: dict[str, Any]) -> None:
     if summary_data.get("userFraction") is not None:
         lines.append(f"- **Rollout fraction:** `{summary_data['userFraction']}`")
     lines.append(f"- **Release notes locales:** `{', '.join(summary_data['locales'])}`")
+    lines.append(f"- **Bundle reused (sha256 verified):** `{'yes' if summary_data.get('bundleReused') else 'no'}`")
     lines.append(f"- **Native symbols uploaded:** `{'yes' if summary_data['symbolsUploaded'] else 'no'}`")
     lines.append(
         f"- **Changes not sent for review:** `{'true' if summary_data['changesNotSentForReview'] else 'false'}`"
@@ -650,6 +663,14 @@ def build_parser() -> argparse.ArgumentParser:
         type=pathlib.Path,
         default=None,
         help="Optional app/build.gradle.kts to derive expected versionCode and verify --release-name",
+    )
+    parser.add_argument(
+        "--reuse-existing-bundle",
+        action="store_true",
+        help=(
+            "If Google Play already holds expected versionCode with the exact same AAB SHA-256, "
+            "reuse it instead of re-uploading the AAB"
+        ),
     )
     parser.add_argument(
         "--changes-not-sent-for-review",
@@ -723,6 +744,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         )
 
     aab_size = validate_aab(args.aab)
+    local_aab_sha256 = _sha256_file(args.aab)
     symbols_size = validate_symbols_zip(args.symbols) if args.symbols is not None else None
 
     whatsnew_mod = _load_whatsnew_module()
@@ -794,35 +816,87 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 
     committed = False
     try:
-        bundle_resp = resumable_upload(
-            opener=opener,
-            init_url=(
-                f"{api_base}/upload/androidpublisher/v3/applications/{pkg_quoted}/"
-                f"edits/{edit_quoted}/bundles?uploadType=resumable"
-            ),
-            file_path=args.aab,
-            file_size=aab_size,
-            access_token=access_token,
-            label=args.aab.name,
-            chunk_size=args.chunk_size,
-            timeout=args.timeout,
-            max_retries=args.max_retries,
-            retry_delay=args.retry_delay,
-        )
-        raw_version_code = bundle_resp.get("versionCode")
-        if raw_version_code is None:
-            raise PlayUploadError("Google Play bundles.upload returned no versionCode")
-        try:
-            version_code = int(raw_version_code)
-        except (TypeError, ValueError) as exc:
-            raise PlayUploadError(f"Invalid versionCode returned by Play: {raw_version_code!r}") from exc
+        reused_existing_bundle = False
+        version_code: int | None = None
 
-        if expected_version_code is not None and version_code != expected_version_code:
-            raise PlayUploadError(
-                f"Uploaded AAB has versionCode {version_code}, expected {expected_version_code}; "
-                "aborting without committing"
+        if args.reuse_existing_bundle and expected_version_code is not None:
+            existing_resp = _json_request(
+                opener,
+                "GET",
+                f"{api_base}/androidpublisher/v3/applications/{pkg_quoted}/edits/{edit_quoted}/bundles",
+                headers=auth_headers,
+                timeout=args.timeout,
+                label="List existing Play bundles",
             )
-        print(f"  Play accepted AAB as versionCode {version_code}")
+            existing_bundles = existing_resp.get("bundles") or []
+            matched_bundle = next(
+                (
+                    b
+                    for b in existing_bundles
+                    if isinstance(b, dict)
+                    and b.get("versionCode") is not None
+                    and int(b["versionCode"]) == expected_version_code
+                ),
+                None,
+            )
+            if matched_bundle is not None:
+                remote_sha256 = str(matched_bundle.get("sha256") or "").strip().lower()
+                if not remote_sha256:
+                    raise PlayUploadError(
+                        f"Google Play already lists versionCode {expected_version_code} without a sha256 digest; "
+                        "refusing to reuse unverified bundle"
+                    )
+                if remote_sha256 != local_aab_sha256:
+                    raise PlayUploadError(
+                        f"Google Play already holds versionCode {expected_version_code} with sha256 "
+                        f"{remote_sha256}, which differs from local AAB {local_aab_sha256}; "
+                        "bump versionCode before uploading"
+                    )
+                version_code = expected_version_code
+                reused_existing_bundle = True
+                print(
+                    f"  reusing existing Play bundle versionCode {version_code} "
+                    f"(sha256 verified: {local_aab_sha256[:12]}...)"
+                )
+
+        if not reused_existing_bundle:
+            bundle_resp = resumable_upload(
+                opener=opener,
+                init_url=(
+                    f"{api_base}/upload/androidpublisher/v3/applications/{pkg_quoted}/"
+                    f"edits/{edit_quoted}/bundles?uploadType=resumable"
+                ),
+                file_path=args.aab,
+                file_size=aab_size,
+                access_token=access_token,
+                label=args.aab.name,
+                chunk_size=args.chunk_size,
+                timeout=args.timeout,
+                max_retries=args.max_retries,
+                retry_delay=args.retry_delay,
+            )
+            raw_version_code = bundle_resp.get("versionCode")
+            if raw_version_code is None:
+                raise PlayUploadError("Google Play bundles.upload returned no versionCode")
+            try:
+                version_code = int(raw_version_code)
+            except (TypeError, ValueError) as exc:
+                raise PlayUploadError(f"Invalid versionCode returned by Play: {raw_version_code!r}") from exc
+
+            if expected_version_code is not None and version_code != expected_version_code:
+                raise PlayUploadError(
+                    f"Uploaded AAB has versionCode {version_code}, expected {expected_version_code}; "
+                    "aborting without committing"
+                )
+            uploaded_sha256 = str(bundle_resp.get("sha256") or "").strip().lower()
+            if uploaded_sha256 and uploaded_sha256 != local_aab_sha256:
+                raise PlayUploadError(
+                    f"Uploaded AAB sha256 mismatch (Play reported {uploaded_sha256}, local {local_aab_sha256}); "
+                    "aborting without committing"
+                )
+            print(f"  Play accepted AAB as versionCode {version_code}")
+
+        assert version_code is not None
 
         symbols_uploaded = False
         if args.symbols is not None and symbols_size is not None:
@@ -893,6 +967,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "userFraction": args.user_fraction,
             "releaseName": release_name,
             "locales": [n["language"] for n in release_notes],
+            "bundleReused": reused_existing_bundle,
             "symbolsUploaded": symbols_uploaded,
             "changesNotSentForReview": used_not_sent_flag,
         }

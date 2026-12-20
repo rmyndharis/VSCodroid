@@ -1536,4 +1536,5 @@ jobs:
             --track production \
             --status draft \
             --release-name "${TAG#v}" \
+            --reuse-existing-bundle \
             --changes-not-sent-for-review auto
