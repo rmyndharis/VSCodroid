@@ -494,6 +494,64 @@ async function main() {
                 'a user who ran it is shown nothing at all',
         );
         assert.deepStrictEqual(escaped, [], `an unhandled rejection escaped: ${escaped}`);
+
+        // Mobile Quick Tips walkthrough card: step definition, six standalone
+        // command links across all fourteen NLS bundles, and valid SVG media.
+        const walkthrough = MANIFEST.contributes.walkthroughs[0];
+        assert.ok(walkthrough && Array.isArray(walkthrough.steps), 'welcome walkthrough steps missing');
+        const mobileTips = walkthrough.steps.find((s) => s.id === 'mobileTips');
+        assert.ok(mobileTips, 'mobileTips step is missing from contributes.walkthroughs[0].steps');
+        assert.strictEqual(mobileTips.title, '%walkthrough.mobileTips.title%');
+        assert.strictEqual(mobileTips.description, '%walkthrough.mobileTips.description%');
+        assert.deepStrictEqual(mobileTips.media, { svg: 'media/mobile-tips.svg' });
+        assert.ok(
+            Array.isArray(mobileTips.completionEvents) &&
+                mobileTips.completionEvents.includes('onStepSelected'),
+            'mobileTips step must include onStepSelected completionEvent',
+        );
+
+        const svgPath = path.join(EXTENSION_DIR, mobileTips.media.svg);
+        assert.ok(fs.existsSync(svgPath), `missing mobile tips illustration: ${svgPath}`);
+        assertValidSvgXml(fs.readFileSync(svgPath, 'utf8'), svgPath);
+
+        const EXPECTED_LOCALES = [
+            'cs', 'de', 'es', 'fr', 'it', 'ja', 'ko',
+            'pl', 'pt-br', 'ru', 'tr', 'zh-cn', 'zh-tw',
+        ];
+        const EXPECTED_TIP_COMMANDS = [
+            'vscodroid.allowAllFilesAccess',
+            'vscodroid.openLocalServer',
+            'vscodroid.arrowKeyLayout',
+            'vscodroid.toggleExtraKeyRow',
+            'vscodroid.uiScale',
+            'workbench.action.toggleFullScreen',
+        ];
+        const nlsFiles = ['package.nls.json', ...EXPECTED_LOCALES.map((l) => `package.nls.${l}.json`)];
+        for (const nlsName of nlsFiles) {
+            const nlsPath = path.join(EXTENSION_DIR, nlsName);
+            assert.ok(fs.existsSync(nlsPath), `missing NLS bundle: ${nlsPath}`);
+            const nls = JSON.parse(fs.readFileSync(nlsPath, 'utf8'));
+            assert.ok(
+                typeof nls['walkthrough.mobileTips.title'] === 'string' &&
+                    nls['walkthrough.mobileTips.title'].trim().length > 0,
+                `${nlsName}: walkthrough.mobileTips.title must be a non-empty string`,
+            );
+            const desc = nls['walkthrough.mobileTips.description'];
+            assert.ok(
+                typeof desc === 'string' && desc.trim().length > 0,
+                `${nlsName}: walkthrough.mobileTips.description must be a non-empty string`,
+            );
+            const paragraphs = desc.split(/\n\n+/);
+            for (const cmd of EXPECTED_TIP_COMMANDS) {
+                const hasStandaloneButton = paragraphs.some((p) =>
+                    new RegExp(`^\\[[^\\]]+\\]\\(command:${cmd.replace(/\./g, '\\.')}\\)$`).test(p.trim()),
+                );
+                assert.ok(
+                    hasStandaloneButton,
+                    `${nlsName}: walkthrough.mobileTips.description must include standalone command link for ${cmd}`,
+                );
+            }
+        }
     } finally {
         process.env.HOME = REAL_HOME;
         fs.rmSync(base, { recursive: true, force: true });
@@ -504,10 +562,62 @@ async function main() {
             'that failed, both are recorded for one that ran, no rejection escapes from either ' +
             'command or from the close in between, the palette entry hands its failure back, ' +
             'the layout setting is declared as something the Settings editor can draw a control ' +
-            'for, and opening a file or a terminal becoming the active one closes the side bar ' +
+            'for, opening a file or a terminal becoming the active one closes the side bar ' +
             'where the screen asks for it and where the user does, and nowhere else, not even ' +
-            'for a terminal that opens without becoming active',
+            'for a terminal that opens without becoming active, and mobileTips step + 6 command ' +
+            'buttons + SVG pass across all 14 bundles',
     );
+}
+
+function assertValidSvgXml(xml, filePath) {
+    // Strip XML declaration if present, verify comments contain no `--`, and balance tags.
+    const body = xml.replace(/^\s*<\?xml[^?]*\?>\s*/i, '').trim();
+    assert.ok(body.startsWith('<svg') && body.endsWith('</svg>'), `${filePath}: root element must be <svg>`);
+
+    let pos = 0;
+    const stack = [];
+    while (pos < body.length) {
+        const lt = body.indexOf('<', pos);
+        if (lt === -1) break;
+        const textBetween = body.slice(pos, lt);
+        assert.ok(!textBetween.includes('>'), `${filePath}: stray '>' in text content`);
+
+        if (body.startsWith('<!--', lt)) {
+            const endComment = body.indexOf('-->', lt + 4);
+            assert.ok(endComment !== -1, `${filePath}: unterminated XML comment`);
+            const commentBody = body.slice(lt + 4, endComment);
+            assert.ok(!commentBody.includes('--'), `${filePath}: XML comment contains '--'`);
+            pos = endComment + 3;
+            continue;
+        }
+
+        const gt = body.indexOf('>', lt + 1);
+        assert.ok(gt !== -1, `${filePath}: unterminated tag`);
+        const rawTag = body.slice(lt + 1, gt).trim();
+        assert.ok(rawTag.length > 0, `${filePath}: empty tag <>`);
+        assert.ok(!rawTag.includes('<'), `${filePath}: nested '<' inside tag <${rawTag}>`);
+
+        if (rawTag.startsWith('/')) {
+            const name = rawTag.slice(1).trim();
+            const expected = stack.pop();
+            assert.strictEqual(name, expected, `${filePath}: mismatched closing tag </${name}> (expected </${expected}>)`);
+        } else {
+            const selfClosing = rawTag.endsWith('/');
+            const tagContent = selfClosing ? rawTag.slice(0, -1).trim() : rawTag;
+            const nameMatch = /^([A-Za-z_][\w:.-]*)/.exec(tagContent);
+            assert.ok(nameMatch, `${filePath}: invalid tag name in <${rawTag}>`);
+            const attrsPart = tagContent.slice(nameMatch[0].length);
+            // Verify attributes are well-formed key="value" or key='value' pairs.
+            const attrTokenRe = /\s+[A-Za-z_:][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*')/g;
+            const strippedAttrs = attrsPart.replace(attrTokenRe, '').trim();
+            assert.strictEqual(strippedAttrs, '', `${filePath}: malformed attribute in <${rawTag}>: ${strippedAttrs}`);
+            if (!selfClosing) {
+                stack.push(nameMatch[0]);
+            }
+        }
+        pos = gt + 1;
+    }
+    assert.deepStrictEqual(stack, [], `${filePath}: unclosed XML tags: ${stack.join(', ')}`);
 }
 
 main().catch((err) => {

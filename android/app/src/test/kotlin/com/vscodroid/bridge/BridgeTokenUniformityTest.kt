@@ -57,6 +57,8 @@ class BridgeTokenUniformityTest {
         val onManageTrustedFolders: () -> Unit = mockk(relaxed = true)
         val onRequestAllFilesAccess: () -> Unit = mockk(relaxed = true)
         val onToggleExtraKeyRow: () -> Boolean = mockk(relaxed = true)
+        val onIsSeparateArrowKeys: () -> Boolean = mockk(relaxed = true)
+        val onSetSeparateArrowKeys: (Boolean) -> Unit = mockk(relaxed = true)
         val onSetFullScreen: (Boolean) -> Unit = mockk(relaxed = true)
         val safManager: SafStorageManager = mockk(relaxed = true)
         // Passed rather than left to default, and that is the whole point of
@@ -113,6 +115,8 @@ class BridgeTokenUniformityTest {
             onManageTrustedFolders = onManageTrustedFolders,
             onRequestAllFilesAccess = onRequestAllFilesAccess,
             onToggleExtraKeyRow = onToggleExtraKeyRow,
+            onIsSeparateArrowKeys = onIsSeparateArrowKeys,
+            onSetSeparateArrowKeys = onSetSeparateArrowKeys,
             onSetFullScreen = onSetFullScreen,
             safManager = safManager,
             onDownloadNamed = onDownloadNamed,
@@ -132,6 +136,8 @@ class BridgeTokenUniformityTest {
             context, clipboard, onBackPressed, onMinimize,
             onOpenFolderPicker, onOpenRecentFolder, onShowAbout, onManageTrustedFolders, onRequestAllFilesAccess,
             onToggleExtraKeyRow,
+            onIsSeparateArrowKeys,
+            onSetSeparateArrowKeys,
             onSetFullScreen,
             safManager,
             onDownloadNamed, onDownloadChunk, onDownloadComplete,

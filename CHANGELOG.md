@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Added directional `← ↑ ↓ →` indicators around the Extra Key Row trackpad crosshair and a **VSCodroid: Arrow Key Layout** command to switch between the trackpad and a dedicated four-button arrow page.
+- Added `vscodroid.runFile.cFlags` and `vscodroid.runFile.cppFlags` settings to pass shell-quoted compiler flags to `cc` and `c++` from **VSCodroid: Run File**.
+- Added a **Mobile quick tips** step to the Get Started walkthrough with quick buttons for All Files Access, Local Preview Globe, Arrow Key Layout, Toggle Extra Key Row, UI Scale, and Full Screen.
+
+### Fixed
+
+- Copying from the Integrated Terminal now falls back to Android's system clipboard when WebView rejects `navigator.clipboard.writeText()`.
+- Repacking the Extra Key Row on layout or configuration changes now keeps the page indicator dots and TalkBack page label synchronized with the active page.
+
 ## [1.14.1] - 2026-12-19
 
 ### Changed

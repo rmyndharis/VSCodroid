@@ -684,6 +684,10 @@
     <string name="key_desc_end">End 键</string>
     <string name="key_desc_page_up">向上翻页</string>
     <string name="key_desc_page_down">向下翻页</string>
+    <string name="key_desc_arrow_left">左方向键</string>
+    <string name="key_desc_arrow_up">上方向键</string>
+    <string name="key_desc_arrow_down">下方向键</string>
+    <string name="key_desc_arrow_right">右方向键</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

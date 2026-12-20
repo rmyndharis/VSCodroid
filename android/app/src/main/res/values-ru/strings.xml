@@ -720,6 +720,10 @@
     <string name="key_desc_end">Клавиша End</string>
     <string name="key_desc_page_up">Страница вверх</string>
     <string name="key_desc_page_down">Страница вниз</string>
+    <string name="key_desc_arrow_left">Клавиша стрелка влево</string>
+    <string name="key_desc_arrow_up">Клавиша стрелка вверх</string>
+    <string name="key_desc_arrow_down">Клавиша стрелка вниз</string>
+    <string name="key_desc_arrow_right">Клавиша стрелка вправо</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

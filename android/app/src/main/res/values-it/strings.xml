@@ -708,6 +708,10 @@
     <string name="key_desc_end">Tasto End</string>
     <string name="key_desc_page_up">Pagina su</string>
     <string name="key_desc_page_down">Pagina giù</string>
+    <string name="key_desc_arrow_left">Tasto freccia sinistra</string>
+    <string name="key_desc_arrow_up">Tasto freccia su</string>
+    <string name="key_desc_arrow_down">Tasto freccia giù</string>
+    <string name="key_desc_arrow_right">Tasto freccia destra</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

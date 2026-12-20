@@ -2243,6 +2243,7 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // Before the first inset dispatch, so a row the user hid never flashes up
         // with the first keyboard of the session.
         extraKeyRow?.hiddenByUser = workspacePrefs.getBoolean(KEY_EXTRA_KEY_ROW_HIDDEN, false)
+        extraKeyRow?.separateArrowKeys = workspacePrefs.getBoolean(KEY_SEPARATE_ARROW_KEYS, false)
         // The touch menu script refuses a menu focus only while the soft keyboard
         // is up, which is the one state where moving focus resizes the window.
         // The keyboard guard holds the keyboard down again once it has gone.
@@ -3518,6 +3519,13 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
                 }
                 hidden
             },
+            onIsSeparateArrowKeys = {
+                workspacePrefs.getBoolean(KEY_SEPARATE_ARROW_KEYS, false)
+            },
+            onSetSeparateArrowKeys = { separate ->
+                workspacePrefs.edit { putBoolean(KEY_SEPARATE_ARROW_KEYS, separate) }
+                runOnUiThread { extraKeyRow?.separateArrowKeys = separate }
+            },
             // Recorded here, on the bridge thread, and only the window is hopped, as the
             // key row above does. The page asks and never decides: what it reads back
             // is what the app says the state is.
@@ -4744,6 +4752,9 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
 
         /** Whether the user has hidden the Extra Key Row. Absent means shown. */
         private const val KEY_EXTRA_KEY_ROW_HIDDEN = "extra_key_row_hidden"
+
+        /** Whether the Extra Key Row uses separate arrow key buttons. Absent means trackpad. */
+        private const val KEY_SEPARATE_ARROW_KEYS = "extra_key_row_separate_arrows"
 
         /** Whether the user has hidden the status and navigation bars. Absent means shown. */
         internal const val KEY_FULL_SCREEN = "full_screen"

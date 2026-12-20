@@ -934,12 +934,13 @@ finger never left the touch slop around where it landed, so a swipe the pager ta
 nothing, and so does a long hold that drifted. The detector has no double-tap listener, so
 two quick taps are two presses.
 
-There are **no discrete arrow buttons anywhere on the row.** The gesture trackpad replaced them and
-emits arrow keys as the finger moves (`TrackpadGesture.accumulate`). A drag is the only route for a
-finger, and it was the only route of any kind until the pad gained four accessibility actions, one
-per direction (`ARROW_ACTIONS`, registered in `GestureTrackpad`'s initialiser). Those are what an
-assistive input that cannot drag uses; each sends one arrow and then ends the drag, so a latched
-modifier clears exactly as it does on an ordinary key.
+In the default layout, the gesture trackpad on page 1 (with subtle `← ↑ ↓ →` cues around its
+crosshair) replaces discrete arrow buttons and emits arrow keys as the finger moves
+(`TrackpadGesture.accumulate`). A drag is the primary route on that pad, alongside four
+accessibility actions, one per direction (`ARROW_ACTIONS`, registered in `GestureTrackpad`'s
+initialiser), so an assistive input that cannot drag sends one arrow and clears a latched modifier.
+Users can also opt into dedicated `← ↑ ↓ →` buttons on page 2 via **VSCodroid: Arrow Key Layout**
+(`ExtraKeyRow.separateArrowKeys` and `KeyPages.forSmallestWidthDp(..., separateArrows = true)`).
 
 ### 5.2 Key Injection
 

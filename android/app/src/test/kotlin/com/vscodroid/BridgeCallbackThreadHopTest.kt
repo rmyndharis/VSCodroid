@@ -59,6 +59,7 @@ class BridgeCallbackThreadHopTest {
      */
     private val exempt = mapOf(
         "onBackPressed" to "returns a Boolean the caller reads synchronously",
+        "onIsSeparateArrowKeys" to "returns a Boolean read synchronously; touches no View",
         "onDownloadChunk" to "returns a Boolean the caller reads synchronously",
         "onDownloadNamed" to
             "the platform's download hook runs immediately after the click that calls this, " +

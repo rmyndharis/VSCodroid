@@ -696,6 +696,10 @@
     <string name="key_desc_end">End tuşu</string>
     <string name="key_desc_page_up">Sayfa yukarı</string>
     <string name="key_desc_page_down">Sayfa aşağı</string>
+    <string name="key_desc_arrow_left">Sol ok tuşu</string>
+    <string name="key_desc_arrow_up">Yukarı ok tuşu</string>
+    <string name="key_desc_arrow_down">Aşağı ok tuşu</string>
+    <string name="key_desc_arrow_right">Sağ ok tuşu</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

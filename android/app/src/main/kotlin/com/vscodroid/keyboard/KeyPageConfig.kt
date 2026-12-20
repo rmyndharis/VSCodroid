@@ -71,7 +71,9 @@ sealed class KeyItem {
     // branch only, so the description actually spoken is the one GestureTrackpad
     // sets on itself. A field that looks like the place to change the label, and
     // silently is not, is worse than no field.
-    data object GesturePad : KeyItem()
+    data object GesturePad : KeyItem() {
+        val directionIndicators: List<String> = listOf("←", "↑", "↓", "→")
+    }
 }
 
 data class KeyPage(val items: List<KeyItem>)
@@ -154,6 +156,13 @@ object KeyPages {
         KeyItem.Button("^S", "s", R.string.key_desc_quick_save,
             fixedModifiers = KeyModifiers(ctrl = true)),
     ))
+
+    internal val separateArrowButtons: List<KeyItem.Button> = listOf(
+        KeyItem.Button("←", "ArrowLeft", R.string.key_desc_arrow_left),
+        KeyItem.Button("↑", "ArrowUp", R.string.key_desc_arrow_up),
+        KeyItem.Button("↓", "ArrowDown", R.string.key_desc_arrow_down),
+        KeyItem.Button("→", "ArrowRight", R.string.key_desc_arrow_right),
+    )
 
     val defaults: List<KeyPage> = listOf(
         // Page 1: Essential coding keys
@@ -253,8 +262,15 @@ object KeyPages {
         quickActions,
     )
 
+    fun pages(separateArrows: Boolean = false): List<KeyPage> {
+        if (!separateArrows) return defaults
+        val page1WithoutPad = KeyPage(defaults[0].items.filterNot { it is KeyItem.GesturePad })
+        val arrowPage = KeyPage(separateArrowButtons)
+        return listOf(page1WithoutPad, arrowPage) + defaults.drop(1)
+    }
+
     /**
-     * [defaults], repacked so that no key on a row [smallestWidthDp] dp wide is
+     * [pages], repacked so that no key on a row [smallestWidthDp] dp wide is
      * narrower than [MIN_TOUCH_TARGET_DP].
      *
      * That holds at every width, not only at the ones a phone has. The single
@@ -298,7 +314,8 @@ object KeyPages {
      * a page of shortcuts that is no longer a page. Packed alone, six keys fit
      * one page at every width from 288dp, which is every phone.
      */
-    fun forSmallestWidthDp(smallestWidthDp: Int): List<KeyPage> {
+    @JvmOverloads
+    fun forSmallestWidthDp(smallestWidthDp: Int, separateArrows: Boolean = false): List<KeyPage> {
         // A width that cannot belong to a device is no information, not an
         // instruction to put one key on a page: `Configuration` reports
         // SMALLEST_SCREEN_WIDTH_DP_UNDEFINED, which is 0, for a value it has not
@@ -318,11 +335,24 @@ object KeyPages {
         // for, and does it silently.
         val widthDp = if (smallestWidthDp <= 0) 320 else smallestWidthDp
         val maxTenths = widthDp * 10 / MIN_TOUCH_TARGET_DP
-        if (defaults.all { page -> page.items.sumOf { it.weightTenths() } <= maxTenths }) {
-            return defaults
+        val base = pages(separateArrows)
+        if (base.all { page -> page.items.sumOf { it.weightTenths() } <= maxTenths }) {
+            return base
         }
-        val flowing = defaults.filter { it !== quickActions }.flatMap { it.items }
-        return pack(flowing, maxTenths) + pack(quickActions.items, maxTenths)
+        if (!separateArrows) {
+            val flowing = defaults.filter { it !== quickActions }.flatMap { it.items }
+            return pack(flowing, maxTenths) + pack(quickActions.items, maxTenths)
+        }
+        val page1 = base[0].items
+        val arrowPage = base[1].items
+        val middle = base.subList(2, base.size - 1).flatMap { it.items }
+        val page1Packed = pack(page1, maxTenths)
+        val firstPage = page1Packed.first()
+        val page1Overflow = page1Packed.drop(1).flatMap { it.items }
+        return listOf(firstPage) +
+            pack(arrowPage, maxTenths) +
+            pack(page1Overflow + middle, maxTenths) +
+            pack(quickActions.items, maxTenths)
     }
 
     /** [items] in order, on as few pages as keep each under [maxTenths]. */

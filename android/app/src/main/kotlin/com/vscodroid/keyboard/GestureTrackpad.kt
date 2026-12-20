@@ -30,11 +30,23 @@ class GestureTrackpad @JvmOverloads constructor(
 
     var onArrowKey: ((direction: String) -> Unit)? = null
     var onDragEnd: (() -> Unit)? = null
+    var directionIndicators: List<String> = KeyItem.GesturePad.directionIndicators
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
 
     private val crosshairPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = context.getColor(R.color.colorGestureTrackpadCrosshair)
         strokeWidth = dpToPx(1.5f)
         style = Paint.Style.STROKE
+    }
+
+    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.colorGestureTrackpadCrosshair)
+        textAlign = Paint.Align.CENTER
+        textSize = dpToPx(9f)
     }
 
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -74,10 +86,10 @@ class GestureTrackpad @JvmOverloads constructor(
         // reader user cannot drag: touch exploration takes the gesture stream
         // first, so ACTION_MOVE never reaches onTouchEvent below. Every other
         // key on this row is a view a screen reader can activate, which left
-        // the four arrows as the one thing on the row with no reachable route
-        // at all. There is no fallback elsewhere either: the arrow buttons
-        // that used to carry them were deleted when this pad replaced them,
-        // and no KeyPage has carried an arrow since.
+        // the four arrows as the one thing on the default row with no reachable
+        // route at all when using the trackpad layout. Separate arrow buttons
+        // are an opt-in layout, so the trackpad itself still exposes one
+        // accessibility action per direction.
         //
         // Each action ends the drag after emitting, because that call is what
         // clears a latched modifier. Without it a Ctrl latched before the
@@ -111,6 +123,18 @@ class GestureTrackpad @JvmOverloads constructor(
         // Crosshair
         canvas.drawLine(cx - arm, cy, cx + arm, cy, crosshairPaint)
         canvas.drawLine(cx, cy - arm, cx, cy + arm, crosshairPaint)
+
+        // Subtle directional cues around the crosshair: [left, up, down, right]
+        if (directionIndicators.size >= 4) {
+            hintPaint.alpha = if (tracking) 255 else 210
+            val sideBaselineY = cy - (hintPaint.ascent() + hintPaint.descent()) / 2f
+            val horizInset = dpToPx(9f)
+            val vertInset = dpToPx(3f)
+            canvas.drawText(directionIndicators[0], horizInset, sideBaselineY, hintPaint)
+            canvas.drawText(directionIndicators[1], cx, vertInset - hintPaint.ascent(), hintPaint)
+            canvas.drawText(directionIndicators[2], cx, height - vertInset - hintPaint.descent(), hintPaint)
+            canvas.drawText(directionIndicators[3], width - horizInset, sideBaselineY, hintPaint)
+        }
 
         // Touch feedback dot
         if (tracking) {

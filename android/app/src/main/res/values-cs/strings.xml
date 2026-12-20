@@ -720,6 +720,10 @@
     <string name="key_desc_end">Klávesa End</string>
     <string name="key_desc_page_up">Klávesa Page Up</string>
     <string name="key_desc_page_down">Klávesa Page Down</string>
+    <string name="key_desc_arrow_left">Klávesa šipka doleva</string>
+    <string name="key_desc_arrow_up">Klávesa šipka nahoru</string>
+    <string name="key_desc_arrow_down">Klávesa šipka dolů</string>
+    <string name="key_desc_arrow_right">Klávesa šipka doprava</string>
 
     <!-- The quick actions page, the last page of the key row. Each key sends one
          of the workbench's shortcuts and is named for the command it runs, in the

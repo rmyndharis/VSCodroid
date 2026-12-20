@@ -461,6 +461,29 @@ class ExtraKeyRow @JvmOverloads constructor(
             ViewCompat.requestApplyInsets(this)
         }
 
+    /**
+     * Whether the row replaces the swipeable trackpad on page 1 with four
+     * separate arrow buttons on their own page.
+     *
+     * Derived from [pages] so the row holds no second copy of its layout state
+     * and cannot disagree with the pages currently bound.
+     */
+    var separateArrowKeys: Boolean
+        get() = pages.none { page -> page.items.any { it is KeyItem.GesturePad } }
+        set(value) {
+            if (separateArrowKeys == value) return
+            longPressPopup?.dismiss()
+            longPressPopup = null
+            val selectedPage = viewPager.currentItem
+            pages = KeyPages.forSmallestWidthDp(resources.configuration.smallestScreenWidthDp, value)
+            val targetPage = selectedPage.coerceAtMost(pages.lastIndex)
+            setupAdapter()
+            viewPager.setCurrentItem(targetPage, false)
+            setupDots(targetPage)
+            requestLayout()
+            ViewCompat.requestApplyInsets(this)
+        }
+
     fun setupWithRootView(rootView: View) {
         ViewCompat.setOnApplyWindowInsetsListener(rootView) { v, insets ->
             // The display cutout is its own inset type, not part of systemBars().
@@ -578,7 +601,7 @@ class ExtraKeyRow @JvmOverloads constructor(
         viewPager.adapter = adapter
     }
 
-    private fun setupDots() {
+    private fun setupDots(selectedPosition: Int = 0) {
         val pageCount = pages.size
         dotContainer.removeAllViews()
         dots.clear()
@@ -611,7 +634,7 @@ class ExtraKeyRow @JvmOverloads constructor(
                 marginStart = dpToPx(8)
             },
         )
-        updateDots(0)
+        updateDots(selectedPosition.coerceIn(0, (pageCount - 1).coerceAtLeast(0)))
     }
 
     private fun updateDots(selectedPosition: Int) {
@@ -759,7 +782,7 @@ class ExtraKeyRow @JvmOverloads constructor(
         longPressPopup = null
         val densityChanged = densityDpi != newConfig.densityDpi
         densityDpi = newConfig.densityDpi
-        val repacked = KeyPages.forSmallestWidthDp(newConfig.smallestScreenWidthDp)
+        val repacked = KeyPages.forSmallestWidthDp(newConfig.smallestScreenWidthDp, separateArrowKeys)
         if (repacked == pages && !densityChanged) return
         val selectedPage = viewPager.currentItem
         pages = repacked
@@ -773,9 +796,10 @@ class ExtraKeyRow @JvmOverloads constructor(
                 bottomMargin = dpToPx(4)
             }
         }
+        val targetPage = selectedPage.coerceAtMost(pages.lastIndex)
         setupAdapter()
-        setupDots()
-        viewPager.setCurrentItem(selectedPage.coerceAtMost(pages.lastIndex), false)
+        viewPager.setCurrentItem(targetPage, false)
+        setupDots(targetPage)
         requestLayout()
         ViewCompat.requestApplyInsets(this)
         Logger.d(tag, "Repacked into ${pages.size} pages for ${newConfig.smallestScreenWidthDp}dp")

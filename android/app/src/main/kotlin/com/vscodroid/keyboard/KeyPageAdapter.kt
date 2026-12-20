@@ -101,6 +101,7 @@ class KeyPageAdapter(
 
                 is KeyItem.GesturePad -> {
                     val trackpad = GestureTrackpad(holder.container.context).apply {
+                        directionIndicators = item.directionIndicators
                         onArrowKey = { direction ->
                             this@KeyPageAdapter.onArrowKey(direction)
                         }

@@ -97,11 +97,9 @@ class ExtraKeyButton @JvmOverloads constructor(
             // Only a modifier or a key with alternates gets here: the touch
             // listener turns the long press off for every other key, so a hold
             // on one of those presses it once, on release. Nothing repeats, on
-            // purpose. The keys that would want repeating, Backspace and the
-            // arrows, are not on the row: the soft keyboard owns Backspace and
-            // the trackpad's drag already sends arrows continuously. Repeating
-            // Tab, Esc or a `;` would only spray a source file from one hold
-            // that ran long.
+            // purpose: the soft keyboard owns Backspace, the default trackpad
+            // already sends arrows continuously on drag, and repeating Tab, Esc
+            // or a `;` would only spray a source file from one hold that ran long.
             override fun onLongPress(e: MotionEvent) {
                 this@ExtraKeyButton.alpha = 1.0f
                 if (alternates.isEmpty()) {
