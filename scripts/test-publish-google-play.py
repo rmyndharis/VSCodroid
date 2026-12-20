@@ -12,6 +12,7 @@ rejection with uncommitted-edit cleanup, and local dry-run validation).
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import importlib.util
 import json
@@ -66,6 +67,7 @@ class MockGoogleState:
         self.fail_bundle_chunk_once = False
         self.require_not_sent_for_review = False
         self.fail_track_update = False
+        self.existing_bundles: list[dict] = []
 
         self.oidc_audiences: list[str] = []
         self.sts_requests: list[dict] = []
@@ -113,6 +115,15 @@ def _start_mock_server(state: MockGoogleState) -> tuple[http.server.ThreadingHTT
                 qs = urllib.parse.parse_qs(parsed.query)
                 state.oidc_audiences.append(qs.get("audience", [""])[0])
                 self._send_json(200, {"value": "fake.github.jwt"})
+                return
+            if re.fullmatch(
+                r"/androidpublisher/v3/applications/com\.vscodroid/edits/[^/]+/bundles",
+                parsed.path,
+            ):
+                if self.headers.get("Authorization") != "Bearer fake-play-oauth-token":
+                    self._send_json(401, {"error": {"message": "bad auth on bundles.list"}})
+                    return
+                self._send_json(200, {"bundles": state.existing_bundles})
                 return
             self._send_json(404, {"error": {"message": f"unexpected GET {self.path}"}})
 
@@ -572,6 +583,77 @@ def test_cli_validation_and_dry_run(tmp: pathlib.Path) -> None:
         raise AssertionError("malformed WIF provider should have been rejected")
 
 
+def test_reuse_existing_bundle_verified_sha256(tmp: pathlib.Path) -> None:
+    aab = tmp / "existing.aab"
+    symbols = tmp / "existing-symbols.zip"
+    whatsnew = _make_whatsnew_dir(tmp)
+    aab_bytes = _make_fake_aab(aab, extra_size=1024)
+    symbols_bytes = _make_fake_symbols(symbols)
+
+    state = MockGoogleState(version_code=27)
+    state.existing_bundles = [
+        {"versionCode": 26, "sha256": "0" * 64},
+        {"versionCode": 27, "sha256": hashlib.sha256(aab_bytes).hexdigest()},
+    ]
+    server, base = _start_mock_server(state)
+    try:
+        proc = _run_cli(
+            [
+                "--aab", str(aab),
+                "--symbols", str(symbols),
+                "--whatsnew-dir", str(whatsnew),
+                "--track", "production",
+                "--status", "draft",
+                "--release-name", "1.14.1",
+                "--expected-version-code", "27",
+                "--reuse-existing-bundle",
+                "--access-token", "fake-play-oauth-token",
+                "--api-base-url", base,
+                "--chunk-size", str(CHUNK_SIZE),
+            ]
+        )
+        assert proc.returncode == 0, f"expected reuse to succeed:\n{proc.stdout}\n{proc.stderr}"
+        assert "reusing existing Play bundle versionCode 27" in proc.stdout
+        assert state.uploaded_bundles == {}, "reused bundle must not be re-uploaded"
+        assert list(state.uploaded_symbols.values()) == [symbols_bytes], "symbols must still upload"
+        assert state.track_updates[0][1]["releases"][0]["versionCodes"] == ["27"]
+        assert state.commits == [("edit-1", "")]
+        assert state.deleted_edits == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_reuse_existing_bundle_sha256_mismatch_aborts(tmp: pathlib.Path) -> None:
+    aab = tmp / "tampered.aab"
+    whatsnew = _make_whatsnew_dir(tmp)
+    _make_fake_aab(aab, extra_size=1024)
+
+    state = MockGoogleState(version_code=27)
+    state.existing_bundles = [{"versionCode": 27, "sha256": "f" * 64}]
+    server, base = _start_mock_server(state)
+    try:
+        proc = _run_cli(
+            [
+                "--aab", str(aab),
+                "--whatsnew-dir", str(whatsnew),
+                "--expected-version-code", "27",
+                "--reuse-existing-bundle",
+                "--access-token", "fake-play-oauth-token",
+                "--api-base-url", base,
+                "--chunk-size", str(CHUNK_SIZE),
+            ]
+        )
+        assert proc.returncode != 0, "sha256 mismatch must fail"
+        assert "differs from local AAB" in proc.stderr
+        assert state.uploaded_bundles == {}
+        assert state.commits == []
+        assert state.deleted_edits == ["edit-1"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def main() -> int:
     test_whatsnew_self_test()
     with tempfile.TemporaryDirectory(prefix="vscodroid-play-test-") as raw_tmp:
@@ -581,6 +663,8 @@ def main() -> int:
         test_version_code_mismatch_aborts_and_deletes_edit(tmp)
         test_track_failure_deletes_edit(tmp)
         test_cli_validation_and_dry_run(tmp)
+        test_reuse_existing_bundle_verified_sha256(tmp)
+        test_reuse_existing_bundle_sha256_mismatch_aborts(tmp)
     print("  ok     Play Store upload helper passed all offline OIDC, resumable upload, retry, and cleanup checks")
     return 0
 
