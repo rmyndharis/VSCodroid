@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added a `^Z` (Undo) shortcut button to the Extra Key Row quick actions page alongside `^S` (Save).
 - Added prebuilt Android Python 3.14 wheels for `bcrypt` 5.1.0, `argon2-cffi-bindings` 26.2.0 (enabling `argon2-cffi`), `watchfiles` 1.3.0, `tiktoken` 0.14.0, and `regex` 2026.12.19 to the mirrored wheelhouse (`wheels-3.14-4`).
 
+### Changed
+
+- GitHub Release downloads are now named `VSCodroid-v<version>-arm64.apk`, `VSCodroid-v<version>.aab`, and `VSCodroid-v<version>-symbols.zip` instead of generic `app-release.*` filenames.
+
 ### Fixed
 
 - Copying from the Integrated Terminal now falls back to Android's system clipboard when WebView rejects `navigator.clipboard.writeText()`.

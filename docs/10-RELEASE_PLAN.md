@@ -512,7 +512,7 @@ naming the version a user installed.
    - Rows: SF-2, TC-2 and the other IDs below are rows of
      docs/DEVICE_TEST_CHECKLIST.md, which says what each one runs and expects
    - Before each half: `adb logcat -c`
-   a. Upgrade: `gh release download v<previous> -p app-release.apk
+   a. Upgrade: `gh release download v<previous> -p '*.apk'
       -D /tmp/vscodroid-prev`, `adb install` it, finish setup, install Ruby and
       open a device folder. Then `adb install -r` the new APK and launch it from
       the launcher. Setup runs again, VSCodroid: About names X.Y.Z, the folder
@@ -656,8 +656,9 @@ holds whatever was compiled last.
 
 - APK download for sideloading
 - Useful for users who can't access Play Store
-- Each GitHub Release includes: APK, AAB, the toolchain ZIPs, `toolchains.sha256`,
-  `checksums.sha256`, a build manifest, `mapping.txt`, `app-release-symbols.zip`, and
+- Each GitHub Release includes: `VSCodroid-v<version>-arm64.apk`,
+  `VSCodroid-v<version>.aab`, `VSCodroid-v<version>-symbols.zip`, the toolchain ZIPs,
+  `toolchains.sha256`, `checksums.sha256`, a build manifest, `mapping.txt`, and
   generated release notes (`release.yml`)
 - **The toolchain ZIPs are a delivery channel, not a convenience artifact.**
   `ToolchainRegistry` points every non-Play install at `releases/latest/download/`, and

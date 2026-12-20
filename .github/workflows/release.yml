@@ -1388,21 +1388,41 @@ jobs:
           name: release-artifacts
           path: artifacts
 
+      # Rename the release downloads to carry the version tag before checksumming
+      # and publishing, so sideloaders do not accumulate colliding app-release.apk
+      # files in Downloads. Gradle's internal build outputs stay untouched so the
+      # dry-run APK path and play-release job keep their exact locations.
+      - name: Name release downloads with tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || [[ "$TAG" == *..* ]]; then
+            echo "::error::Refusing tag '$TAG'; expected a v-prefixed semantic version tag such as v1.14.2"
+            exit 1
+          fi
+          mv artifacts/android/app/build/outputs/apk/release/app-release.apk \
+            "artifacts/android/app/build/outputs/apk/release/VSCodroid-${TAG}-arm64.apk"
+          mv artifacts/android/app/build/outputs/bundle/release/app-release.aab \
+            "artifacts/android/app/build/outputs/bundle/release/VSCodroid-${TAG}.aab"
+          mv artifacts/android/app/build/outputs/bundle/release/app-release-symbols.zip \
+            "artifacts/android/app/build/outputs/bundle/release/VSCodroid-${TAG}-symbols.zip"
+
       # Nothing is fetched or built here. Everything the release publishes was
       # produced by one run of build-release, so the AAB's asset packs and the
       # ZIPs attached below cannot disagree about which toolchain version this
       # release ships.
       - name: Generate checksums
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           cd artifacts
           # By basename, not by the path inside the artifact. The release
-          # flattens its assets, so a downloader who fetches app-release.apk and
-          # runs `sha256sum -c checksums.sha256` beside it got "No such file or
-          # directory" on every line: each one named
-          # ./android/app/build/outputs/apk/release/app-release.apk. The
-          # toolchain manifest a few steps up is generated from inside its own
-          # directory for exactly this reason, and the reasoning was never
-          # carried across to the file humans use.
+          # flattens its assets, so a downloader who fetches VSCodroid-v1.14.2-arm64.apk
+          # and runs `sha256sum -c checksums.sha256` beside it got "No such file or
+          # directory" on every line when each entry carried its relative build path.
+          # The toolchain manifest a few steps up is generated from inside its own
+          # directory for exactly this reason.
           find . -type f \( -name "*.apk" -o -name "*.aab" -o -name "*.zip" \) \
             -exec sh -c 'cd "$(dirname "$1")" && sha256sum "$(basename "$1")"' _ {} \; \
             > checksums.sha256
@@ -1418,6 +1438,12 @@ jobs:
           for kind in apk aab zip; do
             if ! grep -q "\.$kind\$" checksums.sha256; then
               echo "::error::checksums.sha256 lists no .$kind; the release would publish without one."
+              exit 1
+            fi
+          done
+          for expected in "VSCodroid-${TAG}-arm64.apk" "VSCodroid-${TAG}.aab" "VSCodroid-${TAG}-symbols.zip"; do
+            if ! awk -v name="$expected" 'length($0) > 66 && substr($0, 65, 2) == "  " && substr($0, 1, 64) ~ /^[0-9a-f]+$/ && substr($0, 67) == name { found=1 } END { exit !found }' checksums.sha256; then
+              echo "::error::checksums.sha256 does not list $expected; the release would publish without it."
               exit 1
             fi
           done
@@ -1483,12 +1509,12 @@ jobs:
           # release.
           fail_on_unmatched_files: true
           files: |
-            artifacts/**/*.apk
-            artifacts/**/*.aab
+            artifacts/android/app/build/outputs/apk/release/VSCodroid-${{ github.ref_name }}-arm64.apk
+            artifacts/android/app/build/outputs/bundle/release/VSCodroid-${{ github.ref_name }}.aab
             artifacts/**/toolchain_*.zip
             artifacts/**/toolchains.sha256*
             artifacts/**/mapping.txt
-            artifacts/**/app-release-symbols.zip
+            artifacts/android/app/build/outputs/bundle/release/VSCodroid-${{ github.ref_name }}-symbols.zip
             artifacts/checksums.sha256
             artifacts/build-manifest.txt
 

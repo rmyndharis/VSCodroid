@@ -316,6 +316,7 @@ REQUIRED_STEPS = {
         "Refuse an asset path that is both a file and a folder",
         "Sign toolchain digest manifest",
         "Require every artifact, and report its size",
+        "Name release downloads with tag",
         "Generate checksums",
         "Upload AAB and native symbols to Google Play",
     ),

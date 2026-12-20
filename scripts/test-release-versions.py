@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 SOURCE = (Path(__file__).resolve().parent.parent / ".github/workflows/release.yml").read_text()
+PLAY_UPLOAD_SOURCE = (Path(__file__).resolve().parent.parent / ".github/workflows/play-upload.yml").read_text()
 # git reads none of the machine's configuration, and no git variable a hook may have
 # exported: a developer's commit.gpgsign or tag.gpgSign otherwise fails every fixture
 # commit and tag here, and the workflow's own lines run git too.
@@ -121,6 +122,190 @@ class ReleaseVersionsTest(unittest.TestCase):
         result = self.on_main("B", remote=None)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("no origin/main", result.stdout + result.stderr)
+
+
+class ReleaseAssetNamingTest(unittest.TestCase):
+    def _extract_release_rename_and_checksums(self):
+        rename_start = SOURCE.index("      - name: Name release downloads with tag\n")
+        rename_run = SOURCE.index("        run: |\n", rename_start) + len("        run: |\n")
+        rename_end = SOURCE.index("\n      # Nothing is fetched or built here.", rename_run)
+        rename_script = "\n".join(line[10:] for line in SOURCE[rename_run:rename_end].splitlines())
+
+        cs_start = SOURCE.index("      - name: Generate checksums\n")
+        cs_run = SOURCE.index("        run: |\n", cs_start) + len("        run: |\n")
+        cs_end = SOURCE.index("          # The manifest is attached by exact path", cs_run)
+        cs_script = "\n".join(line[10:] for line in SOURCE[cs_run:cs_end].splitlines())
+        return rename_script, cs_script
+
+    def _extract_play_upload_resolver(self):
+        start = PLAY_UPLOAD_SOURCE.index("          match_pair() {\n")
+        end = PLAY_UPLOAD_SOURCE.index("          gh release download \"$TAG\" \\\n            --repo \"$GITHUB_REPOSITORY\" \\\n            --dir release-assets \\\n            --pattern \"$aab_name\"", start)
+        return "set -euo pipefail\n" + "\n".join(
+            line[10:] for line in PLAY_UPLOAD_SOURCE[start:end].splitlines()
+        ) + '\nprintf "%s\\n%s\\n" "$aab_name" "$symbols_name"\n'
+
+    def _stage_artifacts(self, root: Path, include_apk: bool = True):
+        files = {
+            "artifacts/android/app/build/outputs/bundle/release/app-release.aab": b"fake-aab",
+            "artifacts/android/app/build/outputs/bundle/release/app-release-symbols.zip": b"fake-symbols",
+            "artifacts/toolchain-zips/toolchain_ruby.zip": b"fake-ruby",
+        }
+        if include_apk:
+            files["artifacts/android/app/build/outputs/apk/release/app-release.apk"] = b"fake-apk"
+        for rel, data in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+    def test_release_renames_and_checksums_versioned_assets(self):
+        rename_script, cs_script = self._extract_release_rename_and_checksums()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._stage_artifacts(root)
+            result = subprocess.run(
+                ["bash", "-c", rename_script + "\n" + cs_script],
+                cwd=root,
+                env={**ENV, "TAG": "v1.14.2"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            self.assertTrue((root / "artifacts/android/app/build/outputs/apk/release/VSCodroid-v1.14.2-arm64.apk").is_file())
+            self.assertTrue((root / "artifacts/android/app/build/outputs/bundle/release/VSCodroid-v1.14.2.aab").is_file())
+            self.assertTrue((root / "artifacts/android/app/build/outputs/bundle/release/VSCodroid-v1.14.2-symbols.zip").is_file())
+            self.assertFalse((root / "artifacts/android/app/build/outputs/apk/release/app-release.apk").exists())
+            checksums = (root / "artifacts/checksums.sha256").read_text()
+            names = {line.split("  ", 1)[1] for line in checksums.splitlines()}
+            self.assertEqual(
+                {
+                    "VSCodroid-v1.14.2-arm64.apk",
+                    "VSCodroid-v1.14.2.aab",
+                    "VSCodroid-v1.14.2-symbols.zip",
+                    "toolchain_ruby.zip",
+                },
+                names,
+            )
+
+    def test_release_rejects_malformed_or_traversal_tags(self):
+        rename_script, _ = self._extract_release_rename_and_checksums()
+        for bad_tag in ("1.14.2", "v1.14..2", "../v1.14.2", "v1.14.2/bad", "v1.14.2 bad"):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self._stage_artifacts(root)
+                result = subprocess.run(
+                    ["bash", "-c", rename_script],
+                    cwd=root,
+                    env={**ENV, "TAG": bad_tag},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertNotEqual(0, result.returncode, f"tag {bad_tag!r} should be refused")
+
+    def test_release_refuses_missing_apk(self):
+        rename_script, _ = self._extract_release_rename_and_checksums()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._stage_artifacts(root, include_apk=False)
+            result = subprocess.run(
+                ["bash", "-c", rename_script],
+                cwd=root,
+                env={**ENV, "TAG": "v1.14.2"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(0, result.returncode)
+
+    def test_github_release_files_list_names_versioned_assets_without_legacy_duplicates(self):
+        files_start = SOURCE.index("          files: |\n")
+        files_end = SOURCE.index("\n  play-release:\n", files_start)
+        files_block = SOURCE[files_start:files_end]
+        self.assertIn("VSCodroid-${{ github.ref_name }}-arm64.apk", files_block)
+        self.assertIn("VSCodroid-${{ github.ref_name }}.aab", files_block)
+        self.assertIn("VSCodroid-${{ github.ref_name }}-symbols.zip", files_block)
+        self.assertNotIn("app-release-symbols.zip", files_block)
+        self.assertNotIn("artifacts/**/*.apk", files_block)
+        self.assertNotIn("artifacts/**/*.aab", files_block)
+
+    def _run_play_resolver(self, tag: str, checksums_text: str):
+        program = self._extract_play_upload_resolver()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "release-assets").mkdir()
+            (root / "release-assets/checksums.sha256").write_text(checksums_text)
+            return subprocess.run(
+                ["bash", "-c", program],
+                cwd=root,
+                env={**ENV, "TAG": tag},
+                capture_output=True,
+                text=True,
+            )
+
+    def test_play_upload_resolves_versioned_and_legacy_pairs(self):
+        digest = "a" * 64
+        versioned = self._run_play_resolver(
+            "v1.14.2",
+            f"{digest}  VSCodroid-v1.14.2-arm64.apk\n"
+            f"{digest}  VSCodroid-v1.14.2.aab\n"
+            f"{digest}  VSCodroid-v1.14.2-symbols.zip\n",
+        )
+        self.assertEqual(0, versioned.returncode, versioned.stdout + versioned.stderr)
+        self.assertEqual(["VSCodroid-v1.14.2.aab", "VSCodroid-v1.14.2-symbols.zip"], versioned.stdout.splitlines())
+
+        legacy = self._run_play_resolver(
+            "v1.14.1",
+            f"{digest}  app-release.apk\n"
+            f"{digest}  app-release.aab\n"
+            f"{digest}  app-release-symbols.zip\n",
+        )
+        self.assertEqual(0, legacy.returncode, legacy.stdout + legacy.stderr)
+        self.assertEqual(["app-release.aab", "app-release-symbols.zip"], legacy.stdout.splitlines())
+
+    def test_play_upload_rejects_spoofed_dots_duplicates_and_ambiguous_pairs(self):
+        digest = "b" * 64
+        spoofed = self._run_play_resolver(
+            "v1.14.2",
+            f"{digest}  VSCodroid-v1X14X2.aab\n"
+            f"{digest}  VSCodroid-v1X14X2-symbols.zip\n",
+        )
+        self.assertNotEqual(0, spoofed.returncode)
+
+        ambiguous = self._run_play_resolver(
+            "v1.14.2",
+            f"{digest}  VSCodroid-v1.14.2.aab\n"
+            f"{digest}  VSCodroid-v1.14.2-symbols.zip\n"
+            f"{digest}  app-release.aab\n"
+            f"{digest}  app-release-symbols.zip\n",
+        )
+        self.assertNotEqual(0, ambiguous.returncode)
+        self.assertIn("ambiguous", ambiguous.stdout + ambiguous.stderr)
+
+        duplicate = self._run_play_resolver(
+            "v1.14.2",
+            f"{digest}  VSCodroid-v1.14.2.aab\n"
+            f"{digest}  VSCodroid-v1.14.2.aab\n"
+            f"{digest}  VSCodroid-v1.14.2-symbols.zip\n",
+        )
+        self.assertNotEqual(0, duplicate.returncode)
+
+        missing_sym = self._run_play_resolver(
+            "v1.14.2",
+            f"{digest}  VSCodroid-v1.14.2.aab\n",
+        )
+        self.assertNotEqual(0, missing_sym.returncode)
+
+        short_digest = self._run_play_resolver(
+            "v1.14.2",
+            f"{'c' * 63}  VSCodroid-v1.14.2.aab\n"
+            f"{digest}  VSCodroid-v1.14.2-symbols.zip\n",
+        )
+        self.assertNotEqual(0, short_digest.returncode)
+
+        single_space = self._run_play_resolver(
+            "v1.14.2",
+            f"{digest} VSCodroid-v1.14.2.aab\n"
+            f"{digest}  VSCodroid-v1.14.2-symbols.zip\n",
+        )
+        self.assertNotEqual(0, single_space.returncode)
 
 
 if __name__ == "__main__":
