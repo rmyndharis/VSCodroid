@@ -188,6 +188,11 @@ Prebuilt Android wheels that VSCodroid re-hosts on its own releases, pinned in `
 | psutil | BSD 3-Clause | Termux, repacked into a wheel |
 | cryptography | Apache 2.0 or BSD 3-Clause, with statically linked Rust crates | Termux, repacked into a wheel |
 | cffi | MIT-0 | VSCodroid, compiled from PyPI's source distribution |
+| bcrypt | Apache 2.0, with statically linked Rust crates | Termux, repacked into a wheel |
+| argon2-cffi-bindings | MIT, with vendored libargon2 (CC0 1.0 or Apache 2.0) | VSCodroid, compiled from PyPI's source distribution |
+| watchfiles | MIT, with statically linked Rust crates | Termux User Repository |
+| tiktoken | MIT, with statically linked Rust crates | Termux User Repository |
+| regex | Apache 2.0 and CNRI Python | VSCodroid, compiled from PyPI's source distribution |
 
 ## Server Packages Without a Notice File
 

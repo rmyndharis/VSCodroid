@@ -1627,9 +1627,13 @@ install like any other package:
   `pydantic` wants a later one, so install it as `pip install "pydantic<2.13"`.
 - `psutil` 7.2.2, which `ipykernel` needs for Jupyter notebooks
 - `cryptography` 51.0.1, with `cffi` 2.1.1, which it needs to load
+- `bcrypt` 5.1.0
+- `argon2-cffi-bindings` 26.2.0, which `argon2-cffi` needs (alongside `cffi` 2.1.1)
+- `watchfiles` 1.3.0, which `uvicorn --reload` uses
+- `tiktoken` 0.14.0, with `regex` 2026.12.19, which it needs
 
-Each is available at that version only. `lxml`, `pygame`, `matplotlib`, `Pillow`
-and `scipy` still cannot be installed.
+Each is available at that version only. `lxml`, `pygame`, `matplotlib`, `Pillow`,
+`PyNaCl`, `scipy` and `tokenizers` still cannot be installed.
 
 The setting lives in `~/.pip/pip.conf`, which VSCodroid rewrites on every launch.
 Put your own pip settings in `~/.config/pip/pip.conf` instead: pip reads it

@@ -331,7 +331,7 @@ def wheelhouse(source, root):
                     '<title>VSCodroid wheelhouse</title></head>\n<body>\n'
                     '<h1>VSCodroid wheelhouse</h1>\n'
                     '<p>Prebuilt Android wheels mirrored for the Python VSCodroid bundles.\n'
-                    'Not compiled here, cffi excepted; the manifest records where each one came from.</p>\n'
+                    'Not compiled here, except entries with built-from; the manifest records where each one came from.</p>\n'
                     f'    <a href="https://github.com/rmyndharis/VSCodroid/releases/download/fixture-wheels-3.14-1/{filename}#sha256={digest}">{filename}</a><br>'
                     '\n</body></html>\n'
                 )
@@ -1439,6 +1439,54 @@ class MaintenanceScriptsTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as refused:
             builder.find_ndk("29.0.0", {"ANDROID_NDK_HOME": str(sdk / "ndk" / "29.0.0")}, self.root / "nohome")
         self.assertIn("29.0.1", str(refused.exception))
+
+    def native_wheel_builder(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("fixture_native_wheel", SOURCE / "scripts/build-native-wheel.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_native_wheel_is_packed_deterministically_and_checks_extra_licences(self):
+        builder = self.native_wheel_builder()
+        cffi_mod = self.cffi_builder()
+        tag = "cp314-cp314-android_24_arm64_v8a"
+        module = self.root / "_ffi.cpython-314-aarch64-linux-android.so"
+        module.write_bytes(b"\x7fELF fixture")
+        source = {
+            "LICENSE": b"MIT\n",
+            "extras/libargon2/LICENSE": b"CC0\n",
+        }
+        licences = builder.collect_licences({"license-files": ["LICENSE"]}, source, ("extras/libargon2/LICENSE",), cffi_mod)
+        self.assertEqual({"LICENSE": b"MIT\n", "extras/libargon2/LICENSE": b"CC0\n"}, licences)
+        with self.assertRaises(SystemExit):
+            builder.collect_licences({"license-files": ["LICENSE"]}, {"LICENSE": b"MIT\n"}, ("extras/libargon2/LICENSE",), cffi_mod)
+        wheels = []
+        for name in ("one.whl", "two.whl"):
+            wheel = self.root / name
+            builder.pack(
+                wheel, "argon2_cffi_bindings", "26.2.0", tag, "_argon2_cffi_bindings",
+                module, {"__init__.py": b"from ._ffi import ffi, lib\n"},
+                b"Metadata-Version: 2.4\nName: argon2-cffi-bindings\nVersion: 26.2.0\n",
+                licences, "argon2_cffi_bindings-26.2.0.tar.gz",
+            )
+            wheels.append(wheel)
+        self.assertEqual(wheels[0].read_bytes(), wheels[1].read_bytes(), "the same inputs gave other bytes")
+        with zipfile.ZipFile(wheels[0]) as archive:
+            names = archive.namelist()
+            info = "argon2_cffi_bindings-26.2.0.dist-info/"
+            first_info = next(i for i, n in enumerate(names) if n.startswith(info))
+            self.assertTrue(all(n.startswith(info) for n in names[first_info:]))
+            self.assertIn(info + "licenses/LICENSE", names)
+            self.assertIn(info + "licenses/extras/libargon2/LICENSE", names)
+            self.assertEqual(0o100755, archive.getinfo("_argon2_cffi_bindings/" + module.name).external_attr >> 16)
+            self.assertEqual(0o100644, archive.getinfo("_argon2_cffi_bindings/__init__.py").external_attr >> 16)
+            self.assertTrue(all(i.date_time == (1980, 1, 1, 0, 0, 0) for i in archive.infolist()))
+            records = set(archive.read(info + "RECORD").decode().splitlines())
+            self.assertIn(info + "RECORD,,", records)
+            for member in (n for n in names if n != info + "RECORD"):
+                digest = base64.urlsafe_b64encode(hashlib.sha256(archive.read(member)).digest()).rstrip(b"=").decode()
+                self.assertIn(f"{member},sha256={digest},{len(archive.read(member))}", records)
 
     def test_bridge_spec_gate_reads_an_expression_body_and_refuses_a_commented_method(self):
         source = SOURCE / "scripts/check-bridge-api-spec.py"

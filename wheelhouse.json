@@ -6,30 +6,33 @@
     "Most entries are prebuilt Android wheels built by the Termux User Repository,",
     "not by us. `url` records where a wheel came from so the provenance chain is",
     "auditable; `sha256` is what pip enforces once the wheel is mirrored into our",
-    "own release. psutil, cryptography and cffi are the three that come another",
-    "way, each described below.",
+    "own release. Six entries come another way, each described below: Termux .deb",
+    "repacks (psutil, cryptography, bcrypt) and wheels compiled here (cffi,",
+    "argon2-cffi-bindings, regex).",
     "",
-    "Nobody publishes an Android wheel of psutil or of cryptography. Their `url`",
-    "is Termux's own package, python-psutil and python-cryptography, built for the",
-    "same interpreter. build-wheelhouse.py checks that .deb against Termux's",
-    "signed index before pinning `source-sha256`, and repacks its files into a",
-    "wheel without changing them. ipykernel requires psutil, so without it the",
-    "Jupyter extension cannot install a kernel. cryptography's compiled module",
-    "links the OpenSSL the APK carries, and the package carries the same three",
-    "licence files as PyPI's own wheel of that version. Termux's pool keeps only",
-    "a package's current revision, so when Termux rebuilds one of the two the",
-    "entry has to be re-pinned; the wheel already on the release stays where it",
-    "is.",
+    "Nobody publishes an Android wheel of psutil, cryptography or bcrypt. Their",
+    "`url` is Termux's own package (python-psutil, python-cryptography,",
+    "python-bcrypt), built for the same interpreter. build-wheelhouse.py checks",
+    "that .deb against Termux's signed index before pinning `source-sha256`, and",
+    "repacks its files into a wheel without changing them. ipykernel requires",
+    "psutil, so without it the Jupyter extension cannot install a kernel.",
+    "cryptography's compiled module links the OpenSSL the APK carries, and both",
+    "cryptography and bcrypt carry the same licence files as PyPI's own wheels of",
+    "those versions. Termux's pool keeps only a package's current revision, so",
+    "when Termux rebuilds one of them the entry has to be re-pinned; the wheel",
+    "already on the release stays where it is.",
     "",
-    "cffi is the one wheel compiled here, by scripts/build-cffi-wheel.py.",
-    "cryptography imports it when it loads, PyPI and the Termux User Repository",
-    "have no Android wheel of it, and Termux's packages get it by compiling it on",
-    "the phone, which a device with no compiler cannot do. `built-from` names",
-    "what went in: PyPI's source distribution, the two Termux packages that give",
-    "the headers and the libraries it links, and the NDK revision. It was built",
-    "once and uploaded to the wheelhouse release, and `url` is that asset, so",
-    "rebuilding the wheelhouse fetches it like any other wheel and needs no",
-    "compiler. Its Python files are cffi's own, unchanged.",
+    "cffi, argon2-cffi-bindings and regex are compiled here, by",
+    "scripts/build-cffi-wheel.py (cffi) and scripts/build-native-wheel.py",
+    "(argon2-cffi-bindings and regex). cryptography and argon2-cffi-bindings",
+    "import cffi when they load, argon2-cffi needs argon2-cffi-bindings, and",
+    "tiktoken needs regex. PyPI and the Termux User Repository have no Android",
+    "wheels for them, and a device with no compiler cannot build their sdists.",
+    "`built-from` names what went in: PyPI's source distribution, the Termux",
+    "package(s) that give the headers and libraries they link, and the NDK",
+    "revision. Each is built once and uploaded to the wheelhouse release, and",
+    "`url` is that asset, so rebuilding the wheelhouse fetches it like any other",
+    "wheel and needs no compiler. Their Python files are upstream's own, unchanged.",
     "",
     "Changing a version is a reviewed diff to this file, deliberately:",
     "there is no scheduled job that moves them, because for these names PyPI has no",
@@ -48,9 +51,14 @@
     "work everywhere else. scripts/build-wheelhouse.py refuses it, and will keep",
     "refusing it until upstream rebuilds, which is how it gets back in.",
     "",
-    "Also held back: lxml. Its wheel links GNU libiconv (LGPL-2.1), libxml2 and",
-    "libxslt statically and carries only lxml's own notices, so re-hosting it would",
-    "redistribute an LGPL library with neither its licence nor an offer of source.",
+    "Also held back: lxml, Pillow, PyNaCl and tokenizers. lxml links GNU libiconv",
+    "(LGPL-2.1), libxml2 and libxslt statically and carries only lxml's own",
+    "notices, so re-hosting it would redistribute an LGPL library with neither",
+    "its licence nor an offer of source. Termux's python-pillow links 11 external",
+    "image/font shared libraries and python-pynacl links libsodium, none of which",
+    "the APK bundles. TUR's tokenizers wheel carries no licence file inside the",
+    "wheel, and its huggingface-hub dependency requires Rust crate hf-xet on",
+    "aarch64 with no Android wheel.",
     "",
     "pandas compiles in UltraJSON, klib and other vendored code whose licences ask",
     "for their notices, and its wheel carries only pandas' own. Unlike lxml's, those",
@@ -64,7 +72,7 @@
   ],
   "python-version": "3.14",
   "openssl-major": "4",
-  "release-tag": "wheels-3.14-3",
+  "release-tag": "wheels-3.14-4",
   "packages": [
     {
       "name": "numpy",
@@ -128,6 +136,61 @@
         ]
       },
       "sha256": "182d7af1fd14c0ba4428ed0dffeef4b03410b8642a2a4a145d01a5b43904a1b7"
+    },
+    {
+      "name": "bcrypt",
+      "version": "5.1.0",
+      "url": "https://mirror.mwt.me/termux/main/pool/main/p/python-bcrypt/python-bcrypt_5.1.0_aarch64.deb",
+      "source-sha256": "fab4948292a2b3e097054920f3caf540d5ed45e7c3998b190c7ce30a413bfdf2",
+      "sha256": "484de107e1ae98b865bd291198f4e72e9abe8b542030b88c0b33465509bbed34"
+    },
+    {
+      "name": "argon2-cffi-bindings",
+      "version": "26.2.0",
+      "url": "https://github.com/rmyndharis/VSCodroid/releases/download/wheels-3.14-4/argon2_cffi_bindings-26.2.0-cp314-cp314-android_24_arm64_v8a.whl",
+      "built-from": {
+        "script": "scripts/build-native-wheel.py",
+        "sdist": "https://files.pythonhosted.org/packages/76/3b/f7bd1daac24c7017b6d09d05c56bb3f71aaae76b2ac4234ed2c00e0dd2d2/argon2_cffi_bindings-26.2.0.tar.gz",
+        "sdist-sha256": "f21ab89bb9850f32b9ca038d9961424bb0d3669d579cbbbfed068cffa6fc0643",
+        "ndk": "27.2.12479018",
+        "headers": [
+          {
+            "url": "https://mirror.mwt.me/termux/main/pool/main/p/python/python_3.14.11_aarch64.deb",
+            "sha256": "d04ae745668ec828ac98aa2761111dc98e3cb7d879a4d1cb13ef0d80022dc1a4"
+          }
+        ]
+      },
+      "sha256": "52c7202bd25d6e602a55ee1825d30edc4d0ef66d594b9ed50ed0e7a868446d37"
+    },
+    {
+      "name": "watchfiles",
+      "version": "1.3.0",
+      "url": "https://github.com/tur-pypi-dists/python3.14-watchfiles/releases/download/v1.3.0/watchfiles-1.3.0-cp314-cp314-android_24_arm64_v8a.whl",
+      "sha256": "976a2a282efa5fef60d89f05eba69c3ab764e82ce591127e232a1fe621dcf9e5"
+    },
+    {
+      "name": "tiktoken",
+      "version": "0.14.0",
+      "url": "https://github.com/tur-pypi-dists/python3.14-tiktoken/releases/download/v0.14.0/tiktoken-0.14.0-cp314-cp314-android_24_arm64_v8a.whl",
+      "sha256": "93fd0d9f15ce87a9884b13a2ec62b13ab11432b85a3f0f9a63425f8d6b10fa00"
+    },
+    {
+      "name": "regex",
+      "version": "2026.12.19",
+      "url": "https://github.com/rmyndharis/VSCodroid/releases/download/wheels-3.14-4/regex-2026.12.19-cp314-cp314-android_24_arm64_v8a.whl",
+      "built-from": {
+        "script": "scripts/build-native-wheel.py",
+        "sdist": "https://files.pythonhosted.org/packages/d9/ba/c90ca0c8ab62bd547a9d200c2402c19147c2247f5deb4e21701474398be0/regex-2026.12.19.tar.gz",
+        "sdist-sha256": "a37cc60c211acc3964e62acea22188636f90c6d4a017e0b1adf171219f7ae724",
+        "ndk": "27.2.12479018",
+        "headers": [
+          {
+            "url": "https://mirror.mwt.me/termux/main/pool/main/p/python/python_3.14.11_aarch64.deb",
+            "sha256": "d04ae745668ec828ac98aa2761111dc98e3cb7d879a4d1cb13ef0d80022dc1a4"
+          }
+        ]
+      },
+      "sha256": "124c1166036fee73152152e066df684e9a71c6d352732e95938e83d88f554b53"
     }
   ]
 }
