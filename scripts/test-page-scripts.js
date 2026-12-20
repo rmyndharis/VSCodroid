@@ -253,8 +253,8 @@ assert.strictEqual(
 const keyInjectorScripts = allRawStrings.filter((r) => r.keyInjectorCtx);
 assert.strictEqual(
     keyInjectorScripts.length,
-    3,
-    `expected 3 raw strings in KeyInjector.kt, found ${keyInjectorScripts.length}`,
+    4,
+    `expected 4 raw strings in KeyInjector.kt, found ${keyInjectorScripts.length}`,
 );
 
 const scriptsToParse = [
@@ -267,8 +267,8 @@ const scriptsToParse = [
 ];
 assert.strictEqual(
     scriptsToParse.length,
-    24,
-    `expected 24 total page scripts to parse, found ${scriptsToParse.length}`,
+    25,
+    `expected 25 total page scripts to parse, found ${scriptsToParse.length}`,
 );
 
 // Rule 4: every non-HTML raw string across the MainActivity modules must be covered by scriptsToParse,

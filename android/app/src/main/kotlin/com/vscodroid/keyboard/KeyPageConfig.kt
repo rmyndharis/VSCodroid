@@ -64,6 +64,7 @@ sealed class KeyItem {
         val isToggle: Boolean = false,
         val alternates: List<AlternateKey> = emptyList(),
         val fixedModifiers: KeyModifiers? = null,
+        val repeatable: Boolean = false,
     ) : KeyItem()
 
     // No description here, deliberately. It used to carry one and nothing ever
@@ -159,10 +160,10 @@ object KeyPages {
     ))
 
     internal val separateArrowButtons: List<KeyItem.Button> = listOf(
-        KeyItem.Button("←", "ArrowLeft", R.string.key_desc_arrow_left),
-        KeyItem.Button("↑", "ArrowUp", R.string.key_desc_arrow_up),
-        KeyItem.Button("↓", "ArrowDown", R.string.key_desc_arrow_down),
-        KeyItem.Button("→", "ArrowRight", R.string.key_desc_arrow_right),
+        KeyItem.Button("←", "ArrowLeft", R.string.key_desc_arrow_left, repeatable = true),
+        KeyItem.Button("↑", "ArrowUp", R.string.key_desc_arrow_up, repeatable = true),
+        KeyItem.Button("↓", "ArrowDown", R.string.key_desc_arrow_down, repeatable = true),
+        KeyItem.Button("→", "ArrowRight", R.string.key_desc_arrow_right, repeatable = true),
     )
 
     val defaults: List<KeyPage> = listOf(
@@ -352,7 +353,7 @@ object KeyPages {
         val firstPage = page1Packed.first()
         val page1Overflow = page1Packed.drop(1).flatMap { it.items }
         return listOf(firstPage) +
-            pack(arrowPage, maxTenths) +
+            packEvenly(arrowPage, maxTenths) +
             pack(page1Overflow + middle, maxTenths) +
             packEvenly(quickActions.items, maxTenths)
     }
@@ -360,11 +361,14 @@ object KeyPages {
     /**
      * Equal-weight [items] in order on the fewest pages that keep each under
      * [maxTenths], distributed evenly so a narrow screen does not strand a
-     * single shortcut key alone on the final page.
+     * single shortcut or arrow key alone on the final page.
      */
     private fun packEvenly(items: List<KeyItem>, maxTenths: Int): List<KeyPage> {
+        if (items.isEmpty()) return emptyList()
         if (items.sumOf { it.weightTenths() } <= maxTenths) return listOf(KeyPage(items))
-        val maxPerPage = (maxTenths / KEY_WEIGHT_TENTHS).coerceAtLeast(1)
+        val itemWeight = items.first().weightTenths()
+        if (items.any { it.weightTenths() != itemWeight }) return pack(items, maxTenths)
+        val maxPerPage = (maxTenths / itemWeight).coerceAtLeast(1)
         val pageCount = (items.size + maxPerPage - 1) / maxPerPage
         val baseSize = items.size / pageCount
         val extra = items.size % pageCount
@@ -397,6 +401,17 @@ object KeyPages {
             tenths += share
         }
         if (current.isNotEmpty()) packed.add(KeyPage(current))
+        // Avoid leaving a single orphan key (for example PgDn alone on 393dp
+        // phones) when pulling one item from the previous page stays within
+        // maxTenths and keeps at least two items on both pages.
+        if (packed.size >= 2 && packed.last().items.size == 1) {
+            val prev = packed[packed.lastIndex - 1].items
+            val tail = packed.last().items
+            if (prev.size >= 3 && prev.last().weightTenths() + tail.sumOf { it.weightTenths() } <= maxTenths) {
+                packed[packed.lastIndex - 1] = KeyPage(prev.dropLast(1))
+                packed[packed.lastIndex] = KeyPage(listOf(prev.last()) + tail)
+            }
+        }
         return packed
     }
 }

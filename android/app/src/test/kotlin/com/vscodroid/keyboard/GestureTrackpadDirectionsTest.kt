@@ -77,12 +77,19 @@ class GestureTrackpadDirectionsTest {
             "separateArrowKeys setter must repack pages with KeyPages.forSmallestWidthDp. It reads:\n$setter",
         )
         assertTrue(
-            setter.contains("setupAdapter()") && setter.contains("setupDots(targetPage)"),
-            "separateArrowKeys setter must rebuild adapter and sync dots to targetPage. It reads:\n$setter",
+            setter.contains("setupDots(targetPage)") &&
+                setter.contains("setupAdapter()") &&
+                setter.contains("updateDots(targetPage)"),
+            "separateArrowKeys setter must rebuild dots, adapter, and sync active dot to targetPage. It reads:\n$setter",
         )
         assertTrue(
-            setter.indexOf("viewPager.setCurrentItem(targetPage, false)") in 0 until setter.indexOf("setupDots(targetPage)"),
-            "separateArrowKeys setter must sync dots after setCurrentItem so unchanged indices keep the active dot. It reads:\n$setter",
+            setter.indexOf("setupDots(targetPage)") in 0 until setter.indexOf("setupAdapter()") &&
+                setter.indexOf("viewPager.setCurrentItem(targetPage, false)") in 0 until setter.indexOf("updateDots(targetPage)"),
+            "separateArrowKeys setter must build dots before setupAdapter and sync active dot after setCurrentItem. It reads:\n$setter",
+        )
+        assertTrue(
+            setter.contains("repacking = true") && setter.contains("repacking = false"),
+            "separateArrowKeys setter must suppress transient TalkBack announcements during repack. It reads:\n$setter",
         )
         assertTrue(
             setter.contains("coerceAtMost(pages.lastIndex)") &&
@@ -98,8 +105,16 @@ class GestureTrackpadDirectionsTest {
         )
         assertTrue(
             onConfig.contains("setupDots(targetPage)") &&
-                onConfig.indexOf("viewPager.setCurrentItem(targetPage, false)") in 0 until onConfig.indexOf("setupDots(targetPage)"),
-            "ExtraKeyRow.onConfigurationChanged must also sync dots to targetPage after setCurrentItem. It reads:\n$onConfig",
+                onConfig.indexOf("setupDots(targetPage)") in 0 until onConfig.indexOf("setupAdapter()") &&
+                onConfig.indexOf("viewPager.setCurrentItem(targetPage, false)") in 0 until onConfig.indexOf("updateDots(targetPage)") &&
+                onConfig.contains("repacking = true") && onConfig.contains("repacking = false"),
+            "ExtraKeyRow.onConfigurationChanged must rebuild dots before setupAdapter, sync after setCurrentItem, and guard announcements. It reads:\n$onConfig",
+        )
+
+        val pageText = SourceScan.body(source, "private fun pageIndicatorText(position: Int): String")
+        assertTrue(
+            pageText.contains("pages.size") && !pageText.contains("dots.size"),
+            "pageIndicatorText must format pages.size rather than dots.size so counts are never stale. It reads:\n$pageText",
         )
     }
 }

@@ -116,6 +116,8 @@ function scriptOf(declaration) {
 
 const RELEASE_OPEN = SOURCE.findIndex((l) => l.startsWith('private val RELEASE_MODIFIERS_JS = """'));
 const RELEASE = RELEASE_OPEN === -1 ? null : rawString(RELEASE_OPEN, 'RELEASE_MODIFIERS_JS');
+const BLUR_UNDO_OPEN = SOURCE.findIndex((l) => l.startsWith('private val BLUR_NON_EDITOR_FOR_UNDO_JS = """'));
+const BLUR_UNDO = BLUR_UNDO_OPEN === -1 ? null : rawString(BLUR_UNDO_OPEN, 'BLUR_NON_EDITOR_FOR_UNDO_JS');
 
 /** `js` with `$RELEASE_MODIFIERS_JS` and the other `fills` put in, refusing any it does not know. */
 function fill(js, fills) {
@@ -304,7 +306,12 @@ function newPage({ emitter = true } = {}) {
  * than at the focused element.
  */
 function announce(page, key, code, keyCode, mods = {}) {
+    const isWorkbenchUndo = !!mods.workbench && key === 'z' && !!mods.ctrl && !mods.alt && !mods.shift && !mods.meta;
+    if (isWorkbenchUndo) {
+        assert.ok(BLUR_UNDO, 'BLUR_NON_EDITOR_FOR_UNDO_JS is missing from KeyInjector.kt');
+    }
     vm.runInContext(fill(ANNOUNCE, {
+        '$blurNonEditorForUndoJs': isWorkbenchUndo ? BLUR_UNDO : '',
         '$dispatchAt': mods.workbench ? DISPATCH.workbench : DISPATCH.focused,
         '${jsKey}': JSON.stringify(key),
         '${jsCode}': JSON.stringify(code),
@@ -1184,6 +1191,53 @@ for (const [view, keeps] of [['Quick Open', false], ['a view that keeps the focu
         JSON.stringify(term.sent()), JSON.stringify(['a', 'b', '\x03'])]);
     cases.push(['and spends the latch', page.window.__vscodroid.ctrl, false]);
 }
+
+// Quick Actions ^Z (Ctrl+Z with toWorkbench) blurs a non-editor activeElement
+// (such as xterm-helper-textarea or a Find widget input) when a visible Monaco
+// editor exists, so CoreEditingCommands.Undo reaches the editor, while leaving
+// an already-focused Monaco editor or a terminal with no visible editor alone.
+function testWorkbenchUndoBlur({ inEditor, inFindWidget, hasVisibleEditor }) {
+    const page = newPage();
+    let blurred = false;
+    let activeAtKeydown = null;
+    const activeEl = {
+        tagName: 'TEXTAREA',
+        closest(sel) {
+            if (sel === '.monaco-editor') return inEditor ? {} : null;
+            if (sel === '.find-widget') return inFindWidget ? {} : null;
+            return null;
+        },
+        blur() {
+            blurred = true;
+            page.document.activeElement = page.document.body;
+        },
+        dispatchEvent() {},
+    };
+    page.document.activeElement = activeEl;
+    page.document.querySelectorAll = (sel) => {
+        if (sel === '.editor-instance .monaco-editor') {
+            return hasVisibleEditor ? [{ offsetParent: {} }] : [{ offsetParent: null }];
+        }
+        return [];
+    };
+    page.window.addEventListener('keydown', (e) => {
+        if (e.key === 'z' && e.ctrlKey) activeAtKeydown = page.document.activeElement;
+    });
+    announce(page, 'z', 'KeyZ', 90, { ctrl: true, workbench: true });
+    return [blurred, activeAtKeydown === page.document.body];
+}
+cases.push(['Quick Actions ^Z from terminal with visible editor blurs terminal before keydown',
+    JSON.stringify(testWorkbenchUndoBlur({ inEditor: false, inFindWidget: false, hasVisibleEditor: true })),
+    JSON.stringify([true, true])]);
+cases.push(['Quick Actions ^Z from Find widget inside editor blurs Find widget before keydown',
+    JSON.stringify(testWorkbenchUndoBlur({ inEditor: true, inFindWidget: true, hasVisibleEditor: true })),
+    JSON.stringify([true, true])]);
+cases.push(['Quick Actions ^Z from Monaco editor text surface keeps editor focused',
+    JSON.stringify(testWorkbenchUndoBlur({ inEditor: true, inFindWidget: false, hasVisibleEditor: true })),
+    JSON.stringify([false, false])]);
+cases.push(['Quick Actions ^Z from terminal with no visible editor does not blur terminal',
+    JSON.stringify(testWorkbenchUndoBlur({ inEditor: false, inFindWidget: false, hasVisibleEditor: false })),
+    JSON.stringify([false, false])]);
 
 cases.push(['no timer threw', timerErrors.join('; '), '']);
 

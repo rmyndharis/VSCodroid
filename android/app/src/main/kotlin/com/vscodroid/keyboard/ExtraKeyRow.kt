@@ -143,11 +143,12 @@ class ExtraKeyRow @JvmOverloads constructor(
         includeFontPadding = false
         // One line, whatever the font scale. This sits in a horizontal
         // LinearLayout with WRAP_CONTENT width, so it is measured against
-        // whatever the dots left over: on a 320dp phone that is 7 dots plus an
-        // 8dp margin against "Ctrl+Alt+Shift" at the largest accessibility font
-        // scale, and a second line would take the band past the floor reserved
-        // for it and resize the WebView on every latch again. Ellipsized rather
-        // than clipped so the cut is legible as a cut.
+        // whatever the dots left over: on a 320dp phone that is 9 dots (or 10
+        // with separate arrows) plus an 8dp margin against "Ctrl+Alt+Shift" at
+        // the largest accessibility font scale, and a second line would take
+        // the band past the floor reserved for it and resize the WebView on
+        // every latch again. Ellipsized rather than clipped so the cut is
+        // legible as a cut.
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
         visibility = View.GONE
@@ -160,6 +161,9 @@ class ExtraKeyRow @JvmOverloads constructor(
     }
 
     private lateinit var adapter: KeyPageAdapter
+
+    /** True while [separateArrowKeys] or [onConfigurationChanged] rebuilds the pager. */
+    private var repacking = false
 
     /** The alternates window, while one is open. See [showLongPressPopup]. */
     private var longPressPopup: LongPressPopup? = null
@@ -477,9 +481,15 @@ class ExtraKeyRow @JvmOverloads constructor(
             val selectedPage = viewPager.currentItem
             pages = KeyPages.forSmallestWidthDp(resources.configuration.smallestScreenWidthDp, value)
             val targetPage = selectedPage.coerceAtMost(pages.lastIndex)
-            setupAdapter()
-            viewPager.setCurrentItem(targetPage, false)
-            setupDots(targetPage)
+            repacking = true
+            try {
+                setupDots(targetPage)
+                setupAdapter()
+                viewPager.setCurrentItem(targetPage, false)
+                updateDots(targetPage)
+            } finally {
+                repacking = false
+            }
             requestLayout()
             ViewCompat.requestApplyInsets(this)
         }
@@ -606,6 +616,7 @@ class ExtraKeyRow @JvmOverloads constructor(
         dotContainer.removeAllViews()
         dots.clear()
 
+        val dotMarginPx = dpToPx(if (pageCount > 10) 2 else 4)
         for (i in 0 until pageCount) {
             val size = dpToPx(DOT_SIZE_DP)
             val dot = ImageView(context).apply {
@@ -615,8 +626,8 @@ class ExtraKeyRow @JvmOverloads constructor(
                 }
                 setImageDrawable(drawable)
                 layoutParams = LayoutParams(size, size).apply {
-                    marginStart = dpToPx(4)
-                    marginEnd = dpToPx(4)
+                    marginStart = dotMarginPx
+                    marginEnd = dotMarginPx
                 }
                 // One 8dp circle a page, saying which one is showing in colour
                 // and in nothing else. A screen reader stopped on each of them
@@ -661,8 +672,8 @@ class ExtraKeyRow @JvmOverloads constructor(
      */
     private fun pageIndicatorText(position: Int): String {
         val held = latchedModifierLabel(ctrlActive, altActive, shiftActive)
-            ?: return context.getString(R.string.key_page_indicator, position + 1, dots.size)
-        return context.getString(R.string.key_page_indicator_held, position + 1, dots.size, held)
+            ?: return context.getString(R.string.key_page_indicator, position + 1, pages.size)
+        return context.getString(R.string.key_page_indicator_held, position + 1, pages.size, held)
     }
 
     private fun setupPageChangeCallback() {
@@ -673,8 +684,11 @@ class ExtraKeyRow @JvmOverloads constructor(
                 // focus nowhere, so the description written above is only read
                 // by someone who goes looking for the dots. Said out loud, it
                 // is the only signal that the keys under the finger changed.
-                // The call is inert when no service is listening.
-                dotContainer.announceForAccessibility(pageIndicatorText(position))
+                // Programmatic repacks suppress this so TalkBack does not hear
+                // a transient page 1 or stale count while the adapter swaps.
+                if (!repacking) {
+                    dotContainer.announceForAccessibility(pageIndicatorText(position))
+                }
             }
 
             override fun onPageScrollStateChanged(state: Int) {
@@ -715,7 +729,9 @@ class ExtraKeyRow @JvmOverloads constructor(
             }
             else -> {
                 sendKeyPress(keyInjector, key, button.fixedModifiers, KeyModifiers(ctrlActive, altActive, shiftActive))
-                resetModifiersIfNeeded()
+                if (!button.isRepeating) {
+                    resetModifiersIfNeeded()
+                }
             }
         }
     }
@@ -797,9 +813,15 @@ class ExtraKeyRow @JvmOverloads constructor(
             }
         }
         val targetPage = selectedPage.coerceAtMost(pages.lastIndex)
-        setupAdapter()
-        viewPager.setCurrentItem(targetPage, false)
-        setupDots(targetPage)
+        repacking = true
+        try {
+            setupDots(targetPage)
+            setupAdapter()
+            viewPager.setCurrentItem(targetPage, false)
+            updateDots(targetPage)
+        } finally {
+            repacking = false
+        }
         requestLayout()
         ViewCompat.requestApplyInsets(this)
         Logger.d(tag, "Repacked into ${pages.size} pages for ${newConfig.smallestScreenWidthDp}dp")
