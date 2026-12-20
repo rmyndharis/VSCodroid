@@ -214,6 +214,8 @@ REQUIRED_STEPS = {
         "Check the move helper with the host compiler",
         "Check release version declarations are read exactly",
         "Check packaging and device maintenance commands offline",
+        "Check Play Store release notes",
+        "Check Play Store upload helper offline",
         "Check the toolchain manifest is written and signed as the app reads it",
         "Check native shim behavior",
         "Check the release refuses a server built from other inputs",
@@ -284,6 +286,8 @@ REQUIRED_STEPS = {
         "Check the device run record gate still refuses what it exists to refuse",
         "Check release version declarations are read exactly",
         "Check packaging and device maintenance commands offline",
+        "Check Play Store release notes",
+        "Check Play Store upload helper offline",
         "Check native shim behavior",
         "Check the bundled JavaScript runtime",
         "Check the gates still refuse what they exist to refuse",
@@ -313,6 +317,7 @@ REQUIRED_STEPS = {
         "Sign toolchain digest manifest",
         "Require every artifact, and report its size",
         "Generate checksums",
+        "Upload AAB and native symbols to Google Play",
     ),
 }
 
@@ -333,6 +338,7 @@ ALLOWED_CONDITIONS = {
         "Remove the decoded keystore": "always()",
         # The publishing job, whose gate the fourth rule asks about as well.
         "github-release": "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
+        "play-release": "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
     },
 }
 
@@ -769,6 +775,33 @@ def keystore_cleanup_problems(doc):
     return bad
 
 
+def play_publish_gate_problems(doc):
+    """Verify release.yml's play-release job cannot run on workflow_dispatch dry runs."""
+    bad = []
+    job = (doc.get("jobs") or {}).get("play-release")
+    if not isinstance(job, dict):
+        return bad
+    gate = str(job.get("if") or "")
+    expected = ALLOWED_CONDITIONS["release.yml"]["play-release"]
+    if "workflow_dispatch" in gate or not required_event_gate(gate) or gate != expected:
+        bad.append(
+            f"release.yml: job play-release carries if: {gate!r} instead of {expected!r}, "
+            "so a dispatched dry run could upload to Google Play"
+        )
+    if job.get("environment") != "release":
+        bad.append("release.yml: job play-release must run in environment: release")
+    perms = job.get("permissions")
+    if not isinstance(perms, dict) or perms.get("id-token") != "write" or perms.get("contents") == "write":
+        bad.append(
+            "release.yml: job play-release must declare permissions with id-token: write and without contents: write"
+        )
+    needs = job.get("needs") or []
+    needs_set = {needs} if isinstance(needs, str) else set(needs)
+    if not {"build-release", "github-release"} <= needs_set:
+        bad.append("release.yml: job play-release must need both build-release and github-release")
+    return bad
+
+
 def pushes_to_branches(doc) -> bool:
     """Whether the workflow runs for a push to a branch, not only for a pushed tag."""
     raw = doc.get("on", doc.get(True))
@@ -1182,9 +1215,24 @@ def self_test() -> int:
     if not keystore_cleanup_problems(bad_early_cleanup):
         print("  FAIL   self-test: keystore cleanup placed before signing was admitted")
         return 1
+    if play_publish_gate_problems(every["release.yml"]):
+        print(f"  FAIL   self-test: release.yml play-release gate was refused as it stands: {play_publish_gate_problems(every['release.yml'])[0]}")
+        return 1
+    for label, edit in (
+        ("play-release without if", lambda d: d["jobs"]["play-release"].pop("if", None)),
+        ("play-release with wrong environment", lambda d: d["jobs"]["play-release"].update(environment="other")),
+        ("play-release with contents: write", lambda d: d["jobs"]["play-release"]["permissions"].update(contents="write")),
+        ("play-release without github-release dependency", lambda d: d["jobs"]["play-release"].update(needs=["build-release"])),
+    ):
+        edited = copy.deepcopy(every["release.yml"])
+        edit(edited)
+        if not play_publish_gate_problems(edited):
+            print(f"  FAIL   self-test: {label} was admitted")
+            return 1
     print(f"  ok     self-test: {len(superseding) + len(refused_by_design)} concurrency blocks that would "
           f"leave a commit with a cancelled run are refused, {len(admitted_by_design)} that cannot are admitted")
     print("  ok     self-test: release.yml keystore cleanup requires always(), post-signing order, and rm -f android/keystore.jks")
+    print("  ok     self-test: release.yml play-release requires tag-push gate, environment: release, id-token: write, and github-release dependency")
     return 0
 
 
@@ -1213,6 +1261,7 @@ def main() -> int:
         if path.name == "release.yml":
             failures.extend(first_gate_problems(doc))
             failures.extend(keystore_cleanup_problems(doc))
+            failures.extend(play_publish_gate_problems(doc))
         failures.extend(verification_problems(path.name, doc))
         failures.extend(unbounded_refreshes(path.name, doc))
         failures.extend(concurrency_problems(path.name, doc))

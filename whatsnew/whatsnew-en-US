@@ -1,0 +1,7 @@
+What's new in 1.14.1:
+- Faster startup and lower idle battery use: stopped background polling loops and unused webview timers
+- Fixed terminal, file explorer, and extension errors when a project lives on an external/SAF folder
+- Fixed OAuth sign-in callbacks for extensions and custom browser links
+- Improved recovery after app crash or background kill, including cleaner process cleanup
+- Tightened loopback security and crash report redaction
+- General stability and reliability fixes

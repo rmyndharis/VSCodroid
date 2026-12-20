@@ -1,0 +1,182 @@
+name: Upload to Google Play
+
+# Manual workflow for uploading an already-published GitHub Release (or
+# re-uploading after a transient Play API failure) to Google Play Console.
+# Reuses the exact signed app-release.aab and app-release-symbols.zip from
+# the tag's GitHub Release after verifying their SHA-256 digests against
+# checksums.sha256, so nothing is rebuilt and no signing keystore is needed.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to upload (for example, v1.14.1)"
+        required: true
+        type: string
+      track:
+        description: "Target Google Play track"
+        required: true
+        default: production
+        type: choice
+        options:
+          - production
+          - beta
+          - alpha
+          - internal
+      status:
+        description: "Release status on the target track"
+        required: true
+        default: draft
+        type: choice
+        options:
+          - draft
+          - inProgress
+          - completed
+          - halted
+      user_fraction:
+        description: "Staged rollout fraction (0 < f < 1, required only when status is inProgress)"
+        required: false
+        default: ""
+        type: string
+      changes_not_sent_for_review:
+        description: "Commit mode for changesNotSentForReview (auto applies only to draft; non-draft resolves auto to false)"
+        required: true
+        default: auto
+        type: choice
+        options:
+          - auto
+          - "false"
+          - "true"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: play-upload-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    name: Upload Release to Google Play
+    runs-on: ubuntu-latest
+    # Runs inside the reviewer-protected `release` environment, which restricts
+    # deployments to `main` and `v*` tags and matches the GCP Workload Identity
+    # Federation attribute condition (`assertion.environment == 'release'`).
+    environment: release
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download and verify release assets from GitHub Release
+        id: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::Invalid tag '$TAG'; expected a v-prefixed release tag such as v1.14.1"; exit 1 ;;
+          esac
+          if ! printf '%s' "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Tag '$TAG' does not match expected semantic version tag format"
+            exit 1
+          fi
+
+          git rev-parse --verify -q "refs/tags/$TAG" >/dev/null || {
+            echo "::error::Tag $TAG does not exist in this repository."
+            exit 1
+          }
+          git rev-parse --verify -q refs/remotes/origin/main >/dev/null || {
+            echo "::error::Missing refs/remotes/origin/main; cannot verify $TAG ancestry."
+            exit 1
+          }
+          if ! git merge-base --is-ancestor "refs/tags/$TAG" refs/remotes/origin/main; then
+            echo "::error::Tag $TAG is not an ancestor of origin/main; refusing to upload an unmerged tag."
+            exit 1
+          fi
+
+          gradle_src=$(git show "$TAG:android/app/build.gradle.kts")
+          version_name=$(printf '%s\n' "$gradle_src" | grep -m1 -E '^[[:space:]]*versionName = ' | sed -n -E 's@^[[:space:]]*versionName = "([^"]*)"[[:space:]]*(//.*)?$@\1@p')
+          version_code=$(printf '%s\n' "$gradle_src" | grep -m1 -E '^[[:space:]]*versionCode = ' | sed -n -E 's@^[[:space:]]*versionCode = ([0-9]+)[[:space:]]*(//.*)?$@\1@p')
+          expected_name="${TAG#v}"
+          if [ -z "$version_name" ] || [ -z "$version_code" ] || [ "$version_name" != "$expected_name" ]; then
+            echo "::error::Tag $TAG disagrees with android/app/build.gradle.kts (versionName='$version_name', versionCode='$version_code')."
+            exit 1
+          fi
+
+          rm -rf release-assets
+          mkdir -p release-assets
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir release-assets \
+            --pattern app-release.aab \
+            --pattern app-release-symbols.zip \
+            --pattern checksums.sha256
+
+          (
+            cd release-assets
+            matched=$(grep -E '^[0-9a-f]{64}  (app-release\.aab|app-release-symbols\.zip)$' checksums.sha256 || true)
+            count=$(printf '%s\n' "$matched" | grep -c . || true)
+            if [ "$count" -ne 2 ]; then
+              echo "::error::checksums.sha256 on $TAG did not list both app-release.aab and app-release-symbols.zip"
+              exit 1
+            fi
+            printf '%s\n' "$matched" | sha256sum -c -
+          )
+
+          if git cat-file -e "$TAG:whatsnew/whatsnew-en-US" 2>/dev/null; then
+            git archive "$TAG" whatsnew | tar -x -C release-assets
+            whatsnew_dir="release-assets/whatsnew"
+          else
+            echo "note: tag $TAG predates whatsnew/; using whatsnew/ from $GITHUB_REF_NAME"
+            whatsnew_dir="whatsnew"
+          fi
+          python3 scripts/check-play-whatsnew.py "$whatsnew_dir"
+
+          {
+            echo "version_name=$version_name"
+            echo "version_code=$version_code"
+            echo "whatsnew_dir=$whatsnew_dir"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload AAB and native symbols to Google Play
+        env:
+          GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+          GCP_PLAY_SERVICE_ACCOUNT: ${{ secrets.GCP_PLAY_SERVICE_ACCOUNT }}
+          TRACK: ${{ inputs.track }}
+          STATUS: ${{ inputs.status }}
+          USER_FRACTION: ${{ inputs.user_fraction }}
+          REVIEW_MODE: ${{ inputs.changes_not_sent_for_review }}
+          VERSION_NAME: ${{ steps.assets.outputs.version_name }}
+          VERSION_CODE: ${{ steps.assets.outputs.version_code }}
+          WHATSNEW_DIR: ${{ steps.assets.outputs.whatsnew_dir }}
+        run: |
+          set -euo pipefail
+          review_mode="$REVIEW_MODE"
+          if [ "$review_mode" = "auto" ] && [ "$STATUS" != "draft" ]; then
+            echo "note: resolving changes_not_sent_for_review=auto to false for non-draft status '$STATUS'"
+            review_mode="false"
+          fi
+          args=(
+            --package com.vscodroid
+            --aab release-assets/app-release.aab
+            --symbols release-assets/app-release-symbols.zip
+            --whatsnew-dir "$WHATSNEW_DIR"
+            --track "$TRACK"
+            --status "$STATUS"
+            --release-name "$VERSION_NAME"
+            --expected-version-code "$VERSION_CODE"
+            --changes-not-sent-for-review "$review_mode"
+          )
+          if [ -n "$USER_FRACTION" ]; then
+            args+=(--user-fraction "$USER_FRACTION")
+          fi
+          python3 scripts/publish-google-play.py "${args[@]}"

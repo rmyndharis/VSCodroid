@@ -48,7 +48,8 @@ flowchart TD
 flowchart TD
   REPO["GitHub Repository"] --> B1["Pull request to main, and every push to main<br/>build.yml: debug APK, unit tests, instrumented suite compiled<br/>lint.yml: Android lint and the repository self-checks"]
   REPO --> B2["A pull request or push to main touching any of 12 build-configuration, keep-rule, or app-source paths<br/>r8.yml: R8, the resource shrinker, lintVitalRelease, and scripts/verify-r8-keeps.py"]
-  REPO --> B3["Tag v*<br/>release.yml: published server checked against this commit, then signed AAB and APK, toolchain ZIPs, GitHub Release"]
+  REPO --> B3["Tag v*<br/>release.yml: published server checked against this commit, then signed AAB and APK, toolchain ZIPs, GitHub Release, and Google Play production draft"]
+  REPO --> B7["Dispatched by hand on main or a v* tag<br/>play-upload.yml: uploads an existing GitHub Release AAB, native symbols, and whatsnew/ notes to Google Play"]
   REPO --> B4["Push to main touching docs/site, the user guide, the privacy policy or the changelog, a finished release.yml run, Monday 04:17 UTC, or by hand<br/>pages.yml: publishes the usage site"]
   REPO --> B5["r8.yml: Monday 03:00 UTC, pushes to main, pull requests, or by hand<br/>patch-drift.yml: Monday 04:00 UTC, or by hand"]
   REPO --> B6["Dispatched by hand on a VS Code bump, arm64 runner<br/>build-vscode-oss.yml: builds the server once per version"]
@@ -238,6 +239,9 @@ cd android
 2. Add (or verify) all five secrets inside the `release` environment: `TOOLCHAIN_SIGNING_KEY_PEM`, `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`.
 3. Confirm the `release` environment deployment protection rules restrict deployments to `main` and `v*` tags with required reviewers enabled.
 4. Open **Settings > Secrets and variables > Actions > Repository secrets** and delete any repository-level copies of `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` so non-`release` workflows and branches cannot read them.
+
+**Keyless Google Play upload credentials (`release` environment)**:
+`release.yml` (`play-release`) and `play-upload.yml` authenticate to the Google Play Android Developer API with zero static private keys via Google Cloud Workload Identity Federation (GitHub Actions OIDC -> Google STS -> IAM Credentials `generateAccessToken`). The `release` environment stores `GCP_WIF_PROVIDER` and `GCP_PLAY_SERVICE_ACCOUNT`, and the GCP OIDC provider condition restricts token exchange to `assertion.repository == 'rmyndharis/VSCodroid' && assertion.environment == 'release'`.
 
 ---
 
@@ -454,7 +458,10 @@ naming the version a user installed.
 1. Rename the CHANGELOG's `## [Unreleased]` heading to `## [X.Y.Z] - YYYY-MM-DD`,
    open a fresh empty `## [Unreleased]` above it, and move the link definitions
    at the foot of the file with it: `[Unreleased]` now compares vX.Y.Z...HEAD,
-   and a new `[X.Y.Z]` line compares the previous tag with vX.Y.Z
+   and a new `[X.Y.Z]` line compares the previous tag with vX.Y.Z. Also update
+   the Play Store release notes in `whatsnew/whatsnew-en-US` and
+   `whatsnew/whatsnew-id` (max 500 characters each; validated by
+   `scripts/check-play-whatsnew.py`)
 2. Bump versionName and versionCode together in android/app/build.gradle.kts. The same version is written by hand in docs/04-TECHNICAL_SPEC.md (the `versionCode` and `versionName` block), in the `versionCode` and `versionName` block under this plan's release steps, and as the placeholder of `VSCodroid Version` in .github/ISSUE_TEMPLATE/bug_report.yml; change all four, since scripts/check-version-copies.py (lint.yml and release.yml) refuses a copy that differs from build.gradle.kts.
    release.yml refuses a tag that disagrees with versionName, and refuses a
    versionCode that is not greater than the previous v* tag's
@@ -558,12 +565,17 @@ naming the version a user installed.
    `[minified]` entry in `DEVICE_RUN_RECORD` on the tag (`check-device-run-record.py --tag`),
    along with `check-unit-test-skips.py`, the 14 `packagingGates`, `verify-r8-keeps.py`,
    and `checkBundleSize`, signs the AAB and the APK, attaches the toolchain ZIPs
-   and the build manifest, and publishes the release
-6. Upload the AAB to Play and start the staged rollout in 6.2. Google Play
-   approved the All files access (`MANAGE_EXTERNAL_STORAGE`) declaration for
-   v1.13.0 (recorded 2026-12-14); if a future release changes how All files
-   access is used, update the Permissions Declaration Form in Play Console
-   before rollout (5.3)
+   and the build manifest, publishes the GitHub Release, and stages the AAB,
+   native symbols, and `whatsnew/` notes as a draft on the Google Play
+   production track (`play-release`)
+6. Review the staged draft in Google Play Console and start the staged rollout
+   in 6.2. To upload or backfill an already-published tag without rebuilding,
+   dispatch `play-upload.yml` on `main` (for example,
+   `gh workflow run play-upload.yml --ref main -f tag=vX.Y.Z -f track=production -f status=draft`).
+   Google Play approved the All files access (`MANAGE_EXTERNAL_STORAGE`)
+   declaration for v1.13.0 (recorded 2026-12-14); if a future release changes
+   how All files access is used, update the Permissions Declaration Form in Play
+   Console before rollout (5.3)
 ```
 
 Step 1 is gated on the tag path. The "Check the tag matches the app version"
