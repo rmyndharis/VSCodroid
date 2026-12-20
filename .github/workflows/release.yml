@@ -368,7 +368,7 @@ jobs:
           node-version: "24"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           # Pinned to a non-commercial value, not left to the default.
           #
@@ -1463,7 +1463,7 @@ jobs:
       # and those describe its decisions, not a stack trace; r8.yml keeps the
       # whole directory for exactly that purpose.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           generate_release_notes: ${{ steps.release-notes.outputs.generate == 'true' }}
           # Defaults to false, which is how a release publishes one asset short
