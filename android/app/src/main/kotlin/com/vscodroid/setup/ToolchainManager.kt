@@ -555,12 +555,19 @@ class ToolchainManager(internal val context: Context) {
 
         Logger.d(tag, "Pack $packName: status=$status, $downloaded/$totalBytes ($percent%)")
 
-        if (status != AssetPackStatus.COMPLETED && status != AssetPackStatus.FAILED) {
-            report(packName, status, percent)
-        }
-
         @SuppressLint("SwitchIntDef")
         when (status) {
+            AssetPackStatus.PENDING,
+            AssetPackStatus.DOWNLOADING,
+            AssetPackStatus.TRANSFERRING,
+            AssetPackStatus.WAITING_FOR_WIFI,
+            AssetPackStatus.CANCELED -> {
+                report(packName, status, percent)
+            }
+            AssetPackStatus.REQUIRES_USER_CONFIRMATION -> {
+                Logger.w(tag, "Pack $packName requires user confirmation")
+                report(packName, status, percent)
+            }
             AssetPackStatus.COMPLETED -> {
                 ioExecutor.execute {
                     try {
@@ -568,6 +575,12 @@ class ToolchainManager(internal val context: Context) {
                         val assetsPath = location?.assetsPath()
                         if (assetsPath != null) {
                             installDeliveredPack(packName, File(assetsPath))
+                        } else if (isCompletedDeliveryAlreadyInstalled(packName)) {
+                            Logger.i(
+                                tag,
+                                "Ignoring duplicate COMPLETED for already-installed $packName after pack release",
+                            )
+                            report(packName, AssetPackStatus.COMPLETED, 100)
                         } else {
                             Logger.e(tag, "No assetsPath for completed pack $packName")
                             fail(packName, ToolchainFailure.INTERNAL)
@@ -583,10 +596,26 @@ class ToolchainManager(internal val context: Context) {
                 Logger.e(tag, "Pack $packName download failed: errorCode=$code")
                 fail(packName, toolchainFailureFor(code))
             }
-            AssetPackStatus.REQUIRES_USER_CONFIRMATION -> {
-                Logger.w(tag, "Pack $packName requires user confirmation")
+            AssetPackStatus.NOT_INSTALLED,
+            AssetPackStatus.UNKNOWN -> {
+                // Play emits NOT_INSTALLED after removePack() frees its duplicate asset pack
+                // cache, and UNKNOWN when it has no active session for a pack. Forwarding
+                // either status collides with VSCodroid's internal onStateChange meanings
+                // (completed uninstall and declined install/removal).
+                Logger.d(tag, "Ignoring non-actionable Play status $status for $packName")
             }
-            else -> { /* DOWNLOADING, PENDING, WAITING_FOR_WIFI, etc., just report progress */ }
+            else -> {
+                Logger.w(tag, "Ignoring unrecognized Play status $status for $packName")
+            }
+        }
+    }
+
+    private fun isCompletedDeliveryAlreadyInstalled(packName: String): Boolean {
+        if (synchronized(this) { packName in playRequests }) return false
+        if (packIsBeingInstalled(packName)) return false
+        val shortName = toolchainShortName(packName)
+        return synchronized(stateLock) {
+            shortName in getInstalledToolchains() && !installIsPending(packName)
         }
     }
 

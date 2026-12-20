@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Copying from the Integrated Terminal now falls back to Android's system clipboard when WebView rejects `navigator.clipboard.writeText()`.
 - Repacking the Extra Key Row on layout or configuration changes now keeps the page indicator dots and TalkBack page label synchronized with the active page.
+- Play Asset Delivery toolchain installs (such as C/C++) no longer lose their Installed status and revert to Install after the duplicate asset pack cache is removed.
 
 ## [1.14.1] - 2026-12-19
 
