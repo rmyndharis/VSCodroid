@@ -292,6 +292,14 @@ jobs:
       - name: Check packaging and device maintenance commands offline
         run: python3 scripts/test-maintenance-scripts.py
 
+      - name: Check Play Store release notes
+        run: |
+          python3 scripts/check-play-whatsnew.py --self-test
+          python3 scripts/check-play-whatsnew.py
+
+      - name: Check Play Store upload helper offline
+        run: python3 scripts/test-publish-google-play.py
+
       # The script release.yml signs the toolchain manifest with. Its self-test
       # writes, signs and checks manifests in a throwaway tree with throwaway
       # keys, and holds every way the secret and the embedded key can disagree

@@ -535,6 +535,14 @@ jobs:
       - name: Check packaging and device maintenance commands offline
         run: python3 scripts/test-maintenance-scripts.py
 
+      - name: Check Play Store release notes
+        run: |
+          python3 scripts/check-play-whatsnew.py --self-test
+          python3 scripts/check-play-whatsnew.py
+
+      - name: Check Play Store upload helper offline
+        run: python3 scripts/test-publish-google-play.py
+
       - name: Check native shim behavior
         run: python3 scripts/test-native-shims.py
 
@@ -1482,3 +1490,50 @@ jobs:
             artifacts/**/app-release-symbols.zip
             artifacts/checksums.sha256
             artifacts/build-manifest.txt
+
+  play-release:
+    name: Google Play Draft
+    runs-on: ubuntu-latest
+    needs:
+      - build-release
+      - github-release
+    # Same tag-push allowlist gate as github-release so a workflow_dispatch
+    # dry run never uploads to Google Play. Stages a draft release on the
+    # production track with native debug symbols and whatsnew/ notes so the
+    # staged rollout (6.2) is still started deliberately in Play Console.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-artifacts
+          path: artifacts
+
+      - name: Upload AAB and native symbols to Google Play
+        env:
+          GCP_WIF_PROVIDER: ${{ secrets.GCP_WIF_PROVIDER }}
+          GCP_PLAY_SERVICE_ACCOUNT: ${{ secrets.GCP_PLAY_SERVICE_ACCOUNT }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/publish-google-play.py \
+            --package com.vscodroid \
+            --aab artifacts/android/app/build/outputs/bundle/release/app-release.aab \
+            --symbols artifacts/android/app/build/outputs/bundle/release/app-release-symbols.zip \
+            --whatsnew-dir whatsnew \
+            --gradle-file android/app/build.gradle.kts \
+            --track production \
+            --status draft \
+            --release-name "${TAG#v}" \
+            --changes-not-sent-for-review auto
