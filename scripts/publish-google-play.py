@@ -900,23 +900,29 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 
         symbols_uploaded = False
         if args.symbols is not None and symbols_size is not None:
-            resumable_upload(
-                opener=opener,
-                init_url=(
-                    f"{api_base}/upload/androidpublisher/v3/applications/{pkg_quoted}/"
-                    f"edits/{edit_quoted}/apks/{version_code}/deobfuscationFiles/nativeCode"
-                    f"?uploadType=resumable"
-                ),
-                file_path=args.symbols,
-                file_size=symbols_size,
-                access_token=access_token,
-                label=args.symbols.name,
-                chunk_size=args.chunk_size,
-                timeout=args.timeout,
-                max_retries=args.max_retries,
-                retry_delay=args.retry_delay,
-            )
-            symbols_uploaded = True
+            if reused_existing_bundle:
+                print(
+                    f"  skipping native symbols upload for reused bundle versionCode {version_code} "
+                    "(Google Play only allows attaching deobfuscation files in the edit that adds the bundle)"
+                )
+            else:
+                resumable_upload(
+                    opener=opener,
+                    init_url=(
+                        f"{api_base}/upload/androidpublisher/v3/applications/{pkg_quoted}/"
+                        f"edits/{edit_quoted}/apks/{version_code}/deobfuscationFiles/nativeCode"
+                        f"?uploadType=resumable"
+                    ),
+                    file_path=args.symbols,
+                    file_size=symbols_size,
+                    access_token=access_token,
+                    label=args.symbols.name,
+                    chunk_size=args.chunk_size,
+                    timeout=args.timeout,
+                    max_retries=args.max_retries,
+                    retry_delay=args.retry_delay,
+                )
+                symbols_uploaded = True
 
         release_entry: dict[str, Any] = {
             "versionCodes": [str(version_code)],
@@ -984,6 +990,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

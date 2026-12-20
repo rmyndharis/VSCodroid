@@ -588,7 +588,7 @@ def test_reuse_existing_bundle_verified_sha256(tmp: pathlib.Path) -> None:
     symbols = tmp / "existing-symbols.zip"
     whatsnew = _make_whatsnew_dir(tmp)
     aab_bytes = _make_fake_aab(aab, extra_size=1024)
-    symbols_bytes = _make_fake_symbols(symbols)
+    _make_fake_symbols(symbols)
 
     state = MockGoogleState(version_code=27)
     state.existing_bundles = [
@@ -614,8 +614,9 @@ def test_reuse_existing_bundle_verified_sha256(tmp: pathlib.Path) -> None:
         )
         assert proc.returncode == 0, f"expected reuse to succeed:\n{proc.stdout}\n{proc.stderr}"
         assert "reusing existing Play bundle versionCode 27" in proc.stdout
+        assert "skipping native symbols upload" in proc.stdout
         assert state.uploaded_bundles == {}, "reused bundle must not be re-uploaded"
-        assert list(state.uploaded_symbols.values()) == [symbols_bytes], "symbols must still upload"
+        assert state.uploaded_symbols == {}, "deobfuscation files cannot be modified on reused bundles"
         assert state.track_updates[0][1]["releases"][0]["versionCodes"] == ["27"]
         assert state.commits == [("edit-1", "")]
         assert state.deleted_edits == []
