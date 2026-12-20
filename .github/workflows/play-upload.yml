@@ -2,9 +2,11 @@ name: Upload to Google Play
 
 # Manual workflow for uploading an already-published GitHub Release (or
 # re-uploading after a transient Play API failure) to Google Play Console.
-# Reuses the exact signed app-release.aab and app-release-symbols.zip from
-# the tag's GitHub Release after verifying their SHA-256 digests against
-# checksums.sha256, so nothing is rebuilt and no signing keystore is needed.
+# Reuses the exact signed AAB and native symbols archive from the tag's GitHub
+# Release (VSCodroid-<tag>.aab and VSCodroid-<tag>-symbols.zip, or legacy
+# app-release.aab and app-release-symbols.zip on releases prior to v1.14.2)
+# after verifying their SHA-256 digests against checksums.sha256, so nothing
+# is rebuilt and no signing keystore is needed.
 on:
   workflow_dispatch:
     inputs:
@@ -82,7 +84,7 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || [[ "$TAG" == *..* ]]; then
             echo "::error::Invalid tag '$TAG'; expected a v-prefixed semantic version tag such as v1.14.1"
             exit 1
           fi
@@ -107,18 +109,65 @@ jobs:
           gh release download "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --dir release-assets \
-            --pattern app-release.aab \
-            --pattern app-release-symbols.zip \
             --pattern checksums.sha256
+
+          # Resolve the signed AAB and symbols filenames from checksums.sha256
+          # using exact basename matching (avoiding unescaped regex dots in TAG).
+          # Releases from v1.14.2 onward publish VSCodroid-<tag>.aab and
+          # VSCodroid-<tag>-symbols.zip; older releases keep app-release.*.
+          match_pair() {
+            local aab="$1" sym="$2"
+            awk -v aab="$aab" -v sym="$sym" '
+              length($0) > 66 && substr($0, 65, 2) == "  " && substr($0, 1, 64) ~ /^[0-9a-f]+$/ {
+                name = substr($0, 67)
+                if (name == aab) has_aab++
+                if (name == sym) has_sym++
+                if (name == aab || name == sym) print
+              }
+              END { exit !(has_aab == 1 && has_sym == 1) }
+            ' release-assets/checksums.sha256
+          }
+
+          versioned_aab="VSCodroid-${TAG}.aab"
+          versioned_sym="VSCodroid-${TAG}-symbols.zip"
+          legacy_aab="app-release.aab"
+          legacy_sym="app-release-symbols.zip"
+
+          has_versioned=0
+          has_legacy=0
+          versioned_matched=""
+          legacy_matched=""
+          if versioned_matched=$(match_pair "$versioned_aab" "$versioned_sym"); then
+            has_versioned=1
+          fi
+          if legacy_matched=$(match_pair "$legacy_aab" "$legacy_sym"); then
+            has_legacy=1
+          fi
+
+          if [ "$has_versioned" -eq 1 ] && [ "$has_legacy" -eq 1 ]; then
+            echo "::error::checksums.sha256 on $TAG lists both versioned ($versioned_aab) and legacy ($legacy_aab) bundle pairs; refusing ambiguous assets."
+            exit 1
+          elif [ "$has_versioned" -eq 1 ]; then
+            aab_name="$versioned_aab"
+            symbols_name="$versioned_sym"
+            matched="$versioned_matched"
+          elif [ "$has_legacy" -eq 1 ]; then
+            aab_name="$legacy_aab"
+            symbols_name="$legacy_sym"
+            matched="$legacy_matched"
+          else
+            echo "::error::checksums.sha256 on $TAG did not list ($versioned_aab, $versioned_sym) or ($legacy_aab, $legacy_sym)"
+            exit 1
+          fi
+
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --dir release-assets \
+            --pattern "$aab_name" \
+            --pattern "$symbols_name"
 
           (
             cd release-assets
-            matched=$(grep -E '^[0-9a-f]{64}  (app-release\.aab|app-release-symbols\.zip)$' checksums.sha256 || true)
-            count=$(printf '%s\n' "$matched" | grep -c . || true)
-            if [ "$count" -ne 2 ]; then
-              echo "::error::checksums.sha256 on $TAG did not list both app-release.aab and app-release-symbols.zip"
-              exit 1
-            fi
             printf '%s\n' "$matched" | sha256sum -c -
           )
 
@@ -134,6 +183,8 @@ jobs:
           {
             echo "version_name=${TAG#v}"
             echo "whatsnew_dir=$whatsnew_dir"
+            echo "aab_name=$aab_name"
+            echo "symbols_name=$symbols_name"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload AAB and native symbols to Google Play
@@ -146,6 +197,8 @@ jobs:
           REVIEW_MODE: ${{ inputs.changes_not_sent_for_review }}
           VERSION_NAME: ${{ steps.assets.outputs.version_name }}
           WHATSNEW_DIR: ${{ steps.assets.outputs.whatsnew_dir }}
+          AAB_NAME: ${{ steps.assets.outputs.aab_name }}
+          SYMBOLS_NAME: ${{ steps.assets.outputs.symbols_name }}
         run: |
           set -euo pipefail
           review_mode="$REVIEW_MODE"
@@ -155,8 +208,8 @@ jobs:
           fi
           args=(
             --package com.vscodroid
-            --aab release-assets/app-release.aab
-            --symbols release-assets/app-release-symbols.zip
+            --aab "release-assets/$AAB_NAME"
+            --symbols "release-assets/$SYMBOLS_NAME"
             --whatsnew-dir "$WHATSNEW_DIR"
             --gradle-file release-assets/build.gradle.kts
             --track "$TRACK"
