@@ -51,6 +51,8 @@ WIF_PROVIDER_RE = re.compile(
 )
 SERVICE_ACCOUNT_RE = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 RANGE_HEADER_RE = re.compile(r"^bytes=0-(\d+)$")
+GRADLE_VERSION_CODE_RE = re.compile(r"^[ \t]*versionCode = ([0-9]+)[ \t]*(?://.*)?$", re.M)
+GRADLE_VERSION_NAME_RE = re.compile(r'^[ \t]*versionName = "([^"]*)"[ \t]*(?://.*)?$', re.M)
 
 
 class PlayUploadError(RuntimeError):
@@ -94,6 +96,23 @@ def validate_service_account(raw: str) -> str:
     if not SERVICE_ACCOUNT_RE.fullmatch(cleaned):
         raise PlayUploadError("GCP_PLAY_SERVICE_ACCOUNT must be a valid service account email address")
     return cleaned
+
+
+def read_gradle_version(path: pathlib.Path) -> tuple[str, int]:
+    """Read exact literal `(versionName, versionCode)` declarations from app/build.gradle.kts."""
+    if not path.is_file():
+        raise PlayUploadError(f"Gradle file not found: {path}")
+    text = path.read_text(encoding="utf-8")
+    names = GRADLE_VERSION_NAME_RE.findall(text)
+    codes = GRADLE_VERSION_CODE_RE.findall(text)
+    if len(names) != 1 or not names[0]:
+        raise PlayUploadError(f"Expected exactly one literal versionName declaration in {path} (found {len(names)})")
+    if len(codes) != 1:
+        raise PlayUploadError(f"Expected exactly one literal versionCode declaration in {path} (found {len(codes)})")
+    code = int(codes[0])
+    if code <= 0:
+        raise PlayUploadError(f"Invalid versionCode {code} in {path}")
+    return names[0], code
 
 
 def validate_aab(path: pathlib.Path) -> int:
@@ -627,6 +646,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Abort before commit if Play reports a different versionCode for the uploaded AAB",
     )
     parser.add_argument(
+        "--gradle-file",
+        type=pathlib.Path,
+        default=None,
+        help="Optional app/build.gradle.kts to derive expected versionCode and verify --release-name",
+    )
+    parser.add_argument(
         "--changes-not-sent-for-review",
         choices=VALID_REVIEW_MODES,
         default="false",
@@ -676,6 +701,22 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if args.expected_version_code is not None and args.expected_version_code <= 0:
         raise PlayUploadError("--expected-version-code must be a positive integer")
 
+    expected_version_code = args.expected_version_code
+    release_name = args.release_name
+    if args.gradle_file is not None:
+        gradle_name, gradle_code = read_gradle_version(args.gradle_file)
+        if expected_version_code is not None and expected_version_code != gradle_code:
+            raise PlayUploadError(
+                f"--expected-version-code {expected_version_code} disagrees with {args.gradle_file} ({gradle_code})"
+            )
+        expected_version_code = gradle_code
+        if release_name is not None and release_name != gradle_name:
+            raise PlayUploadError(
+                f"--release-name {release_name!r} disagrees with {args.gradle_file} ({gradle_name!r})"
+            )
+        if release_name is None:
+            release_name = gradle_name
+
     if args.chunk_size <= 0 or args.chunk_size % RESUMABLE_CHUNK_QUANTUM != 0:
         raise PlayUploadError(
             f"--chunk-size must be a positive multiple of {RESUMABLE_CHUNK_QUANTUM} bytes"
@@ -701,8 +742,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "track": args.track,
             "status": args.status,
             "userFraction": args.user_fraction,
-            "releaseName": args.release_name,
-            "expectedVersionCode": args.expected_version_code,
+            "releaseName": release_name,
+            "expectedVersionCode": expected_version_code,
             "changesNotSentForReview": args.changes_not_sent_for_review,
             "locales": [n["language"] for n in release_notes],
         }
@@ -776,9 +817,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         except (TypeError, ValueError) as exc:
             raise PlayUploadError(f"Invalid versionCode returned by Play: {raw_version_code!r}") from exc
 
-        if args.expected_version_code is not None and version_code != args.expected_version_code:
+        if expected_version_code is not None and version_code != expected_version_code:
             raise PlayUploadError(
-                f"Uploaded AAB has versionCode {version_code}, expected {args.expected_version_code}; "
+                f"Uploaded AAB has versionCode {version_code}, expected {expected_version_code}; "
                 "aborting without committing"
             )
         print(f"  Play accepted AAB as versionCode {version_code}")
@@ -808,8 +849,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "status": args.status,
             "releaseNotes": release_notes,
         }
-        if args.release_name:
-            release_entry["name"] = args.release_name
+        if release_name:
+            release_entry["name"] = release_name
         if args.user_fraction is not None:
             release_entry["userFraction"] = args.user_fraction
 
@@ -850,7 +891,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "track": args.track,
             "status": args.status,
             "userFraction": args.user_fraction,
-            "releaseName": args.release_name,
+            "releaseName": release_name,
             "locales": [n["language"] for n in release_notes],
             "symbolsUploaded": symbols_uploaded,
             "changesNotSentForReview": used_not_sent_flag,

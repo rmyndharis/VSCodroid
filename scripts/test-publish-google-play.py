@@ -537,6 +537,26 @@ def test_cli_validation_and_dry_run(tmp: pathlib.Path) -> None:
     proc = _run_cli(["--aab", str(bad_aab), "--whatsnew-dir", str(whatsnew), "--dry-run"])
     assert proc.returncode != 0 and "BundleConfig.pb" in proc.stderr
 
+    # 5b. --gradle-file derives expectedVersionCode and verifies --release-name.
+    gradle = tmp / "build.gradle.kts"
+    gradle.write_text('  versionCode = 27 // release\n  versionName = "1.14.1"\n', encoding="utf-8")
+    proc = _run_cli(
+        ["--aab", str(aab), "--whatsnew-dir", str(whatsnew), "--gradle-file", str(gradle), "--dry-run"]
+    )
+    assert proc.returncode == 0, f"--gradle-file dry-run failed: {proc.stderr}"
+    plan = json.loads(proc.stdout)
+    assert plan["expectedVersionCode"] == 27 and plan["releaseName"] == "1.14.1"
+    proc = _run_cli(
+        [
+            "--aab", str(aab),
+            "--whatsnew-dir", str(whatsnew),
+            "--gradle-file", str(gradle),
+            "--release-name", "9.9.9",
+            "--dry-run",
+        ]
+    )
+    assert proc.returncode != 0 and "disagrees" in proc.stderr
+
     # 6. normalize_wif_provider accepts full URL and bare resource name, rejects malformed ones.
     spec = importlib.util.spec_from_file_location("publish_google_play", PUBLISH_SCRIPT)
     assert spec and spec.loader

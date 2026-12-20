@@ -1527,19 +1527,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          version_name="${TAG#v}"
-          version_code=$(grep -m1 -E '^[[:space:]]*versionCode = ' android/app/build.gradle.kts | sed -n -E 's@^[[:space:]]*versionCode = ([0-9]+)[[:space:]]*(//.*)?$@\1@p')
-          if [ -z "$version_code" ]; then
-            echo "::error::Could not read versionCode from android/app/build.gradle.kts."
-            exit 1
-          fi
           python3 scripts/publish-google-play.py \
             --package com.vscodroid \
             --aab artifacts/android/app/build/outputs/bundle/release/app-release.aab \
             --symbols artifacts/android/app/build/outputs/bundle/release/app-release-symbols.zip \
             --whatsnew-dir whatsnew \
+            --gradle-file android/app/build.gradle.kts \
             --track production \
             --status draft \
-            --release-name "$version_name" \
-            --expected-version-code "$version_code" \
+            --release-name "${TAG#v}" \
             --changes-not-sent-for-review auto
