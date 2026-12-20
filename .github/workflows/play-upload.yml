@@ -72,6 +72,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          fetch-tags: true
           persist-credentials: false
 
       - name: Download and verify release assets from GitHub Release
@@ -81,12 +82,8 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          case "$TAG" in
-            v[0-9]*) ;;
-            *) echo "::error::Invalid tag '$TAG'; expected a v-prefixed release tag such as v1.14.1"; exit 1 ;;
-          esac
-          if ! printf '%s' "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'; then
-            echo "::error::Tag '$TAG' does not match expected semantic version tag format"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid tag '$TAG'; expected a v-prefixed semantic version tag such as v1.14.1"
             exit 1
           fi
 
@@ -103,17 +100,10 @@ jobs:
             exit 1
           fi
 
-          gradle_src=$(git show "$TAG:android/app/build.gradle.kts")
-          version_name=$(printf '%s\n' "$gradle_src" | grep -m1 -E '^[[:space:]]*versionName = ' | sed -n -E 's@^[[:space:]]*versionName = "([^"]*)"[[:space:]]*(//.*)?$@\1@p')
-          version_code=$(printf '%s\n' "$gradle_src" | grep -m1 -E '^[[:space:]]*versionCode = ' | sed -n -E 's@^[[:space:]]*versionCode = ([0-9]+)[[:space:]]*(//.*)?$@\1@p')
-          expected_name="${TAG#v}"
-          if [ -z "$version_name" ] || [ -z "$version_code" ] || [ "$version_name" != "$expected_name" ]; then
-            echo "::error::Tag $TAG disagrees with android/app/build.gradle.kts (versionName='$version_name', versionCode='$version_code')."
-            exit 1
-          fi
-
           rm -rf release-assets
           mkdir -p release-assets
+          git show "$TAG:android/app/build.gradle.kts" > release-assets/build.gradle.kts
+
           gh release download "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --dir release-assets \
@@ -142,8 +132,7 @@ jobs:
           python3 scripts/check-play-whatsnew.py "$whatsnew_dir"
 
           {
-            echo "version_name=$version_name"
-            echo "version_code=$version_code"
+            echo "version_name=${TAG#v}"
             echo "whatsnew_dir=$whatsnew_dir"
           } >> "$GITHUB_OUTPUT"
 
@@ -156,7 +145,6 @@ jobs:
           USER_FRACTION: ${{ inputs.user_fraction }}
           REVIEW_MODE: ${{ inputs.changes_not_sent_for_review }}
           VERSION_NAME: ${{ steps.assets.outputs.version_name }}
-          VERSION_CODE: ${{ steps.assets.outputs.version_code }}
           WHATSNEW_DIR: ${{ steps.assets.outputs.whatsnew_dir }}
         run: |
           set -euo pipefail
@@ -170,10 +158,10 @@ jobs:
             --aab release-assets/app-release.aab
             --symbols release-assets/app-release-symbols.zip
             --whatsnew-dir "$WHATSNEW_DIR"
+            --gradle-file release-assets/build.gradle.kts
             --track "$TRACK"
             --status "$STATUS"
             --release-name "$VERSION_NAME"
-            --expected-version-code "$VERSION_CODE"
             --reuse-existing-bundle
             --changes-not-sent-for-review "$review_mode"
           )
