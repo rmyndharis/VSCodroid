@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Added directional `← ↑ ↓ →` indicators around the Extra Key Row trackpad crosshair and a **VSCodroid: Arrow Key Layout** command to switch between the trackpad and a dedicated four-button arrow page.
+- Added directional `← ↑ ↓ →` indicators around the Extra Key Row trackpad crosshair and a **VSCodroid: Arrow Key Layout** command to switch between the trackpad and a dedicated four-button arrow page with hold-to-repeat support.
 - Added `vscodroid.runFile.cFlags` and `vscodroid.runFile.cppFlags` settings to pass shell-quoted compiler flags to `cc` and `c++` from **VSCodroid: Run File**.
 - Added a **Mobile quick tips** step to the Get Started walkthrough with quick buttons for All Files Access, Local Preview Globe, Arrow Key Layout, Toggle Extra Key Row, UI Scale, and Full Screen.
 - Added a `^Z` (Undo) shortcut button to the Extra Key Row quick actions page alongside `^S` (Save).

@@ -103,9 +103,26 @@ class ExtraKeyPressStateTest {
 
         assertEquals(
             emptyList<String>(), offenders,
-            "these keys are on the extra key row and are the kind that wants held-key repeat; " +
-                "a hold on an ExtraKeyButton presses once and deliberately does not repeat, on " +
-                "the premise that no such key is here. Revisit that decision"
+            "these keys are on the default extra key row and are the kind that wants held-key repeat; " +
+                "a hold on a default ExtraKeyButton presses once and deliberately does not repeat",
+        )
+
+        val separateModeButtons = KeyPages.pages(separateArrows = true)
+            .flatMap { it.items }
+            .filterIsInstance<KeyItem.Button>()
+        val repeatableValues = separateModeButtons.filter { it.repeatable }.map { it.value }
+        assertEquals(
+            listOf("ArrowLeft", "ArrowUp", "ArrowDown", "ArrowRight"),
+            repeatableValues,
+            "only the four dedicated arrow buttons in separate-arrows mode may enable hold auto-repeat",
+        )
+        val unrepeatableOffenders = separateModeButtons
+            .filter { it.value in repeatWanting && !it.repeatable }
+            .map { it.value }
+        assertEquals(
+            emptyList<String>(),
+            unrepeatableOffenders,
+            "every repeat-wanting key in separate-arrows mode must set repeatable = true",
         )
     }
 
@@ -157,7 +174,12 @@ class ExtraKeyPressStateTest {
      * assertion.
      */
     @Test
-    fun `only a modifier or a key with alternates has a long press`() {
+    fun `only a modifier, a repeatable arrow key, or a key with alternates has a long press`() {
+        assertFalse(shouldEnableLongPress(isToggle = false, hasAlternates = false, repeatable = false))
+        assertTrue(shouldEnableLongPress(isToggle = true, hasAlternates = false, repeatable = false))
+        assertTrue(shouldEnableLongPress(isToggle = false, hasAlternates = true, repeatable = false))
+        assertTrue(shouldEnableLongPress(isToggle = false, hasAlternates = false, repeatable = true))
+
         val source = button()
         assertTrue(
             source.contains("private val gestureDetector = GestureDetector(context,"),
@@ -166,16 +188,19 @@ class ExtraKeyPressStateTest {
 
         val down = SourceScan.body(touchListener(source), "if (event.action == MotionEvent.ACTION_DOWN) {")
         assertTrue(
-            down.contains("gestureDetector.setIsLongpressEnabled(isToggle || alternates.isNotEmpty())"),
-            "the long press is not decided at each touch by whether the key is a modifier or has " +
-                "alternates: a modifier cannot latch while held, a key with alternates cannot open " +
-                "them, or any other key presses itself on the timer. It reads:\n$down",
+            down.contains("shouldEnableLongPress(isToggle, alternates.isNotEmpty(), repeatable)"),
+            "the long press is not decided at each touch by shouldEnableLongPress. It reads:\n$down",
         )
         val longPress = SourceScan.body(source, "override fun onLongPress(")
         val modifier = SourceScan.body(longPress, "if (alternates.isEmpty()) {")
         assertFalse(
             longPress.replace(modifier, "").contains("emitPress()"),
             "a long press on a key with alternates delivers a press as well. It reads:\n$longPress",
+        )
+        assertTrue(
+            source.contains("override fun onDetachedFromWindow()") &&
+                source.contains("removeCallbacks(repeatRunnable)"),
+            "ExtraKeyButton must cancel repeat callbacks on detach to avoid leaking messages",
         )
     }
 

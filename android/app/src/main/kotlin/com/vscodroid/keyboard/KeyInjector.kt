@@ -146,10 +146,36 @@ class KeyInjector(
         // Where the keystroke lands. See injectKey for the one case that is not
         // the focused element.
         val dispatchAt = if (toWorkbench) "document.body" else "document.activeElement || document.body"
+        // VS Code's CoreEditingCommands.Undo checks document.activeElement before
+        // falling back to the active code editor: while a terminal's hidden
+        // textarea.xterm-helper-textarea or another workbench input is focused,
+        // dispatching Ctrl+Z on document.body still runs execCommand('undo') on
+        // that box and consumes the command. Blurring a non-editor activeElement
+        // when a visible Monaco editor is open lets the fallback focus that
+        // editor and undo its model, both on the first async activation and on
+        // subsequent synchronous runs.
+        val blurNonEditorForUndoJs = if (toWorkbench && key == "z" && ctrlKey && !altKey && !shiftKey && !metaKey) {
+            """
+                var active = document.activeElement;
+                var inEditorText = active && active.closest &&
+                    active.closest('.monaco-editor') && !active.closest('.find-widget');
+                var hasVisibleEditor = Array.prototype.some.call(
+                    document.querySelectorAll('.editor-instance .monaco-editor'),
+                    function(el) { return el.offsetParent !== null; }
+                );
+                if (active && active !== document.body && !inEditorText &&
+                    hasVisibleEditor && typeof active.blur === 'function') {
+                    active.blur();
+                }
+            """.trimIndent()
+        } else {
+            ""
+        }
 
         val js = """
             (function() {
                 $RELEASE_MODIFIERS_JS
+                $blurNonEditorForUndoJs
                 var target = $dispatchAt;
                 var eventInit = {
                     key: ${jsKey},

@@ -126,7 +126,16 @@ class ExtraKeyToggleStateTest {
         // the same inset listener, which folds it into the one decision about showing
         // the row. Nothing paints it, nothing sends it anywhere, and it is not
         // persisted, so there is no second copy for it to drift from.
-        val notModifierState = setOf("suppressedForHeight", "hiddenByUser", "hiddenForHardwareKeyboard")
+        // `repacking` is a transient reentrancy guard around rebuilding the
+        // pager's adapter and dots during a layout toggle or configuration
+        // change so ViewPager2's intermediate onPageSelected callbacks do not
+        // emit spurious TalkBack announcements. It is never modifier state.
+        val notModifierState = setOf(
+            "suppressedForHeight",
+            "hiddenByUser",
+            "hiddenForHardwareKeyboard",
+            "repacking",
+        )
 
         // Control: an allowance for a field that no longer exists hides nothing and
         // would quietly excuse the next boolean that took the same name. Every name,

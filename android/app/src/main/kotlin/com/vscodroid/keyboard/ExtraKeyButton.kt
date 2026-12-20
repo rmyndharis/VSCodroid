@@ -54,6 +54,28 @@ class ExtraKeyButton @JvmOverloads constructor(
     var fixedModifiers: KeyModifiers? = null
 
     /**
+     * Whether holding this button past the long-press threshold auto-repeats
+     * presses until release. Enabled only for dedicated arrow buttons in
+     * Separate Arrow Keys mode.
+     */
+    var repeatable: Boolean = false
+
+    /** Invoked when an active hold-repeat sequence ends on release or cancel. */
+    var onRepeatEnd: (() -> Unit)? = null
+
+    /** True while a held repeatable key is actively emitting repeated presses. */
+    var isRepeating: Boolean = false
+        private set
+
+    private val repeatRunnable = object : Runnable {
+        override fun run() {
+            if (!isRepeating) return
+            emitPress()
+            postDelayed(this, KEY_REPEAT_INTERVAL_MS)
+        }
+    }
+
+    /**
      * The latch a hold on this modifier switched away from, while that touch
      * lasts; null otherwise. A touch that ends in a cancel, as one the pager
      * takes does, puts it back, unless [anotherFingerOnRow], or unless the row
@@ -77,6 +99,21 @@ class ExtraKeyButton @JvmOverloads constructor(
      */
     fun dropPendingRestore() {
         latchBeforeHold = null
+        stopRepeat(notifyEnd = false)
+    }
+
+    private fun stopRepeat(notifyEnd: Boolean) {
+        removeCallbacks(repeatRunnable)
+        if (isRepeating) {
+            isRepeating = false
+            alpha = 1.0f
+            if (notifyEnd) onRepeatEnd?.invoke()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        stopRepeat(notifyEnd = false)
     }
 
     private val gestureDetector = GestureDetector(context,
@@ -94,23 +131,31 @@ class ExtraKeyButton @JvmOverloads constructor(
                 return true
             }
 
-            // Only a modifier or a key with alternates gets here: the touch
-            // listener turns the long press off for every other key, so a hold
-            // on one of those presses it once, on release. Nothing repeats, on
-            // purpose: the soft keyboard owns Backspace, the default trackpad
-            // already sends arrows continuously on drag, and repeating Tab, Esc
-            // or a `;` would only spray a source file from one hold that ran long.
+            // Only a modifier, a repeatable arrow button, or a key with
+            // alternates gets here: the touch listener turns long press off for
+            // every other key, so a hold on one of those presses it once, on
+            // release. Tab, Esc and punctuation deliberately do not repeat.
             override fun onLongPress(e: MotionEvent) {
-                this@ExtraKeyButton.alpha = 1.0f
                 if (alternates.isEmpty()) {
-                    // A modifier switches while the finger is still down, so
-                    // whatever is typed meanwhile meets the latch as it would
-                    // after a tap. Lifting the finger then does nothing more:
-                    // the detector sends no tap after a long press.
-                    latchBeforeHold = isToggleActive
-                    emitPress()
+                    if (isToggle) {
+                        this@ExtraKeyButton.alpha = 1.0f
+                        // A modifier switches while the finger is still down, so
+                        // whatever is typed meanwhile meets the latch as it would
+                        // after a tap. Lifting the finger then does nothing more:
+                        // the detector sends no tap after a long press.
+                        latchBeforeHold = isToggleActive
+                        emitPress()
+                        return
+                    }
+                    if (repeatable) {
+                        isRepeating = true
+                        emitPress()
+                        postDelayed(repeatRunnable, KEY_REPEAT_INTERVAL_MS)
+                        return
+                    }
                     return
                 }
+                this@ExtraKeyButton.alpha = 1.0f
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 onLongPressAction?.invoke(this@ExtraKeyButton, alternates)
             }
@@ -254,11 +299,19 @@ class ExtraKeyButton @JvmOverloads constructor(
                 // emulator: F7 held 0.5 s, then swiped, moved the caret and
                 // turned the page. Read here, at each touch, because the
                 // adapter sets isToggle and alternates after building the key.
-                gestureDetector.setIsLongpressEnabled(isToggle || alternates.isNotEmpty())
+                gestureDetector.setIsLongpressEnabled(
+                    shouldEnableLongPress(isToggle, alternates.isNotEmpty(), repeatable)
+                )
             }
             gestureDetector.onTouchEvent(event)
             when (event.action) {
+                MotionEvent.ACTION_MOVE -> {
+                    if (isRepeating && (event.x < 0f || event.x > width || event.y < 0f || event.y > height)) {
+                        stopRepeat(notifyEnd = true)
+                    }
+                }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    stopRepeat(notifyEnd = true)
                     if (!isToggle) {
                         alpha = 1.0f
                     }
@@ -420,6 +473,13 @@ internal fun toggleStateDescription(isToggle: Boolean, isActive: Boolean): Int? 
  * touch target of every key; an inset subtracts only from the background,
  * leaving the view, and the finger's target, the full share of the row.
  */
+internal fun shouldEnableLongPress(
+    isToggle: Boolean,
+    hasAlternates: Boolean,
+    repeatable: Boolean,
+): Boolean = isToggle || hasAlternates || repeatable
+
+internal const val KEY_REPEAT_INTERVAL_MS = 60L
 internal const val KEY_GAP_DP = 2
 internal const val KEY_HORIZONTAL_PADDING_DP = 4
 internal const val KEY_MIN_TEXT_SP = 5

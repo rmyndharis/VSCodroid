@@ -16,7 +16,7 @@ import org.junit.jupiter.api.Test
 import java.io.File
 
 /**
- * The quick actions page: the last page of the key row, six keys that each send
+ * The quick actions page: the last page of the key row, seven keys that each send
  * one workbench shortcut with modifiers of their own.
  *
  * What a key does on a device is not reachable from here, and this says so
@@ -28,13 +28,13 @@ import java.io.File
  * source as the other cases in this package do, that the row and the adapter
  * use those.
  *
- * The bindings were read from the 1.139.1 workbench's registrations: F1 is the
+ * The bindings were read from the workbench's registrations: F1 is the
  * secondary binding of Show All Commands (Ctrl+Shift+P is its primary), Ctrl+P
  * is Go to File, Ctrl+` Toggle Terminal, Ctrl+B Toggle Primary Side Bar, Ctrl+J
- * Toggle Panel and Ctrl+S Save, and none sits behind a `when` clause. The codes
- * below are the DOM values its scan code table maps to its own key codes: F1 is
- * 112 for KeyCode 59, KeyP 80 for 46, Backquote 192 for 91, KeyB 66 for 32, KeyJ
- * 74 for 40 and KeyS 83 for 49.
+ * Toggle Panel, Ctrl+S Save and Ctrl+Z Undo, and none sits behind a `when`
+ * clause. The codes below are the DOM values its scan code table maps to its
+ * own key codes: F1 is 112 for KeyCode 59, KeyP 80 for 46, Backquote 192 for
+ * 91, KeyB 66 for 32, KeyJ 74 for 40, KeyS 83 for 49 and KeyZ 90 for 56.
  */
 class QuickActionsPageTest {
 
@@ -264,12 +264,23 @@ class QuickActionsPageTest {
                     assertEquals(
                         "document.body", dispatchedAt(js),
                         "'${button.label}' is dispatched at the focused element, where the terminal " +
-                            "takes Ctrl+B and Ctrl+S for the shell. It reads:\n$js",
+                            "takes Ctrl+B, Ctrl+S and Ctrl+Z for the shell. It reads:\n$js",
                     )
-                    assertFalse(
-                        js.contains("document.activeElement"),
-                        "'${button.label}' still names the focused element. It reads:\n$js",
-                    )
+                    if (button.value == "z") {
+                        assertTrue(
+                            js.contains("active.blur()") &&
+                                js.contains(".editor-instance .monaco-editor") &&
+                                js.contains("!active.closest('.find-widget')"),
+                            "'^Z' must blur a non-editor activeElement (such as xterm-helper-textarea) " +
+                                "when a visible Monaco editor exists so CoreEditingCommands.Undo reaches " +
+                                "the editor. It reads:\n$js",
+                        )
+                    } else {
+                        assertFalse(
+                            js.contains("document.activeElement"),
+                            "'${button.label}' still names the focused element. It reads:\n$js",
+                        )
+                    }
                 }
             }
         }

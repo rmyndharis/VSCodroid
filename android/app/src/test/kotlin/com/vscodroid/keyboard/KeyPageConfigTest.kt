@@ -581,5 +581,27 @@ class KeyPageConfigTest {
                 KeyPages.forSmallestWidthDp(0, separateArrows = true),
             )
         }
+
+        @Test
+        fun `neither layout leaves a 1-key orphan page from 144dp to 600dp including 393dp phones`() {
+            for (separateArrows in listOf(false, true)) {
+                for (widthDp in 144..600) {
+                    val pages = KeyPages.forSmallestWidthDp(widthDp, separateArrows = separateArrows)
+                    assertTrue(
+                        pages.all { it.items.size >= 2 },
+                        "at ${widthDp}dp (separateArrows=$separateArrows) packing left a 1-key orphan: " +
+                            "${pages.map { it.items.size }}",
+                    )
+                }
+            }
+            // Narrow split-screen widths (144..191dp) split the 4 separate arrows evenly as 2 + 2.
+            for (widthDp in 144..191) {
+                val pages = KeyPages.forSmallestWidthDp(widthDp, separateArrows = true)
+                val arrowPages = pages.filter { page ->
+                    page.items.any { it is KeyItem.Button && it.value.startsWith("Arrow") }
+                }
+                assertEquals(listOf(2, 2), arrowPages.map { it.items.size }, "at ${widthDp}dp arrows should split 2+2")
+            }
+        }
     }
 }

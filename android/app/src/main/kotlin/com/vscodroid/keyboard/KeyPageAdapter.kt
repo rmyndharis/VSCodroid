@@ -13,6 +13,7 @@ class KeyPageAdapter(
     private val onDragEnd: () -> Unit,
     private val onLongPress: (button: ExtraKeyButton, alternates: List<AlternateKey>) -> Unit,
     private val anotherFingerOnRow: () -> Boolean,
+    private val onRepeatEnd: () -> Unit = onDragEnd,
 ) : RecyclerView.Adapter<KeyPageAdapter.PageViewHolder>() {
 
     /**
@@ -40,6 +41,9 @@ class KeyPageAdapter(
 
     /** The live button for each toggle, so [setToggleState] can repaint it. */
     private val toggleButtons = mutableMapOf<String, ExtraKeyButton>()
+
+    /** The live repeatable buttons, so [dropPendingRestores] stops repeats when the row hides. */
+    private val repeatableButtons = mutableMapOf<String, ExtraKeyButton>()
 
     inner class PageViewHolder(val container: LinearLayout) : RecyclerView.ViewHolder(container)
 
@@ -69,6 +73,7 @@ class KeyPageAdapter(
                         contentDescription = context.getString(item.contentDescriptionRes)
                         alternates = item.alternates
                         fixedModifiers = item.fixedModifiers
+                        repeatable = item.repeatable
                         applyRoundedBackground(context.getColor(R.color.colorExtraKeyBg))
                         setTextColor(context.getColor(R.color.colorExtraKeyText))
 
@@ -78,6 +83,7 @@ class KeyPageAdapter(
                         onLongPressAction = { btn, alts ->
                             this@KeyPageAdapter.onLongPress(btn, alts)
                         }
+                        onRepeatEnd = this@KeyPageAdapter.onRepeatEnd
                         anotherFingerOnRow = this@KeyPageAdapter.anotherFingerOnRow
 
                         // Restore toggle state after recycling
@@ -88,6 +94,9 @@ class KeyPageAdapter(
 
                     if (item.isToggle) {
                         toggleButtons[item.value] = button
+                    }
+                    if (item.repeatable) {
+                        repeatableButtons[item.value] = button
                     }
 
                     // No margins. The row divides its width by weight, so every
@@ -136,6 +145,7 @@ class KeyPageAdapter(
      */
     fun dropPendingRestores() {
         toggleButtons.values.forEach(ExtraKeyButton::dropPendingRestore)
+        repeatableButtons.values.forEach(ExtraKeyButton::dropPendingRestore)
     }
 
 }
