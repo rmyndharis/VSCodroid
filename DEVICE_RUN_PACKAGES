@@ -8,8 +8,8 @@ resolved-python.tsv	libffi	pool/main/libf/libffi/libffi_3.8.3_aarch64.deb	b02d4d
 resolved-python.tsv	liblzma	pool/main/libl/liblzma/liblzma_5.8.5_aarch64.deb	941f2d822b81dd649ff921d14c024f7823ae55d9ddb085292634a9eb430b0de7
 resolved-python.tsv	libsqlite	pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb	0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a
 resolved-python.tsv	ncurses-ui-libs	pool/main/n/ncurses-ui-libs/ncurses-ui-libs_6.6.20260307+really6.5.20250830_aarch64.deb	7393f369009be189b3d4ec1f9b16ebd57621d6a1b22949ae07685573950d1f37
-resolved-python.tsv	python	pool/main/p/python/python_3.14.10-3_aarch64.deb	ecf63afa6691dd41f7438caa6ca1aea3ec1e45b385c22ef8c2f8d54a074300b8
-resolved-python.tsv	python-ensurepip-wheels	pool/main/p/python-ensurepip-wheels/python-ensurepip-wheels_3.14.10-3_all.deb	97207b6ca2a5789d1b6a2a14abd08b50610c594cd87c2619a9426ed5ba557327
+resolved-python.tsv	python	pool/main/p/python/python_3.14.11_aarch64.deb	d04ae745668ec828ac98aa2761111dc98e3cb7d879a4d1cb13ef0d80022dc1a4
+resolved-python.tsv	python-ensurepip-wheels	pool/main/p/python-ensurepip-wheels/python-ensurepip-wheels_3.14.11_all.deb	1702e4f0b2452b56a0cb00812103b01fb31748678c2f176749b287010ff0956d
 resolved-python.tsv	python-pip	pool/main/p/python-pip/python-pip_26.3.1_all.deb	40eeca91859b0ebf3ba7d578f1c78fb8439d03d0238eeeb3b9a7a98c672c3a46
 resolved-python.tsv	termux-licenses	pool/main/t/termux-licenses/termux-licenses_2.2_all.deb	a3265cd1cf7d04754f2fb683eaf5b21918263792fd714457127900c1d6d9bcd9
 resolved-python.tsv	zstd	pool/main/z/zstd/zstd_1.6.0_aarch64.deb	c487af7d68664585cc5187330acc7a7a054614cb742fcbb1d8a62e214bb3368a
@@ -29,8 +29,8 @@ resolved-termux-tools.tsv	libexpat	pool/main/libe/libexpat/libexpat_2.11.0_aarch
 resolved-termux-tools.tsv	libiconv	pool/main/libi/libiconv/libiconv_1.19.1_aarch64.deb	a1c6323eff4f660e16ae6f5832356444b3269c19a4f61146355a49e7c4be5ed1
 resolved-termux-tools.tsv	libicu	pool/main/libi/libicu/libicu_79.1_aarch64.deb	83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c
 resolved-termux-tools.tsv	libnghttp2	pool/main/libn/libnghttp2/libnghttp2_1.71.0_aarch64.deb	ae33e7b21e0636be8686b9b13a20e31267f047f69cb26b4befd70c9a9bae221e
-resolved-termux-tools.tsv	libnghttp3	pool/main/libn/libnghttp3/libnghttp3_1.19.0_aarch64.deb	8bb6fa31f9281cd48047ec9a571cadf153538f5b38f0203ad7a4e221344b14a6
-resolved-termux-tools.tsv	libngtcp2	pool/main/libn/libngtcp2/libngtcp2_1.26.0-1_aarch64.deb	b6323bea0e0c758092ebfda42fca02da224acd36ac220f50b3a8403a4624b705
+resolved-termux-tools.tsv	libnghttp3	pool/main/libn/libnghttp3/libnghttp3_1.20.0_aarch64.deb	92a887d0df5ad3a725dd79d6c7c24319ca47b8e1c3d33539136bccaac17b4cfa
+resolved-termux-tools.tsv	libngtcp2	pool/main/libn/libngtcp2/libngtcp2_1.27.0_aarch64.deb	30a30e1ad4d539fb9c2d9885bb22577c10014b9feceff8d3068e1641fb2bf5fd
 resolved-termux-tools.tsv	libresolv-wrapper	pool/main/libr/libresolv-wrapper/libresolv-wrapper_1.1.8_aarch64.deb	41c989a4c6f85575ac542ab5d710fead6fec4cb41941f634666a68a765c13370
 resolved-termux-tools.tsv	libsqlite	pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb	0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a
 resolved-termux-tools.tsv	libssh2	pool/main/libs/libssh2/libssh2_1.11.1-3_aarch64.deb	7116d89d473ea508412204f9ee3cb318274bacd96b49218b3d4193778aa3e0f8

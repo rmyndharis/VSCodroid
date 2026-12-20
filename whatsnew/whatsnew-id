@@ -1,6 +1,5 @@
-Yang baru di 1.14.1:
-- Startup lebih cepat dan baterai lebih hemat saat idle dengan menghilangkan polling latar belakang yang tidak perlu
-- Perbaikan terminal, file explorer, dan ekstensi saat membuka proyek di folder eksternal/SAF
-- Perbaikan callback login OAuth untuk ekstensi serta tautan browser eksternal
-- Pemulihan lebih stabil setelah aplikasi ditutup sistem atau crash
-- Peningkatan keamanan loopback lokal dan penyensoran data sensitif di laporan bug
+Yang baru di 1.14.2:
+- Extra Key Row: tombol Undo (^Z), panah penunjuk di trackpad, dan opsi tata letak 4 tombol panah dengan tahan-ulang
+- Pengaturan flag kompilasi C/C++ untuk Run File serta tips cepat seluler di halaman Mulai
+- Tambahan wheel Python 3.14 siap pakai untuk bcrypt, argon2-cffi, watchfiles, tiktoken, dan regex
+- Perbaikan salin terminal ke clipboard Android, sinkronisasi halaman Extra Key Row, dan status instalasi toolchain Play
