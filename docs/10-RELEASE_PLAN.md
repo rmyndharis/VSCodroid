@@ -707,28 +707,29 @@ When the bundled Python moves to a new minor or OpenSSL moves to a new major, th
 re-pinned for it and a page is written beside the old one, never over it: every device still on an
 older APK keeps reading the page for its own runtime (for example, `wheels/3.14/wheels.html` stays
 pinned to `wheels-3.14-2` with OpenSSL 3 `cryptography` 50.0.2 while `wheels/3.14-openssl4/wheels.html`
-serves OpenSSL 4 APKs). psutil and cryptography come from Termux's `python-psutil` and
-`python-cryptography` packages, whose pool keeps only the current revision, so a rebuild after
+serves OpenSSL 4 APKs). psutil, cryptography and bcrypt come from Termux's `python-psutil`,
+`python-cryptography` and `python-bcrypt` packages, whose pool keeps only the current revision, so a rebuild after
 Termux has moved on fails until that entry is re-pinned to the new file; the wheel already on the
 release is unaffected.
 
-cffi is compiled here, by `scripts/build-cffi-wheel.py`, from the inputs `built-from` pins in its
-entry: nobody publishes an Android wheel of it and cryptography cannot be imported without it. That
-script runs only for a new cffi version or a new Python minor, and needs the NDK revision the entry
-names. Its wheel goes onto the new release first, because the entry's `url` is that asset and
-`build-wheelhouse.py` fetches it from there like any mirrored wheel:
+Three pure-C wheels are compiled here from the inputs `built-from` pins in their entries: cffi
+(`scripts/build-cffi-wheel.py`), and argon2-cffi-bindings and regex (`scripts/build-native-wheel.py`).
+Nobody publishes Android wheels for them, and cryptography, argon2-cffi and tiktoken depend on them.
+Those scripts run only for a new package version or a new Python minor, and need the NDK revision
+the entry names. Their wheels go onto the new release first, because each entry's `url` is that asset
+and `build-wheelhouse.py` fetches it from there like any mirrored wheel:
 
 ```bash
-python3 scripts/build-cffi-wheel.py            # leaves the wheel in .build/wheelhouse-built
+python3 scripts/build-cffi-wheel.py            # or scripts/build-native-wheel.py <package>
 gh release create <release-tag> --prerelease --title "Python wheelhouse <minor>-<n>" \
-  --notes "..." .build/wheelhouse-built/cffi-*.whl
-# Point the cffi entry's url at that asset and clear its sha256, then:
+  --notes "..." .build/wheelhouse-built/*.whl
+# Point the compiled entry's url at that asset and clear its sha256, then:
 python3 scripts/build-wheelhouse.py --record
-gh release upload <release-tag> $(ls .build/wheelhouse/* | grep -v '/cffi-')
+gh release upload <release-tag> $(ls .build/wheelhouse/* | grep -vE '/(cffi|argon2_cffi_bindings|regex)-')
 ```
 
-A release whose cffi is unchanged skips those steps: the entry keeps naming the asset on the release
-it was first uploaded to, and that wheel is uploaded again with the others.
+A release where a compiled wheel is unchanged skips building it: the entry keeps naming the asset on
+the release it was first uploaded to, and that wheel is uploaded again with the others.
 
 ### 8.4 Future: F-Droid
 

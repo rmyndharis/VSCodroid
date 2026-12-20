@@ -546,7 +546,7 @@ files that carry terms of their own changes.
 
 ## Mirrored Python Wheels
 
-`pip` on the device is pointed at a page listing prebuilt Android wheels that VSCodroid re-hosts on the `wheels-<python-version>-<n>` prereleases of this repository. `wheelhouse.json` pins each one and records where it came from. One of them, cffi, is compiled by this project, because nobody publishes an Android build of it. They are not bundled in the APK; pip downloads one only when a user installs that package.
+`pip` on the device is pointed at a page listing prebuilt Android wheels that VSCodroid re-hosts on the `wheels-<python-version>-<n>` prereleases of this repository. `wheelhouse.json` pins each one and records where it came from. Three of them (cffi, argon2-cffi-bindings and regex) are compiled by this project, because nobody publishes Android builds of them. They are not bundled in the APK; pip downloads one only when a user installs that package.
 
 | Wheel | Built by | Licence | Notices |
 |---|---|---|---|
@@ -556,6 +556,11 @@ files that carry terms of their own changes.
 | psutil 7.2.2 | Termux (`python-psutil`), repacked into a wheel | BSD-3-Clause | Inside the wheel |
 | cryptography 51.0.1 | Termux (`python-cryptography`), repacked into a wheel | Apache-2.0 OR BSD-3-Clause, with statically linked Rust crates; it links the OpenSSL the app bundles | Inside the wheel: the three licence files PyPI's wheel of this version carries, and a CycloneDX SBOM of the crates |
 | cffi 2.1.1 | VSCodroid (`scripts/build-cffi-wheel.py`), compiled from cffi's source distribution on PyPI; it links the libffi the app bundles | MIT-0 | Inside the wheel |
+| bcrypt 5.1.0 | Termux (`python-bcrypt`), repacked into a wheel | Apache-2.0, with statically linked Rust crates | Inside the wheel: the Apache-2.0 licence file PyPI's wheel of this version carries |
+| argon2-cffi-bindings 26.2.0 | VSCodroid (`scripts/build-native-wheel.py`), compiled from argon2-cffi-bindings' source distribution on PyPI with vendored libargon2 | MIT, with vendored libargon2 (CC0-1.0 OR Apache-2.0) | Inside the wheel: MIT `LICENSE` and `extras/libargon2/LICENSE` |
+| watchfiles 1.3.0 | Termux User Repository | MIT, with statically linked Rust crates | Inside the wheel, as upstream ships it: its licence and a CycloneDX SBOM |
+| tiktoken 0.14.0 | Termux User Repository | MIT, with statically linked Rust crates | Inside the wheel: its MIT licence, matching PyPI's wheel of this version |
+| regex 2026.12.19 | VSCodroid (`scripts/build-native-wheel.py`), compiled from regex's source distribution on PyPI | Apache-2.0 AND CNRI-Python | Inside the wheel: `LICENSE.txt` |
 
 ## Termux Project Attribution
 
@@ -787,4 +792,4 @@ For questions about licenses, trademarks, or legal notices:
 
 ---
 
-_This document was last updated on December 17, 2026._
+_This document was last updated on December 20, 2026._

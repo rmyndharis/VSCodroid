@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added `vscodroid.runFile.cFlags` and `vscodroid.runFile.cppFlags` settings to pass shell-quoted compiler flags to `cc` and `c++` from **VSCodroid: Run File**.
 - Added a **Mobile quick tips** step to the Get Started walkthrough with quick buttons for All Files Access, Local Preview Globe, Arrow Key Layout, Toggle Extra Key Row, UI Scale, and Full Screen.
 - Added a `^Z` (Undo) shortcut button to the Extra Key Row quick actions page alongside `^S` (Save).
+- Added prebuilt Android Python 3.14 wheels for `bcrypt` 5.1.0, `argon2-cffi-bindings` 26.2.0 (enabling `argon2-cffi`), `watchfiles` 1.3.0, `tiktoken` 0.14.0, and `regex` 2026.12.19 to the mirrored wheelhouse (`wheels-3.14-4`).
 
 ### Fixed
 
