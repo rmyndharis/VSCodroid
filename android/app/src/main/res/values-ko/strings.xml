@@ -700,6 +700,7 @@
     <string name="key_desc_quick_side_bar">기본 사이드바 설정/해제</string>
     <string name="key_desc_quick_panel">패널 설정/해제</string>
     <string name="key_desc_quick_save">저장</string>
+    <string name="key_desc_quick_undo">실행 취소</string>
 
     <!-- The four characters that exist only as long-press alternates. Every
          other alternate is a key on some page and reuses that key's name, so

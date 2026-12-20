@@ -712,6 +712,7 @@
     <string name="key_desc_quick_side_bar">Toggle Primary Side Bar</string>
     <string name="key_desc_quick_panel">Toggle Panel</string>
     <string name="key_desc_quick_save">Save</string>
+    <string name="key_desc_quick_undo">Undo</string>
 
     <!-- The four characters that exist only as long-press alternates. Every
          other alternate is a key on some page and reuses that key's name, so

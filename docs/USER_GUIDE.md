@@ -401,8 +401,9 @@ once.
 How many pages there are depends on how wide your phone is. The row divides its width
 evenly among the keys on a page, so on a narrower screen it carries fewer keys per
 page and spreads them over more: six pages on a 411dp phone and wider, seven at
-360dp, eight at 320dp. The keys and their order never change, only where the page
-breaks fall, and the last page, the quick actions, is always one page of its own.
+360dp, nine at 320dp. The keys and their order never change, only where the page
+breaks fall, and the quick actions sit at the end on a single page from 360dp up
+(or split evenly 4 and 3 on a 320dp screen).
 The tables below are the six-page layout; on a narrower phone read pages 1 to 5
 as one list that is cut in more places.
 
@@ -448,13 +449,15 @@ change it. On a label, `^` is Ctrl.
 | `^B` | Ctrl+B | Shows or hides the side bar |
 | `^J` | Ctrl+J | Shows or hides the bottom panel |
 | `^S` | Ctrl+S | Saves the file |
+| `^Z` | Ctrl+Z | Undoes the last edit |
 
 These keys go to the editor itself and not to whichever box has the focus, so they
-work with the terminal focused too: `^B` hides the side bar and `^S` saves the open
-file from the terminal as from the editor, and neither is typed into the shell. Ctrl
-latched on page 1 and then `B` or `S` on the soft keyboard is a different thing: it
+work with the terminal focused too: `^B` hides the side bar, `^S` saves the open
+file and `^Z` undoes an edit from the terminal as from the editor, and none of them
+is typed into the shell. Ctrl
+latched on page 1 and then `B`, `S` or `Z` on the soft keyboard is a different thing: it
 goes to the box that has the focus, so in a terminal it reaches the shell, which
-takes Ctrl+S as a request to pause its output until Ctrl+Q.
+takes Ctrl+S as a request to pause its output until Ctrl+Q and Ctrl+Z as SIGTSTP.
 
 #### The trackpad and separate arrow keys
 

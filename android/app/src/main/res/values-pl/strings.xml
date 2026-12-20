@@ -736,6 +736,7 @@
     <string name="key_desc_quick_side_bar">Przełącz podstawowy pasek boczny</string>
     <string name="key_desc_quick_panel">Przełącz panel</string>
     <string name="key_desc_quick_save">Zapisz</string>
+    <string name="key_desc_quick_undo">Cofnij</string>
 
     <!-- The four characters that exist only as long-press alternates. Every
          other alternate is a key on some page and reuses that key's name, so

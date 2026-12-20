@@ -724,6 +724,7 @@
     <string name="key_desc_quick_side_bar">Alternar barra lateral principal</string>
     <string name="key_desc_quick_panel">Alternar panel</string>
     <string name="key_desc_quick_save">Guardar</string>
+    <string name="key_desc_quick_undo">Deshacer</string>
 
     <!-- The four characters that exist only as long-press alternates. Every
          other alternate is a key on some page and reuses that key's name, so
