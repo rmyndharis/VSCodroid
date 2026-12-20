@@ -700,6 +700,7 @@
     <string name="key_desc_quick_side_bar">プライマリ サイド バーを切り替える</string>
     <string name="key_desc_quick_panel">パネルの切り替え</string>
     <string name="key_desc_quick_save">保存</string>
+    <string name="key_desc_quick_undo">元に戻す</string>
 
     <!-- The four characters that exist only as long-press alternates. Every
          other alternate is a key on some page and reuses that key's name, so

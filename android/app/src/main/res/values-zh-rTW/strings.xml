@@ -700,6 +700,7 @@
     <string name="key_desc_quick_side_bar">切換主要提要欄位</string>
     <string name="key_desc_quick_panel">切換面板</string>
     <string name="key_desc_quick_save">儲存</string>
+    <string name="key_desc_quick_undo">復原</string>
 
     <!-- The four characters that exist only as long-press alternates. Every
          other alternate is a key on some page and reuses that key's name, so

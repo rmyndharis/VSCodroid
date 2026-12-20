@@ -54,6 +54,7 @@ class QuickActionsPageTest {
         Shortcut("^B", "b", KeyModifiers(ctrl = true), "KeyB", 66),
         Shortcut("^J", "j", KeyModifiers(ctrl = true), "KeyJ", 74),
         Shortcut("^S", "s", KeyModifiers(ctrl = true), "KeyS", 83),
+        Shortcut("^Z", "z", KeyModifiers(ctrl = true), "KeyZ", 90),
     )
 
     private fun quickPage(): KeyPage = KeyPages.defaults.last()
@@ -84,7 +85,7 @@ class QuickActionsPageTest {
         }
 
         @Test
-        fun `the six keys, in order, with the shortcut each one stands for`() {
+        fun `the seven keys, in order, with the shortcut each one stands for`() {
             val found = shortcuts(quickPage()).map { button ->
                 button.label to Triple(button.value, button.fixedModifiers, button.alternates)
             }
@@ -121,7 +122,7 @@ class QuickActionsPageTest {
             // The control: a scan that stopped matching would report every key named.
             assertEquals(
                 expected.map { it.label }, declared.map { it.first },
-                "the scan did not find the six shortcut declarations, so its verdict is worth nothing",
+                "the scan did not find the seven shortcut declarations, so its verdict is worth nothing",
             )
             assertEquals(declared.size, declared.map { it.second }.toSet().size, "two keys share a description")
 
@@ -325,11 +326,12 @@ class QuickActionsPageTest {
     @Nested
     inner class OnANarrowPhone {
 
-        private val widths = listOf(288, 320, 360, 393, 411, 448, 600)
+        private val singlePageWidths = listOf(336, 360, 393, 411, 448, 600)
+        private val splitWidths = listOf(288, 320)
 
         @Test
-        fun `the page is one page of its own at every width a phone has`() {
-            for (widthDp in widths) {
+        fun `the page is one page of its own from 336dp up and splits evenly without orphans below`() {
+            for (widthDp in singlePageWidths) {
                 val pages = KeyPages.forSmallestWidthDp(widthDp)
                 assertEquals(
                     quickPage(), pages.last(),
@@ -342,20 +344,41 @@ class QuickActionsPageTest {
                     )
                 }
             }
+            for (widthDp in splitWidths) {
+                val pages = KeyPages.forSmallestWidthDp(widthDp)
+                val quickPages = pages.takeLast(2)
+                assertEquals(
+                    quickPage().items,
+                    quickPages.flatMap { it.items },
+                    "at ${widthDp}dp the trailing quick-action pages lost or reordered shortcuts",
+                )
+                assertEquals(
+                    listOf(4, 3),
+                    quickPages.map { it.items.size },
+                    "at ${widthDp}dp seven quick actions must split evenly as 4 and 3 rather than stranding 1 key",
+                )
+                for ((index, page) in pages.dropLast(2).withIndex()) {
+                    assertEquals(
+                        emptyList<KeyItem.Button>(), shortcuts(page),
+                        "at ${widthDp}dp page ${index + 1} holds a shortcut beside other keys",
+                    )
+                }
+            }
         }
 
         @Test
-        fun `the keys before it page as they did, and the dots count one more`() {
-            // The pages the user has always had: five at 411dp and wider, six at
-            // 360dp and seven at 320dp, as the user guide says. The quick actions
-            // are the one page added to each, so six, seven and eight in all.
-            val before = mapOf(411 to 5, 448 to 5, 600 to 5, 360 to 6, 320 to 7)
-            for ((widthDp, count) in before) {
+        fun `the keys before it page as they did, and the dots count the quick action pages`() {
+            // The pages before quick actions stay five at 411dp+, six at 360dp and
+            // seven at 320dp; quick actions add one page at 360dp+ and two balanced
+            // pages (4 and 3) at 320dp.
+            val before = mapOf(411 to (5 to 1), 448 to (5 to 1), 600 to (5 to 1), 360 to (6 to 1), 320 to (7 to 2))
+            for ((widthDp, counts) in before) {
+                val (beforeCount, quickCount) = counts
                 val pages = KeyPages.forSmallestWidthDp(widthDp)
-                assertEquals(count, pages.size - 1, "at ${widthDp}dp the keys before the quick actions")
+                assertEquals(beforeCount, pages.size - quickCount, "at ${widthDp}dp the keys before the quick actions")
                 assertEquals(
                     KeyPages.defaults.dropLast(1).flatMap { it.items },
-                    pages.dropLast(1).flatMap { it.items },
+                    pages.dropLast(quickCount).flatMap { it.items },
                     "at ${widthDp}dp the keys before the quick actions were moved or lost",
                 )
             }
@@ -365,7 +388,7 @@ class QuickActionsPageTest {
         fun `the page counts are the ones the documents state`() {
             assertEquals(6, KeyPages.forSmallestWidthDp(411).size)
             assertEquals(7, KeyPages.forSmallestWidthDp(360).size)
-            assertEquals(8, KeyPages.forSmallestWidthDp(320).size)
+            assertEquals(9, KeyPages.forSmallestWidthDp(320).size)
         }
     }
 
