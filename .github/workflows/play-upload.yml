@@ -2,8 +2,9 @@ name: Upload to Google Play
 
 # Manual workflow for uploading an already-published GitHub Release (or
 # re-uploading after a transient Play API failure) to Google Play Console.
-# Reuses the exact signed AAB and native symbols archive from the tag's GitHub
-# Release (VSCodroid-<tag>.aab and VSCodroid-<tag>-symbols.zip, or legacy
+# Reuses the exact signed AAB, native symbols archive, and (when listed in
+# checksums.sha256) R8/ProGuard mapping.txt from the tag's GitHub Release
+# (VSCodroid-<tag>.aab and VSCodroid-<tag>-symbols.zip, or legacy
 # app-release.aab and app-release-symbols.zip on releases prior to v1.14.2)
 # after verifying their SHA-256 digests against checksums.sha256, so nothing
 # is rebuilt and no signing keystore is needed.
@@ -160,11 +161,39 @@ jobs:
             exit 1
           fi
 
-          gh release download "$TAG" \
-            --repo "$GITHUB_REPOSITORY" \
-            --dir release-assets \
-            --pattern "$aab_name" \
+          # Resolve optional R8/ProGuard mapping.txt from checksums.sha256.
+          # Releases that record mapping.txt in checksums.sha256 verify and
+          # upload it to deobfuscationFiles/proguard; older releases whose
+          # checksums.sha256 predates mapping.txt omit it cleanly.
+          mapping_name=""
+          mapping_matched=""
+          mapping_count=$(awk '
+            length($0) > 66 && substr($0, 65, 2) == "  " && substr($0, 1, 64) ~ /^[0-9a-f]+$/ && substr($0, 67) == "mapping.txt" { count++ }
+            END { print count + 0 }
+          ' release-assets/checksums.sha256)
+          if [ "$mapping_count" -gt 1 ]; then
+            echo "::error::checksums.sha256 on $TAG lists duplicate mapping.txt entries; refusing ambiguous mapping."
+            exit 1
+          elif [ "$mapping_count" -eq 1 ]; then
+            mapping_name="mapping.txt"
+            mapping_matched=$(awk '
+              length($0) > 66 && substr($0, 65, 2) == "  " && substr($0, 1, 64) ~ /^[0-9a-f]+$/ && substr($0, 67) == "mapping.txt" { print }
+            ' release-assets/checksums.sha256)
+            matched="${matched}"$'\n'"${mapping_matched}"
+          else
+            echo "note: checksums.sha256 on $TAG does not list mapping.txt; skipping explicit ProGuard mapping upload"
+          fi
+
+          download_args=(
+            --repo "$GITHUB_REPOSITORY"
+            --dir release-assets
+            --pattern "$aab_name"
             --pattern "$symbols_name"
+          )
+          if [ -n "$mapping_name" ]; then
+            download_args+=(--pattern "$mapping_name")
+          fi
+          gh release download "$TAG" "${download_args[@]}"
 
           (
             cd release-assets
@@ -185,6 +214,7 @@ jobs:
             echo "whatsnew_dir=$whatsnew_dir"
             echo "aab_name=$aab_name"
             echo "symbols_name=$symbols_name"
+            echo "mapping_name=$mapping_name"
           } >> "$GITHUB_OUTPUT"
 
       - name: Upload AAB and native symbols to Google Play
@@ -199,6 +229,7 @@ jobs:
           WHATSNEW_DIR: ${{ steps.assets.outputs.whatsnew_dir }}
           AAB_NAME: ${{ steps.assets.outputs.aab_name }}
           SYMBOLS_NAME: ${{ steps.assets.outputs.symbols_name }}
+          MAPPING_NAME: ${{ steps.assets.outputs.mapping_name }}
         run: |
           set -euo pipefail
           review_mode="$REVIEW_MODE"
@@ -218,6 +249,9 @@ jobs:
             --reuse-existing-bundle
             --changes-not-sent-for-review "$review_mode"
           )
+          if [ -n "$MAPPING_NAME" ]; then
+            args+=(--mapping "release-assets/$MAPPING_NAME")
+          fi
           if [ -n "$USER_FRACTION" ]; then
             args+=(--user-fraction "$USER_FRACTION")
           fi

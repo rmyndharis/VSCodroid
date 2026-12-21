@@ -49,7 +49,7 @@ flowchart TD
   REPO["GitHub Repository"] --> B1["Pull request to main, and every push to main<br/>build.yml: debug APK, unit tests, instrumented suite compiled<br/>lint.yml: Android lint and the repository self-checks"]
   REPO --> B2["A pull request or push to main touching any of 12 build-configuration, keep-rule, or app-source paths<br/>r8.yml: R8, the resource shrinker, lintVitalRelease, and scripts/verify-r8-keeps.py"]
   REPO --> B3["Tag v*<br/>release.yml: published server checked against this commit, then signed AAB and APK, toolchain ZIPs, GitHub Release, and Google Play production draft"]
-  REPO --> B7["Dispatched by hand on main or a v* tag<br/>play-upload.yml: uploads an existing GitHub Release AAB, native symbols, and whatsnew/ notes to Google Play"]
+  REPO --> B7["Dispatched by hand on main or a v* tag<br/>play-upload.yml: uploads an existing GitHub Release AAB, R8 mapping, native symbols, and whatsnew/ notes to Google Play"]
   REPO --> B4["Push to main touching docs/site, the user guide, the privacy policy or the changelog, a finished release.yml run, Monday 04:17 UTC, or by hand<br/>pages.yml: publishes the usage site"]
   REPO --> B5["r8.yml: Monday 03:00 UTC, pushes to main, pull requests, or by hand<br/>patch-drift.yml: Monday 04:00 UTC, or by hand"]
   REPO --> B6["Dispatched by hand on a VS Code bump, arm64 runner<br/>build-vscode-oss.yml: builds the server once per version"]
@@ -566,8 +566,8 @@ naming the version a user installed.
    along with `check-unit-test-skips.py`, the 14 `packagingGates`, `verify-r8-keeps.py`,
    and `checkBundleSize`, signs the AAB and the APK, attaches the toolchain ZIPs
    and the build manifest, publishes the GitHub Release, and stages the AAB,
-   native symbols, and `whatsnew/` notes as a draft on the Google Play
-   production track (`play-release`)
+   R8 `mapping.txt`, native symbols, and `whatsnew/` notes as a draft on the
+   Google Play production track (`play-release`)
 6. Review the staged draft in Google Play Console and start the staged rollout
    in 6.2. To upload or backfill an already-published tag without rebuilding,
    dispatch `play-upload.yml` on `main` (for example,

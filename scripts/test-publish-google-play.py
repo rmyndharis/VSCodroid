@@ -53,6 +53,17 @@ def _make_fake_symbols(path: pathlib.Path) -> bytes:
     return path.read_bytes()
 
 
+def _make_fake_mapping(path: pathlib.Path) -> bytes:
+    text = (
+        "# compiler: R8\n"
+        "# pg_map_id: deadbeef\n"
+        "com.vscodroid.MainActivity -> com.vscodroid.MainActivity:\n"
+        "    1:1:void onCreate(android.os.Bundle):10:10 -> onCreate\n"
+    )
+    path.write_text(text, encoding="utf-8")
+    return path.read_bytes()
+
+
 def _make_whatsnew_dir(base: pathlib.Path) -> pathlib.Path:
     d = base / "whatsnew"
     d.mkdir(parents=True, exist_ok=True)
@@ -73,6 +84,7 @@ class MockGoogleState:
         self.sts_requests: list[dict] = []
         self.iam_requests: list[dict] = []
         self.uploaded_bundles: dict[str, bytes] = {}
+        self.uploaded_mappings: dict[str, bytes] = {}
         self.uploaded_symbols: dict[str, bytes] = {}
         self.track_updates: list[tuple[str, dict]] = []
         self.commits: list[tuple[str, str]] = []
@@ -167,7 +179,12 @@ def _start_mock_server(state: MockGoogleState) -> tuple[http.server.ThreadingHTT
                 total_len = int(self.headers.get("X-Upload-Content-Length") or "0")
                 uid = f"upload-{state._next_upload}"
                 state._next_upload += 1
-                kind = "bundle" if parsed.path.endswith("/bundles") else "symbols"
+                if parsed.path.endswith("/bundles"):
+                    kind = "bundle"
+                elif parsed.path.endswith("/deobfuscationFiles/proguard"):
+                    kind = "proguard"
+                else:
+                    kind = "symbols"
                 state._sessions[uid] = {
                     "kind": kind,
                     "path": parsed.path,
@@ -267,6 +284,9 @@ def _start_mock_server(state: MockGoogleState) -> tuple[http.server.ThreadingHTT
                 if sess["kind"] == "bundle":
                     state.uploaded_bundles[sess["path"]] = bytes(sess["buf"])
                     self._send_json(200, {"versionCode": state.version_code})
+                elif sess["kind"] == "proguard":
+                    state.uploaded_mappings[sess["path"]] = bytes(sess["buf"])
+                    self._send_json(200, {"deobfuscationFile": {"symbolType": "proguard"}})
                 else:
                     state.uploaded_symbols[sess["path"]] = bytes(sess["buf"])
                     self._send_json(200, {"deobfuscationFile": {"symbolType": "nativeCode"}})
@@ -341,9 +361,11 @@ def test_whatsnew_self_test() -> None:
 
 def test_full_wif_resumable_upload_and_503_recovery(tmp: pathlib.Path) -> None:
     aab = tmp / "app-release.aab"
+    mapping = tmp / "mapping.txt"
     symbols = tmp / "app-release-symbols.zip"
     whatsnew = _make_whatsnew_dir(tmp)
     aab_bytes = _make_fake_aab(aab, extra_size=600 * 1024)
+    mapping_bytes = _make_fake_mapping(mapping)
     symbols_bytes = _make_fake_symbols(symbols)
     summary = tmp / "summary.md"
 
@@ -355,6 +377,7 @@ def test_full_wif_resumable_upload_and_503_recovery(tmp: pathlib.Path) -> None:
             [
                 "--package", "com.vscodroid",
                 "--aab", str(aab),
+                "--mapping", str(mapping),
                 "--symbols", str(symbols),
                 "--whatsnew-dir", str(whatsnew),
                 "--track", "production",
@@ -388,6 +411,10 @@ def test_full_wif_resumable_upload_and_503_recovery(tmp: pathlib.Path) -> None:
 
         assert state._chunk_failed_once, "503 retry path was never triggered"
         assert list(state.uploaded_bundles.values()) == [aab_bytes], "uploaded AAB bytes mismatch"
+        assert list(state.uploaded_mappings.keys()) == [
+            "/upload/androidpublisher/v3/applications/com.vscodroid/edits/edit-1/apks/27/deobfuscationFiles/proguard"
+        ]
+        assert list(state.uploaded_mappings.values()) == [mapping_bytes], "uploaded mapping bytes mismatch"
         assert list(state.uploaded_symbols.keys()) == [
             "/upload/androidpublisher/v3/applications/com.vscodroid/edits/edit-1/apks/27/deobfuscationFiles/nativeCode"
         ]
@@ -410,6 +437,7 @@ def test_full_wif_resumable_upload_and_503_recovery(tmp: pathlib.Path) -> None:
         for secret in ("gh-oidc-req-token", "fake.github.jwt", "fake-sts-federated-token", "fake-play-oauth-token"):
             assert secret not in combined, f"secret token leaked into output: {secret}"
         assert "versionCode" in summary.read_text(encoding="utf-8") or "Version code" in summary.read_text(encoding="utf-8")
+        assert "**ProGuard mapping uploaded:** `yes`" in summary.read_text(encoding="utf-8")
     finally:
         server.shutdown()
         server.server_close()
@@ -503,9 +531,12 @@ def test_cli_validation_and_dry_run(tmp: pathlib.Path) -> None:
     _make_fake_aab(aab, extra_size=1024)
 
     # 1. Dry run succeeds offline with no credentials at all.
+    mapping = tmp / "dry-mapping.txt"
+    mapping_bytes = _make_fake_mapping(mapping)
     proc = _run_cli(
         [
             "--aab", str(aab),
+            "--mapping", str(mapping),
             "--whatsnew-dir", str(whatsnew),
             "--track", "production",
             "--status", "inProgress",
@@ -516,8 +547,21 @@ def test_cli_validation_and_dry_run(tmp: pathlib.Path) -> None:
     assert proc.returncode == 0, f"dry-run failed: {proc.stderr}"
     plan = json.loads(proc.stdout)
     assert plan["dryRun"] is True
+    assert plan["mapping"] == str(mapping)
+    assert plan["mappingBytes"] == len(mapping_bytes)
     assert plan["userFraction"] == 0.05
     assert plan["locales"] == ["en-US", "id"]
+
+    # 1b. Empty mapping or ZIP passed as --mapping is refused.
+    empty_mapping = tmp / "empty-mapping.txt"
+    empty_mapping.write_text("   \n", encoding="utf-8")
+    proc = _run_cli(["--aab", str(aab), "--mapping", str(empty_mapping), "--whatsnew-dir", str(whatsnew), "--dry-run"])
+    assert proc.returncode != 0 and "whitespace" in proc.stderr
+
+    zip_as_mapping = tmp / "zip-as-mapping.zip"
+    _make_fake_symbols(zip_as_mapping)
+    proc = _run_cli(["--aab", str(aab), "--mapping", str(zip_as_mapping), "--whatsnew-dir", str(whatsnew), "--dry-run"])
+    assert proc.returncode != 0 and "ZIP archive" in proc.stderr
 
     # 2. inProgress without user-fraction is refused.
     proc = _run_cli(["--aab", str(aab), "--whatsnew-dir", str(whatsnew), "--status", "inProgress", "--dry-run"])
@@ -585,9 +629,11 @@ def test_cli_validation_and_dry_run(tmp: pathlib.Path) -> None:
 
 def test_reuse_existing_bundle_verified_sha256(tmp: pathlib.Path) -> None:
     aab = tmp / "existing.aab"
+    mapping = tmp / "existing-mapping.txt"
     symbols = tmp / "existing-symbols.zip"
     whatsnew = _make_whatsnew_dir(tmp)
     aab_bytes = _make_fake_aab(aab, extra_size=1024)
+    _make_fake_mapping(mapping)
     _make_fake_symbols(symbols)
 
     state = MockGoogleState(version_code=27)
@@ -600,6 +646,7 @@ def test_reuse_existing_bundle_verified_sha256(tmp: pathlib.Path) -> None:
         proc = _run_cli(
             [
                 "--aab", str(aab),
+                "--mapping", str(mapping),
                 "--symbols", str(symbols),
                 "--whatsnew-dir", str(whatsnew),
                 "--track", "production",
@@ -614,8 +661,10 @@ def test_reuse_existing_bundle_verified_sha256(tmp: pathlib.Path) -> None:
         )
         assert proc.returncode == 0, f"expected reuse to succeed:\n{proc.stdout}\n{proc.stderr}"
         assert "reusing existing Play bundle versionCode 27" in proc.stdout
+        assert "skipping ProGuard mapping upload" in proc.stdout
         assert "skipping native symbols upload" in proc.stdout
         assert state.uploaded_bundles == {}, "reused bundle must not be re-uploaded"
+        assert state.uploaded_mappings == {}, "ProGuard mapping cannot be modified on reused bundles"
         assert state.uploaded_symbols == {}, "deobfuscation files cannot be modified on reused bundles"
         assert state.track_updates[0][1]["releases"][0]["versionCodes"] == ["27"]
         assert state.commits == [("edit-1", "")]

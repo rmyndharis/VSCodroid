@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Upload a signed Android App Bundle and native debug symbols to Google Play.
+"""Upload a signed Android App Bundle, ProGuard mapping, and native symbols to Google Play.
 
-    publish-google-play.py --aab app-release.aab [--symbols app-release-symbols.zip]
+    publish-google-play.py --aab app-release.aab [--mapping mapping.txt] [--symbols app-release-symbols.zip]
 
 Uses Python standard library only (zero external packages). Authenticates via
 keyless Google Cloud Workload Identity Federation (GitHub Actions OIDC ->
 Google STS -> IAM Credentials generateAccessToken) or an explicit access token,
-then uploads the AAB and optional native symbols with Google's chunked resumable
-upload protocol before updating the target track and committing the edit.
+then uploads the AAB and optional R8/ProGuard mapping and native debug symbols
+with Google's chunked resumable upload protocol before updating the target track
+and committing the edit.
 """
 
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import http.client
 import importlib.util
@@ -158,6 +160,42 @@ def validate_symbols_zip(path: pathlib.Path) -> int:
         raise PlayUploadError(f"Native symbols archive is not a valid ZIP: {path} ({exc})") from exc
     if not names:
         raise PlayUploadError(f"Native symbols archive contains no entries: {path}")
+    return size
+
+
+def validate_mapping_file(path: pathlib.Path) -> int:
+    if not path.is_file():
+        raise PlayUploadError(f"ProGuard mapping file not found: {path}")
+    size = path.stat().st_size
+    if size <= 0:
+        raise PlayUploadError(f"ProGuard mapping file is empty: {path}")
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    has_non_whitespace = False
+    first_chunk = True
+    try:
+        with path.open("rb") as fh:
+            while True:
+                raw = fh.read(1024 * 1024)
+                if not raw:
+                    break
+                if first_chunk:
+                    first_chunk = False
+                    if raw.startswith(b"PK\x03\x04"):
+                        raise PlayUploadError(
+                            f"ProGuard mapping file appears to be a ZIP archive, not plain text: {path}"
+                        )
+                if b"\x00" in raw:
+                    raise PlayUploadError(f"ProGuard mapping file contains NUL bytes: {path}")
+                text = decoder.decode(raw)
+                if not has_non_whitespace and text.strip():
+                    has_non_whitespace = True
+            tail = decoder.decode(b"", final=True)
+            if not has_non_whitespace and tail.strip():
+                has_non_whitespace = True
+    except UnicodeDecodeError as exc:
+        raise PlayUploadError(f"ProGuard mapping file is not valid UTF-8 text: {path} ({exc})") from exc
+    if not has_non_whitespace:
+        raise PlayUploadError(f"ProGuard mapping file contains only whitespace: {path}")
     return size
 
 
@@ -620,6 +658,7 @@ def _write_step_summary(summary_data: dict[str, Any]) -> None:
         lines.append(f"- **Rollout fraction:** `{summary_data['userFraction']}`")
     lines.append(f"- **Release notes locales:** `{', '.join(summary_data['locales'])}`")
     lines.append(f"- **Bundle reused (sha256 verified):** `{'yes' if summary_data.get('bundleReused') else 'no'}`")
+    lines.append(f"- **ProGuard mapping uploaded:** `{'yes' if summary_data.get('mappingUploaded') else 'no'}`")
     lines.append(f"- **Native symbols uploaded:** `{'yes' if summary_data['symbolsUploaded'] else 'no'}`")
     lines.append(
         f"- **Changes not sent for review:** `{'true' if summary_data['changesNotSentForReview'] else 'false'}`"
@@ -636,6 +675,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--package", default="com.vscodroid", help="Android applicationId (default: com.vscodroid)")
     parser.add_argument("--aab", required=True, type=pathlib.Path, help="Path to signed .aab file")
+    parser.add_argument(
+        "--mapping",
+        type=pathlib.Path,
+        default=None,
+        help="Optional path to R8/ProGuard ReTrace mapping.txt",
+    )
     parser.add_argument("--symbols", type=pathlib.Path, default=None, help="Optional path to native symbols .zip")
     parser.add_argument(
         "--whatsnew-dir",
@@ -745,6 +790,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 
     aab_size = validate_aab(args.aab)
     local_aab_sha256 = _sha256_file(args.aab)
+    mapping_size = validate_mapping_file(args.mapping) if args.mapping is not None else None
     symbols_size = validate_symbols_zip(args.symbols) if args.symbols is not None else None
 
     whatsnew_mod = _load_whatsnew_module()
@@ -759,6 +805,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "package": args.package,
             "aab": str(args.aab),
             "aabBytes": aab_size,
+            "mapping": str(args.mapping) if args.mapping else None,
+            "mappingBytes": mapping_size,
             "symbols": str(args.symbols) if args.symbols else None,
             "symbolsBytes": symbols_size,
             "track": args.track,
@@ -898,6 +946,32 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 
         assert version_code is not None
 
+        mapping_uploaded = False
+        if args.mapping is not None and mapping_size is not None:
+            if reused_existing_bundle:
+                print(
+                    f"  skipping ProGuard mapping upload for reused bundle versionCode {version_code} "
+                    "(Google Play only allows attaching deobfuscation files in the edit that adds the bundle)"
+                )
+            else:
+                resumable_upload(
+                    opener=opener,
+                    init_url=(
+                        f"{api_base}/upload/androidpublisher/v3/applications/{pkg_quoted}/"
+                        f"edits/{edit_quoted}/apks/{version_code}/deobfuscationFiles/proguard"
+                        f"?uploadType=resumable"
+                    ),
+                    file_path=args.mapping,
+                    file_size=mapping_size,
+                    access_token=access_token,
+                    label=args.mapping.name,
+                    chunk_size=args.chunk_size,
+                    timeout=args.timeout,
+                    max_retries=args.max_retries,
+                    retry_delay=args.retry_delay,
+                )
+                mapping_uploaded = True
+
         symbols_uploaded = False
         if args.symbols is not None and symbols_size is not None:
             if reused_existing_bundle:
@@ -974,6 +1048,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "releaseName": release_name,
             "locales": [n["language"] for n in release_notes],
             "bundleReused": reused_existing_bundle,
+            "mappingUploaded": mapping_uploaded,
             "symbolsUploaded": symbols_uploaded,
             "changesNotSentForReview": used_not_sent_flag,
         }
