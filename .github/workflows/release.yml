@@ -1423,7 +1423,7 @@ jobs:
           # directory" on every line when each entry carried its relative build path.
           # The toolchain manifest a few steps up is generated from inside its own
           # directory for exactly this reason.
-          find . -type f \( -name "*.apk" -o -name "*.aab" -o -name "*.zip" \) \
+          find . -type f \( -name "*.apk" -o -name "*.aab" -o -name "*.zip" -o -name "mapping.txt" \) \
             -exec sh -c 'cd "$(dirname "$1")" && sha256sum "$(basename "$1")"' _ {} \; \
             > checksums.sha256
           cat checksums.sha256
@@ -1441,7 +1441,7 @@ jobs:
               exit 1
             fi
           done
-          for expected in "VSCodroid-${TAG}-arm64.apk" "VSCodroid-${TAG}.aab" "VSCodroid-${TAG}-symbols.zip"; do
+          for expected in "VSCodroid-${TAG}-arm64.apk" "VSCodroid-${TAG}.aab" "VSCodroid-${TAG}-symbols.zip" "mapping.txt"; do
             if ! awk -v name="$expected" 'length($0) > 66 && substr($0, 65, 2) == "  " && substr($0, 1, 64) ~ /^[0-9a-f]+$/ && substr($0, 67) == name { found=1 } END { exit !found }' checksums.sha256; then
               echo "::error::checksums.sha256 does not list $expected; the release would publish without it."
               exit 1
@@ -1557,6 +1557,7 @@ jobs:
           python3 scripts/publish-google-play.py \
             --package com.vscodroid \
             --aab artifacts/android/app/build/outputs/bundle/release/app-release.aab \
+            --mapping artifacts/android/app/build/outputs/mapping/release/mapping.txt \
             --symbols artifacts/android/app/build/outputs/bundle/release/app-release-symbols.zip \
             --whatsnew-dir whatsnew \
             --gradle-file android/app/build.gradle.kts \
