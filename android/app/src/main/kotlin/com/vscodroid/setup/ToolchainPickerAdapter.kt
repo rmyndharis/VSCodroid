@@ -97,6 +97,12 @@ class ToolchainPickerAdapter(
         return true
     }
 
+    /** MANAGER mode: see [ToolchainCardState.endCancelWait]. */
+    fun endCancelWait(packName: String) {
+        val pos = cards.endCancelWait(packName)
+        if (pos >= 0) notifyItemChanged(pos, PAYLOAD_REBIND)
+    }
+
     /** MANAGER mode: see [ToolchainCardState.endCancelWaits]. */
     fun endCancelWaits() {
         cards.endCancelWaits()

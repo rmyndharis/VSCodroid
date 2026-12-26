@@ -16,6 +16,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import com.vscodroid.storage.SafSyncEngine.Companion.MAX_UPLOAD_ENTRIES
 import com.vscodroid.storage.SafSyncEngine.Companion.directoryKeyOf
 import com.vscodroid.storage.SafSyncEngine.Companion.escapeRecordPath
+import com.vscodroid.storage.SafSyncEngine.Companion.isLink
 import com.vscodroid.storage.SafSyncEngine.Companion.shouldWriteBack
 import com.vscodroid.storage.SafSyncEngine.Companion.unescapeRecordPath
 import com.vscodroid.storage.SafSyncEngine.Companion.uploadPlan
@@ -296,6 +297,23 @@ internal fun SafSyncEngine.folderTagProves(tags: Map<String, String>?, old: Stri
     return tag.isNotEmpty() && folderTags.read(arrival) == tag
 }
 
+/**
+ * The names at which [tags], those of the device's folders as the record last held them, have the folder tagged [tag]: two
+ * where the device was given a copy of it from the mirror ahead of its rename.
+ */
+internal fun namesTagged(tags: Map<String, String>?, tag: String): Set<String> =
+    if (tag.isEmpty()) emptySet() else tags?.filterValues { it == tag }?.keys.orEmpty()
+
+/**
+ * Whether what stands at [folder] is a folder, and another than the one of identity [left] that left the name, whose
+ * [tag] the record holds: the number of a folder that is gone goes to the next one made, which does not carry it.
+ */
+internal fun SafSyncEngine.isAnotherFolder(folder: File, left: String, tag: () -> String?): Boolean {
+    if (isLink(folder) || !folder.isDirectory) return false
+    val here = directoryKeyOf(folder)?.toString() ?: return false
+    return here != left || tag()?.takeIf { it.isNotEmpty() }?.let { folderTags.read(folder) != it } == true
+}
+
 /** The mirror, of those this engine has open, that holds [path]; null for a path outside them. */
 private fun SafSyncEngine.mirrorRootOf(path: String): File? =
     mirrorGenerations.keys.firstOrNull { path.startsWith(it + File.separator) }?.let(::File)
@@ -350,10 +368,21 @@ internal fun SafSyncEngine.putMirrorOnlyFolders(safUri: Uri, mirrorDir: File, on
     return made
 }
 
-/** Notes that the device holds the folder [dir], in the mirror at [mirrorRoot], as it has just been made there. */
-internal fun SafSyncEngine.noteDeviceFolder(mirrorRoot: File, dir: File) {
+/**
+ * Notes that the device holds the folder [dir], in the mirror at [mirrorRoot], as it has just been made there. Not
+ * [tagged] where the one standing in the mirror is another than the device's was made for.
+ */
+internal fun SafSyncEngine.noteDeviceFolder(mirrorRoot: File, dir: File, tagged: Boolean = true) {
     val path = dir.relativeToOrNull(mirrorRoot)?.path?.takeIf { it.isNotEmpty() && !it.startsWith("..") } ?: return
-    appendFolderLine(recordOf(mirrorRoot), "+\t${escapeRecordPath(path)}\t${folderTags.ensure(dir)}")
+    val tag = if (tagged) folderTags.ensure(dir) else ""
+    appendFolderLine(recordOf(mirrorRoot), "+\t${escapeRecordPath(path)}\t$tag") { tags ->
+        // Its tag stands at another name already: the device has the folder there, and a copy of it here from now.
+        val copied = directoryKeyOf(dir)?.toString()
+        if (tag.isNotEmpty() && copied != null && tags.any { it.value == tag && it.key != path }) {
+            writeBackSession.get()?.aheadCopies?.put(dir.absolutePath, tag to copied)
+        }
+        true
+    }
 }
 
 /** Notes that the device no longer holds the folder at [dir], in the mirror at [mirrorRoot], or any under it. */

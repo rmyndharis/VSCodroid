@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
 import com.vscodroid.R
+import com.vscodroid.util.EditorPortLock
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import io.mockk.Runs
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -33,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.Continuation
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 
+@ExtendWith(EditorPortLock::class)
 class NodeServiceCrashEpochTest {
 
     @TempDir
@@ -293,6 +296,53 @@ class NodeServiceCrashEpochTest {
             clock += 5_000L
             h.crash()
             assertEquals(2, h.getRestartCount(), "an unready successor must not get a second pardon")
+        } finally {
+            unmockkAll()
+        }
+    }
+
+    @Test
+    fun `a server that hangs soon after every start is given up, for all the silence it was allowed`() {
+        // It is ended only after a minute without an answer, so its process always outlived the stability
+        // window: each of these deaths refilled the budget, and the restarts never came to an end.
+        for (exitCode in listOf(ENDED_WHEN_SILENT, ADOPTED_SERVER_LOST)) {
+            var clock = 10_000L
+            val h = buildCrashHarness { clock }
+            try {
+                for (restart in 1..MAX_RESTARTS) {
+                    h.setLastReadyAt(clock)
+                    h.manager.silentForMs = SILENT_SERVER_LIMIT_MS + 5_000L
+                    clock += 5_000L + h.manager.silentForMs
+                    h.crash(exitCode)
+                    assertEquals(restart, h.getRestartCount(), "five seconds of service passed for a recovery")
+                }
+                h.setLastReadyAt(clock)
+                clock += 5_000L + h.manager.silentForMs
+                h.crash(exitCode)
+                assertEquals(listOf(true), h.gaveUp, "a server that hangs every time was restarted without end")
+            } finally {
+                unmockkAll()
+            }
+        }
+    }
+
+    @Test
+    fun `a silence is taken only from the uptime of the server that was ended for it`() {
+        var clock = 10_000L
+        val h = buildCrashHarness { clock }
+        try {
+            h.manager.silentForMs = SILENT_SERVER_LIMIT_MS + 5_000L
+            h.setRestartCount(3)
+            h.setLastReadyAt(clock)
+            clock += READY_STABLE_MS + h.manager.silentForMs
+            h.crash(ENDED_WHEN_SILENT)
+            assertEquals(1, h.getRestartCount(), "it answered for the whole window before it hung")
+
+            h.setRestartCount(3)
+            h.setLastReadyAt(clock)
+            clock += READY_STABLE_MS
+            h.crash(137)
+            assertEquals(1, h.getRestartCount(), "a server that was killed was charged with the silence of an earlier one")
         } finally {
             unmockkAll()
         }

@@ -3,7 +3,6 @@ package com.vscodroid.setup
 import android.content.Context
 import com.vscodroid.BuildConfig
 import com.vscodroid.R
-import com.vscodroid.service.tsServerMemoryCeilingForDevice
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.util.StorageManager
@@ -22,6 +21,8 @@ import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.Certificate
 import java.util.Locale
+import org.json.JSONException
+import org.json.JSONObject
 import androidx.core.content.edit
 import android.annotation.SuppressLint
 
@@ -158,6 +159,13 @@ class FirstRunSetup(
      */
     internal var resumeSameBuild = false
 
+    /**
+     * Whether this run also checks the fetched extensions an earlier one unpacked, which an update leaves alone
+     * ([bundledDirsToExtract]): the run before did not end or could not flush its writes, or this one repairs an
+     * install that lost some. Set at the top of [runSetupLocked].
+     */
+    internal var checksFetchedExtensions = false
+
     private var assetDigests: AssetDigestManifest? = null
     private var digestHashBuffer: ByteArray? = null
     private var digestByteBuffer: ByteBuffer? = null
@@ -183,9 +191,9 @@ class FirstRunSetup(
      *
      * Treats an absent [KEY_MEDIA_VERIFIED] as compatible with legacy records and
      * instrumented test helpers, while triggering repair when [KEY_MEDIA_VERIFIED]
-     * is explicitly `false` or when any critical runtime entrypoint is missing,
-     * empty, blank/NUL-filled, or fails digest verification against
-     * [AssetDigestManifest].
+     * is explicitly `false`, when the last run could not flush its writes, or
+     * when any critical runtime entrypoint is missing, empty, blank/NUL-filled,
+     * or fails digest verification against [AssetDigestManifest].
      */
     /**
      * Whether a prior setup or repair run marked media unverified ([KEY_MEDIA_VERIFIED] == false)
@@ -195,23 +203,14 @@ class FirstRunSetup(
         prefs.contains(KEY_MEDIA_VERIFIED) && !prefs.getBoolean(KEY_MEDIA_VERIFIED, true)
 
     fun needsInstallRepair(): Boolean {
-        if (hasInterruptedRepair()) {
+        if (hasInterruptedRepair() || prefs.getBoolean(KEY_UNFLUSHED, false)) {
             return true
         }
         val bash = File(context.filesDir, "usr/bin/bash")
         if (!hasUnredirectedParent(bash) || !bash.isFile || bash.length() <= 0L) {
             return true
         }
-        val roots = try {
-            context.assets.list("")?.toSet() ?: emptySet()
-        } catch (_: IOException) {
-            emptySet()
-        }
-        val digests = if (AssetDigestManifest.ASSET_NAME in roots) {
-            loadAssetDigestManifest()
-        } else {
-            null
-        }
+        val digests = loadAssetDigestManifest(CRITICAL_INSTALL_ASSETS.mapTo(HashSet()) { it.first })
         val buf = if (digests != null) ByteArray(65_536) else null
         val byteBuf = buf?.let { ByteBuffer.wrap(it) }
         val md = if (digests != null) MessageDigest.getInstance("SHA-256") else null
@@ -241,7 +240,23 @@ class FirstRunSetup(
                 return true
             }
         }
-        return false
+        return REWRITTEN_BY_SERVER.any { !isWhole(File(context.filesDir, it)) }
+    }
+
+    /**
+     * Whether one of [REWRITTEN_BY_SERVER] is whole. It holds what `server.js` made of the shipped file, which no
+     * digest here knows, so it is judged by what a power cut leaves instead: nothing, NULs, or a part of it.
+     */
+    private fun isWhole(file: File): Boolean {
+        if (!hasUnredirectedParent(file) || Files.isSymbolicLink(file.toPath()) || !file.isFile) return false
+        return try {
+            val text = file.readText()
+            '\u0000' !in text && if (file.extension == "json") JSONObject(text).length() > 0 else "</html>" in text
+        } catch (_: IOException) {
+            false
+        } catch (_: JSONException) {
+            false
+        }
     }
 
     private fun isPrefixAllNulOrBlank(file: File): Boolean {
@@ -599,6 +614,7 @@ class FirstRunSetup(
             prefs.getString(KEY_VERSION, null) == null && previousVersionCode == 0
         val storedAttempt = prefs.getString(KEY_EXTRACTION_ATTEMPT, null)
         resumeSameBuild = nothingCompletedHere && storedAttempt == attempt
+        checksFetchedExtensions = storedAttempt != null || prefs.getBoolean(KEY_UNFLUSHED, false) || !isFirstRun()
         currentStep = null
         firstWriteFailure = null
         assetDigests = null
@@ -928,17 +944,18 @@ class FirstRunSetup(
             // markSetupComplete() commits, and a commit fsyncs, so without this
             // the record certifying an 875 MiB unpack is on the medium while the
             // unpack itself is still page cache. A power cut there leaves
-            // isFirstRun() false over a tree with holes in it, and nothing on
-            // device checks that tree again: no repair path reads content, and
-            // only Clear Data or an app update re-extracts. See
-            // [flushWritesToMedia] for what this does not buy.
+            // isFirstRun() false over a tree with holes in it, of which a later
+            // launch checks only the files the server cannot start without. A
+            // flush that fails is therefore recorded, and the next launch checks
+            // the whole tree. See [flushWritesToMedia] for what this does not buy.
             //
             // The user sees this as a pause on "Done!", on Dispatchers.IO,
             // behind a progress bar already at 100%.
             ToolchainManager.markDerivedFilesRefreshNeeded()
-            flushWritesToMedia()
-
-            markSetupComplete()
+            markSetupComplete(flushed = flushWritesToMedia())
+            // Here and not where the bundled copy goes, which is ahead of the storage check: a run that is
+            // refused, or dies, after that is made again, and only one that worked is worth saying it of.
+            if (previousVersionCode in 1 until COPILOT_PACK_VERSION_CODE) noteRepair(R.string.copilot_off_after_update)
 
             val elapsed = System.currentTimeMillis() - startTime
             if (assetDigests != null) {
@@ -991,7 +1008,6 @@ class FirstRunSetup(
     private fun createDirectories() {
         val dirs = listOf(
             "home",
-            "home/.ssh",
             "home/.vscodroid",
             "home/.vscodroid/extensions",
             "home/.vscodroid/data/logs",
@@ -1012,6 +1028,7 @@ class FirstRunSetup(
         // for tmp, but only this method covers the rest.
         for (dir in dirs) {
             val file = File(context.filesDir, dir)
+            if (file == extensionsDir && extensionsAreLinked()) continue
             val unlinked = unlinkRedirectedPath(context.filesDir, file)
             if (!unlinked || Files.isSymbolicLink(file.toPath()) || !hasUnredirectedParent(file) ||
                 (!file.isDirectory && !file.mkdirs())
@@ -1125,7 +1142,7 @@ class FirstRunSetup(
     ): Boolean {
         val destDir = File(context.filesDir, destPath)
         if (!hasUnredirectedParent(destDir) || Files.isSymbolicLink(destDir.toPath())) {
-            if (unlinkRedirectedPath(context.filesDir, destDir) &&
+            if (unlinkRedirectedPath(rootOf(destDir), destDir) &&
                 hasUnredirectedParent(destDir) &&
                 !Files.isSymbolicLink(destDir.toPath())
             ) {
@@ -1142,13 +1159,8 @@ class FirstRunSetup(
             }
         }
         val dirExisted = destDir.isDirectory
-        val canonicalDir = if (dirExisted && assetDigests != null) lockKey(destDir) else null
         destDir.mkdirs()
-        val verifiedParent = if (dirExisted && assetDigests != null && canonicalDir != null) {
-            verifyParentDirSnapshot(destDir, canonicalDir)
-        } else {
-            null
-        }
+        val verifiedParent = if (dirExisted && assetDigests != null) verifyParentDirSnapshot(destDir) else null
         // Every child is attempted even after one fails, so the log names
         // all of them rather than only the first.
         var ok = true
@@ -1373,9 +1385,9 @@ class FirstRunSetup(
         return written
     }
 
-    private fun loadAssetDigestManifest(): AssetDigestManifest? = try {
+    private fun loadAssetDigestManifest(only: Set<String>? = null): AssetDigestManifest? = try {
         context.assets.open(AssetDigestManifest.ASSET_NAME).use { input ->
-            AssetDigestManifest.parse(input).also { parsed ->
+            AssetDigestManifest.parse(input, only).also { parsed ->
                 if (parsed == null) {
                     Logger.w(
                         tag,
@@ -1748,8 +1760,6 @@ class FirstRunSetup(
     internal fun isCompactScreen(): Boolean =
         context.resources.configuration.smallestScreenWidthDp < COMPACT_SCREEN_DP
 
-    internal fun tsServerMemoryCeiling(): Int? = tsServerMemoryCeilingForDevice(context)
-
     /**
      * The bundled extension identifiers this app recorded the last time it set
      * up extensions.
@@ -2042,7 +2052,26 @@ class FirstRunSetup(
     }
 
     internal fun hasUnredirectedParent(file: File): Boolean =
-        hasUnredirectedParent(context.filesDir, file)
+        hasUnredirectedParent(rootOf(file), file)
+
+    internal val extensionsDir: File get() = File(context.filesDir, "home/.vscodroid/extensions")
+
+    /**
+     * Whether the extensions folder is a link to one kept elsewhere. That is the person's doing, and what they
+     * installed is behind it, so the link stays and setup unpacks through it; one that leads nowhere is replaced.
+     */
+    internal fun extensionsAreLinked(): Boolean {
+        val dir = extensionsDir
+        return Files.isSymbolicLink(dir.toPath()) && dir.isDirectory && hasUnredirectedParent(context.filesDir, dir)
+    }
+
+    /** Removes one folder of the extensions folder, also where that one is a link, and answers whether it is gone. */
+    internal fun removeExtension(name: String): Boolean =
+        removeExtensionDir(File(extensionsDir, name), if (extensionsAreLinked()) extensionsDir else context.filesDir.parentFile)
+
+    /** The folder [file] may sit behind no link under: past a linked extensions folder, that folder itself. */
+    internal fun rootOf(file: File): File =
+        extensionsDir.takeIf { file.path.startsWith(it.path + File.separator) && extensionsAreLinked() } ?: context.filesDir
 
     /**
      * Records the setup that has just completed, and retires the attempt marker.
@@ -2057,13 +2086,18 @@ class FirstRunSetup(
      * [KEY_EXTRACTION_ATTEMPT] goes in the same edit, so the record of a run in
      * flight cannot outlive the run: the skip it licenses is only ever for a
      * retry of an attempt that did not finish.
+     *
+     * Writes that were not [flushed] make the next launch check the install once. A repair made for that reason is
+     * not repeated, or a device that never manages to flush would check everything at every launch.
      */
-    private fun markSetupComplete() {
+    private fun markSetupComplete(flushed: Boolean) {
+        val lookAgain = !flushed && (isFirstRun() || !prefs.getBoolean(KEY_UNFLUSHED, false))
         prefs.edit(commit = true) {
             putString(KEY_VERSION, getCurrentVersion())
             putInt(KEY_VERSION_CODE, getCurrentVersionCode())
             putLong(KEY_PACKAGE_UPDATE_TIME, packageUpdateTime())
             putBoolean(KEY_MEDIA_VERIFIED, true)
+            putBoolean(KEY_UNFLUSHED, lookAgain)
             remove(KEY_EXTRACTION_ATTEMPT)
         }
     }
@@ -2245,9 +2279,10 @@ class FirstRunSetup(
         private var lastProgress: Pair<String, Int>? = null
 
         /**
-         * What the repairs of a launch have to tell the person, as string resources, until a screen takes them.
+         * What the repairs of a launch, and setup, have to tell the person, as string resources, until a screen
+         * takes them.
          *
-         * The repairs run on an I/O thread, where nothing can be shown. The screen that started them asks for
+         * They run on an I/O thread, where nothing can be shown. The screen that started them asks for
          * these when they have ended ([takeRepairNotices]) and shows them on its own thread. Process-wide, as the
          * progress sink above is: the repair and the screen on show need not belong to one instance. Kept in
          * memory only, since a notice is raised once, by the repair that changed something, and what it
@@ -2367,6 +2402,10 @@ class FirstRunSetup(
         private const val KEY_PACKAGE_UPDATE_TIME = "setup_package_update_time"
         private const val KEY_MEDIA_VERIFIED = "setup_media_verified"
 
+        /** Set by a run whose writes may not have reached the medium. Apart from [KEY_MEDIA_VERIFIED], which sends the
+         *  editor's launch back to the splash screen, for a check that means something only after a restart. */
+        private const val KEY_UNFLUSHED = "setup_unflushed"
+
         private val CRITICAL_INSTALL_ASSETS = listOf(
             "vscode-reh/out/server-main.js" to "server/vscode-reh/out/server-main.js",
             "server.js" to "server/server.js",
@@ -2374,6 +2413,13 @@ class FirstRunSetup(
             "process-monitor.js" to "server/process-monitor.js",
             "dns-proxy.js" to "server/dns-proxy.js",
             "xdg-open.js" to "server/xdg-open.js",
+        )
+
+        /** What `server.js` writes again when the server starts. Without the first the server does not start at all. */
+        private val REWRITTEN_BY_SERVER = listOf(
+            "server/vscode-reh/product.json",
+            "server/vscode-reh/out/vs/code/browser/workbench/workbench.html",
+            "server/vscode-reh/out/vs/code/browser/workbench/callback.html",
         )
 
         /**
@@ -2700,6 +2746,14 @@ class FirstRunSetup(
          * [ServerTreePivotTest] fails if it moves.
          */
         private const val PIVOT_VERSION_CODE = 11
+
+        /**
+         * The first versionCode whose APK carries no GitHub Copilot Chat, which is a toolchain pack since.
+         *
+         * Asked of the code a device is updating FROM, so frozen like [PIVOT_VERSION_CODE]: raised, it would
+         * tell people that chat is off who installed it from the Toolchains screen.
+         */
+        private const val COPILOT_PACK_VERSION_CODE = 26
 
         /**
          * That [pruneMovedDefaults] has already taken the app's old preferences

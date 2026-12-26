@@ -68,14 +68,26 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
     /** While true `renameDocument` renames nothing and answers null, as a provider that refuses a rename does. */
     @Volatile var refuseRenames = false
 
+    /** While true `moveDocument` moves nothing and answers null, as a provider that refuses a move does. */
+    @Volatile var refuseMoves = false
+
     /** The names `createDocument` creates nothing under and answers null for. */
     @Volatile var refusedCreates: Set<String> = emptySet()
+
+    /** The name a document is stored under, by the one `createDocument` was asked for, where that is another. */
+    @Volatile var storedNames: Map<String, String> = emptyMap()
 
     /** The names of the documents no stream opens to write, so one made under them stays empty. */
     @Volatile var refusedWrites: Set<String> = emptySet()
 
+    /** Runs with the name asked for before a document is created, outside the device's lock. */
+    @Volatile var onCreate: ((String) -> Unit)? = null
+
     /** Runs with the new name before a document is renamed, outside the device's lock. */
     @Volatile var onRename: ((String) -> Unit)? = null
+
+    /** Runs with a document's id before it is deleted, outside the device's lock. */
+    @Volatile var onDelete: ((String) -> Unit)? = null
 
     /** While true `deleteDocument` deletes nothing and answers false, as a provider that refuses the delete does. */
     @Volatile var refuseDeletes = false
@@ -91,6 +103,15 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
      * lock: what a provider answers when the folder changes while it lists.
      */
     @Volatile var onListed: ((String) -> Unit)? = null
+
+    /**
+     * What becomes of the bytes a writer closed its stream on. They are the document's from then on, unless a case
+     * stands in for a provider that uploads them only after that, and can lose them without the writer being told.
+     */
+    @Volatile var onWritten: (Node, ByteArray) -> Unit = { node, bytes ->
+        node.bytes = bytes
+        node.lastModified += 1_000L
+    }
 
     /** Runs with a document's id as it is opened for reading, outside the device's lock. */
     @Volatile var onRead: ((String) -> Unit)? = null
@@ -305,11 +326,12 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
         every { DocumentsContract.createDocument(any(), any(), any(), any()) } answers {
             val parentId = secondArg<Uri>().toString().removePrefix("doc-uri:")
             val isDirectory = thirdArg<String>() == DocumentsContract.Document.MIME_TYPE_DIR
+            onCreate?.invoke(arg(3))
             synchronized(lock) {
                 createCalls += parentId to arg<String>(3)
                 if (pathIds && parentId !in nodes || arg<String>(3) in refusedCreates) return@synchronized null
                 if (nodes[parentId]?.isDirectory == false) return@synchronized null
-                val name = freeName(parentId, arg(3))
+                val name = freeName(parentId, storedNames[arg(3)] ?: arg(3))
                 val id = newId(parentId, name)
                 nodes[id] = Node(id, parentId, name, isDirectory)
                 uriFor(id)
@@ -317,6 +339,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
         }
         every { DocumentsContract.deleteDocument(any(), any()) } answers {
             val docId = secondArg<Uri>().toString().removePrefix("doc-uri:")
+            onDelete?.invoke(docId)
             synchronized(lock) {
                 deleteCalls += docId
                 val existed = nodes[docId].let { it != null && !refuseDeletes && it.name !in refusedNames }
@@ -347,7 +370,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             val docUri = secondArg<Uri>()
             val docId = docUri.toString().removePrefix("doc-uri:")
             val target = arg<Uri>(3).toString().removePrefix("doc-uri:")
-            synchronized(lock) {
+            if (refuseMoves) null else synchronized(lock) {
                 val node = nodes[docId]
                 when {
                     !pathIds -> {
@@ -355,7 +378,9 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
                         docUri
                     }
                     node == null || target !in nodes -> null
-                    else -> uriFor(relocate(docId, target, freeName(target, node.name)))
+                    // The platform's provider renames nothing aside for a move, unlike for a rename.
+                    freeName(target, node.name) != node.name -> error("Already exists ${node.name}")
+                    else -> uriFor(relocate(docId, target, node.name))
                 }
             }
         }
@@ -398,12 +423,7 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             object : ByteArrayOutputStream() {
                 override fun close() {
                     super.close()
-                    synchronized(lock) {
-                        nodes[docId]?.let {
-                            it.bytes = toByteArray()
-                            it.lastModified += 1_000L
-                        }
-                    }
+                    synchronized(lock) { nodes[docId]?.let { onWritten(it, toByteArray()) } }
                 }
             }
         }

@@ -148,17 +148,21 @@
     <string name="workspace_trust_members">它还会打开以下尚未信任的文件夹：%1$s</string>
     <string name="workspace_trust_inside">其中包含以下尚未信任的文件夹，它们会随之一起打开：%1$s</string>
     <string name="workspace_trust_files">它还会运行 ~/projects 中以下尚未信任的配置文件：%1$s</string>
+    <string name="workspace_trust_above">它还可能运行上级文件夹中以下尚未信任的文件和软件包：%1$s</string>
     <string name="workspace_trust_links">其中包含以下指向尚未信任位置的链接：%1$s</string>
     <string name="workspace_trust_unchecked">以下文件夹过大或无法读取，因此无法检查其中的链接：%1$s</string>
     <string name="workspace_trust_unreadable">无法读取此工作区文件，因此无法检查它打开的文件夹。请修正该文件后再打开。</string>
     <string name="workspace_trust_title">要打开文件夹 %1$s 吗？</string>
     <string name="workspace_trust_message">打开文件夹可能会运行其中文件的代码，例如编辑器和 linter 的配置。请只打开来自可信来源的文件夹。</string>
     <string name="workspace_trust_open">信任并打开</string>
+    <string name="file_trust_title">要信任 %1$s 周围的文件吗？</string>
+    <string name="file_trust_message">打开此文件可能会运行其所在文件夹和上级文件夹中以下尚未信任的文件和软件包：%1$s\n\n请只信任来自可信来源的内容。否则，文件将在没有扩展的情况下打开。</string>
+    <string name="file_trust_without_extensions">不使用扩展打开</string>
     <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
          trusted arrived in `~/projects` while the editor had it open and a minute of tries could
          not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
          confirm before it closes, hold the page until the person acts. The tries go on. -->
-    <string name="projects_reload_waits">~/projects 中出现了一个尚未信任的文件夹。一旦没有未保存的更改等阻碍，编辑器就会重新加载并询问该文件夹。若要立即询问，请保存更改或重新加载窗口。</string>
+    <string name="projects_reload_waits">~/projects 或已打开文件夹的上级文件夹中出现了尚未信任的内容。一旦没有未保存的更改等阻碍，编辑器就会重新加载并询问该内容。若要立即询问，请保存更改或重新加载窗口。</string>
     <string name="tls_blocked_hostname">已阻止 %1$s：其证书签发给了另一个主机名。</string>
     <string name="tls_blocked_date">已阻止 %1$s：其证书已过期或尚未生效。</string>
     <string name="tls_blocked_invalid">已阻止 %1$s：无法验证其证书。</string>
@@ -355,8 +359,6 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">此本地副本可能包含尚未传输到设备文件夹的文件。继续之前，请将需要的文件另存到其他位置，并停止使用此副本的工作。移除操作无法撤销。</string>
-    <!-- Confirmation when every local file matches the device folder. -->
-    <string name="saf_mirror_clean_copy">此本地副本中的所有文件均与设备文件夹一致。移除它可释放存储空间，不会丢失任何已同步的文件。</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->
@@ -488,6 +490,11 @@
     <string name="toolchain_codex_description">供 Codex 扩展和 codex 命令使用的 Codex 智能体引擎</string>
     <string name="toolchain_copilot_description">GitHub Copilot Chat 扩展。安装或移除后请重启服务器。</string>
     <string name="toolchain_copilot_restart_banner">重启服务器以应用 GitHub Copilot Chat 更改。</string>
+    <!-- Said once on the splash screen, by the update that took GitHub Copilot Chat out of the app
+         or that needs another version of it than the one installed. The quoted words are the title
+         of the command in the bundled saf-bridge extension (package.nls*.json), as the palette
+         shows it in this language. -->
+    <string name="copilot_off_after_update">此次更新后，GitHub Copilot Chat 已关闭。如需使用，请在命令面板中运行“VSCodroid: 管理工具链”，并在其中安装。</string>
     <string name="toolchain_restart_server">重启服务器</string>
     <string name="toolchain_server_restarting">正在重启服务器…</string>
 

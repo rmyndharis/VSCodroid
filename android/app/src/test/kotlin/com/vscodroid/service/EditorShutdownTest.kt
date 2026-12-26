@@ -3,6 +3,7 @@ package com.vscodroid.service
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import com.vscodroid.setup.finishTestProcess
+import com.vscodroid.util.EditorPortLock
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import io.mockk.Runs
@@ -22,6 +23,7 @@ import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.io.FileOutputStream
@@ -32,6 +34,7 @@ import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+@ExtendWith(EditorPortLock::class)
 class EditorShutdownTest {
     @TempDir lateinit var temp: File
     private lateinit var manager: ProcessManager

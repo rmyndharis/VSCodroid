@@ -40,6 +40,17 @@ class RepairNoticeWiringTest {
         }
     }
 
+    /** Setup records them too, on its own I/O thread: every route from it to the editor passes here. */
+    @Test
+    fun `what setup recorded is said before the screen moves on`() {
+        val after = SourceScan.withoutComments(SourceScan.body(splash, "private fun continueAfterSetup("))
+        val said = after.indexOf("showRepairNotices()")
+
+        assertTrue(said >= 0 && said < after.indexOf("launchMain()") && said < after.indexOf("showToolchainPicker(")) {
+            "the editor or the picker comes without what setup had to tell"
+        }
+    }
+
     @Test
     fun `the repair records its notice only once the file is rewritten and the copy kept`() {
         val config = SourceScan.withoutComments(

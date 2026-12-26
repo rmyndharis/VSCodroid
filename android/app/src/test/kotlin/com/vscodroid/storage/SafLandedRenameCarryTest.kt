@@ -119,11 +119,12 @@ class SafLandedRenameCarryTest {
     }
 
     /**
-     * What the journal, the record, the folders it names beside it and the marks hold now, which [putBack] leaves as a
-     * process ending now would.
+     * What the journal, the record, its receipts, the folders it names beside it and the marks hold now, which [putBack]
+     * leaves as a process ending now would.
      */
     private fun appFiles(): Map<File, ByteArray?> =
-        (listOf(first.deleteJournal(), record, File(mirror.path + SafSyncEngine.SORTED_RECORD_SUFFIX)) + markDir.listFiles().orEmpty())
+        (listOf(first.deleteJournal(), record, first.receiptsJournal(record), File(mirror.path + SafSyncEngine.SORTED_RECORD_SUFFIX)) +
+            markDir.listFiles().orEmpty())
             .associateWith { file -> file.takeIf { it.isFile }?.readBytes() }
 
     private fun putBack(files: Map<File, ByteArray?>) {
@@ -887,6 +888,81 @@ class SafLandedRenameCarryTest {
         assertTrue(device.find("d/end")?.isDirectory == true, "multi-hop renamed empty folder lost its tag or disappeared")
         assertTrue(File(mirror, "d/end").isDirectory)
         assertFalse(device.exists("a"))
+    }
+
+    /**
+     * `mv -T src empty; mv empty new` as a process that ended there leaves it: the device has `src` at `new` already, and
+     * the empty folder still, with a line that says it went to `new`.
+     */
+    private fun wentThroughTheNameOfAnEmptyFolder() {
+        watching(holding = false)
+        // The kernel tells nothing of an empty folder another is renamed onto.
+        assertTrue(File(mirror, "empty").delete())
+        assertTrue(File(mirror, "src").renameTo(File(mirror, "new")), "precondition: src was not renamed")
+        fire(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "src")
+        fire(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, "new")
+        first.dispatched()
+        sentOut()
+        assertEquals("A", device.text("new/a.txt"), "precondition: the device did not rename the folder")
+        assertTrue(device.exists("empty"), "precondition: the device holds the empty folder no more")
+        val key = checkNotNull(SafSyncEngine.directoryKeyOf(File(mirror, "new")))
+        first.noteDeletePending(File(mirror, "empty"), isDirectory = true, key = key)
+        first.noteMoved(File(mirror, "empty"), File(mirror, "new"), key)
+    }
+
+    private fun assertNewKeepsItsFile() {
+        assertEquals("A", File(mirror, "new/a.txt").takeIf { it.isFile }?.readText(), "the file is gone from the app")
+        assertEquals("A", device.text("new/a.txt"), "the file is gone from the device")
+    }
+
+    @Test
+    fun `a folder that gives way on the device to one renamed onto it at the next open keeps its files`() {
+        device.addFile("src/a.txt", "A")
+        device.addDir("empty")
+        wentThroughTheNameOfAnEmptyFolder()
+
+        nextOpenWatching()
+        nextOpenWatching()
+
+        assertNewKeepsItsFile()
+    }
+
+    @Test
+    fun `a folder that gives way on the device keeps its files where the process ends as the device removes it`() {
+        device.addFile("src/a.txt", "A")
+        device.addDir("empty")
+        wentThroughTheNameOfAnEmptyFolder()
+        var ended: Map<File, ByteArray?>? = null
+        device.onDelete = { if (ended == null) ended = appFiles() }
+        nextOpenWatching()
+        device.onDelete = null
+        putBack(checkNotNull(ended) { "precondition: nothing gave way on the device" })
+        device.removeElsewhere("new")
+        device.addDir("empty")
+
+        nextOpenWatching()
+
+        assertNewKeepsItsFile()
+    }
+
+    /** The record keeps such a copy with a row without a digest, and the folder it is in is renamed onto on the device. */
+    @Test
+    fun `a copy the app keeps to itself in a folder that gives way on the device is not sent there`() {
+        device.addFile("src/a.txt", "A")
+        device.addFile("src/kept.txt", "K")
+        device.addDir("empty")
+        wentThroughTheNameOfAnEmptyFolder()
+        record.writeText(
+            record.readLines().joinToString("\n") { if (it.startsWith("new/kept.txt\t")) it.substringBeforeLast('\t') else it },
+        )
+        device.removeElsewhere("new/kept.txt")
+
+        nextOpenWatching()
+        nextOpenWatching()
+
+        assertNewKeepsItsFile()
+        assertFalse(device.exists("new/kept.txt"), "a file the device had deleted was put back there")
+        assertEquals("K", File(mirror, "new/kept.txt").takeIf { it.isFile }?.readText(), "the app's own copy is gone")
     }
 
     @Test

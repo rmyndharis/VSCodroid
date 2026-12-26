@@ -4,6 +4,7 @@ import android.content.Context
 import android.system.Os
 import android.system.StructStat
 import com.google.android.play.core.assetpacks.AssetPackManagerFactory
+import com.vscodroid.R
 import com.vscodroid.SourceScan
 import com.vscodroid.util.Logger
 import io.mockk.Runs
@@ -229,6 +230,40 @@ class ToolchainCopilotLinkTest {
             "GitHub Copilot Chat",
             ToolchainManager(context).installedLabels()["toolchain_copilot"],
         )
+    }
+
+    /** Chat is hidden where the extension is not linked, so an update that left the pack behind looked like a chat that was gone. */
+    @Test
+    fun `an update that leaves the pack behind records that chat is off, once`() {
+        val server = File(filesDir, "server/vscode-reh/package.json")
+        server.writeText("""{"version":"1.150.0"}""")
+        stageInstalledPack()
+        stateFile.writeText(copilotRecord.replace("\"version\"", "\"serverVersion\":\"1.150.0\",\"version\""))
+        FirstRunSetup.takeRepairNotices()
+        regenerate()
+        assertTrue(Files.isSymbolicLink(copilotLink.toPath()))
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices())
+
+        server.writeText("""{"version":"1.155.0"}""")
+        regenerate()
+        assertEquals(listOf(R.string.copilot_off_after_update), FirstRunSetup.takeRepairNotices())
+
+        regenerate()
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices(), "said again each time the editor comes to the front")
+    }
+
+    @Test
+    fun `taking the pack away records nothing, the person did it`() {
+        stageInstalledPack()
+        stateFile.writeText(copilotRecord)
+        regenerate()
+        FirstRunSetup.takeRepairNotices()
+
+        stateFile.writeText("[]")
+        regenerate()
+
+        assertFalse(Files.exists(copilotLink.toPath(), LinkOption.NOFOLLOW_LINKS))
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices())
     }
 
     @Test

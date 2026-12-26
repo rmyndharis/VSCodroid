@@ -182,7 +182,7 @@ class WorkspaceTrustWiringTest {
         }
         // Typing in an editor puts the reload off: its edit is not backed up yet, and a refusal stops the page
         // and leaves its terminals unrecorded.
-        val typing = check.indexOf("if (editorTypedWithin(PROJECTS_IDLE_MS))")
+        val typing = check.indexOf("if (editorTypedWithin(PROJECTS_IDLE_MS) || editsLackBackup() == true)")
         assertTrue(asks in 0 until typing && typing < reload) {
             "the reload does not wait for typing in an editor to pause, or asks about typing before the gate's rule: $check"
         }
@@ -212,6 +212,20 @@ class WorkspaceTrustWiringTest {
     }
 
     @Test
+    fun `what another app put above the open folder is asked about when the window has the focus again`() {
+        // A browser's download, for one: the page that is open does not go through the gate for it, and the
+        // watch is of the projects directory alone.
+        assertTrue("if (hasFocus) lookAboveOpenFolder()" in squash(code("override fun onWindowFocusChanged("))) {
+            "a configuration downloaded into a folder above the open one is run by the formatter, and nobody was asked"
+        }
+        val look = squash(code("internal fun MainActivity.lookAboveOpenFolder("))
+        assertTrue("!workspaceGate.isHeldDocument(it)" in look) { "the gate's own bare page is looked at: $look" }
+        assertTrue("if (withContext(Dispatchers.IO) { workspaceGate.asksAboutAbove(target) }) projectsDirectoryChanged()" in look) {
+            "the folders above are read on the main thread, or what they hold does not start the paced reload: $look"
+        }
+    }
+
+    @Test
     fun `a configuration file that arrives in the projects directory is not filtered out of what the watch reports`() {
         val watch = squash(code("internal fun MainActivity.watchProjectsDirectory("))
         // inotify reports a file made or moved into the directory as it reports a folder, and what the gate
@@ -223,17 +237,58 @@ class WorkspaceTrustWiringTest {
     }
 
     @Test
-    fun `the question says what opens with the folder, its files, its links, and the folders it could not finish`() {
+    fun `the question says what opens with the folder, its files, what lies above it, its links, and the folders it could not finish`() {
         val message = squash(code("private fun MainActivity.workspaceQuestionMessage("))
         listOf(
-            "R.string.workspace_trust_files" to "question.files",
-            "R.string.workspace_trust_links" to "question.links",
-            "R.string.workspace_trust_unchecked" to "question.unchecked",
+            "R.string.workspace_trust_files" to "questionFolderList(question.files)",
+            "R.string.workspace_trust_above" to "questionPathList(question.above)",
+            "R.string.workspace_trust_links" to "questionPathList(question.links)",
+            "R.string.workspace_trust_unchecked" to "questionFolderList(question.unchecked)",
         ).forEach { (resource, list) ->
-            assertTrue(resource in message && "questionFolderList($list)" in message) {
-                "the question does not say what ${list.substringAfter('.')} holds, and a yes trusts it unseen: $message"
+            assertTrue(resource in message && list in message) {
+                "the question does not say what $list holds, and a yes trusts it unseen: $message"
             }
         }
+    }
+
+    @Test
+    fun `a file that opens on its own is asked about by the record's rule, and the page is told of every answer`() {
+        val wiring = squash(code("private fun initBridge("))
+        assertTrue("fileIsTrusted = { workspaceTrust.fileOpensWithoutQuestion(it, alone = noFolderIsOpen()) }" in wiring) {
+            "the bridge does not answer for a file by the record's rule, so it opens unasked or every file asks"
+        }
+        assertTrue("onAskAboutFile = { path -> runOnUiThread { askAboutFile(path) } }" in wiring) {
+            "the page asks about a file and waits, and nothing is shown"
+        }
+        assertTrue("fileDialog?.dismiss()" in wiring.substringAfter("onNavigationStarted = { url ->")) {
+            "the question about a file stays over a page that did not ask it"
+        }
+        assertTrue("internal fun MainActivity.noFolderIsOpen(): Boolean = workspaceResources.roots().isNullOrEmpty()" in screen) {
+            "what counts for a file only while no folder is open is not decided by the folders the page published"
+        }
+
+        val ask = squash(code("internal fun MainActivity.askAboutFile("))
+        assertTrue("withContext(Dispatchers.IO)" in ask && "workspaceTrust.untrustedAbove(path, alone = noFolderIsOpen())" in ask) {
+            "what the question names is not what the page was refused for, or is read on the main thread: $ask"
+        }
+        assertTrue("withStarted { if (asked.isEmpty()) tellPageAboutFile() else showFileQuestion(path, asked) }" in ask) {
+            "a file trusted meanwhile leaves the page waiting, or a stopped screen is asked: $ask"
+        }
+
+        val show = squash(code("private fun MainActivity.showFileQuestion("))
+        assertTrue("getString(R.string.file_trust_message, questionPathList(asked.map { it.name }))" in show) {
+            "the question does not name what a yes trusts: $show"
+        }
+        assertTrue("asked.forEach { workspaceTrust.trustKey(it.key) }" in show) { "a yes does not record what the question named: $show" }
+        // The dialog's end is the one place the page is told from, so Back, a tap outside and the second button all
+        // reach it; a yes looks again first, for what did not fit in one question or changed under it.
+        assertTrue("trackDialog(dialog) {" in show && "if (trusted) askAboutFile(path) else tellPageAboutFile()" in show.substringAfter("trackDialog(dialog) {")) {
+            "the editor waits for ever for an answer that was given: $show"
+        }
+        assertTrue(show.indexOf("fileDialog?.setOnDismissListener(null) fileDialog?.dismiss()") in 0 until show.indexOf("showWithReachableButtons(")) {
+            "the question of a page that was loaded again stays under the new one, or its end is taken for the new one's: $show"
+        }
+        assertTrue("new Event('vscodroid-file-answered')" in code("private fun MainActivity.tellPageAboutFile("))
     }
 
     @Test

@@ -277,13 +277,20 @@ nothing about the folder, so it asks again the next time.
   once you trust those. A folder that holds `~/projects/`, such as the app's files folder, which a
   link or a workspace can lead to, opens everything in `~/projects/` too, so it asks about the same
   folders and files, and a link to it does as well. Trusting it is remembered for that folder only.
-- The files are the ones the linter, the formatter, Tailwind CSS and Python load from a folder:
-  `eslint.config.*`, `.eslintrc*`, `prettier.config.*`, `.prettierrc*`, `tailwind.config.*`,
-  `postcss.config.*`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `pytest.ini`, `.env`, and
-  `settings.json`, `tasks.json` and `launch.json` in a `.vscode` folder. They are asked about as one
-  item and trusted as they are now, so changing one asks again the next time the editor loads.
+- The files are the ones the linter, the formatter, Tailwind CSS, Git and Python load from a folder:
+  `eslint.config.*`, `.eslintrc*`, `prettier.config.*`, `.prettierrc*`, `package.yaml`,
+  `tailwind.config.*`, `postcss.config.*`, `.pnp.js`, `.pnp.cjs`, `pyproject.toml`, `setup.cfg`,
+  `tox.ini`, `pytest.ini`, `.env`, a `.git` that is a file, and `settings.json`, `tasks.json` and
+  `launch.json` in a `.vscode` folder. A `package.json` is one of them when it configures ESLint or
+  Prettier, and a stylesheet when Tailwind CSS works from it. They are asked about as one item and
+  trusted as they are now, so changing one asks again the next time the editor loads.
   `.editorconfig` and `.vscode/extensions.json` hold no code and are not asked about. The files
   inside the folders of `~/projects/` belong to those folders.
+- The linter, the formatter and Python also use such a file, and installed packages (a `node_modules`
+  folder), from the folders above the one you open. The question names each one there that you have
+  not trusted, by its path. **Trust and open** trusts that file as it is now, or that `node_modules`
+  folder, and nothing else beside it. One that arrives above a folder that is open, such as a file
+  your browser downloads, makes the editor reload and ask when you come back to it.
 - A link inside a folder asks too when it leads out of the folder to a place you have not trusted,
   because the editor opens what is behind the link as part of the folder: a link to a folder, or a
   link named like one of the files above. The question names the link by its path in the folder
@@ -320,13 +327,20 @@ nothing about the folder, so it asks again the next time.
   the folders to forget and tap **Forget**. A device folder is listed by its own name while
   VSCodroid still has access to it, and otherwise by the name of its copy. The configuration files
   of `~/projects/` are listed as **~/projects (configuration files)** over their names, a folder
-  you accepted with its links not checked as its name followed by **(links not checked)**, and the
-  place a link led to that you trusted as that place. A folder that is open stays open, and it asks
+  you accepted with its links not checked as its name followed by **(links not checked)**, the
+  place a link led to that you trusted as that place, and a file or a `node_modules` folder that you
+  trusted on its own by its name and path. A folder that is open stays open, and it asks
   again the next time it is opened; so do the folders inside it, unless they were trusted on their
   own. A folder inside a listed one is not listed itself, because the outer folder's trust covers
   it; it is listed once that folder is forgotten. `~/projects/` itself is not listed: it is trusted
   as itself, and asks only about the folders, files and links in it.
-- It does not ask when you open a single file.
+- A file you open on its own, a README for one, asks when something you have not trusted would run
+  for it: one of the files above or a `node_modules` folder, in its folder or a folder above it, and,
+  with no folder open, the Git repository or the Python project it is in. **Trust and open** trusts
+  what the question names. **Open without extensions**, Back or a tap outside the question trusts
+  nothing: you can read, edit and save the file, no extension sees it, and it asks again when you
+  close it and open it again. A notebook needs its extension, so it does not open until you trust
+  what is around it; **Try Again** in its place asks again.
 
 ### Tabs
 
@@ -734,7 +748,13 @@ that has not answered after ten minutes is no longer waited for, and
 **Stop waiting** ends the wait sooner; either way it may still be running in
 Termux. VSCodroid keeps neither the command nor its output once the app
 closes, and the screen opens empty every time: an extension can open it and
-cannot fill it in or run anything.
+cannot fill it in.
+
+Android gives Termux's permission to VSCodroid as a whole, not to this screen. Once
+you have granted it and set `allow-external-apps`, an extension, or a script you run in the
+terminal, can send Termux a command of its own without this screen. If you use extensions
+or scripts you do not trust, set `allow-external-apps` back to `false` in Termux when you
+are done, or take the permission away in Android's settings.
 
 The directory has to be one Termux can reach, which VSCodroid's own projects
 folder is not. A folder on shared storage is reachable from both apps once
@@ -1322,6 +1342,8 @@ on-demand asset packs; sideloaded installs download them over HTTPS from this ap
 version's GitHub Release when the asset is available, falling back to the
 [latest release](https://github.com/rmyndharis/VSCodroid/releases/latest).
 Either way they land in the app's own storage and survive app updates.
+GitHub Copilot Chat is made for one version of the editor: an update that brings another
+turns it off and says so, and you install it again from the Toolchains screen.
 
 ### Installing After Setup
 
@@ -1997,7 +2019,8 @@ Core installation extracts approximately 353 MB to internal storage. With Ruby a
 If the app shows a blank screen after opening:
 
 1. Wait 10-15 seconds: the Node.js server may still be starting.
-2. If it persists, force-close the app and reopen it.
+2. If it persists, force-close the app and reopen it. As it opens, the app checks the
+   files the editor cannot start without and puts back one that is damaged.
 3. If the issue continues, clearing app data forces a fresh extraction. **Read the
    warning below before you do it.**
 

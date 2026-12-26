@@ -6,6 +6,7 @@ import com.vscodroid.bridge.AndroidBridge
 import com.vscodroid.bridge.ClipboardBridge
 import com.vscodroid.bridge.SecurityManager
 import com.vscodroid.storage.SafFolderInfo
+import com.vscodroid.webview.ExactFile
 import com.vscodroid.webview.ExactFolder
 import com.vscodroid.webview.ProjectsConfigFiles
 import com.vscodroid.webview.UncheckedFolder
@@ -148,6 +149,12 @@ class TrustedFoldersWiringTest {
             "app\n$files/projects/app",
             trustedKeyLabel(ExactFolder.keyFor("$files/projects/app"), emptyList(), title, unchecked),
             "the place a link was trusted to lead to is listed as that place",
+        )
+        val above = File(directory, ".eslintrc.json")
+        assertEquals(
+            trustedFolderLabel(above.path, emptyList()),
+            trustedKeyLabel(ExactFile.keyFor(above), emptyList(), title, unchecked),
+            "a file trusted for what is in it is listed by its name and path",
         )
     }
 

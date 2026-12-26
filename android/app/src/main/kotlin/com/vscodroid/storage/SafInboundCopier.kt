@@ -175,6 +175,16 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // phase 2's fetches and [digestKeptCopies]. Written onto the line with the record.
     val digests = HashMap<String, ByteArray>()
     var uploadsDone = 0
+    // Names what the device holds, just kept beside the file, until the save sent over it is recorded in its place. The
+    // row before it names an older version, by which the next open would keep the same one again.
+    fun recordKeptVersion(doc: DocumentInfo, localPath: File) {
+        val seen = deviceSeen[localPath.absolutePath] ?: return
+        val line = identityLine(doc.relativePath, doc.lastModified, seen.length)
+        digests[line] = seen.sha256 ?: return
+        recorded += line
+    }
+    // The files whose copy here this open kept over the device's, by the path as the record spells it.
+    val keptOver = ArrayList<String>()
 
     Logger.i(tag, "Enumerated ${documents.size} items ($totalFiles files)")
 
@@ -246,7 +256,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // When the record was last written, read before this open writes it again: a file older than that
     // was not made in a folder the listing calls empty since then. A record of an earlier build keeps the
     // time its build last wrote it until an open sorts it ([writeSyncedRecord]).
-    val recordWrittenAt = File(mirrorDir.path + SYNCED_RECORD_SUFFIX).lastModified()
+    val recordWrittenAt = recordTime(mirrorDir)
     // A record with no mark that this build sorted it, so one an earlier build wrote. Builds up to 1.9.0
     // could drop the row of a copy, which then read as work only this app had; this build drops no row of a
     // copy it did not fetch. Only such a record leaves copies that need sorting, and the open that sorts them
@@ -460,6 +470,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                     unfinishedUploads.remove(localPath.absolutePath)
                     consumeStaleUploadRecordImpl(localPath.absolutePath)
                 } else {
+                    keptOver += escapeRecordPath(doc.relativePath)
                     val mutation = claimProviderMutation(doc.uri)
                     if (mutation == null) {
                         keptLocal++
@@ -503,7 +514,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                             anotherMirrorWritesDocument(doc.uri, mirrorDir) -> DeviceCopyOutcome.IN_FLIGHT
                             deviceMatchesPreviousRecord(previousRecord, doc, localPath) { previousLineFor } -> {
                                 matchedPreviousRecord = true
-                                null
+                                if (mayBeCutShort(doc, localPath)) setAsideDeviceCopy(doc, localPath, mirrorDir) else null
                             }
                             isPartlyWritten && deviceIsTruncatedMirror(doc.uri, localPath, mirrorDir, doc.size) -> null
                             else -> setAsideDeviceCopy(doc, localPath, mirrorDir)
@@ -599,6 +610,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                         if (isPartlyWritten && (matchedPreviousRecord || deviceCopy != null)) {
                             markUnwritten(localPath.absolutePath)
                         }
+                        if (deviceCopy != null) recordKeptVersion(doc, localPath)
                         writeLocalToSafImpl(localPath, doc.uri, mirrorDir, mutation)
                         filesDone++
                         onProgress(filesDone, totalFiles)
@@ -646,7 +658,16 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
             val deviceChanged = lazy(LazyThreadSafetyMode.NONE) {
                 !deviceMatchesPreviousRecord(previousRecord, doc, localPath) { previousLineFor }
             }
-            if (!shouldOverwriteMirror(
+            // Of one time and two contents, as an edit saved within the second its document is dated where times are whole
+            // seconds (Android 10), or another file of that time moved onto the copy: the copy holds the person's work, as
+            // long as the document is still the one the record names.
+            val editedInThatInstant = localExists && doc.lastModified > 0L && localPath.lastModified() == doc.lastModified &&
+                (localPath.length() != doc.size || identityLine(doc.relativePath, localPath).let { identity ->
+                    isAnotherThanRecorded(
+                        localPath, doc.relativePath, recordLine(identity, previousRecord?.get(identity)), recordWrittenAt,
+                    )
+                }) && !deviceChanged.value
+            if (editedInThatInstant || !shouldOverwriteMirror(
                     localExists, localPath.lastModified(), localPath.length(),
                     doc.lastModified, doc.size,
                     mirrorIsOurCopy = {
@@ -662,12 +683,13 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 !deviceReplacedUneditedCopy(doc, localPath, mirrorDir, { previousRecord }) { deviceChanged.value }
             ) {
                 keptLocal++
+                keptOver += escapeRecordPath(doc.relativePath)
                 var deviceAgrees = false
                 // Inside this branch the mirror is not older, so equal means the
                 // mirror is already this document and can be vouched for, while
                 // strictly newer means it holds an edit that has not been written
                 // back and cannot.
-                if (doc.lastModified > 0L && localPath.lastModified() == doc.lastModified) {
+                if (!editedInThatInstant && doc.lastModified > 0L && localPath.lastModified() == doc.lastModified) {
                     recordIdentity(recorded, doc.relativePath, localPath, mirrorDir)
                 } else if (doc.lastModified == 0L &&
                     deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { _, attributes, _ ->
@@ -708,7 +730,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                             "modification time, and the device copy already holds " +
                             "what the mirror holds",
                     )
-                } else if (doc.lastModified > 0L &&
+                } else if (editedInThatInstant || doc.lastModified > 0L &&
                     localPath.lastModified() > doc.lastModified
                 ) {
                     val mutation = claimProviderMutation(doc.uri)
@@ -788,7 +810,8 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                         // save never happening.
                         val deviceCopy = when {
                             anotherMirrorWritesDocument(doc.uri, mirrorDir) -> DeviceCopyOutcome.IN_FLIGHT
-                            deviceChanged.value -> setAsideDeviceCopy(doc, localPath, mirrorDir)
+                            deviceChanged.value || mayBeCutShort(doc, localPath) ->
+                                setAsideDeviceCopy(doc, localPath, mirrorDir)
                             else -> null
                         }
                         if (deviceCopy == DeviceCopyOutcome.IN_FLIGHT) {
@@ -855,6 +878,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                             announceLost(localPath)
                         } else {
                             if (deviceCopy == DeviceCopyOutcome.PRESERVED) setAside++
+                            if (deviceCopy != null) recordKeptVersion(doc, localPath)
                             Logger.i(tag, "Writing back a newer mirror copy: ${doc.relativePath}")
                             if (writeLocalToSafImpl(localPath, doc.uri, mirrorDir, mutation)) {
                                 uploadsDone++
@@ -1202,6 +1226,13 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         if (digest != null) digests[identity] = digest
         fetchedPaths.add(path)
         folded += path to receipt
+    }
+    // An edit this open kept and could not send says nothing new of its document, so what the previous record says of
+    // that stands. Let go, the next open took the device's untouched version for another app's edit and kept it beside
+    // the file, as did each open after it.
+    val settled = recorded.mapTo(HashSet()) { it.substringBefore('\t') }
+    keptOver.filterNot { it in settled }.mapNotNullTo(recorded) { path ->
+        previousLineFor?.get(path)?.takeIf { previousRecord?.get(it) != null }
     }
 
     beforeOpenRecord()
@@ -1564,9 +1595,9 @@ internal fun SafSyncEngine.clearKindConflict(
  * same path, so the second foreign edit was destroyed by a `"wt"` open with no copy
  * kept anywhere.
  *
- * True is not free, and the three costs are worth stating because the arm below
- * manufactures the silence that triggers them. One provider read per affected path
- * per open, forever, since nothing here re-records the path. A `.device-` copy kept
+ * True is not free, and the three costs are worth stating; an open that cannot send
+ * the edit leaves the path its row, so that they are not paid again at every open
+ * after it. One provider read per affected path. A `.device-` copy kept
  * whenever the bytes differ, which includes the case where the device holds this
  * app's own earlier push and the mirror has been edited again since: that copy is a
  * stale duplicate of the user's own file, and it is the same known false positive
@@ -1622,6 +1653,16 @@ private fun SafSyncEngine.deviceMatchesPreviousRecord(
         DeviceState(doc.lastModified to doc.size, digest, recordedSize)
     return true
 }
+
+/**
+ * Whether the copy at [localPath] holds nothing where the document, read as the one the record names
+ * ([deviceMatchesPreviousRecord]), holds text that no copy beside the file keeps yet. An editor empties a file before
+ * it writes it, so that is what a save the end of the app cut short leaves: a file newer than the document, and nothing
+ * in it to send over the only text there is.
+ */
+private fun SafSyncEngine.mayBeCutShort(doc: DocumentInfo, localPath: File): Boolean =
+    localPath.length() == 0L && (deviceSeen[localPath.absolutePath]?.length ?: 0L) > 0L &&
+        !File(localPath.parentFile, deviceCopyName(localPath.name, doc.lastModified)).exists()
 
 internal fun SafSyncEngine.restampUnchangedMirror(
     destination: OutboundPath,
@@ -1713,8 +1754,9 @@ private fun SafSyncEngine.matchesDeliveredCoarseClockCopy(
  * row with the copy's own time and length; the document differs from what that row names ([deviceChanged], the answer
  * the write-back arm below shares, so the provider is read once whichever arm the document ends in); and the copy is
  * the one the row names. They are asked in that order so that a folder where nothing was replaced pays nothing the
- * write-back arm did not pay already: a copy that holds an edit has no row, and one a delivered save left under a
- * coarser clock finds the document unchanged, so the copy's own bytes are read only for a document that did change.
+ * write-back arm did not pay already: a copy that holds an edit is not the one its row names, and one a delivered save
+ * left under a coarser clock finds the document unchanged, so the copy's own bytes are read only for a document that
+ * did change.
  * A row with a digest names the copy by its bytes, read here from the mirror. A row without
  * one, as builds up to 1.9.0 wrote and as the open writes for a copy it cannot place, names it by time and length only:
  * [isUnprovenCopyOfRecord] says the copy has not changed since the row was written, which is not a proof that the device ever
@@ -1850,7 +1892,10 @@ internal fun SafSyncEngine.setAsideDeviceCopy(
             limit = limit, access = access,
             expectedSize = doc.size,
             onCopied = { destination, published ->
-                if (sameRootedSiblings(destination, destination.sibling(localPath.name), destination.leaf)) {
+                // A document with nothing in it, as a save whose bytes have not arrived leaves one, is worth no copy either.
+                if (published.size() == 0L ||
+                    sameRootedSiblings(destination, destination.sibling(localPath.name), destination.leaf)
+                ) {
                     requireCurrentParent(destination, preserved, mirrorRoot)
                     if (destination.attributes().fileKey() != published.fileKey()) {
                         throw IOException("The preserved copy was replaced before cleanup")

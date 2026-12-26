@@ -1294,17 +1294,11 @@ class ToolchainLifecycleHardeningTest {
         assertFalse(releaseMarkerFile("toolchain_java").exists(), "marker remained after retry removePack succeeded")
 
         // Invalid pack names with path separators or traversal must be rejected.
-        val markerMethod = ToolchainManager::class.java
-            .getDeclaredMethod("packReleaseMarker", String::class.java)
-            .apply { isAccessible = true }
-        val markMethod = ToolchainManager::class.java
-            .getDeclaredMethod("markPackReleasePending", String::class.java)
-            .apply { isAccessible = true }
-        val checker = manager()
+        val checker = ToolchainUninstaller(manager())
         for (badPack in listOf("../escape", "a/b", "..", ".", "")) {
-            assertNull(markerMethod.invoke(checker, badPack), "packReleaseMarker accepted '$badPack'")
+            assertNull(checker.packReleaseMarker(badPack), "packReleaseMarker accepted '$badPack'")
         }
-        markMethod.invoke(checker, "../escape")
+        checker.markPackReleasePending("../escape")
         assertFalse(File(filesDir, "home/.vscodroid/escape").exists(), "invalid pack name wrote outside marker dir")
     }
 

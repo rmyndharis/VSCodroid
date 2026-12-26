@@ -371,9 +371,11 @@ internal fun MainActivity.checkStorageHealth() {
  * quiet rather than a clean refusal: every webview, the Markdown preview
  * and extension panels among them, stays blank (see
  * [WebViewVersion.MINIMUM_CHROME_MAJOR]). Far below it nothing renders: the
- * factory WebView of an API 30 image, 91, cannot parse the workbench bundle
- * and shows a blank page behind the dialog (an `Uncaught SyntaxError` in
- * `workbench.js`, measured 2026-10-14).
+ * factory WebView of an API 29 or 30 image, 91, cannot parse the workbench
+ * bundle (an `Uncaught SyntaxError` in `workbench.js`), and behind the dialog
+ * is a blank page (measured 2026-10-14) or, from Code - OSS 1.150.0, the
+ * workbench's own "The editor failed to load" text (measured 2026-12-24),
+ * which is why the dialog says so itself.
  * `onReceivedError` announces a TLS handshake failure and otherwise only
  * logs, so nothing else would reach the user.
  *

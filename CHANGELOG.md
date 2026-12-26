@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A file opened without its folder now asks before extensions run what lies around it; **Open without extensions** opens it as plain text, and a notebook stays closed.
+- The question before a folder opens also names ESLint, Prettier, PostCSS and pytest files and `node_modules` folders in the folders above it, so a folder trusted earlier may ask once more.
+- The app starts sooner, because the check of its installed files at each launch no longer reads the whole file list.
+- The warning about an outdated Android System WebView also says that on much older versions the editor does not load at all.
+
+### Fixed
+
+- Moving, deleting and renaming folders in quick succession in a device folder no longer removes the moved files at the next open or leaves a folder behind under its old name.
+- Folders that swap names or replace each other through a temporary name in a device folder end up the same on the device, except in some cases where a folder involved is still being made or copied there.
+- Moving a folder into a directory that already holds its old name, under a new one, no longer leaves a second copy on the device.
+- A folder that was just moved or replaced in a device folder is still watched, so later saves in it reach the device.
+- A folder moved into one that was just made again and then deleted no longer comes back at the next open.
+- Folder moves and removals that had not reached the device yet are still sent after the phone restarts.
+- A folder renamed or a file deleted while its device folder is being opened is now renamed or deleted on the device too.
+- An edit that leaves a file's size and time unchanged is sent to the device at the next open.
+- A save cut short while its file was still empty keeps the device's text in a copy beside it.
+- A folder or file already gone from the device is no longer reported as refused or kept.
+- A file moved out of a device folder and brought back unchanged is no longer removed at the next open.
+- A save that a network or cloud folder accepted but did not upload is sent again instead of being overwritten by the old version.
+- A device folder that cannot take a save no longer gains a `.device-` copy at every open.
+- A held-back save that cannot be sent no longer keeps the app busy or holds up the other saves.
+- A new file that had to wait for another folder's write is sent afterwards, not only at its next save.
+- A new file that a full device could not take can be deleted.
+- A file renamed or deleted while it was being copied to a device folder no longer leaves an empty file there.
+- A file deleted while its device folder briefly did not answer is now deleted there too.
+- Removing the local copy of a device folder no longer promises that every file is on the device.
+- Loose files in `~/projects/` that can run code (a `package.json` or a stylesheet among them) are asked about.
+- A `.code-workspace` file can no longer hide a folder from the question before it opens.
+- An editor, a device folder or a list of extensions damaged by a sudden power loss is repaired the next time the app opens.
+- A setup cut short by a power loss also checks the bundled Python, ESLint, Prettier and Tailwind CSS extensions.
+- A folder, workspace or empty window chosen while the server restarts now opens instead of the one that was open before.
+- Opening another folder, stopping the server or closing the app from the recent apps no longer drops an edit, mostly in a notebook, that had no backup yet.
+- A server that hangs soon after every start is given up after five restarts instead of being restarted without end.
+- An editor server kept from an earlier run that stops answering is replaced without a second wait.
+- An app update keeps a linked `~/.ssh` or extensions folder instead of putting an empty folder in its place.
+- On devices with 4 GB of RAM or less, the TypeScript memory limit set in Settings is used instead of the app's own.
+- Leaving the first-run download screen no longer makes Google Play refuse the toolchains still to come.
+- A toolchain download Google Play holds for Wi-Fi now asks whether to use mobile data.
+- A toolchain download Google Play has dropped ends as failed instead of waiting without end.
+- Cancelling a toolchain download from Google Play offers Install again, and what Play still delivers is not installed.
+- A toolchain removal that was cut short is finished the next time the app starts.
+- An update that leaves GitHub Copilot Chat off now says so and where to install it.
+
 ## [1.14.2] - 2026-12-20
 
 ### Added

@@ -98,6 +98,16 @@ class WriteAtomicallyDurabilityTest {
         assertEquals(emptyList<String>(), forces)
     }
 
+    /** What a person owns is written through the link they may keep it behind, and nothing here could make it again. */
+    @Test
+    fun `a file a person owns is forced without being asked`() {
+        watchForces()
+
+        assertTrue(writeAtomically(dest, throughLink = true) { it.write("new".toByteArray()) })
+
+        assertEquals(listOf("file(dest=old, written=new)", "directory(dest=new)"), forces)
+    }
+
     /**
      * A file that could not be forced must not be put in the place of a good one: the write fails as any
      * failed write does, and the destination keeps what it held.

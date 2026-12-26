@@ -9,6 +9,7 @@ import com.vscodroid.bridge.AuthTabWindow
 import com.vscodroid.service.NodeService
 import com.vscodroid.service.mockEditorGateway
 import com.vscodroid.storage.SafStorageManager
+import com.vscodroid.util.AppNotices
 import com.vscodroid.util.Logger
 import com.vscodroid.webview.DownloadCoordinator
 import com.vscodroid.webview.InMemoryPreferences
@@ -281,6 +282,95 @@ class WorkspaceTrustFlowTest {
         assertEquals(emptyList<String>(), loads)
         assertEquals("vscodroid:closed", prefs.getString("last_workspace_folder", null))
         verify(exactly = 1) { activity.retryServerStart() }
+    }
+
+    /** The page of [folder] is still up, and the server that comes back has the screen load the editor. */
+    private fun serverComesBackUnder(folder: File) {
+        every { view.url } returns "http://127.0.0.1:13337/?folder=${folder.path}"
+        every { activity["folderFromUrl"](any<String>()) } returns folder.path
+        every { activity["validateKnownWorkspace"](any<String>(), any<String>(), any<String>()) } returns folder.path
+        every { activity["loadVSCode"](any<Int>(), any<String>(), any<String>()) } answers { callOriginal() }
+        every { service.isServerReady() } returns true
+        callPrivate("loadVSCode", 13337, null, null)
+        drainLifecycle()
+    }
+
+    @Test
+    fun `the folder a yes was given for while the server was down is opened over the page of another`() {
+        val before = dir(projects, "before")
+        val site = dir(projects, "site")
+        for (folder in listOf(before, site)) trust.trust(folder.path)
+        every { service.isServerReady() } returns false
+        val held = "http://127.0.0.1:13337/?folder=${site.path}&tkn=STALE"
+        every { activity["validatedFolderFromUrl"](held) } returns site.path
+        every { activity["folderFromUrl"](held) } returns site.path
+        callPrivate("loadTrustedWorkspace", held)
+        drainLifecycle()
+
+        serverComesBackUnder(before)
+
+        assertEquals(listOf("http://127.0.0.1:13337/?folder=${site.path}&tkn=LIVE"), loads)
+        assertEquals(site.path, openFolder())
+    }
+
+    @Test
+    fun `the empty window a no asked for while the server was down is opened over the page of a folder`() {
+        val before = dir(projects, "before")
+        trust.trust(before.path)
+        every { service.isServerReady() } returns false
+        callPrivate("openEmptyWorkspaceWindow")
+
+        serverComesBackUnder(before)
+
+        assertEquals(1, loads.size)
+        assertTrue(loads.single().contains("ew=true") && loads.single().contains("tkn=LIVE"), loads.single())
+    }
+
+    @Test
+    fun `a folder chosen over the page of another is opened by whichever load comes next`() {
+        val before = dir(projects, "before")
+        val site = dir(projects, "site")
+        for (folder in listOf(before, site)) trust.trust(folder.path)
+        set("chosenWorkspace", site.path)
+
+        serverComesBackUnder(before)
+
+        assertEquals(listOf("http://127.0.0.1:13337/?folder=${site.path}&tkn=LIVE"), loads)
+    }
+
+    @Test
+    fun `a chosen folder that cannot be opened, or that was let go for the page, is not opened later`() {
+        val before = dir(projects, "before")
+        val site = dir(projects, "site")
+        for (folder in listOf(before, site)) trust.trust(folder.path)
+        every { storage.claimWorkspacePaths(listOf(site.path)) } returns false
+        mockkObject(AppNotices)
+        every { AppNotices.showNotice(any(), any<Int>(), any()) } just Runs
+        set("chosenWorkspace", site.path)
+        navigate(site.path)
+        assertEquals(emptyList<String>(), loads)
+        assertNull(field("chosenWorkspace").get(activity), "it would be tried again in the place of the open folder")
+
+        every { activity["onBeforeUnloadPrompt"]() } answers { callOriginal() }
+        set("chosenWorkspace", site.path)
+        callPrivate("onBeforeUnloadPrompt")
+        assertEquals(site.path, field("chosenWorkspace").get(activity), "the question was about another page than the chosen one")
+        set("pendingRecoveryExpectsWorkbench", true)
+        callPrivate("onBeforeUnloadPrompt")
+
+        serverComesBackUnder(before)
+
+        assertEquals(listOf("http://127.0.0.1:13337/?folder=${before.path}&tkn=LIVE"), loads)
+    }
+
+    @Test
+    fun `a server that comes back with nothing chosen opens the folder of the page`() {
+        val before = dir(projects, "before")
+        trust.trust(before.path)
+
+        serverComesBackUnder(before)
+
+        assertEquals(listOf("http://127.0.0.1:13337/?folder=${before.path}&tkn=LIVE"), loads)
     }
 
     @Test

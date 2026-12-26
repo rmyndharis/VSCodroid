@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.system.Os
+import com.vscodroid.service.tsServerMemoryCeilingForDevice
 import com.vscodroid.setup.ToolchainManager
 import java.io.File
 import java.security.MessageDigest
@@ -312,6 +313,8 @@ object Environment {
             "VSCODROID_PACKAGE" to context.packageName,
             // server.js hands it to the page as the place for untitled workspaces.
             "VSCODROID_UNTITLED_WORKSPACES" to getUntitledWorkspacesDir(context),
+            // server.js gives it to the page as the default limit of the TypeScript server. Empty: upstream's stands.
+            "VSCODROID_TSSERVER_MEMORY_MB" to tsServerMemoryCeilingForDevice(context)?.toString().orEmpty(),
         )
 
         // The variable requests reads, and what makes a CA the device owner

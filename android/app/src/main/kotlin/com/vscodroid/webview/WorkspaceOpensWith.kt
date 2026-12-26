@@ -55,6 +55,9 @@ internal enum class OpenedKind {
     /** The projects directory's own configuration files ([ProjectsConfigFiles]), as one item. */
     FILES,
 
+    /** A configuration file ([ExactFile]) or a folder of packages in a folder above the one that opens. */
+    ABOVE,
+
     /** A link deeper in a folder that leads to a place nobody trusted ([walkForLinks]), keyed by [ExactFolder]. */
     LINK,
 
@@ -83,14 +86,25 @@ internal data class Opened(val name: String, val key: String, val kind: OpenedKi
  *  - Tailwind CSS: the extension's own pattern, `tailwind`, `tailwind.config`, `tailwind.*.config` and
  *    `tailwind.config.*`, each with one of the extensions `js`, `cjs`, `mjs`, `ts`, `cts` and `mts`;
  *  - PostCSS: `postcss.config.{js,cjs,mjs,ts,cts,mts}`;
+ *  - ESLint and Prettier: `package.json`, where it configures either of them, and Prettier `package.yaml`;
+ *  - Tailwind CSS again: `.pnp.js` and `.pnp.cjs`, which it runs to find packages, and a stylesheet (`css`,
+ *    `scss`, `sass`, `less`, `pcss`) that it works from: for one with a statement of Tailwind's in it, or an
+ *    import that is not from the network, it loads the `tailwindcss` package from wherever the settings
+ *    beside the sheet say that is;
+ *  - Git: `.git` where it is a file, which points at a repository elsewhere whose configuration names programs
+ *    to run (a `.git` directory is a folder in this one);
  *  - Python: `pyproject.toml`, `setup.cfg`, `tox.ini`, `pytest.ini` and `.env`;
  *  - the directory's own `.vscode/settings.json`, `.vscode/tasks.json` and `.vscode/launch.json`, when
  *    `.vscode` is a directory (a link there is a folder that opens with the directory, and is asked about
  *    as one): its settings run code in the next terminal and the next tool the extensions start.
  * `.editorconfig` runs no code and `.vscode/extensions.json` is only a list of recommendations, so
- * neither is among them. A file that is a link counts, and what the link leads to is what is read.
+ * neither is among them. A file that is a link counts, and what the link leads to is what is read. A
+ * `package.json` or a stylesheet is in most folders and seldom runs anything, so these two count for what
+ * they say ([namesCode]), and one that cannot be read whole counts.
  *
- * Only the directory itself is looked at: a folder in it has its own files, which its own trust covers.
+ * Only the directory itself is looked at: a folder in it has its own files, which its own trust covers. The
+ * linter, the formatter, PostCSS and pytest look for theirs in every folder above a file too, so those files
+ * also count, one by one, in a folder above the one that opens ([reachingBelow]).
  */
 internal object ProjectsConfigFiles {
     private const val KEY_PREFIX = "vscodroid:projects-files:"
@@ -104,17 +118,42 @@ internal object ProjectsConfigFiles {
         add(".prettierrc")
         listOf("json", "yaml", "yml", "json5", "js", "ts", "mjs", "mts", "cjs", "cts", "toml").forEach { add(".prettierrc.$it") }
         addAll(listOf("pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".env"))
+        addAll(listOf(PACKAGE_JSON, "package.yaml", ".pnp.js", ".pnp.cjs", ".git"))
     }
 
     private val TAILWIND = Regex("""^tailwind(\.config|\..+\.config|\.config\..+)?\.(js|cjs|mjs|ts|cts|mts)$""")
+
+    private const val PACKAGE_JSON = "package.json"
+
+    /** The [NAMES] that are looked for in the folders above a file too: these four are read in the folder that opens. */
+    private val UP_THE_TREE = (NAMES - setOf(".env", ".pnp.js", ".pnp.cjs", ".git")).sorted()
+
+    /**
+     * What makes a `package.json` a configuration: ESLint's key, Prettier's key with anything but the name
+     * or the version range of a package, or an escape that could spell either. A package of that name lies in
+     * a `node_modules` folder, which is asked about as a folder. No group repeats in it: Android's engine keeps
+     * a state for each turn of one, and gives up on a long value.
+     */
+    private val CONFIGURES = Regex(""""eslintConfig"|\\u|"prettier"\s*:(?!\s*"(?![./])(?![^"]*\.\.)[^"\\:]*")""")
+
+    private val STYLESHEET = Regex("""\.(css|scss|sass|less|pcss)$""")
+
+    /** What makes the Tailwind extension work from a stylesheet. */
+    private val TAILWIND_SHEET = Regex(
+        """@(theme|plugin|utility|custom-variant|variant|reference|tailwind|config|apply)\b|--(alpha|spacing|theme)\(|@import\s*["'](?!https?:)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** The statements of such a sheet that name a file or a package. */
+    private val SHEET_LOADS = Regex("""@(plugin|config|reference)\b[^;{}]*|@import\s*["'][^;{}]*""", RegexOption.IGNORE_CASE)
 
     private val VSCODE_FILES = listOf("settings.json", "tasks.json", "launch.json")
 
     /** The most of one file that is read to tell whether it changed; a larger one is told by its length and time. */
     private const val MAX_READ_BYTES = 1L shl 20
 
-    /** Whether [name], as an entry of a directory, is one of the configuration files. */
-    fun isConfigName(name: String): Boolean = name in NAMES || TAILWIND.matches(name)
+    /** Whether [name], as an entry of a directory, is one of the configuration files, or can be one for what it says. */
+    fun isConfigName(name: String): Boolean = name in NAMES || TAILWIND.matches(name) || STYLESHEET.containsMatchIn(name)
 
     /** Whether [name], as an entry inside `.vscode/`, is a workspace configuration file. */
     fun isVsCodeConfigName(name: String): Boolean = name in VSCODE_FILES
@@ -125,11 +164,12 @@ internal object ProjectsConfigFiles {
     /** The names a key made by [keyFor] stands for, in the order it holds them. */
     fun namesIn(key: String): List<String> =
         key.removePrefix(KEY_PREFIX).substringAfter(':', "").split(',').filter { it.isNotEmpty() }
+            .map { it.replace("%2C", ",").replace("%25", "%") }
 
     /** The configuration files in [directory], by their path below it, sorted. Never throws. */
     fun presentIn(directory: File): List<String> = try {
         val names = ArrayList<String>()
-        directory.list()?.forEach { if (isConfigName(it) && File(directory, it).isFile) names += it }
+        directory.list()?.forEach { if (isConfigName(it) && File(directory, it).isFile && namesCode(File(directory, it))) names += it }
         val vscode = File(directory, ".vscode")
         if (vscode.isDirectory && !Files.isSymbolicLink(vscode.toPath())) {
             VSCODE_FILES.forEach { if (File(vscode, it).isFile) names += ".vscode/$it" }
@@ -140,20 +180,45 @@ internal object ProjectsConfigFiles {
     }
 
     /**
+     * The configuration files in [directory] that are run for a file in a folder below it, sorted. Each is
+     * looked for by its name, as the tools do: an app may open a file in a directory it may not list.
+     */
+    fun reachingBelow(directory: File): List<String> =
+        UP_THE_TREE.filter { name -> File(directory, name).let { it.isFile && namesCode(it) } }
+
+    /**
      * The key of [names], the files of [directory] ([presentIn]): their names and a digest of what is in
      * them, so that the same files with the same content are the same key and nothing else is. A file that
      * cannot be read gets its own word in the digest, and one over [MAX_READ_BYTES] its length and time,
-     * which a rewrite changes.
+     * which a rewrite changes. A stylesheet is told by what it loads, so that an edit of its rules asks nothing.
      */
     fun keyFor(directory: File, names: List<String>): String {
         val fingerprint = names.joinToString("\n") { it + "\u0000" + contentOf(File(directory, it)) }
-        return KEY_PREFIX + sha256HexOf(fingerprint).take(32) + ":" + names.joinToString(",")
+        return KEY_PREFIX + sha256HexOf(fingerprint).take(32) + ":" +
+            names.joinToString(",") { it.replace("%", "%25").replace(",", "%2C") }
     }
 
-    private fun contentOf(file: File): String = try {
-        if (file.length() <= MAX_READ_BYTES) sha256Of(file) else "large:${file.length()}:${file.lastModified()}"
+    /** What stands for the content of [file] in a key, see [keyFor]. */
+    fun contentOf(file: File): String = try {
+        when {
+            file.length() > MAX_READ_BYTES -> "large:${file.length()}:${file.lastModified()}"
+            STYLESHEET.containsMatchIn(file.name) ->
+                sha256HexOf(SHEET_LOADS.findAll(file.readText()).joinToString("\n") { it.value })
+            else -> sha256Of(file)
+        }
     } catch (_: IOException) {
         "unreadable"
+    }
+
+    /** Whether [file], whose name is one of [isConfigName]'s, can run code: a package file and a stylesheet for what they say. */
+    private fun namesCode(file: File): Boolean = try {
+        when {
+            file.name != PACKAGE_JSON && !STYLESHEET.containsMatchIn(file.name) || file.length() > MAX_READ_BYTES -> true
+            file.name == PACKAGE_JSON -> CONFIGURES.containsMatchIn(file.readText())
+            else -> TAILWIND_SHEET.containsMatchIn(file.readText())
+        }
+    } catch (_: Exception) {
+        true
     }
 }
 
@@ -188,6 +253,22 @@ internal object ExactFolder {
     fun isKey(key: String): Boolean = key.startsWith(KEY_PREFIX)
 
     fun pathOf(key: String): String = key.removePrefix(KEY_PREFIX)
+}
+
+/**
+ * The key of one configuration file in a folder above the one that opens: its path and a digest of what is
+ * in it ([ProjectsConfigFiles.contentOf]), so that a file that changed asks again. A yes to it trusts
+ * neither the folder it is in nor another file there.
+ */
+internal object ExactFile {
+    private const val KEY_PREFIX = "vscodroid:file:"
+
+    fun keyFor(file: File): String =
+        KEY_PREFIX + sha256HexOf(ProjectsConfigFiles.contentOf(file)).take(32) + ":" + file.path
+
+    fun isKey(key: String): Boolean = key.startsWith(KEY_PREFIX)
+
+    fun pathOf(key: String): String = key.removePrefix(KEY_PREFIX).substringAfter(':')
 }
 
 /**

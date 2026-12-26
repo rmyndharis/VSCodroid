@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Validate Google Play Store release notes under whatsnew/.
 
-    check-play-whatsnew.py [--self-test | [dir]]
+    check-play-whatsnew.py [--self-test | [dir [version]]]
 
 Google Play rejects an edit commit if any localized release note exceeds
 500 characters, uses an unsupported BCP-47 locale tag (such as `id-ID`
 instead of `id`), or is empty. Checking `whatsnew/` in lint.yml and
 release.yml catches those mistakes before the 450+ MB bundle upload runs.
+
+The first line of every note names the version it is of. It is compared with
+`version`, and without arguments with the versionName of build.gradle.kts, so a
+release never goes out with the notes of the one before it.
 
 Also exposes `load_release_notes()` so `scripts/publish-google-play.py`
 reads and validates the exact same files with the exact same rules.
@@ -15,11 +19,13 @@ reads and validates the exact same files with the exact same rules.
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_DIR = ROOT / "whatsnew"
+GRADLE = ROOT / "android/app/build.gradle.kts"
 MAX_CHARS = 500
 REQUIRED_LOCALE = "en-US"
 FILE_PREFIX = "whatsnew-"
@@ -46,8 +52,10 @@ PLAY_LOCALES = frozenset({
 })
 
 
-def load_release_notes(whatsnew_dir: pathlib.Path) -> tuple[list[dict[str, str]], list[str]]:
-    """Return `(release_notes, errors)` for all `whatsnew-<locale>` files in `whatsnew_dir`."""
+def load_release_notes(
+    whatsnew_dir: pathlib.Path, version: str | None = None
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Return `(release_notes, errors)` for all `whatsnew-<locale>` files in `whatsnew_dir`, each of `version`."""
     errors: list[str] = []
     notes: list[dict[str, str]] = []
 
@@ -88,6 +96,10 @@ def load_release_notes(whatsnew_dir: pathlib.Path) -> tuple[list[dict[str, str]]
         if not text:
             errors.append(f"{entry}: release notes file is empty")
             continue
+
+        title = text.splitlines()[0]
+        if version and not re.search(rf"(?<![0-9.]){re.escape(version)}(?![0-9]|[.-][0-9A-Za-z])", title):
+            errors.append(f"{entry}: the first line must name version {version}, not {title!r}")
 
         for dash, label in BANNED_DASHES.items():
             if dash in text:
@@ -184,19 +196,33 @@ def self_test() -> int:
             print("  FAIL   self-test: stray file in whatsnew/ was admitted", file=sys.stderr)
             return 1
 
-    print("  ok     self-test: Play Store whatsnew checker rejects 6 bad inputs and accepts 500-char boundary")
+        # 8. Notes of another version
+        versioned = base / "versioned"
+        versioned.mkdir()
+        (versioned / "whatsnew-en-US").write_text("What's new in 1.14.2:\n- Fixes since 1.14.1\n", encoding="utf-8")
+        for version, named in (("1.14.2", True), ("1.14.1", False), ("1.14.20", False), ("1.14", False), ("14.2", False)):
+            _, errors = load_release_notes(versioned, version)
+            if named != (not errors):
+                print(f"  FAIL   self-test: notes of 1.14.2 {'refused' if named else 'admitted'} for {version}", file=sys.stderr)
+                return 1
+
+    print("  ok     self-test: Play Store whatsnew checker rejects 7 bad inputs and accepts 500-char boundary")
     return 0
 
 
 def main(argv: list[str]) -> int:
     if argv == ["--self-test"]:
         return self_test()
-    if len(argv) > 1 or (argv and argv[0].startswith("-")):
-        print("usage: check-play-whatsnew.py [--self-test | <whatsnew-dir>]", file=sys.stderr)
+    if len(argv) > 2 or (argv and argv[0].startswith("-")):
+        print("usage: check-play-whatsnew.py [--self-test | <whatsnew-dir> [version]]", file=sys.stderr)
         return 2
 
     target = pathlib.Path(argv[0]) if argv else DEFAULT_DIR
-    notes, errors = load_release_notes(target)
+    if argv:
+        version = argv[1] if len(argv) == 2 else None
+    else:
+        version = re.search(r'^\s*versionName = "([^"]+)"', GRADLE.read_text(encoding="utf-8"), re.M).group(1)
+    notes, errors = load_release_notes(target, version)
     if errors:
         for err in errors:
             print(f"::error::{err}", file=sys.stderr)

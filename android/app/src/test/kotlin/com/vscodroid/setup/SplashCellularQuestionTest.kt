@@ -42,6 +42,7 @@ class SplashCellularQuestionTest {
     private val events = mutableListOf<String>()
     private val statusTexts = mutableMapOf<String, TextView>()
     private var destroyed = false
+    private var finishing = false
 
     private fun field(name: String) = SplashActivity::class.java.getDeclaredField(name).apply { isAccessible = true }
 
@@ -49,6 +50,24 @@ class SplashCellularQuestionTest {
         SplashActivity::class.java.getDeclaredMethod(
             "handleDownloadState", String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
         ).apply { isAccessible = true }.invoke(screen, pack, status, 0)
+    }
+
+    private fun destroy() {
+        // The platform marks the screen destroyed before it calls onDestroy.
+        destroyed = true
+        try {
+            SplashActivity::class.java.getDeclaredMethod("onDestroy").apply { isAccessible = true }.invoke(screen)
+            fail("expected super.onDestroy() stub exception")
+        } catch (e: InvocationTargetException) {
+            val raw = e.cause ?: throw e
+            val cause = if (raw is MockKException) raw.cause ?: raw else raw
+            assertTrue(
+                cause is RuntimeException &&
+                    cause !is MockKException &&
+                    cause.message?.startsWith("Method onDestroy in android.app.Activity not mocked.") == true,
+                "unexpected teardown failure: $cause",
+            )
+        }
     }
 
     @BeforeEach
@@ -63,8 +82,7 @@ class SplashCellularQuestionTest {
         screen = mockk(relaxed = true)
         field("tag").set(screen, "SplashActivity")
         field("toolchainManager").set(screen, manager)
-        field("downloadQueue").set(screen, mutableListOf("toolchain_java", "toolchain_ruby"))
-        field("currentDownloadIndex").set(screen, 0)
+        field("downloading").set(screen, mutableMapOf("toolchain_java" to AssetPackStatus.UNKNOWN, "toolchain_ruby" to AssetPackStatus.UNKNOWN))
         val rowType = Class.forName("com.vscodroid.SplashActivity\$ProgressRow")
         val rowConstructor = rowType.getDeclaredConstructor(TextView::class.java, ProgressBar::class.java, TextView::class.java)
             .apply { isAccessible = true }
@@ -75,7 +93,7 @@ class SplashCellularQuestionTest {
             rows[pack] = rowConstructor.newInstance(mockk<TextView>(relaxed = true), mockk<ProgressBar>(relaxed = true), status)
         }
         field("progressRows").set(screen, rows)
-        every { screen.isFinishing } returns false
+        every { screen.isFinishing } answers { finishing }
         every { screen.isDestroyed } answers { destroyed }
         every { screen.getString(R.string.progress_failed) } returns "Failed"
         every { screen["handleDownloadState"](any<String>(), any<Int>(), any<Int>()) } answers { callOriginal() }
@@ -115,6 +133,68 @@ class SplashCellularQuestionTest {
         assertFalse(field("confirmationDeferred").getBoolean(screen))
     }
 
+    /**
+     * Play holds a download for Wi-Fi too, when the Play Store is set to use nothing else, and the
+     * same question lets it go on over mobile data. It was never put for that one, so the row said
+     * "Waiting" and nothing more. Once a wait: Play goes on by itself once there is Wi-Fi, so a
+     * person who said no is not asked again and again.
+     */
+    @Test
+    fun `a download held for Wi-Fi is asked about once`() {
+        state("toolchain_java", AssetPackStatus.WAITING_FOR_WIFI)
+        state("toolchain_java", AssetPackStatus.WAITING_FOR_WIFI)
+
+        verify(exactly = 1) { manager.showConfirmationDialog(screen) }
+        assertEquals(listOf("asked"), events, "a pack that goes on by itself once there is Wi-Fi was given up")
+
+        state("toolchain_java", AssetPackStatus.DOWNLOADING)
+        state("toolchain_java", AssetPackStatus.WAITING_FOR_WIFI)
+        verify(exactly = 2) { manager.showConfirmationDialog(screen) }
+    }
+
+    /** Play's reference: the question covers every pack in either of the two states. */
+    @Test
+    fun `one question covers every pack that waits for the answer`() {
+        state("toolchain_java", AssetPackStatus.WAITING_FOR_WIFI)
+        state("toolchain_ruby", AssetPackStatus.REQUIRES_USER_CONFIRMATION)
+
+        verify(exactly = 1) { manager.showConfirmationDialog(screen) }
+    }
+
+    @Test
+    fun `a pack that moves on does not take back the question another waits for`() {
+        field("stopped").setBoolean(screen, true)
+        state("toolchain_java", AssetPackStatus.REQUIRES_USER_CONFIRMATION)
+
+        state("toolchain_ruby", AssetPackStatus.DOWNLOADING)
+
+        assertTrue(field("confirmationDeferred").getBoolean(screen), "the pack waits for a question nobody puts any more")
+    }
+
+    /** It goes on by itself once there is Wi-Fi, so it is neither given up nor asked about where nobody is. */
+    @Test
+    fun `a download held for Wi-Fi goes on waiting once the screen has gone`() {
+        field("stopped").setBoolean(screen, true)
+        state("toolchain_java", AssetPackStatus.WAITING_FOR_WIFI)
+
+        destroy()
+        state("toolchain_ruby", AssetPackStatus.WAITING_FOR_WIFI)
+
+        assertEquals(emptyList<String>(), events)
+        verify(exactly = 0) { manager.showConfirmationDialog(any()) }
+    }
+
+    @Test
+    fun `a screen on its way out puts no question`() {
+        finishing = true
+
+        state("toolchain_java", AssetPackStatus.REQUIRES_USER_CONFIRMATION)
+        state("toolchain_ruby", AssetPackStatus.WAITING_FOR_WIFI)
+
+        verify(exactly = 0) { manager.showConfirmationDialog(any()) }
+        assertFalse(field("confirmationDeferred").getBoolean(screen), "a question is kept for a start that never comes")
+    }
+
     @Test
     fun `a status that moves the pack on takes the waiting question back`() {
         field("stopped").setBoolean(screen, true)
@@ -132,21 +212,7 @@ class SplashCellularQuestionTest {
         field("stopped").setBoolean(screen, true)
         state("toolchain_java", AssetPackStatus.REQUIRES_USER_CONFIRMATION)
 
-        // The platform marks the screen destroyed before it calls onDestroy.
-        destroyed = true
-        try {
-            SplashActivity::class.java.getDeclaredMethod("onDestroy").apply { isAccessible = true }.invoke(screen)
-            fail("expected super.onDestroy() stub exception")
-        } catch (e: InvocationTargetException) {
-            val raw = e.cause ?: throw e
-            val cause = if (raw is MockKException) raw.cause ?: raw else raw
-            assertTrue(
-                cause is RuntimeException &&
-                    cause !is MockKException &&
-                    cause.message?.startsWith("Method onDestroy in android.app.Activity not mocked.") == true,
-                "unexpected teardown failure: $cause",
-            )
-        }
+        destroy()
 
         assertEquals(
             listOf("next"), events.filter { it == "next" },

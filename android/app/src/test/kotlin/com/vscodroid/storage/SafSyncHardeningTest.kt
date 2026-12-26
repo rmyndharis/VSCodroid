@@ -782,7 +782,7 @@ class SafSyncHardeningTest {
     }
 
     @Test
-    fun `pruneStaleWatchers prunes watchers whose directory or ancestor was replaced by a symlink`() {
+    fun `a rescan ends the watch of a directory a symlink has taken the place of, or of one above it`() {
         val outside = File(filesDir, "outside-watch").apply { mkdirs() }
         File(outside, "nested").mkdirs()
         val watchedLeaf = File(mirror, "watched").apply { mkdirs() }
@@ -806,7 +806,7 @@ class SafSyncHardeningTest {
         assertTrue(watchedParent.deleteRecursively())
         Files.createSymbolicLink(watchedParent.toPath(), outside.toPath())
 
-        engine.pruneStaleWatchers(owner)
+        engine.endEveryWatch(owner)
 
         verify(exactly = 1) { leafObserver.stopWatching() }
         verify(exactly = 1) { nestedObserver.stopWatching() }

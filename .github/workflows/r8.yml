@@ -3,10 +3,9 @@ name: Shrinker
 # Three gates exist on the release build type and nowhere else: R8, the resource
 # shrinker (both enabled in app/build.gradle.kts buildTypes.release) and
 # lintVital. assembleRelease and bundleRelease are reached from release.yml alone,
-# on a v* tag, so every way any of them can fail -- a dependency arriving without
-# its consumer rules, an AGP bump tightening full mode, a -dontwarn that stops
-# covering what it covered -- first appeared with the tag already pushed and the
-# keystore already decoded.
+# so every way any of them can fail -- a dependency arriving without its consumer
+# rules, an AGP bump tightening full mode, a -dontwarn that stops covering what it
+# covered -- first appeared in a release build, with the keystore already decoded.
 #
 # Deliberately not a step in lint.yml: that would pay for a release compile on
 # every pull request, and most pull requests cannot affect these.

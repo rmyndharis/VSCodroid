@@ -475,6 +475,22 @@ class ToolchainCardStateTest {
             assertEquals(ToolchainAction.CANCEL, state.card(go).action, "the card is not drawn from its last report")
         }
 
+        /** Play may report nothing after a cancel the app asked for, so the screen ends the wait itself after a while. */
+        @Test
+        fun `a wait given up on draws the pack as cancelled, and only a wait`() {
+            val state = manager()
+            state.updateState(go, AssetPackStatus.DOWNLOADING, 30)
+            state.setCancelling(go)
+
+            state.endCancelWait(go)
+            assertEquals(ToolchainAction.INSTALL, state.card(go).action)
+
+            // Installed again before the time was up: the new download is not drawn as cancelled.
+            state.updateState(go, AssetPackStatus.DOWNLOADING, 5)
+            assertEquals(-1, state.endCancelWait(go))
+            assertEquals(ToolchainAction.CANCEL, state.card(go).action)
+        }
+
         /**
          * A cancelled HTTP transfer holds the pack until it stops, so an Install tapped before then was refused and
          * the screen said the toolchain was already being installed. The card waits for the transfer's end, which
@@ -702,7 +718,7 @@ class ToolchainCardStateTest {
                 assertEquals("2,5 Mo", figures.download)
                 assertEquals("100,0 Mo", figures.installed)
             } finally {
-                // The suite runs in one JVM, so every category goes back as it was.
+                // The classes share a JVM, so every category goes back as it was.
                 java.util.Locale.setDefault(before)
                 java.util.Locale.setDefault(java.util.Locale.Category.DISPLAY, display)
                 java.util.Locale.setDefault(java.util.Locale.Category.FORMAT, format)

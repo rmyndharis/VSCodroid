@@ -74,8 +74,7 @@ when the APKs can be built on Linux and only installed on the other runner.
 ## What CI does instead
 
 `build.yml` compiles them (`assembleDebugAndroidTest`), and `release.yml` runs
-the same task before it signs anything, because a tag may name a commit that
-reached neither of `build.yml`'s triggers. That is not a substitute for running
+the same task before it signs anything. That is not a substitute for running
 them and is not offered as one; it catches only the second way they were
 rotting. Until it was added, nothing compiled them either, so they could drift
 out of the app's API and stay broken indefinitely.
@@ -110,7 +109,8 @@ level set by `minSdk` and `targetSdk` in `android/app/build.gradle.kts`, and on
 tag pushes `--tag` also requires a `[minified]` section certifying a signed
 release APK run bound to `android/app/src/main`, `android/app/build.gradle.kts`,
 `android/gradle/libs.versions.toml`, `android/app/proguard-rules.pro`,
-`SERVER_SHA256`, and `DEVICE_RUN_PACKAGES`. After downloads, `release.yml` also
+`SERVER_SHA256`, and `DEVICE_RUN_PACKAGES`. The tag then publishes the files of
+the dry run that built that APK. After downloads, a dry run also
 runs `scripts/check-device-run-record.py --packages` to confirm the resolved
 base Termux and musl package TSVs match `DEVICE_RUN_PACKAGES`. Only
 `scripts/device-test.sh --instrumented` writes `[run]` sections (and
@@ -121,23 +121,21 @@ writes `[minified]`. Each instrumented run must meet all of these conditions.
   number of `@Test` in these sources, and no more than the two tests that skip by
   design skipped (named in the table below), any skipped test the results name
   being one of them;
-- the device was arm64, nothing under `android/app/src/main`,
-  `android/app/src/androidTest`, `android/app/build.gradle.kts`, or
-  `android/gradle/libs.versions.toml` was uncommitted (staged, unstaged or
-  untracked), because the APK that ran is built from the working tree and the
-  record has to name the commit it certifies, and the resolved base package TSVs
-  were present so `DEVICE_RUN_PACKAGES` records them;
+- the device was arm64, nothing the APK is built from (`TREES` in
+  `scripts/check-device-run-record.py`: the app and its tests, the Gradle files,
+  the scripts that download, build and patch what it packages) was uncommitted
+  (staged, unstaged or untracked), because the APK that ran is built from the
+  working tree and the record has to name the commit it certifies, and the
+  resolved base package TSVs were present so `DEVICE_RUN_PACKAGES` records them;
 - the server in `server/` is the one `SERVER_SHA256` pins, which is the one the
   release ships, and the packaged `assets/vscode-reh` was copied from it.
 
-Each section names the certified app, test, Gradle build, and version-catalog
-object IDs (`android/app/src/main`, `android/app/src/androidTest`,
-`android/app/build.gradle.kts`, and `android/gradle/libs.versions.toml`),
+Each section names the certified object IDs of those `TREES`,
 server and resolved-package (`DEVICE_RUN_PACKAGES`) digests, counts, API level,
 ABI, device and date. One digest covers all sections. Object IDs survive a
 squash merge if the contents stay the same. Editing this README changes the test
 tree. A new run replaces its own level and keeps the other level only if it still
-matches (including all four certified inputs, the pinned server, and resolved
+matches (including every certified input, the pinned server, and resolved
 packages). Older single-run records require two fresh runs.
 
 After committing the code, fetch and package the pinned server. Use a disposable
@@ -150,7 +148,8 @@ APK from its `release-artifacts` upload, run
 `bash scripts/device-test.sh --minified --apk <file> --device <serial>` on a
 disposable arm64 AVD to write `[minified]` into `DEVICE_RUN_RECORD`, verify
 `python3 scripts/check-device-run-record.py --tag`, commit `DEVICE_RUN_RECORD`
-alone, and tag that commit.
+alone, and tag that commit. The tag is refused if anything else changed since
+the commit the dry run built.
 See "Cutting a release" in `CONTRIBUTING.md`.
 
 The storage-pressure extraction case is skipped by default. The runner explicitly disables it. To run that case separately, provide `-Pandroid.testInstrumentationRunnerArguments.isolatedStoragePressureRoot=/absolute/path` to Gradle, selecting only `com.vscodroid.setup.ExtractionOnDeviceTest#aFetchedExtensionWhoseUnpackRanOutOfSpaceIsRetriedNotSkipped` with the standard `android.testInstrumentationRunnerArguments.class` property. The path must be app-writable and belong to a disposable filesystem separate from app data, with total capacity at most 128 MiB. A directory on the shared data partition is refused. Prepare and remove that filesystem outside this test; use a disposable emulator, never a personal device. The test neither mounts filesystems nor authorizes filling shared storage.
@@ -163,7 +162,7 @@ writes no results at all, and its exit code is indistinguishable from a genuine
 failure. It is also the only place the skip count appears, and a skipped test
 prints nothing in Gradle's console output.
 
-**At HEAD there are 159 tests across 29 classes.** That figure is not kept by
+**At HEAD there are 163 tests across 29 classes.** That figure is not kept by
 hand: `scripts/check-instrumented-inventory.py` counts the sources with
 `grep -cE '^\s*@Test'` over this directory, Kotlin and Java alike, and fails
 the build when this file disagrees with them,
@@ -203,7 +202,7 @@ is what it is here to encourage.
 | `ResourceFileOnDeviceTest` | Exercises resource-file opening through Android descriptors: ordinary and empty files, links within admitted roots, Unicode paths, replacement by an external link or redirected parent, and refusal of directories or FIFOs. Checks descriptor closure and bounds the FIFO case without a writer. Uses only disposable cache fixtures; it does not qualify rendered extension webviews. |
 | `CrossPortLoopbackWebViewTest` | Runs the production WebView configuration and `VSCodroidWebViewClient.interceptCrossPortLoopback` against disposable local loopback servers in a three-level frame hierarchy (`127.0.0.1:<editorPort>` -> `https://test-webview.vscode-cdn.net` -> `127.0.0.1:<otherPort>`). Proves on real Chromium WebView that the SHA-256-CSP redirect script preserves `#fragment` values (including special characters) onto `http://localhost:<otherPort>`, `127.0.0.1:<otherPort>` is never contacted, `vscode-tkn` is neither sent nor readable, same-origin `POST /auth` and `localStorage` succeed with default third-party cookie isolation, and script-disabled frames fall back via `<noscript>` meta-refresh. |
 | `ExclusiveMoveOnDeviceTest` | Runs the packaged `libmove-noreplace.so` as the app runs it, on disposable cache directories. Checks that a taken name is refused with both files whole, that a free name takes the entry, that a directory is moved and refused the same way, that a path leading to another directory moves nothing, that a missing entry is not reported as a taken name, and that ten moves take little longer than ten bare starts of the helper, where the platform's timed wait for a process would add up to a tenth of a second to each. It is the only place that shows the app may start the helper, that the kernel lets an app make the call, and that the directory identity `java.nio` prints is the one the helper reads back. |
-| `SafDataPreservationInstrumentedTest` | A file-backed DocumentsProvider in a separate process receives watched saves and file creations, returning the same bytes on reopening; a file made once the watcher has taken over the watch of an open that recorded changes, as the folder open does, is created the same way. A stable delivered save follows an external deletion through two reopens without recreating the document; an undelivered edit with the same length and timestamp survives that deletion. A failed upload-journal write must refuse the operation before creating or opening a provider document for writing, retain the local bytes and any existing device copy, and report the refusal. A blocked provider read overlaps a local edit with unchanged size and timestamp; both versions must survive the download and reopening. Directory deletes retain provider-only or changed children and refuse an unavailable child listing, with a known-content recursive delete as the control and a real watcher case for a provider-only child. The cleanup cases retain unrecorded workspace bytes and reclaim a fully vouched mirror. The fixture grants and revokes temporary tree access; these cases do not establish revocation of a persisted URI permission. Fixtures use only disposable private directories; a test-only receiver guarded by the shell's DUMP permission grants and revokes access to their fixed tree for the debug application. |
+| `SafDataPreservationInstrumentedTest` | A file-backed DocumentsProvider in a separate process receives watched saves and file creations, returning the same bytes on reopening; a file made once the watcher has taken over the watch of an open that recorded changes, as the folder open does, is created the same way. A stable delivered save follows an external deletion through two reopens without recreating the document; an undelivered edit with the same length and timestamp survives that deletion, and is sent by the next open where the document is still there. A failed upload-journal write must refuse the operation before creating or opening a provider document for writing, retain the local bytes and any existing device copy, and report the refusal. A blocked provider read overlaps a local edit with unchanged size and timestamp; both versions must survive the download and reopening. Directory deletes retain provider-only or changed children and refuse an unavailable child listing, with a known-content recursive delete as the control and a real watcher case for a provider-only child. A file on shared storage vouches for the bytes written to it, a pipe and a proxy file without `onFsync` do not; a save that a provider takes through a pipe and then loses is sent again by the next open instead of being replaced by the older text, and one that it stores is settled as the folder closes. The cleanup cases retain unrecorded workspace bytes and reclaim a fully vouched mirror. The fixture grants and revokes temporary tree access; these cases do not establish revocation of a persisted URI permission. Fixtures use only disposable private directories; a test-only receiver guarded by the shell's DUMP permission grants and revokes access to their fixed tree for the debug application. |
 | `FolderTagsOnDeviceTest` | The folder tags that the device-folder record rests on, written by the real class through `android.system.Os` extended attributes on the device's own filesystem, which the JVM suite replaces with a fake: a folder keeps its tag through a rename, two folders have tags of their own, a folder made after another was removed has none, a tag copied onto another folder reads as none, a link to a folder is not tagged as a folder of its own, and a path that is not there has none. |
 | `TermuxIntentOnDeviceTest` | The two ends of a command for the Termux app as Android holds them, with no Termux needed on the device: the intent names Termux's `RunCommandService` outright and carries the program, each argument whole (spaces, quotes, commas and shell characters included), the directory and nothing else; and Termux's answer is read from its result bundle only for the run being waited on, an answer with no bundle being an empty answer and not a crash. |
 | `ToolchainInsetsTest` | With edge-to-edge enforced, the Toolchains screen stays out of both system bars: toolbar below the status bar, grid above the navigation bar. The screen shipped drawing its title under the clock, so this is the regression the padding exists to prevent. |

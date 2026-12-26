@@ -508,3 +508,14 @@
 # A third tap counts three, and a selection made by touch has a handle at each end to drag.
 0063 a third tap counts three|out/vs/code/browser/workbench/workbench.js|._lastSetTapCount=
 0063 touch selection handles|out/vs/code/browser/workbench/workbench.js|editor.contrib.touchSelectionHandles
+# An editor asks the app before it opens a file whose folders nobody trusted, and after a no the extensions do not see the
+# file. The model of a text file made without them leaves no text of its own in the bundle: the call takes one more
+# argument, which minification renames. The suite of androidFileTrust.test.ts, run on the source the tree is built from,
+# makes such a model and reads whether it is sent.
+0064 the app is asked about a file|out/vs/code/browser/workbench/workbench.js|fileOpensWithoutQuestion
+0064 the end of the question is heard|out/vs/code/browser/workbench/workbench.js|vscodroid-file-answered
+0064 an editor asks before it opens|out/vs/code/browser/workbench/workbench.js x2|askAboutFiles(
+0064 a notebook does not open after a no|out/nls.messages.js|The notebook was not opened: it needs extensions
+# The app asks through this function before it closes the page or ends the server; without it an edit is waited for by
+# nobody.
+0065 the app has edits backed up|out/vs/code/browser/workbench/workbench.js|__vscodroidBackUpEdits

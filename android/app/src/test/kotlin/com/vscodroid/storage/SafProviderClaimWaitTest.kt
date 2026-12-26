@@ -1876,14 +1876,16 @@ class SafProviderClaimWaitTest {
     }
 
     /**
-     * `mv old tmp; rm -r tmp; mv other tmp` where a delete cannot go through: [beforeOpen] and [afterOpen] leave the
-     * device folder `old` as the shape needs it. The delete is refused under the name the device holds the folder by,
-     * as any delete there is, and the folder renamed onto `tmp` next lands there alone. Sent first instead, the rename
-     * left the folder at `tmp`, and the next one was put beside it under a name the provider made up.
+     * `mv old tmp; rm -r tmp; mv other tmp`: [beforeOpen] and [afterOpen] leave the device folder `old` as the shape needs
+     * it, and [left] is what the device holds in the end. A delete that cannot go through is refused under the name the
+     * device holds the folder by, as any delete there is, and the folder renamed onto `tmp` next lands there alone. Sent
+     * first instead, the rename left the folder at `tmp`, and the next one was put beside it under a name the provider
+     * made up.
      */
     private fun renamedRemovedAndReplaced(
         beforeOpen: (VirtualSafHarness) -> Unit,
         afterOpen: (VirtualSafHarness) -> Unit = {},
+        left: List<String> = listOf("old", "tmp"),
     ): VirtualSafHarness {
         val harness = VirtualSafHarness()
         harness.addDir("treeA", "old")
@@ -1906,17 +1908,16 @@ class SafProviderClaimWaitTest {
 
         engine.runWriteBackLoop { false }
 
-        assertEquals(listOf("old", "tmp"), harness.childNames("treeA"), "the device does not hold each folder once")
+        assertEquals(left, harness.childNames("treeA"), "the device does not hold each folder once")
         assertEquals(listOf("from_other.txt"), harness.childNames("treeA", "tmp"))
         assertTrue(harness.createdCalls.isEmpty(), "a folder was made again from the copy: ${harness.createdCalls}")
         return harness
     }
 
     @Test
-    fun `an empty folder renamed onto a name and removed there stays under its first name, said, and the name goes to the next folder`() {
-        // Nothing this engine read lies under an empty folder, so a delete of it cannot name its document.
-        val harness = renamedRemovedAndReplaced(beforeOpen = {})
-        assertEquals(listOf("old"), harness.deleteRefusedNames, "the folder the device kept was not told of")
+    fun `an empty folder renamed onto a name and removed there goes, and the name goes to the next folder`() {
+        val harness = renamedRemovedAndReplaced(beforeOpen = {}, left = listOf("tmp"))
+        assertEquals(emptyList<String>(), harness.deleteRefusedNames, "a folder that went was said to have stayed")
     }
 
     @Test
@@ -1986,42 +1987,6 @@ class SafProviderClaimWaitTest {
             "the moved folder was made again from the copy: ${harness.createdCalls}",
         )
         assertEquals(emptyList<String>(), harness.failedNames)
-    }
-
-    /**
-     * The move into a folder the device does not hold follows that folder's rename, and so does the rename made inside
-     * the folder of what the move brings, behind it: that rename finds its source on the device only once the move has
-     * run, and left where it was queued it ran first.
-     */
-    @Test
-    fun `a folder made just before a move into it and renamed takes the move and the rename of what it moves along`() {
-        val harness = VirtualSafHarness()
-        harness.addDir("treeA", "old")
-        harness.addFile("treeA", "old/child.txt", "original")
-        val treeA = harness.treeUris.getValue("treeA")
-        val engine = harness.buildEngine()
-
-        runBlocking { engine.initialSync(treeA, mirror) { _, _ -> } }
-        val subDir = File(mirror, "sub").apply { mkdirs() }
-        engine.handleMirrorEvent(FileObserver.CREATE or 0x40000000, subDir, mirror, treeA)
-        val midDir = File(subDir, "mid")
-        assertTrue(File(mirror, "old").renameTo(midDir))
-        engine.handleMirrorEvent(FileObserver.MOVED_FROM or 0x40000000, File(mirror, "old"), mirror, treeA)
-        Thread.sleep(2)
-        engine.handleMirrorEvent(FileObserver.MOVED_TO or 0x40000000, midDir, mirror, treeA)
-        val inner = File(subDir, "inner")
-        assertTrue(midDir.renameTo(inner))
-        engine.handleMirrorEvent(FileObserver.MOVED_FROM or 0x40000000, midDir, mirror, treeA)
-        Thread.sleep(2)
-        engine.handleMirrorEvent(FileObserver.MOVED_TO or 0x40000000, inner, mirror, treeA)
-        assertTrue(subDir.renameTo(File(mirror, "sub2")))
-        engine.handleMirrorEvent(FileObserver.MOVED_FROM or 0x40000000, subDir, mirror, treeA)
-        Thread.sleep(2)
-        engine.handleMirrorEvent(FileObserver.MOVED_TO or 0x40000000, File(mirror, "sub2"), mirror, treeA)
-
-        val renames = engine.session.queue.filter { it.type == SyncType.RENAME }
-            .map { File(it.previousPath!!).toRelativeString(mirror) to it.relativePath }
-        assertEquals(listOf("old" to "sub2/mid", "sub2/mid" to "sub2/inner"), renames)
     }
 
     /** `mv` of a folder in [mirror] as the watcher reports it: the departure, then the arrival a moment later. */
@@ -2355,12 +2320,12 @@ class SafProviderClaimWaitTest {
     }
 
     @Test
-    fun `reopening the same tree into a new mirror does not let an earlier unresolved rename rename an external folder`() {
+    fun `a folder another app makes under the name one the device never had was renamed from stays there when the folder is opened again`() {
         val harness = VirtualSafHarness()
         val treeA = harness.treeUris.getValue("treeA")
         val engine = harness.buildEngine()
 
-        runBlocking { engine.initialSync(treeA, mirror) { _, _ -> } }
+        runBlocking { engine.initialSync(treeA, mirror, recordChanges = true) { _, _ -> } }
 
         val ghostDir = File(mirror, "mid").apply { mkdirs() }
         File(ghostDir, "child.txt").writeText("local")
@@ -2372,9 +2337,7 @@ class SafProviderClaimWaitTest {
 
         harness.addDir("treeA", "mid")
         harness.addFile("treeA", "mid/from_device.txt", "device copy")
-        val mirrorSecond = File(filesDir, "mirrorSecond").apply { mkdirs() }
-        runBlocking { engine.initialSync(treeA, mirrorSecond) { _, _ -> } }
-        harness.queriedTargets.clear()
+        runBlocking { engine.initialSync(treeA, mirror, recordChanges = true) { _, _ -> } }
 
         engine.runWriteBackLoop { false }
 
@@ -2383,6 +2346,7 @@ class SafProviderClaimWaitTest {
             "device copy",
             harness.findByPath("treeA", "mid/from_device.txt")?.bytes?.toString(Charsets.UTF_8),
         )
+        assertEquals("local", harness.findByPath("treeA", "final/child.txt")?.bytes?.toString(Charsets.UTF_8))
     }
 
     @Test

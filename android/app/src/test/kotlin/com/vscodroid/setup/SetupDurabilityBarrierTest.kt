@@ -24,8 +24,8 @@ import java.io.File
  * Source reading, with comments dropped first so that prose naming the calls
  * cannot satisfy the scan.
  *
- * NEGATIVE CONTROL: move `flushWritesToMedia()` in `runSetupLocked` below
- * `markSetupComplete()` and the first case names it; move it past
+ * NEGATIVE CONTROL: hand `markSetupComplete` in `runSetupLocked` anything but
+ * the answer of `flushWritesToMedia()` and the first case names it; move it past
  * `writeState(state)` in `installFromDirectoryHoldingPack` and the second does.
  */
 class SetupDurabilityBarrierTest {
@@ -49,12 +49,12 @@ class SetupDurabilityBarrierTest {
 
         // The control on the scan: the declaration is excluded by the lookbehind,
         // so a count other than one means this no longer reads the run it is about.
-        val calls = Regex("""(?<!fun )markSetupComplete\(\)""").findAll(code).count()
+        val calls = Regex("""(?<!fun )markSetupComplete\(""").findAll(code).count()
         assertEquals(1, calls) {
             "expected exactly one markSetupComplete() call outside its declaration, found $calls"
         }
 
-        assertTrue(Regex("""flushWritesToMedia\(\)\s*markSetupComplete\(\)""").containsMatchIn(code)) {
+        assertTrue("markSetupComplete(flushed = flushWritesToMedia())" in code) {
             "nothing flushes between the last write of the run and the commit that certifies " +
                 "it. markSetupComplete() commits, and a commit fsyncs, so in any other order " +
                 "the flag reaches the medium while the unpacked tree it vouches for is still " +

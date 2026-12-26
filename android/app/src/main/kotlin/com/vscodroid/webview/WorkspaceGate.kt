@@ -10,10 +10,11 @@ import com.vscodroid.workbenchSelection
  * [key] names the question: the address's own folder or workspace file. [untrusted] is every key a yes
  * records, worked out off the main thread: the target when it is not trusted, and what opens with it and
  * is not ([WorkspaceTrust.untrustedWith]): a workspace's members, the folders in the projects directory,
- * the projects directory's configuration files, the links that lead out of a folder, and the folders the
- * walk for links could not finish. [members], [files], [links] and [unchecked] are the names of those, for
- * the question to say what a yes trusts: at most [MAX_QUESTION_FOLDERS] of them in all, and the load that
- * a yes permits asks about the rest. A link is named by its path in the folder and the place it leads to
+ * the projects directory's configuration files, what is run from the folders above, the links that lead
+ * out of a folder, and the folders the walk for links could not finish. [members], [files], [above],
+ * [links] and [unchecked] are the names of those, for the question to say what a yes trusts: at most
+ * [MAX_QUESTION_FOLDERS] of them in all, and the load that a yes permits asks about the rest. What lies
+ * above is named by its path. A link is named by its path in the folder and the place it leads to
  * (`app/vendor -> /storage/emulated/0/Download`), which is what a yes trusts and nothing under it. A
  * workspace file that cannot be read ([readable] false) cannot be checked and is not offered: the only
  * answer is no.
@@ -28,6 +29,7 @@ internal class WorkspaceQuestion(
     val workspace: Boolean = false,
     val readable: Boolean = true,
     val files: List<String> = emptyList(),
+    val above: List<String> = emptyList(),
     val links: List<String> = emptyList(),
     val unchecked: List<String> = emptyList(),
 ) {
@@ -40,6 +42,7 @@ internal class WorkspaceQuestion(
         append(untrusted.joinToString("\u0001")).append('\u0000')
         append(members.joinToString("\u0001")).append('\u0000')
         append(files.joinToString("\u0001")).append('\u0000')
+        append(above.joinToString("\u0001")).append('\u0000')
         append(links.joinToString("\u0001")).append('\u0000')
         append(unchecked.joinToString("\u0001"))
     }
@@ -158,11 +161,11 @@ class WorkspaceGate internal constructor(
                     val memberKey = trust.keyOf(member)
                     val memberName = displayName(member)
                     val itself = if (trust.isTrustedKey(memberKey)) emptyList() else listOf(Opened(memberName, memberKey))
-                    itself + trust.untrustedWith(memberKey, memberName)
+                    itself + trust.untrustedWith(memberKey, memberName, member)
                 }
             }
         } else {
-            opened = trust.untrustedWith(key, displayName(target.value))
+            opened = trust.untrustedWith(key, displayName(target.value), target.value)
         }
         // A yes records what the question names and nothing more, so everything is named in full, up to a
         // number that keeps the dialog a dialog; the load the yes permits asks about the rest.
@@ -180,7 +183,9 @@ class WorkspaceGate internal constructor(
             workspace = workspace,
             readable = readable,
             files = namesOf(OpenedKind.FILES).flatMap { ProjectsConfigFiles.namesIn(it.key) },
-            links = namesOf(OpenedKind.LINK).map { "${it.name} -> ${ExactFolder.pathOf(it.key)}" },
+            above = namesOf(OpenedKind.ABOVE).map { it.name },
+            // The folder's names are cut so that they cannot push the place the link leads to out of sight.
+            links = namesOf(OpenedKind.LINK).map { "${questionName(it.name, it.name)} -> ${ExactFolder.pathOf(it.key)}" },
             unchecked = namesOf(OpenedKind.UNCHECKED).map { it.name },
         )
     }
@@ -192,6 +197,18 @@ class WorkspaceGate internal constructor(
      * Reads the disk: off the main thread. Never throws.
      */
     internal fun asksAbout(url: String, target: WorkbenchSelection): Boolean = questionFor(url, target) != null
+
+    /**
+     * Whether a folder above one that [target] opens holds something [asksAbout] would name
+     * ([WorkspaceTrust.untrustedAbove]). It reads neither the folder nor its links, so the screen asks this
+     * each time its window gets the focus. Reads the disk: off the main thread. Never throws.
+     */
+    internal fun asksAboutAbove(target: WorkbenchSelection): Boolean = try {
+        val folders = if (target.kind == "workspace") membersOf(target.value).orEmpty() else listOf(target.value)
+        folders.any { trust.untrustedAbove(it).isNotEmpty() }
+    } catch (_: Exception) {
+        false
+    }
 
     private fun displayName(path: String): String = try {
         nameOf(path)
@@ -312,20 +329,25 @@ internal const val MAX_QUESTION_FOLDERS = 20
  */
 internal fun questionFolderList(names: List<String>): String = names.joinToString(", ") { questionName(it, it) }
 
+/** The paths a question names, each cleaned like a name and never cut: what tells two paths apart is often their end. */
+internal fun questionPathList(paths: List<String>): String = paths.joinToString(", ", transform = ::cleaned)
+
+/** [raw] on one line, and without the characters that turn the text around, see [questionName]. */
+private fun cleaned(raw: String): String = raw
+    .filterNot { it.code in 0x202A..0x202E || it.code in 0x2066..0x2069 || it.code in 0x200E..0x200F || it.code == 0x061C }
+    .map { if (it.isISOControl() || it.code in 0x2028..0x2029) ' ' else it }
+    .joinToString("")
+    .trim()
+
 /**
  * [raw] as the question calls a folder: the folder chooses its own name, and a dialog's title is no
- * place for a page. A control character becomes a space; the characters that turn the text around
- * (the bidirectional embeddings, overrides, isolates and marks) are taken out, so that a name cannot
- * read as another; a name too long is cut and ends in an ellipsis. [fallback] stands for a name that
- * is nothing once cleaned.
+ * place for a page. A control character or a line separator becomes a space; the characters that turn
+ * the text around (the bidirectional embeddings, overrides, isolates and marks) are taken out, so that a
+ * name cannot read as another; a name too long is cut and ends in an ellipsis. [fallback] stands for a
+ * name that is nothing once cleaned.
  */
 internal fun questionName(raw: String, fallback: String): String {
-    val cleaned = raw
-        .filterNot { it.code in 0x202A..0x202E || it.code in 0x2066..0x2069 || it.code in 0x200E..0x200F || it.code == 0x061C }
-        .map { if (it.isISOControl()) ' ' else it }
-        .joinToString("")
-        .trim()
-    val name = cleaned.ifEmpty { fallback }
+    val name = cleaned(raw).ifEmpty { fallback }
     return if (name.codePointCount(0, name.length) > MAX_QUESTION_NAME) {
         name.substring(0, name.offsetByCodePoints(0, MAX_QUESTION_NAME)) + "…"
     } else {

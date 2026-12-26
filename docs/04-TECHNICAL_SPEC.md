@@ -158,10 +158,9 @@ pnpm install --frozen-lockfile
 #    the callback-page stage both own that file, and checking it out here
 #    would undo the intent:// relay and put the stripped logo back.
 
-# 5b. Tests the patches add: the cases patch 0024 adds to cursor.test.ts and the
-#    suites patches 0037, 0056, 0057 and 0062 add are bundled with the tree's
-#    esbuild and run under its mocha in Node. One that fails, or does not run,
-#    stops the build.
+# 5b. Tests the patches add: the cases and the suites they bring, which the
+#    script names, are bundled with the tree's esbuild and run under its mocha in
+#    Node. One that fails, or does not run, stops the build.
 
 # 6. Build (type-check and non-native extensions via core-ci-pr, then only the
 #    server-web bundle via build/lib/esbuild.ts, Copilot extension, and packaging).
@@ -785,6 +784,15 @@ the back-forward cache. A page with no background colour of its own gets no curt
 dark one is a flash under a light theme. The script also notes when a key was last pressed in an
 editor (`window.__vscodroidEditorKeyAt`), which the reload for a folder that arrives in the projects
 directory waits on (`MainActivity.editorTypedWithin`).
+
+The workbench backs an edit up seconds after the last change, ten of them for a notebook, and vetoes
+leaving until it has. Patch 0065 gives the page `window.__vscodroidBackUpEdits()`, which answers
+whether an edit has no backup yet and makes that backup at once. `MainActivity.awaitEditBackups` asks
+it until the answer is no, for 10.5 s at most, before the load that follows a server restart or a folder
+just chosen. Stop Server asks as well, and there nothing would veto: `NodeService.shutdown` ends the
+server only after that answer, because an extension writes a notebook's backup, and the screen asks
+once more before it closes. `onPause` asks too, since closing the app from the recent apps ends the
+page without a question.
 
 `beforeunload` also fires for a navigation that then never replaces the page. A link to `mailto:` or
 another scheme goes to another app, and a path on the editor's own origin that is not the workbench
@@ -1770,6 +1778,9 @@ flowchart TD
   P --> P60["0060 connections disposed once a newer one of their kind supersedes them"]
   P --> P61["0061 file watcher: deleted paths coalesced in linear time"]
   P --> P62["0062 a tap on a control in the title bar's agent status, the search box among them, clicks it"]
+  P --> P63["0063 text selected by touch: double tap, triple tap and drag handles"]
+  P --> P64["0064 ask the app before a file opens whose folders nobody trusted"]
+  P --> P65["0065 edits backed up when the app asks, before it ends the page or the server"]
 ```
 
 Five of these are load-bearing in ways their titles understate:

@@ -16,11 +16,13 @@ import io.mockk.mockkStatic
 import io.mockk.spyk
 import io.mockk.unmockkAll
 import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -54,6 +56,7 @@ class NodeServiceStopTest {
     private val posted = LinkedBlockingQueue<Runnable>()
     private val release = CountDownLatch(1)
     private val stopping = CountDownLatch(1)
+    private lateinit var scope: CoroutineScope
 
     @BeforeEach
     fun setUp() {
@@ -82,11 +85,16 @@ class NodeServiceStopTest {
         every { service["launchServer"]() } answers { events += "launchServer" }
         every { service.stopSelf() } answers { events += "stopSelf" }
         every { service.onServerStopped } returns { events += "told" }
+        every { service.awaitEditBackups } returns null
+        every { service.editBackupsWaitMs } returns 60_000L
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        NodeService::class.java.getDeclaredField("serviceScope").apply { isAccessible = true }.set(service, scope)
     }
 
     @AfterEach
     fun tearDown() {
         release.countDown()
+        scope.cancel()
         unmockkAll()
     }
 
@@ -125,6 +133,40 @@ class NodeServiceStopTest {
             events.toList(),
             "a temporary origin is given up after the server, and the card goes and the editor is told only then",
         )
+    }
+
+    /** A notebook's backup is written by an extension, which ends with the server: a stop that came first lost the edit. */
+    @Test
+    fun `the server is ended only once the open editor has its edits' backups`() {
+        for (action in listOf(NodeService.ACTION_STOP, NodeService.ACTION_RESTART)) {
+            events.clear()
+            val backups = CompletableDeferred<Unit>()
+            every { service.awaitEditBackups } returns { backups.await() }
+            service.onStartCommand(command(action), 0, 1)
+            Thread.sleep(300)
+            assertTrue(events.isEmpty(), "$action did not wait for the backups: ${events.toList()}")
+
+            release.countDown()
+            backups.complete(Unit)
+            runEnd()
+            assertEquals("stopServer on server-stop", events.first(), action)
+        }
+    }
+
+    @Test
+    fun `an editor that never says that it has them does not keep the server`() {
+        every { service.editBackupsWaitMs } returns 200L
+        every { service.awaitEditBackups } returns { awaitCancellation() }
+        stop()
+        assertTrue(stopping.await(5, TimeUnit.SECONDS), "the server was left running")
+    }
+
+    @Test
+    fun `a service destroyed while it waits for the editor still ends the server`() {
+        every { service.awaitEditBackups } returns { awaitCancellation() }
+        stop()
+        scope.cancel()
+        assertTrue(stopping.await(5, TimeUnit.SECONDS), "the server was left running")
     }
 
     @Test

@@ -5,9 +5,9 @@
     scripts/write-build-manifest.py --compare old-manifest.txt
 
 Every Termux component is resolved from a live index at build time. Nothing
-recorded what came back, so re-running release.yml on the same tag could ship
-different binaries with nothing to say so, and a bug report against a released
-version could not be tied to the binaries that version shipped.
+recorded what came back, so two builds of one commit could hold different
+binaries with nothing to say so, and a bug report against a released version
+could not be tied to the binaries that version shipped.
 
 This is deliberately a record, not a lock. Termux drops superseded .deb files
 from its pool, so a hard pin would break the build on every upstream bump --

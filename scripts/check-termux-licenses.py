@@ -31,10 +31,7 @@ what this reads, over HTTPS, one small file per package, cached for a week
 beside the package index, and only from a run that read enough of the map to
 compare it. That cache spares a second run on the same machine, nothing more,
 and release.yml deliberately leaves it out of the download cache it restores. A
-workflow cache is scoped to the ref that saved it, so what one tag writes the
-next tag cannot read; and the key that tag restores under is the one build.yml
-writes on the default branch, where this never runs, so the file would not be
-there to restore. A release therefore reads every package cold. Forty-odd small
+release therefore reads every package cold. Forty-odd small
 requests in one burst is the ordinary shape of a release, and a rate limit
 inside it ends the run in a printed skip by default, or in a failure when
 `--require-answer` is passed.
@@ -55,11 +52,11 @@ copyleft verdict alone and land in the reported half. It cannot fire when
 upstream could not be read either: a package whose build.sh is not where it
 should be is a printed note, and a host that will not serve the file at all, no
 network or a rate limit, skips by default (exit 0) and fails when
-`--require-answer` is passed (as on release tag pushes).
+`--require-answer` is passed (as release.yml does).
 Failing closed by default on an unsigned HTTPS fetch would turn an outage at
 raw.githubusercontent.com into a licence problem outside releases, and that fetch
 is advisory when `--require-answer` is omitted precisely because it is unsigned;
-on release tag pushes `--require-answer` fails closed so a release is not cut
+in release.yml `--require-answer` fails closed so a release is not built
 without comparing upstream licences, while every payload this project ships is
 still anchored to Termux's own signature by verify-termux-index.sh.
 

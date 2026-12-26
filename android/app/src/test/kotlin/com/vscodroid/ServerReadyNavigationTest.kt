@@ -104,6 +104,15 @@ class ServerReadyNavigationTest {
             body.contains("if (serverPort > 0 && nodeService?.isServerReady() == true) {"),
             "a picked folder is navigated to without a port and a ready server behind it",
         )
+        // The editor of the folder before stays up while the loading page waits for its unsaved work, and
+        // names that folder to a server that comes back first: only the choice kept apart from it is opened.
+        // It ends with the page of the editor that starts, or a later restart would open it again.
+        val chosen = body.indexOf("chosenWorkspace = target", remembered)
+        assertTrue(chosen in remembered..body.indexOf("retryServerStart()", remembered), "the picked folder is not kept as the chosen one")
+        assertTrue(
+            Regex("""startedWorkbenchPort > 0\) \{\s*chosenWorkspace = null""").containsMatchIn(mainActivity()),
+            "a choice outlives the page that answers it",
+        )
         assertTrue(
             body.substring(remembered).contains("if (serverPort > 0) retryServerStart()"),
             "openSafFolder declines to navigate and does not ask the server back, so " +

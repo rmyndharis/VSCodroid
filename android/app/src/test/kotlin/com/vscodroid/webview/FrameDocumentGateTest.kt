@@ -5,7 +5,6 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import com.vscodroid.isWorkbenchUrl
-import com.vscodroid.parseServerPathPrefix
 import com.vscodroid.service.EditorGateway
 import com.vscodroid.service.mockEditorGateway
 import com.vscodroid.util.Logger
@@ -258,12 +257,8 @@ class FrameDocumentGateTest {
     }
 
     @Test
-    fun `https loopback URLs are not treated as workbench URLs and null product fields do not become literal null`() {
+    fun `https loopback URLs are not treated as workbench URLs`() {
         assertFalse(isWorkbenchUrl("https://127.0.0.1:$port/", port))
         assertTrue(isWorkbenchUrl("http://127.0.0.1:$port/", port))
-        assertEquals("oss-abc123", parseServerPathPrefix("""{"quality": null, "commit": "abc123"}"""))
-        assertEquals("stable-dev", parseServerPathPrefix("""{"quality": "stable", "commit": null}"""))
-        assertEquals("oss-dev", parseServerPathPrefix("""{"quality": null, "commit": null}"""))
-        assertEquals("stable-abc123", parseServerPathPrefix("""{"quality": "stable", "commit": "abc123"}"""))
     }
 }

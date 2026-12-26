@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.vscodroid.EDIT_BACKUP_MAX_MS
 import com.vscodroid.R
 import com.vscodroid.VSCodroidApp
 import com.vscodroid.MainActivity
@@ -25,7 +26,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
 import androidx.core.content.edit
@@ -191,6 +194,15 @@ class NodeService : Service() {
      * See [shutdown].
      */
     var onServerStopped: (() -> Unit)? = null
+
+    /**
+     * Returns once the open editor has the backups of its edits; null where none is open. A notebook's is written
+     * by an extension, which ends with the server, so [shutdown] waits for this before it ends one.
+     */
+    var awaitEditBackups: (suspend () -> Unit)? = null
+
+    /** The longest [shutdown] waits for [awaitEditBackups]: a page that never answers must not keep the server. */
+    internal var editBackupsWaitMs = EDIT_BACKUP_MAX_MS
 
     /**
      * Invoked when the restart budget is spent and nothing further will be tried.
@@ -580,7 +592,8 @@ class NodeService : Service() {
      *
      * Ending the processes runs on a thread of its own ([stopOffMainThread]), and
      * the rest in [stopEnded], on the main thread, once that has returned. It can
-     * take seconds: a second for the bootstrap's own exit, the scan for an editor
+     * take seconds: the backup of an edit just made ([awaitEditBackups]), at most
+     * [editBackupsWaitMs], a second for the bootstrap's own exit, the scan for an editor
      * it left, 300 ms for each such editor's SIGTERM, and up to two seconds for the
      * gateway to give up a temporary origin. On the main thread that froze the
      * screen for as long, and a touch in it waited for the system's input timeout.
@@ -620,9 +633,13 @@ class NodeService : Service() {
         stopInFlight = true
         stopInFlightProcessWide = true
         val processes = processManager
+        // Waited for on the main thread, where the editor answers, and in the scope that [onDestroy] cancels, which
+        // ends the wait and not the stop.
+        val backups = awaitEditBackups?.let { await -> serviceScope.launch { await() } }
         stopOffMainThread(
             stop = {
                 try {
+                    backups?.let { runBlocking { withTimeoutOrNull(editBackupsWaitMs) { it.join() } } }
                     processes.stopServer()
                 } finally {
                     // A temporary origin, taken because home was busy, goes with a stop, also
@@ -1192,7 +1209,14 @@ class NodeService : Service() {
         // never reach [announceReady] cannot inherit an earlier server's timestamp
         // once the clock passes [READY_STABLE_MS], and cannot overwrite a
         // replacement run's readiness recorded while preference I/O was in flight.
-        if (readinessIsRecovery(SystemClock.elapsedRealtime(), lastReadyAt)) {
+        //
+        // A server ended for its silence held only until that began. The silence is as long as the window,
+        // so counted in it every such death was a recovery, and one that hangs each time was never given up.
+        val silent = when (exitCode) {
+            ENDED_WHEN_SILENT, ADOPTED_SERVER_LOST -> processManager.silentForMs
+            else -> 0L
+        }
+        if (readinessIsRecovery(SystemClock.elapsedRealtime() - silent, lastReadyAt)) {
             endFailureEpisode()
         }
         lastReadyAt = NEVER_READY_AT

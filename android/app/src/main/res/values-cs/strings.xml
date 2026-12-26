@@ -148,17 +148,21 @@
     <string name="workspace_trust_members">Otevře také tyto složky, kterým jste zatím nedůvěřovali: %1$s</string>
     <string name="workspace_trust_inside">Obsahuje tyto složky, kterým jste zatím nedůvěřovali a které se otevřou s ní: %1$s</string>
     <string name="workspace_trust_files">Spustí také tyto konfigurační soubory z ~/projects, kterým jste zatím nedůvěřovali: %1$s</string>
+    <string name="workspace_trust_above">Může také spustit tyto soubory a balíčky ze složek nad ní, kterým jste zatím nedůvěřovali: %1$s</string>
     <string name="workspace_trust_links">Obsahuje tyto odkazy, které vedou na místa, kterým jste zatím nedůvěřovali: %1$s</string>
     <string name="workspace_trust_unchecked">Tyto složky jsou příliš velké nebo je nelze přečíst, takže jejich odkazy nelze zkontrolovat: %1$s</string>
     <string name="workspace_trust_unreadable">Soubor pracovního prostoru nelze přečíst, takže složky, které otevírá, nelze zkontrolovat. Opravte soubor a otevřete ho znovu.</string>
     <string name="workspace_trust_title">Otevřít složku %1$s?</string>
     <string name="workspace_trust_message">Otevření složky může spustit kód ze souborů v ní, například konfiguraci editoru a linteru. Otevírejte jen složky z důvěryhodných zdrojů.</string>
     <string name="workspace_trust_open">Důvěřovat a otevřít</string>
+    <string name="file_trust_title">Důvěřovat souborům kolem %1$s?</string>
+    <string name="file_trust_message">Otevření tohoto souboru může spustit tyto soubory a balíčky z jeho složky a ze složek nad ní, kterým jste zatím nedůvěřovali: %1$s\n\nDůvěřujte jen tomu, co pochází z důvěryhodných zdrojů. Jinak se soubor otevře bez rozšíření.</string>
+    <string name="file_trust_without_extensions">Otevřít bez rozšíření</string>
     <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
          trusted arrived in `~/projects` while the editor had it open and a minute of tries could
          not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
          confirm before it closes, hold the page until the person acts. The tries go on. -->
-    <string name="projects_reload_waits">Do ~/projects přibyla složka, které jste zatím nedůvěřovali. Editor se znovu načte a zeptá se na ni, jakmile mu v tom nic nebrání, například neuložené změny. Chcete-li dotaz hned, uložte změny nebo znovu načtěte okno.</string>
+    <string name="projects_reload_waits">Do ~/projects nebo do složky nad tou otevřenou přibylo něco, čemu jste zatím nedůvěřovali. Editor se znovu načte a zeptá se na to, jakmile mu v tom nic nebrání, například neuložené změny. Chcete-li dotaz hned, uložte změny nebo znovu načtěte okno.</string>
     <string name="tls_blocked_hostname">Blokováno: %1$s. Certifikát patří jinému názvu hostitele.</string>
     <string name="tls_blocked_date">Blokováno: %1$s. Certifikát vypršel nebo ještě neplatí.</string>
     <string name="tls_blocked_invalid">Blokováno: %1$s. Certifikát se nepodařilo ověřit.</string>
@@ -370,8 +374,6 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">Tato místní kopie může obsahovat soubory, které se nedostaly do složky v zařízení. Než budete pokračovat, uložte potřebné soubory jinam a ukončete práci s touto kopií. Odebrání nelze vrátit zpět.</string>
-    <!-- Confirmation when every local file matches the device folder. -->
-    <string name="saf_mirror_clean_copy">Všechny soubory v této místní kopii odpovídají složce v zařízení. Její odebrání uvolní místo v úložišti bez ztráty synchronizovaných souborů.</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->
@@ -512,6 +514,11 @@
     <string name="toolchain_codex_description">Engine agenta Codex pro rozšíření Codex a příkaz codex</string>
     <string name="toolchain_copilot_description">Rozšíření GitHub Copilot Chat. Po instalaci nebo odebrání restartujte server.</string>
     <string name="toolchain_copilot_restart_banner">Restartujte server, aby se změny GitHub Copilot Chat projevily.</string>
+    <!-- Said once on the splash screen, by the update that took GitHub Copilot Chat out of the app
+         or that needs another version of it than the one installed. The quoted words are the title
+         of the command in the bundled saf-bridge extension (package.nls*.json), as the palette
+         shows it in this language. -->
+    <string name="copilot_off_after_update">GitHub Copilot Chat je po této aktualizaci vypnutý. Chcete-li ho používat, spusťte z palety příkazů \"VSCodroid: Spravovat sady nástrojů\" a nainstalujte ho tam.</string>
     <string name="toolchain_restart_server">Restartovat server</string>
     <string name="toolchain_server_restarting">Restartování serveru…</string>
 

@@ -55,7 +55,7 @@ class InitialSyncWiringTest {
      * delete touches only real java.io -- but the next line added might.
      *
      * The unmockk is not optional: mockkStatic replaces the class process-wide, and
-     * this suite runs in one JVM. See BridgeTokenUniformityTest.tearDown.
+     * the classes share a JVM. See BridgeTokenUniformityTest.tearDown.
      */
     @AfterEach
     fun removeSyncRecord() {

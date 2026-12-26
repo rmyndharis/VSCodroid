@@ -265,15 +265,15 @@ class AppNavigationMarkingTest {
             "onServerReady must route crash recovery over a live workbench through recoverLiveWorkbench"
         }
 
-        val recover = SourceScan.body(source, "private fun recoverLiveWorkbench(")
+        val recover = SourceScan.body(source, "internal fun recoverLiveWorkbench(")
         assertTrue(
-            recover.contains("isEditorTypingRecent(") &&
+            recover.contains("awaitEditBackups()") &&
                 recover.contains("attemptRecoveryLoad(allowWait = true)") &&
                 recover.contains("attemptRecoveryLoad(allowWait = false)") &&
                 recover.contains("recoveryUnmarkedLoadPending = true") &&
                 !recover.contains("markAppNavigation()"),
         ) {
-            "recoverLiveWorkbench must wait for typing/backup flush with reloadWaits and fall back to an " +
+            "recoverLiveWorkbench must wait for the last edit's backup with reloadWaits and fall back to an " +
                 "unmarked, unwaited reload without calling markAppNavigation()"
         }
 

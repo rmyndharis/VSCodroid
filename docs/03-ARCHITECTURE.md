@@ -322,8 +322,8 @@ owning extension is what frees a slot.
 **Rationale**:
 - On-demand packs keep the base module clear of the toolchains entirely. The constraint it is
   measured against is Play's 500 MB compressed cap on the base module, checked by
-  `scripts/check-bundle-size.py`; the last measurement, on the v1.11.0 AAB, was 199.6 MiB
-  compressed (659.3 MiB raw), and it moves with every VS Code bump, so re-measure from the
+  `scripts/check-bundle-size.py`; the last measurement, on the v1.14.2 AAB, was 147.4 MiB
+  compressed (428.8 MiB raw), and it moves with every VS Code bump, so re-measure from the
   AAB rather than quoting a figure
 - User selects needed languages during first-run, so only what they ask for is downloaded
 - `android/toolchain_ruby/build.gradle.kts`, `android/toolchain_java/build.gradle.kts`, `android/toolchain_cpp/build.gradle.kts`, `android/toolchain_codex/build.gradle.kts` and `android/toolchain_copilot/build.gradle.kts` each declare `dynamicDelivery { deliveryType.set("on-demand") }`, and `ToolchainRegistry.available` is the single list the picker and the manage screen read

@@ -144,13 +144,14 @@ internal fun isLeftBlank(text: String): Boolean = text.all { it == '\u0000' || i
  * the write and leaves [dest] as it was, and the directory is forced after it, so that the rename is
  * not lost either (best effort, since the data is in place by then). It costs a flush per call, which
  * is why it is not the default: an extraction makes some 23,000 writes ([flushWritesToMedia] says why
- * one barrier at the end is used there). For the few small records that crash recovery reads.
+ * one barrier at the end is used there). For the few small records that crash recovery reads, and by default
+ * for what [throughLink] writes, a person's own file, which nothing here could make again.
  */
 internal fun writeAtomically(
     dest: File,
     onError: ((String) -> Unit)? = null,
     throughLink: Boolean = false,
-    durable: Boolean = false,
+    durable: Boolean = throughLink,
     write: (OutputStream) -> Unit,
 ): Boolean {
     val target = if (throughLink) linkTarget(dest) else dest
@@ -312,12 +313,13 @@ internal fun forceDirectoryToMedia(dir: File?) {
  *
  * Best effort by design. A device that will not run it loses the barrier and
  * nothing else, leaving the caller exactly where it stood before this existed,
- * so every failure is logged and none is thrown. The wait is bounded because
+ * so every failure is logged and answered with `false`, and none is thrown. The
+ * wait is bounded because
  * `sync(2)` blocks on the whole system's dirty set and not merely on ours, and
  * no stream is piped: with both outputs discarded the child cannot fill a buffer
  * nobody is draining and so cannot defeat that bound.
  */
-internal fun flushWritesToMedia() {
+internal fun flushWritesToMedia(): Boolean {
     val started = System.currentTimeMillis()
     try {
         // /dev/null rather than Redirect.DISCARD, which android.jar declares but
@@ -331,7 +333,7 @@ internal fun flushWritesToMedia() {
         if (!sync.waitFor(SYNC_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
             sync.destroyForcibly()
             Logger.w(SYNC_TAG, "sync did not return within ${SYNC_TIMEOUT_SECONDS}s; continuing unflushed")
-            return
+            return false
         }
         // Logged either way, and the exit status is why. A device whose policy
         // refuses the exec, or whose image has no toybox, otherwise loses the
@@ -340,12 +342,13 @@ internal fun flushWritesToMedia() {
         val elapsed = System.currentTimeMillis() - started
         if (sync.exitValue() == 0) {
             Logger.i(SYNC_TAG, "Flushed writes to media in ${elapsed}ms")
-        } else {
-            Logger.w(SYNC_TAG, "sync exited ${sync.exitValue()} after ${elapsed}ms; continuing unflushed")
+            return true
         }
+        Logger.w(SYNC_TAG, "sync exited ${sync.exitValue()} after ${elapsed}ms; continuing unflushed")
     } catch (e: Exception) {
         Logger.w(SYNC_TAG, "Could not flush writes to media: ${e.message}")
     }
+    return false
 }
 
 

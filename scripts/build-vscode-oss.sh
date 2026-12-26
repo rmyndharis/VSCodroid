@@ -523,7 +523,7 @@ else
 fi
 
 step "Tests the patches add"
-# Patches 0004, 0024, 0037, 0056, 0057, 0058, 0059 and 0060 add tests to upstream's own suites, and until this step nothing
+# Patches 0004, 0024, 0037, 0056, 0057, 0058, 0059, 0060, 0064 and 0065 add tests to upstream's own suites, and until this step nothing
 # ran them: core-ci-pr type-checks and transpiles, the server-web bundle compiles the shipping output, the Copilot compile
 # and the package task run nothing, and upstream's
 # node runner (test/unit/node/index.js), which nothing here runs either, leaves out every `browser` directory,
@@ -538,7 +538,7 @@ step "Tests the patches add"
 #
 # A file that loads and registers nothing is no pass: every test the patches add must have run and passed, by
 # title, as well as the rest of each file. The cases that run are upstream's whole cursor suite (all of it
-# exercises the CompositionOperation that 0024 rewrote), the suites 0037, 0056, 0057, 0062 and 0063 add, the server
+# exercises the CompositionOperation that 0024 rewrote), the suites 0037, 0056, 0057, 0062, 0063, 0064 and 0065 add, the server
 # suites 0004 adds, upstream's extension service suite, where 0058 adds one, the remote extension host and remote
 # agent service suites 0058 adds, upstream's terminal service suite, where 0059 adds two, the lifecycle and task
 # service suites 0059 adds, the management connection suite 0060 adds, and upstream's watcher suite, where 0061
@@ -564,7 +564,8 @@ const scratch = path.resolve(process.argv[3]);
 // of extensionHostConnection.test.ts and remoteExtensionHostAgentServer.test.ts, where 0060 adds four and three;
 // 0059 adds two to terminalService.test.ts and the suites of lifecycleService.test.ts and taskService.test.ts;
 // 0060 adds the suite of remoteExtensionManagement.test.ts; 0061 adds two to watcher.test.ts; 0062 adds the suite
-// of agentTitleBarStatusTap.test.ts; 0063 adds the suite of touchSelection.test.ts.
+// of agentTitleBarStatusTap.test.ts; 0063 adds the suite of touchSelection.test.ts; 0064 adds the suite
+// of androidFileTrust.test.ts; 0065 adds the suite of androidEditBackup.test.ts.
 const FILES = [
     {
         file: 'src/vs/editor/test/browser/controller/cursor.test.ts',
@@ -603,6 +604,31 @@ const FILES = [
             'a note that is not a reload is dropped',
             'refused folders leave the workspace file and everything else stays',
             'a workspace without the refused folders is left as it is',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/test/browser/androidFileTrust.test.ts',
+        titles: [
+            'without the bridge a file is neither withheld nor asked about',
+            'a file the app trusts opens with no wait',
+            'what is not a file of the device is neither withheld nor asked about',
+            'a file nobody trusted is withheld until a yes, and its opening waits for the answer',
+            'a no lets the file open withheld, and it is asked about again only when it is opened again',
+            'one question at a time, and none for a file the answer before it covered',
+            'a file that two groups show at the start is asked about once',
+            'a bridge that cannot answer withholds the file, and one that asks nobody is not waited for',
+            'a text file that is withheld gets a model that is not sent to the extensions',
+            'an editor opens after the answer, and not at all when another took its place meanwhile',
+            'a tab that is shown again does not ask, one the person opens again does, and one that is open elsewhere does not',
+            'a notebook that is withheld does not open',
+        ],
+    },
+    {
+        file: 'src/vs/workbench/services/workingCopy/test/browser/androidEditBackup.test.ts',
+        titles: [
+            'an edit is backed up when the app asks, once however often it does',
+            'an edit made after that is backed up too',
+            'a file that is saved meanwhile is left without one',
         ],
     },
     {

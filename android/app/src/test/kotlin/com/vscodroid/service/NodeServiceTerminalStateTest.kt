@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import androidx.core.app.ServiceCompat
 import com.vscodroid.setup.ToolchainManager
+import com.vscodroid.util.EditorPortLock
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.util.PortFinder
@@ -24,6 +25,7 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.net.InetAddress
@@ -39,6 +41,7 @@ import java.util.concurrent.atomic.AtomicReference
  * (returning HTTP 503 instead of a 0-byte EOF), reaps surviving editor processes off
  * the calling thread, and keeps the public origin bound so Retry recovers in place.
  */
+@ExtendWith(EditorPortLock::class)
 class NodeServiceTerminalStateTest {
 
     @TempDir

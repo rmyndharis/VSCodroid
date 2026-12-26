@@ -5,9 +5,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 
 /** Larger than any workspace file a person writes, and small enough to read on the interceptor's thread. */
 internal const val MAX_WORKSPACE_FILE_BYTES = 1L shl 20
+
+/** Deeper than any settings a person writes; org.json goes a call deeper for each level, on the interceptor's stack. */
+private const val MAX_NESTING = 500
 
 /**
  * The folders the `.code-workspace` file at [workspaceFile] opens, or null when it cannot be read as one.
@@ -34,14 +38,15 @@ internal fun workspaceMemberPaths(workspaceFile: String): List<String>? {
  * `vscode-remote` URI stands for its path; a URI of any other scheme is kept as it is written, so that
  * it is asked about under that text. A `folders` value that is not a list opens nothing (patch 0042),
  * and an entry that is neither is skipped, as the workbench skips it. Null for a document that is not
- * an object once its comments and trailing commas are taken out.
+ * an object once its comments and trailing commas are taken out, or that the workbench may read another way.
  */
-internal fun workspaceMembersOf(text: String, directory: String): List<String>? {
-    val root = try {
-        JSONObject(jsonOfJsonc(text))
-    } catch (_: Exception) {
-        return null
-    }
+internal fun workspaceMembersOf(text: String, directory: String): List<String>? = try {
+    membersIn(JSONObject(jsonOfJsonc(text)), directory)
+} catch (_: Exception) {
+    null
+}
+
+private fun membersIn(root: JSONObject, directory: String): List<String> {
     val folders = root.opt("folders") as? JSONArray ?: return emptyList()
     val members = LinkedHashSet<String>()
     for (i in 0 until folders.length()) {
@@ -82,17 +87,23 @@ private val DRIVE_LETTER = Regex("^[a-zA-Z]:(/|$)")
 /** Upstream's `URI.parse` pattern: scheme, authority, path, query, fragment. */
 private val URI_PATTERN = Regex("""^(([^:/?#]+?):)?(//([^/?#]*))?([^?#]*)(\?([^#]*))?(#(.*))?""")
 
-/** The path a `file` or `vscode-remote` URI names, made absolute; [uri] itself for any other scheme; null for none. */
+/**
+ * The path a `file` or `vscode-remote` URI names, made absolute; [uri] itself for any other scheme; null for none.
+ * A URI without a scheme is a `file` one, as upstream's `URI.parse` makes it.
+ */
 private fun memberOfUri(uri: String): String? {
     if (uri.isEmpty()) return null
     val match = URI_PATTERN.find(uri) ?: return uri
-    val scheme = match.groupValues[2].lowercase()
+    val scheme = match.groupValues[2].lowercase().ifEmpty { "file" }
     if (scheme != "file" && scheme != "vscode-remote") return uri
     val path = percentDecoded(match.groupValues[5])
     return if (path.startsWith('/')) path else "/$path"
 }
 
-/** %XX sequences decoded as UTF-8, any other text and any malformed sequence left as written. */
+/**
+ * %XX sequences decoded as UTF-8, and any other text left as written. A run of them that is not UTF-8 throws:
+ * the workbench keeps a part of such a run as text, and what it opens then is not what this would name.
+ */
 private fun percentDecoded(text: String): String {
     if ('%' !in text) return text
     val out = StringBuilder(text.length)
@@ -104,14 +115,14 @@ private fun percentDecoded(text: String): String {
         }
         val bytes = ByteArrayOutputStream()
         var j = i
-        while (j + 2 < text.length && text[j] == '%' && text[j + 1].isHex() && text[j + 2].isHex()) {
+        while (j + 2 < text.length && text[j] == '%' && text[j + 1].isAlphanumeric() && text[j + 2].isAlphanumeric()) {
             bytes.write(text.substring(j + 1, j + 3).toInt(16))
             j += 3
         }
         if (j == i) {
             out.append(text[i++])
         } else {
-            out.append(bytes.toByteArray().toString(Charsets.UTF_8))
+            out.append(Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())))
             i = j
         }
     }
@@ -120,15 +131,20 @@ private fun percentDecoded(text: String): String {
 
 private fun Char.isHex(): Boolean = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
 
+/** What upstream's `percentDecode` takes for a sequence after a percent sign, hexadecimal or not. */
+private fun Char.isAlphanumeric(): Boolean = this in '0'..'9' || this in 'a'..'z' || this in 'A'..'Z'
+
 /**
  * [text] as strict JSON: a leading byte order mark, the comments ([commentsBlanked]) and every comma
  * that only closes a list or an object taken out, which is what upstream's JSONC parser accepts beyond
- * JSON. Strings are walked whole, so a comma or a slash inside one is left as it is.
+ * JSON. Strings are walked whole, so a comma or a slash inside one is left as it is. Throws for a document
+ * that org.json would read another way than the workbench, or could not read without running out of stack.
  */
 internal fun jsonOfJsonc(text: String): String {
     val blanked = commentsBlanked(text.removePrefix("\uFEFF"))
     val out = StringBuilder(blanked.length)
     var i = 0
+    var depth = 0
     while (i < blanked.length) {
         val c = blanked[i]
         if (c == '"') {
@@ -158,20 +174,35 @@ internal fun jsonOfJsonc(text: String): String {
             i++
             continue
         }
-        if (c !in "{}[]:,.-+0123456789eEtrufalsn") {
-            // Android's org.json.JSONTokener accepts single-quoted strings ('...'), `#` line
-            // comments, and `;`/`=` separators that VS Code's JSONC parser rejects/skips differently.
-            // Fail closed on any token outside strict RFC 8259 JSON so folders cannot be hidden.
-            throw IllegalArgumentException("Unexpected character outside JSON string")
+        if (c in "{}[]:,") {
+            if (c == '{' || c == '[') depth++
+            if (c == '}' || c == ']') depth--
+            if (depth > MAX_NESTING) throw IllegalArgumentException("Nested too deep")
+            out.append(c)
+            i++
+            continue
         }
-        out.append(c)
-        i++
+        // Android's org.json.JSONTokener accepts single-quoted strings ('...'), `#` line comments, `;`/`=`
+        // separators and any bare word, which VS Code's JSONC parser rejects/skips differently: it drops a
+        // value that is no literal and keeps the one its key had before.
+        // Fail closed on any token outside strict RFC 8259 JSON so folders cannot be hidden.
+        var end = i
+        while (end < blanked.length && blanked[end] !in "{}[]:,\"" && !isJsoncSpace(blanked[end])) end++
+        if (!JSON_LITERAL.matches(blanked.substring(i, end))) {
+            throw IllegalArgumentException("Unexpected token outside JSON string")
+        }
+        out.append(blanked, i, end)
+        i = end
     }
     return out.toString()
 }
 
+/** A JSON value that is no string, list or object. `[0-9]`, because `\d` takes the digits of every script on Android. */
+private val JSON_LITERAL = Regex("true|false|null|-?(0|[1-9][0-9]*)([.][0-9]+)?([eE][+-]?[0-9]+)?")
+
+/** What upstream's scanner passes over between tokens (`isWhitespace` and `isLineBreak` in its `json.ts`), and nothing else. */
 private fun isJsoncSpace(c: Char): Boolean =
-    c.isWhitespace() || c == '\u00A0' || c == '\u2007' || c == '\u200B' || c == '\u202F' || c == '\uFEFF'
+    c in " \t\u000B\u000C\n\r\u00A0\u1680\u2028\u2029\u202F\u205F\u3000\uFEFF" || c in '\u2000'..'\u200B'
 
 /** The offset of the quote that closes the string opening at [start], or -1 when it never does. */
 private fun stringEnd(text: String, start: Int): Int {
@@ -186,10 +217,12 @@ private fun stringEnd(text: String, start: Int): Int {
         when (c) {
             '\\' -> {
                 if (i + 1 >= text.length) return -1
-                if (text[i + 1].code < 0x20) {
-                    throw IllegalArgumentException("Unescaped control character in JSON escape")
+                // Any other escape is dropped by VS Code's scanner, while org.json keeps its letter.
+                val digits = if (text[i + 1] == 'u') 4 else 0
+                if (text[i + 1] !in "\"\\/bfnrtu" || i + 1 + digits >= text.length || !(1..digits).all { text[i + 1 + it].isHex() }) {
+                    throw IllegalArgumentException("Not an escape of JSON")
                 }
-                i++
+                i += 1 + digits
             }
             '"' -> return i
         }

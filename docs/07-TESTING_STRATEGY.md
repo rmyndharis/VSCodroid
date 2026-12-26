@@ -88,7 +88,7 @@ temporary directory where it needs files, and is executed directly by `node`.
 
 | Component | What is covered | Script |
 |-----------|-------------|---------|
-| Server bootstrap | The `product.json` rewrite `server.js` performs on every start, including a SIGKILL landing inside the write; a missing entry point failing the start; the DNS proxy preload and its lifetime; a stop taking the editor server with it; the sign-in callback pin; and the scripts it adds to the workbench page, the one that starts each load on its theme run against a model of the workbench's theme service and the one that gives the first layout its defaults compared with what the welcome extension contributes | `scripts/test-server-bootstrap.js` |
+| Server bootstrap | The `product.json` rewrite `server.js` performs on every start, including a SIGKILL landing inside the write; a missing entry point failing the start; the DNS proxy preload and its lifetime; a stop taking the editor server with it; the sign-in callback pin; a damaged list of installed extensions, a profile's included, written again from what is on disk; the memory limit the page is given for TypeScript; and the scripts it adds to the workbench page, the one that starts each load on its theme run against a model of the workbench's theme service and the one that gives the first layout its defaults compared with what the welcome extension contributes | `scripts/test-server-bootstrap.js` |
 | Platform override | What `process.platform` reports in the server, every terminal command and every user script, what `os.platform()` reports to the Jupyter extension alone, which `child_process` starts are rewritten (the Codex engine; an Android executable inside the app's storage, from `spawn`, `execFile` and their synchronous forms, through the system loader with the exec interceptor and its own path in a copy of its environment that keeps what it inherits, unless the start names, runs in or searches `~/.gemini`; a command run in a shell is given no interceptor), which are refused while the Antigravity engine is turned off, a start through the linker and a shell command that names the linker and the engine included, how that setting is read and what the shim reports of its reading, and what the relay in front of the engine changes in a response and how many connections it holds | `scripts/test-platform-fix.js` |
 | Process monitor | Process classification and the phantom count, against a fixture `/proc` tree | `scripts/test-process-monitor.js` |
 | Process monitor extension | The status bar entry and the notification it renders, the offer to turn on the Antigravity engine, and the notice, in the window's language, that names the settings file when Settings shows that engine on and the file it is started from keeps it off | `scripts/test-process-monitor-extension.js` |
@@ -219,11 +219,11 @@ ProcessManager or FirstRunSetup, and before tagging a release. Read the XML unde
 run that dies before reaching the tests writes no results and exits the same way
 a genuine failure does. `scripts/device-test.sh --instrumented` does that reading
 and updates one section of `DEVICE_RUN_RECORD` per clean, complete run on a
-committed tree, including `scripts/*.c`, `scripts/download-extensions.sh`,
-`scripts/download-npm.sh`, and `wheelhouse.json`. A release requires both `minSdk`
-and `targetSdk` on arm64 with the same app tree, test tree, build inputs, and
-pinned server, plus a `[minified]` entry under `--tag`. Lint exercises the checker
-with `python3 scripts/check-device-run-record.py --self-test`.
+committed tree, the scripts and Gradle files that package the app included. A
+release requires both `minSdk` and `targetSdk` on arm64 with the same app tree,
+test tree, build inputs, and pinned server, plus a `[minified]` entry under
+`--tag`. Lint exercises the checker with
+`python3 scripts/check-device-run-record.py --self-test`.
 
 CI compiles them and stops there, in the `Unit Tests` job of `build.yml`
 (`assembleDebugAndroidTest`). That catches them drifting out of the app's API and

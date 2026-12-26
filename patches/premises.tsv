@@ -11,3 +11,11 @@ src/vs/workbench/services/configuration/browser/configurationService.ts	1	0035,0
 src/vs/workbench/services/configuration/browser/configurationService.ts	1	0035,0038,0056	async initialize(
 src/vs/workbench	8	0020	startAgentHost(
 src/vs/sessions	0	0020	startAgentHost(
+# 0064 makes the model of a file the extensions are not to see with the option for a simple widget. That is right while
+# shouldSynchronizeModel hides such a model, nothing else reads the option, and each kind of file has one maker.
+src/vs/editor/common/model.ts	1	0064	!model.isTooLargeForSyncing() && !model.isForSimpleWidget
+src/vs/editor	9	0064	.isForSimpleWidget
+src/vs/workbench	3	0064	.isForSimpleWidget
+src/vs/workbench/common/editor/textEditorModel.ts	1	0064	this.modelService.createModel(
+src/vs/workbench/contrib/notebook/common/notebookEditorModelResolverServiceImpl.ts	1	0064	this._data.acquire(
+src/vs/workbench/browser/parts/editor/editorPanes.ts	2	0064	this.doOpenEditor(

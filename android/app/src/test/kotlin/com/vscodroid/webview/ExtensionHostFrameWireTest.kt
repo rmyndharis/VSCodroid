@@ -1,5 +1,6 @@
 package com.vscodroid.webview
 
+import com.vscodroid.BuildConfig
 import org.json.JSONObject
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -96,6 +97,12 @@ class ExtensionHostFrameWireTest {
 
         assertTrue(VSCodroidWebViewClient.isStaticPath(path)) {
             "isStaticPath refuses $path, which is where the packaged workbench loads its extension host iframe"
+        }
+        assertTrue(path.startsWith("/${BuildConfig.SERVER_PATH_PREFIX}/static/")) {
+            "the build names ${BuildConfig.SERVER_PATH_PREFIX} as the server's own path, and the server serves $path"
+        }
+        assertTrue("quality: '${identity.getString("quality")}'," in File("src/main/assets/server.js").readText()) {
+            "server.js gives the product another quality than the packaged one, so its path is not what the build named"
         }
     }
 }
