@@ -1490,7 +1490,7 @@ jobs:
       # and those describe its decisions, not a stack trace; r8.yml keeps the
       # whole directory for exactly that purpose.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           generate_release_notes: ${{ steps.release-notes.outputs.generate == 'true' }}
           # Defaults to false, which is how a release publishes one asset short
