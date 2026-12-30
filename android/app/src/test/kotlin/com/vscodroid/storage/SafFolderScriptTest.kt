@@ -71,22 +71,22 @@ open class SafFolderScriptTest {
             row(
                 "a folder takes the name of a file while the device takes the file in, heard of after",
                 ONE_UNREAD,
-                "write f v; hold 2; hear; rm f; mv repo f; go; hear; sent",
+                "write f v; hold 2; handle; rm f; mv repo f; go; hear; sent",
             ),
             row(
                 "a folder takes the name of a file while the device takes the file in, heard of before",
                 ONE_UNREAD,
-                "write f v; hold 4; hear; rm f; mv repo f; hear; go; sent",
+                "write f v; hold 4; handle; rm f; mv repo f; hear; go; sent",
             ),
             row(
                 "a folder takes the name of a file while the device takes the file in, and takes its own back",
                 READ,
-                "write f v; hold 1; hear; rm f; mv repo f; go; sent; mv f repo; hear; sent",
+                "write f v; hold 1; handle; rm f; mv repo f; go; sent; mv f repo; hear; sent",
             ),
             row(
                 "a file is removed while the device takes it in, and a folder made at its name is removed after it",
                 READ,
-                "write f v; hold 2; hear; rm f; mkdir f; go; sent; rmr f; hear; sent",
+                "write f v; hold 2; handle; rm f; mkdir f; go; sent; rmr f; hear; sent",
             ),
 
             // -- the names of folders go on while the app is behind --
@@ -136,8 +136,8 @@ open class SafFolderScriptTest {
             row(
                 "a new folder inside a moved one trades names with it",
                 UNREAD,
-                "mv lib repo/in; mv repo/in t1; mv repo tmp; mkdir tmp/in; park; mv tmp/in repo; mv tmp repo/in; hear; " +
-                    "unpark; mv repo tmp; mv t1 repo; hear; sent",
+                "busy; mv lib repo/in; mv repo/in t1; mv repo tmp; mkdir tmp/in; hear; park; mv tmp/in repo; mv tmp repo/in; " +
+                    "hear; unpark; mv repo tmp; mv t1 repo; handle; go; sent",
             ),
             row(
                 "three folders inside each other are turned inside out",
@@ -230,7 +230,7 @@ open class SafFolderScriptTest {
             row(
                 "a new folder is deleted with what was moved into it and made again, and the process ends before the removal",
                 READ,
-                "mkdir tmp; hold 1; hear; mv repo tmp/old; hear; out tmp o1; hear; mkdir tmp; hear; hold rename; again; " +
+                "mkdir tmp; hold 1; handle; mv repo tmp/old; hear; out tmp o1; hear; mkdir tmp; handle; hold rename; again; " +
                     "hear; die delete; device k lib/z tmp/old/x",
             ),
             row(

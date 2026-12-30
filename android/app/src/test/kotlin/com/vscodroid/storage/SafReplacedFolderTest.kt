@@ -1015,7 +1015,10 @@ open class SafReplacedFolderTest {
         dies {
             moved.countDown()
             assertTrue(
-                awaitTrue { "tmp" in onDeviceNow() && engine.session.worker?.state == Thread.State.TIMED_WAITING },
+                awaitTrue {
+                    "tmp" in onDeviceNow() && engine.session.underway().isEmpty() &&
+                        engine.session.worker?.state == Thread.State.TIMED_WAITING
+                },
                 "the folder was never made",
             )
         }

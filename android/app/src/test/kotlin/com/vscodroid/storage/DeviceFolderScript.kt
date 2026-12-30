@@ -318,8 +318,10 @@ internal class DeviceFolderScript(private val base: File, pathIds: Boolean, held
                 engine.session.dispatchObserverEvent(engine.observerQueueCapacity) { it.await() }
             }
             "unpark" -> {
+                // Asked before the thread goes on: it can stand there by the next line.
+                val stops = watching.armed
                 parked.countDown()
-                if (watching.armed) return stand()
+                if (stops) return stand()
                 handle()
             }
             "release" -> save.countDown()
