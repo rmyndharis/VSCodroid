@@ -6725,7 +6725,7 @@ open class SafPendingDeleteTest {
         watching(holding = false)
         first.pauseWatching()
 
-        assertTrue(File(mirror, "dir").deleteRecursively() && File(mirror, "dir").mkdir())
+        assertTrue(removedAndMadeAgain("dir"))
         eventsLost()
         otherFolderWatched()
         probesArrive()
@@ -7179,6 +7179,13 @@ open class SafPendingDeleteTest {
     // probe on its way: the folder's mark tells the next open, which writes down what the copy no longer holds.
 
     private val markDir by lazy { File(filesDir, SafSyncEngine.WATCH_MARK_DIR) }
+
+    /**
+     * `rm -r` of the folder at [path] and a `mkdir` there, unheard. The old folder goes out of the mirror and is not deleted:
+     * Linux may give the number of a deleted one to the next, and that of a folder in it reads as a rename where none has a tag.
+     */
+    private fun removedAndMadeAgain(path: String) =
+        File(mirror, path).renameTo(File(root, "removed")) && File(mirror, path).mkdir()
 
     private fun marks(): List<String> = markDir.list().orEmpty().filter { it.startsWith("${mirror.name}.") }
 
@@ -8737,8 +8744,7 @@ open class SafPendingDeleteTest {
         runBlocking { first.initialSync(device.treeUri, mirror) { _, _ -> } }
 
         changedUnheardWhileOpening {
-            assertTrue(File(mirror, "dir").deleteRecursively())
-            assertTrue(File(mirror, "dir").mkdir())
+            assertTrue(removedAndMadeAgain("dir"))
         }
         first.startWatching(mirror, device.treeUri)
 
@@ -8766,7 +8772,7 @@ open class SafPendingDeleteTest {
         var made = false
         device.onListed = {
             if (!made) {
-                made = File(mirror, "dir").deleteRecursively() && File(mirror, "dir").mkdir()
+                made = removedAndMadeAgain("dir")
                 eventsLost()
             }
         }
@@ -8802,7 +8808,7 @@ open class SafPendingDeleteTest {
         watching()
 
         // Their events never reach the watcher: the process dies with them in the kernel's queue.
-        assertTrue(File(mirror, "dir").deleteRecursively() && File(mirror, "dir").mkdir())
+        assertTrue(removedAndMadeAgain("dir"))
         nextOpen()
 
         assertFalse(device.exists("dir/a.txt"), "a file of the folder removed before the process died was left on the device")
