@@ -95,7 +95,7 @@ open class SafPendingDeleteTest {
         tagged?.let { folderTags = it }
         // A process that ended writes nothing more: what the engines before were told of is handled first, or its lines
         // reached the journal after this one's open had read it.
-        engines.forEach { it.dispatched() }
+        engines.forEach { it.ends() }
         directoryWatchFactory = { _, _ ->
             object : OpenWatch {
                 override fun start() = Unit

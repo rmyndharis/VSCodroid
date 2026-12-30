@@ -22,7 +22,7 @@ import java.util.concurrent.locks.LockSupport
  * script says. The steps, a semicolon between two of them:
  *
  * `mkdir d`, `write f text`, `rm f`, `rmr d` as `rm -r`, and `mv a b`; `out d n` moves a folder out of the device folder,
- * and `in n d` back into it.
+ * and `in n d` back into it. `remake d` is a `mkdir` that gives the folder the number of the last one removed, as Linux may.
  *
  * `hear` has the watches told of what happened. `handle` does too, and waits until the watcher's thread has dealt with
  * it; `sent` waits until the worker has sent what came of what was heard, and `settle` until nothing is left to do.
@@ -44,7 +44,7 @@ internal class DeviceFolderScript(private val base: File, pathIds: Boolean, held
     private val mirror = File(base, "0123456789ab").apply { mkdirs() }
     private val outside = File(base, "outside").apply { mkdirs() }
 
-    /** The folders removed, which keep their numbers: Linux may give that of a deleted one to the next one made. */
+    /** The folders removed, which keep their numbers: Linux may give that of a deleted one to the next one made (`remake`). */
     private val removed = File(base, "removed").apply { mkdirs() }
     private val device = SafVirtualDevice(pathIds = pathIds)
     private val tags = FakeFolderTags()
@@ -286,8 +286,8 @@ internal class DeviceFolderScript(private val base: File, pathIds: Boolean, held
         fun path(at: Int) = File(mirror, words[at])
         val count = words.getOrNull(1)?.toIntOrNull()
         when (words[0]) {
-            "mkdir" -> path(1).let {
-                assertTrue(it.mkdir(), step)
+            "mkdir", "remake" -> path(1).let {
+                assertTrue(if (words[0] == "mkdir") it.mkdir() else removed.listFiles()!!.maxBy { it.name.toInt() }.renameTo(it), step)
                 tags.forget(it)
                 raise(watchOf(it.parentFile), FileObserver.CREATE or SafSyncEngine.IN_ISDIR, it.name)
             }

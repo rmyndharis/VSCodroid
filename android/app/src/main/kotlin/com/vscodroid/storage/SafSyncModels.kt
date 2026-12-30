@@ -18,10 +18,10 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.util.Collections
 import java.util.SortedMap
-import java.util.TreeMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -590,8 +590,8 @@ internal class WatchSession(
      */
     @Volatile var heardLeaving: HeardLeaving? = null
 
-    /** What the watch heard arrive at each path before the dispatcher caught up. Watch thread only. */
-    val heardArrivals = TreeMap<String, HeardArrival>()
+    /** What the watch heard arrive at each path before the dispatcher caught up. Written on the watch's thread only. */
+    val heardArrivals = ConcurrentSkipListMap<String, HeardArrival>()
 
     /** The folders heard leaving a name and not yet where they went, by identity, with that name. The watch's thread only. */
     val heardInTransit = HashMap<Any, File>()

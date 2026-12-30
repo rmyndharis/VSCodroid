@@ -53,6 +53,18 @@ internal fun SafSyncEngine.dispatched() {
 }
 
 /**
+ * The process this engine stands for ends: what it was told is handled, a comparison it had begun is over, and none begins any
+ * more. One that went on finished lines of the journal while the next process carried them to another name.
+ */
+internal fun SafSyncEngine.ends() {
+    do {
+        // As where a comparison is asked for already: the worker asks for none then. One on its way takes it back as it begins.
+        session.overflowPending.set(true)
+        dispatched()
+    } while (!session.overflowPending.get())
+}
+
+/**
  * [engine] opens [mirror] as the next process does. The engine that stands for the process before can be at a last job still,
  * which a process that ended is not: an open refused for that, which has touched nothing, is tried again.
  */

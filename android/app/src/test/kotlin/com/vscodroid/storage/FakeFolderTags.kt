@@ -23,10 +23,15 @@ internal class FakeFolderTags : FolderTags {
 
     override fun ensure(dir: File): String = synchronized(made) {
         val attributes = attributesOf(dir) ?: return ""
-        // Written down on the folder, so that one refused stays so under any name.
-        if (dir.name in refused) attributes.write(REFUSED, ByteBuffer.wrap(byteArrayOf(1)))
-        if (attribute(dir, REFUSED) != null) return ""
-        read(dir).ifEmpty { "tag-${made.incrementAndGet()}".also { attributes.write(TAG, Charsets.UTF_8.encode(it)) } }
+        try {
+            // Written down on the folder, so that one refused stays so under any name.
+            if (dir.name in refused) attributes.write(REFUSED, ByteBuffer.wrap(byteArrayOf(1)))
+            if (attribute(dir, REFUSED) != null) return ""
+            read(dir).ifEmpty { "tag-${made.incrementAndGet()}".also { attributes.write(TAG, Charsets.UTF_8.encode(it)) } }
+        } catch (_: IOException) {
+            // The folder went meanwhile, which the app's own answers the same way.
+            ""
+        }
     }
 
     /** [dir] has no tag, whichever folder it is now. */

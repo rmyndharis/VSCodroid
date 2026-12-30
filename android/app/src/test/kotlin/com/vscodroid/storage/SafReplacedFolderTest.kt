@@ -141,7 +141,7 @@ open class SafReplacedFolderTest {
     /** The process ends with nothing of what it heard sent, and the next one opens the folder, after [meanwhile]. */
     private fun dies(meanwhile: () -> Unit = {}) {
         hearAll()
-        engine.dispatched()
+        engine.ends()
         val ended = engine.monotonicClock()
         engine.monotonicClock = { ended }
         meanwhile()
@@ -3979,6 +3979,46 @@ open class SafReplacedFolderTest {
         mkdirWithNumberOfTheLast("new")
 
         assertDeviceFollows()
+    }
+
+    /** Heard only once all is over, nothing tells of the name in between, and the device keeps the one deleted at its own. */
+    @ParameterizedTest
+    @EnumSource(Heard::class, names = ["AS_IT_HAPPENS", "AND_HANDLED_LATER"])
+    fun `a folder takes the name of one renamed and deleted in the Explorer though a new one has its number`(heard: Heard) {
+        device.addFile("lib/.git/HEAD", "lib")
+        device.addFile("repo/.git/HEAD", "repo")
+        open()
+        this.heard = heard
+
+        move("lib", "old")
+        deleteInExplorer("old")
+        mkdirWithNumberOfTheLast("old")
+        move("repo", "lib")
+        everythingIsSent()
+
+        assertEquals(listOf("lib", "old"), device.childNames("").sorted())
+        assertEquals("repo", device.text("lib/.git/HEAD"), "the folder renamed was copied into the one deleted")
+        assertEquals("lib", device.text("old/.git/HEAD"))
+    }
+
+    @ParameterizedTest
+    @EnumSource(Heard::class)
+    fun `a folder renamed and then deleted in the Explorer is not taken for a new one of both names with its number`(heard: Heard) {
+        device.addFile("lib/.git/HEAD", "ref")
+        open()
+        this.heard = heard
+
+        // Once the first rename is sent, the device keeps the folder deleted at the new name.
+        engine.session.holdLiveJobs()
+        move("lib", "new")
+        deleteInExplorer("new")
+        mkdirWithNumberOfTheLast("lib")
+        move("lib", "new")
+        engine.session.releaseLiveJobs()
+        everythingIsSent()
+
+        assertEquals(emptyList<String>(), device.childNames("new"), "the new folder was given what the device alone held in the other")
+        assertEquals("ref", device.text("lib/.git/HEAD"))
     }
 
     /**
