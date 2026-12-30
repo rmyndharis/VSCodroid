@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file renamed or deleted while it was being copied to a device folder no longer leaves an empty file there.
 - A file deleted while its device folder briefly did not answer is now deleted there too.
 - Removing the local copy of a device folder no longer promises that every file is on the device.
+- A tap in a rename box, the search box or Quick Open puts the caret there while the text is selected, instead of making the keyboard drop and come back.
+- The menu of a text box stays open while the keyboard is up, and its Cut, Copy and Paste work in a rename box.
+- A `.txt` or `.html` file dragged in from another app, such as Files in split screen, is copied into the folder or opened in the editor it is dropped on, as other files already were.
+- The page of an extension fits a phone: in portrait its name and buttons are no longer cut off, and in landscape its text gets more than half of the page.
 - Loose files in `~/projects/` that can run code (a `package.json` or a stylesheet among them) are asked about.
 - A `.code-workspace` file can no longer hide a folder from the question before it opens.
 - An editor, a device folder or a list of extensions damaged by a sudden power loss is repaired the next time the app opens.
