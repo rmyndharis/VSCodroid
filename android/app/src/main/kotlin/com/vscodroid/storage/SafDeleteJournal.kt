@@ -186,10 +186,12 @@ internal class Departed(
 internal class HeardLeaving(val departures: List<Departed>, val atMillis: Long)
 
 /**
- * What a watch heard arrive at a path: its identity, null where it had left again before it could be asked, and the
- * departures it was not found to be, which it may have brought there on their way elsewhere.
+ * What a watch heard arrive at a path: its identity, null where it had left again before it could be asked, the
+ * departures it was not found to be, which it may have brought there on their way elsewhere, and whether it was [made] there.
  */
-internal class HeardArrival(val key: Any?, val brought: List<Departed> = emptyList(), val move: HeardRename? = null)
+internal class HeardArrival(
+    val key: Any?, val brought: List<Departed> = emptyList(), val move: HeardRename? = null, val made: Boolean = false,
+)
 
 /**
  * What the watcher's thread is told with an event [noteHeardEvent] heard: for a directory's departure its number
@@ -280,7 +282,7 @@ internal fun SafSyncEngine.noteHeardEvent(
             val created = arrivedAt(watch, file, mirrorRoot, made = true)
             // A new directory can inherit a removed one's inode. It cannot complete that move.
             if (watch.heardLeaving?.departures?.any { it.key == created } == true) watch.heardLeaving = null
-            watch.heardArrivals[path] = HeardArrival(created)
+            watch.heardArrivals[path] = HeardArrival(created, made = true)
             created?.let { watch.heardInTransit.remove(it, file) }
         }
         FileObserver.MOVED_TO -> {
@@ -368,7 +370,7 @@ private fun SafSyncEngine.completeHeardRename(
     val moved = below.entries.map { (at, was) ->
         now(at) to HeardArrival(was.key, was.brought.map {
             Departed(File(now(it.from.path)), it.key, it.number, it.previous, it.written)
-        }, was.move)
+        }, was.move, was.made)
     }
     below.clear()
     watch.heardArrivals.putAll(moved)

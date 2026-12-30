@@ -1247,8 +1247,10 @@ private fun SafSyncEngine.countsOnAnother(session: WatchSession, job: SyncJob, r
         SyncType.RENAME -> {
             val from = job.previousPath?.let { File(it).toRelativeString(root) }.orEmpty()
             val there = tags[from].orEmpty()
-            // The folder of the job, where it stands at its new name still: without a tag, the device never had it.
-            val here = directoryKeyOf(dir)?.let { job.lineKey == null || it.toString() == job.lineKey } == true
+            // The folder of the job, where it stands at its new name still: without a tag, the device never had it. One made
+            // there since is another, though it can have the number of that one, once that is gone.
+            val here = session.heardArrivals[job.localPath]?.made != true &&
+                directoryKeyOf(dir)?.let { job.lineKey == null || it.toString() == job.lineKey } == true
             val own = job.folderTag.ifEmpty { if (here) folderTags.read(dir) else "" }
             val names = namesTagged(tags, own)
             val now by lazy { whereNow(root, mapOf(from to own.ifEmpty { there }))[from] }

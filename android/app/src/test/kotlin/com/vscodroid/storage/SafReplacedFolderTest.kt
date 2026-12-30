@@ -3981,6 +3981,43 @@ open class SafReplacedFolderTest {
         assertDeviceFollows()
     }
 
+    /** Heard only once all is over, nothing tells of the name in between, and the device keeps the one deleted at its own. */
+    @ParameterizedTest
+    @EnumSource(Heard::class, names = ["AS_IT_HAPPENS", "AND_HANDLED_LATER"])
+    fun `a folder takes the name of one renamed and deleted in the Explorer though a new one has its number`(heard: Heard) {
+        device.addFile("lib/.git/HEAD", "lib")
+        device.addFile("repo/.git/HEAD", "repo")
+        open()
+        this.heard = heard
+
+        move("lib", "old")
+        deleteInExplorer("old")
+        mkdirWithNumberOfTheLast("old")
+        move("repo", "lib")
+        everythingIsSent()
+
+        assertEquals(listOf("lib", "old"), device.childNames("").sorted())
+        assertEquals("repo", device.text("lib/.git/HEAD"), "the folder renamed was copied into the one deleted")
+        assertEquals("lib", device.text("old/.git/HEAD"))
+    }
+
+    @ParameterizedTest
+    @EnumSource(Heard::class)
+    fun `a folder renamed and then deleted in the Explorer is not taken for a new one of both names with its number`(heard: Heard) {
+        device.addFile("lib/.git/HEAD", "ref")
+        open()
+        this.heard = heard
+
+        move("lib", "new")
+        deleteInExplorer("new")
+        mkdirWithNumberOfTheLast("lib")
+        move("lib", "new")
+        everythingIsSent()
+
+        assertEquals(emptyList<String>(), device.childNames("new"), "the new folder was given what the device alone held in the other")
+        assertEquals("ref", device.text("lib/.git/HEAD"))
+    }
+
     /**
      * The open has come to one of the two, whichever the disk lists first, when the other goes, heard leaving by the
      * watch of the mirror, or one in it does, which nothing hears.

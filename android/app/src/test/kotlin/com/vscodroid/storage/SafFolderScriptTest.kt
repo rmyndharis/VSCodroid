@@ -107,6 +107,18 @@ open class SafFolderScriptTest {
                 kept = "t1",
             ),
             row(
+                "a folder is renamed and deleted, one with its number is made at its new name, and its old one is taken",
+                UNREAD,
+                "park; mv lib t1; rmr t1; remake t1; mv repo lib; hear; unpark; sent",
+                kept = "t1",
+            ),
+            row(
+                "a folder is renamed and deleted, and before the device is told, one with its number is made at its new name",
+                UNREAD,
+                "busy; mv lib t1; rmr t1; handle; remake t1; mv repo lib; hear; go; sent",
+                kept = "t1",
+            ),
+            row(
                 "a folder goes into another that is renamed twice, and into the new one at the name that had",
                 UNREAD,
                 "write lib/f1 w1; mv repo t1; mv t1 repo; hear; mv lib repo/in; mkdir tmp; mv repo lib; mv lib t1; " +

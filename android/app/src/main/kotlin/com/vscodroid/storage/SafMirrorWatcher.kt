@@ -2401,12 +2401,14 @@ internal fun SafSyncEngine.handleMirrorEventImpl(
 
     // One a queued rename already brings here, found ahead of the events that tell of it or queued by the departure
     // handled above, came from nowhere else: the names it was heard to go by meanwhile are none the device has it under,
-    // and their lines are done with. Not where a later one, its folder past asking, takes it from this name again.
+    // and their lines are done with. Not where a later one, its folder past asking, takes it from this name again, nor
+    // where what stands here only has the number of the folder that one brings, which went on and gave it up.
     if (type == SyncType.CREATE && key != null &&
         target.underway().lastOrNull {
             it.type == SyncType.RENAME &&
                 (it.lineKey == key.toString() || it.lineKey == null && it.previousPath == localFile.absolutePath)
-        }?.localPath == localFile.absolutePath && deviceNameOf(localFile, rootDir, target).let { it == null || it == localFile }
+        }?.takeIf { it.folderTag.isEmpty() || directoryKeyOf(localFile) != key || folderTags.read(localFile) == it.folderTag }
+            ?.localPath == localFile.absolutePath && deviceNameOf(localFile, rootDir, target).let { it == null || it == localFile }
     ) {
         dropVanished { it.owner === target && it.directoryKey == key }.forEach {
             if (!target.takesFrom(it.localPath, key)) clearDeletePending(it.localPath, isDirectory = true, key = it.lineKey, rewrite = false)
