@@ -4008,10 +4008,13 @@ open class SafReplacedFolderTest {
         open()
         this.heard = heard
 
+        // Once the first rename is sent, the device keeps the folder deleted at the new name.
+        engine.session.holdLiveJobs()
         move("lib", "new")
         deleteInExplorer("new")
         mkdirWithNumberOfTheLast("lib")
         move("lib", "new")
+        engine.session.releaseLiveJobs()
         everythingIsSent()
 
         assertEquals(emptyList<String>(), device.childNames("new"), "the new folder was given what the device alone held in the other")
