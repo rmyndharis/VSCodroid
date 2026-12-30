@@ -303,12 +303,11 @@ class ExtractionOnDeviceTest {
     }
 
     /**
-     * Verifies the packaged SHA-256 asset digest manifest and Android's POSIX
-     * `Os.open(O_RDONLY | O_NOFOLLOW)` / `Os.fstat` / `Os.lstat` digest verifier against real
+     * Verifies the packaged SHA-256 asset digest manifest and the digest check against real
      * app-private files, symlinks, redirected parents, and mid-read replacements.
      */
     @Test
-    fun digestManifestAndPosixVerifierMatchRealAssetsAndRejectLinksOrSwaps() {
+    fun digestManifestAndVerifierMatchRealAssetsAndRejectLinksOrSwaps() {
         val manifest = appContext.assets.open(AssetDigestManifest.ASSET_NAME).use { input ->
             AssetDigestManifest.parse(input)
         }
@@ -322,9 +321,9 @@ class ExtractionOnDeviceTest {
         val setup = FirstRunSetup(context)
         val dir = File(sandbox, "digest-check").apply { mkdirs() }
         val good = File(dir, "package.json").apply { writeBytes(pkgBytes) }
-        val parentSnapshot = verifyParentDirSnapshot(dir, dir.canonicalPath)
+        val parentSnapshot = verifyParentDirSnapshot(dir)
         assertNotNull("verifyParentDirSnapshot failed on real app-private dir", parentSnapshot)
-        assertTrue("POSIX identity should be populated on Android", parentSnapshot!!.hasPosixIdentity)
+        assertNotNull("a directory has an identity on Android", parentSnapshot!!.fileKey)
 
         assertTrue(fileMatchesDigest(good, pkgEntry, setup::hasUnredirectedParent))
         assertTrue(
@@ -349,7 +348,7 @@ class ExtractionOnDeviceTest {
         val truncated = File(dir, "short.json").apply { writeBytes(pkgBytes.copyOf(pkgBytes.size - 1)) }
         assertFalse(fileMatchesDigest(truncated, pkgEntry, setup::hasUnredirectedParent, verifiedParent = parentSnapshot))
 
-        // Final symlink pointing to identical bytes must be refused by O_NOFOLLOW.
+        // Final symlink pointing to identical bytes must be refused.
         val outside = File(sandbox, "outside.json").apply { writeBytes(pkgBytes) }
         val finalLink = File(dir, "link.json")
         Os.symlink(outside.absolutePath, finalLink.absolutePath)
@@ -382,7 +381,7 @@ class ExtractionOnDeviceTest {
         // Mid-check parent swap to symlink must be rejected by parent inode check.
         val subDir = File(dir, "sub").apply { mkdirs() }
         val subFile = File(subDir, "package.json").apply { writeBytes(pkgBytes) }
-        val subSnapshot = verifyParentDirSnapshot(subDir, subDir.canonicalPath)!!
+        val subSnapshot = verifyParentDirSnapshot(subDir)!!
         val parentSwapped = fileMatchesDigest(
             subFile,
             pkgEntry,

@@ -145,7 +145,7 @@ class ToolchainRecordDamageTest {
     fun `an install goes through over a blank record and writes a real one`(shape: String) {
         stateFile.writeBytes(blank(shape))
 
-        assertTrue(manager().installFromStaging("toolchain_demo", stage(), null), "the install was refused over a blank record ($shape)")
+        assertTrue(manager().installFromStaging("toolchain_demo", stage()), "the install was refused over a blank record ($shape)")
 
         assertEquals(listOf("demo"), namesInRecord(), "the record does not name the toolchain just installed")
         assertTrue(payload().isFile)
@@ -225,7 +225,7 @@ class ToolchainRecordDamageTest {
     fun `an install is refused over text that is not a list, says what to do, and writes nothing`() {
         stateFile.writeText(cutHalf)
 
-        assertFalse(manager().installFromStaging("toolchain_demo", stage(), null))
+        assertFalse(manager().installFromStaging("toolchain_demo", stage()))
 
         assertEquals(cutHalf, stateFile.readText(), "a record that holds a person's text was written over")
         assertEquals(
@@ -300,9 +300,20 @@ class ToolchainRecordDamageTest {
 
     @Test
     fun `an install forces its marker and its record`() {
-        val forced = directoriesForcedDuring { assertTrue(manager().installFromStaging("toolchain_demo", stage(), null)) }
+        val forced = directoriesForcedDuring { assertTrue(manager().installFromStaging("toolchain_demo", stage())) }
 
         assertTrue("toolchain-installing" in forced, "the marker an interrupted install is reclaimed by was not forced: $forced")
         assertTrue(".vscodroid" in forced, "the record was not forced: $forced")
     }
+}
+
+/** An install as [ToolchainHttpDownloader] makes it once a ZIP is unpacked, its report given out at once. */
+internal fun ToolchainManager.installFromStaging(
+    packName: String,
+    stage: File,
+    download: ToolchainManager.HttpDownload = ToolchainManager.HttpDownload(),
+): Boolean {
+    val (installed, dispatch) = installFromStagingOutcome(packName, stage, download)
+    dispatch?.invoke()
+    return installed
 }

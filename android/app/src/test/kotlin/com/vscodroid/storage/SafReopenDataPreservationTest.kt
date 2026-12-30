@@ -159,6 +159,8 @@ class SafReopenDataPreservationTest : SafInitialSyncTestBase() {
         localAt("NEW", DEVICE_TIME)
         val oldDigest = MessageDigest.getInstance("SHA-256").digest("old".toByteArray())
         record.writeText(SafSyncEngine.RECORD_HEADER + "\n" + SafSyncEngine.recordLine("notes.txt\t$DEVICE_TIME\t3", oldDigest))
+        // Dated after the edit, which the open then does not read again and send: the digest alone speaks for it.
+        assertTrue(record.setLastModified(System.currentTimeMillis() + 60_000L))
         deviceTree(mapOf("root" to listOf(Child("notes.txt", contents = "old"), Child("keep.txt", contents = "k"))))
         sync()
         deviceTree(mapOf("root" to listOf(Child("keep.txt", contents = "k"))))

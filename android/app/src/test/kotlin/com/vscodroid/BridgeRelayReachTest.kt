@@ -187,6 +187,21 @@ class BridgeRelayReachTest {
     }
 
     /**
+     * And it warns of files the device may not have, whatever the copy holds. The sync record names what the device held
+     * when it was last read, and another app can have emptied the folder since: told by the record that every file
+     * matched the device folder, a person removed the only copy left.
+     */
+    @Test
+    fun `the confirmation warns of files the device may not have for every copy`() {
+        val confirm = code("internal fun MainActivity.confirmForcedRemoval(")
+
+        assertTrue(confirm.contains(".setMessage(getString(R.string.saf_mirror_not_a_copy))")) {
+            "the confirmation says something else for some copies: " +
+                confirm.lines().filter { "setMessage" in it || "messageRes" in it }
+        }
+    }
+
+    /**
      * And the dialog it draws cannot itself crash the app.
      *
      * This is reached from the bridge's disk-work thread, which knows nothing

@@ -819,6 +819,40 @@ class TruncatedRepairRetryTest {
         for (name in loginFiles.keys) assertFalse(File(filesDir, "home/$name").exists(), "a launch made $name")
     }
 
+    /**
+     * A power cut can bring a file back with its length and NULs where its text was, and setup writes these three only
+     * where there is no file. ssh then stopped at the config it could not read, and tmux windows had no `.bashrc`.
+     */
+    @Test
+    fun `a launch writes a dotfile again that came back as NULs, and leaves an empty one`() {
+        File(filesDir, "home/.ssh").mkdirs()
+        for (name in loginFiles.keys) File(filesDir, "home/$name").writeBytes(ByteArray(300))
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        for ((name, line) in mapOf(".ssh/config" to "IdentityFile", ".bash_profile" to ".bashrc", ".tmux.conf" to "mouse on")) {
+            assertTrue(File(filesDir, "home/$name").readText().contains(line), "$name kept its NULs")
+            File(filesDir, "home/$name").writeText("")
+        }
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        for (name in loginFiles.keys) assertEquals("", File(filesDir, "home/$name").readText(), "$name was emptied by the person")
+    }
+
+    /** What is kept aside is the only copy left of it once the file is rewritten, so a power cut must not take it. */
+    @Test
+    fun `text kept aside is forced to the medium`() {
+        bashrc.writeText(cutShort)
+        val forced = textOfForcedFiles()
+
+        FirstRunSetup(context).repairTruncatedSetupFiles()
+
+        assertEquals(cutShort, File(filesDir, "home/.vscodroid/bashrc.before-repair").readText())
+        assertTrue(cutShort in forced, "the copy was not forced: $forced")
+        assertTrue(bashrc.readText() in forced, "the rewritten .bashrc was not forced")
+    }
+
     @Test
     fun `needsInstallRepair preserves ServerReadyHelper compatibility and triggers on unverified or damaged critical files`() {
         val repairPrefs = InMemoryPreferences()
@@ -851,6 +885,8 @@ class TruncatedRepairRetryTest {
 
         mockkStatic(AssetPackManagerFactory::class)
         every { AssetPackManagerFactory.getInstance(any()) } returns mockk(relaxed = true)
+        mockkStatic("com.vscodroid.setup.SetupFileIoKt")
+        every { flushWritesToMedia() } returns true
 
         val criticalPayloads = linkedMapOf(
             "vscode-reh/out/server-main.js" to "server/vscode-reh/out/server-main.js" to "console.log('main');\n",
@@ -859,6 +895,9 @@ class TruncatedRepairRetryTest {
             "process-monitor.js" to "server/process-monitor.js" to "console.log('mon');\n",
             "dns-proxy.js" to "server/dns-proxy.js" to "console.log('dns');\n",
             "xdg-open.js" to "server/xdg-open.js" to "console.log('xdg');\n",
+            "vscode-reh/product.json" to "server/vscode-reh/product.json" to "{\"nameShort\": \"Code - OSS\"}\n",
+            "vscode-reh/out/vs/code/browser/workbench/workbench.html" to "server/vscode-reh/out/vs/code/browser/workbench/workbench.html" to "<html></html>\n",
+            "vscode-reh/out/vs/code/browser/workbench/callback.html" to "server/vscode-reh/out/vs/code/browser/workbench/callback.html" to "<html></html>\n",
         )
         fun shaHex(bytes: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -883,8 +922,12 @@ class TruncatedRepairRetryTest {
             "dns-proxy.js",
             "xdg-open.js",
         )
-        every { assets.list("vscode-reh") } returns arrayOf("out")
-        every { assets.list("vscode-reh/out") } returns arrayOf("server-main.js")
+        every { assets.list("vscode-reh") } returns arrayOf("out", "product.json")
+        every { assets.list("vscode-reh/out") } returns arrayOf("server-main.js", "vs")
+        every { assets.list("vscode-reh/out/vs") } returns arrayOf("code")
+        every { assets.list("vscode-reh/out/vs/code") } returns arrayOf("browser")
+        every { assets.list("vscode-reh/out/vs/code/browser") } returns arrayOf("workbench")
+        every { assets.list("vscode-reh/out/vs/code/browser/workbench") } returns arrayOf("workbench.html", "callback.html")
         every { assets.open(any()) } throws IOException("absent")
         every { assets.open(AssetDigestManifest.ASSET_NAME) } answers {
             ByteArrayInputStream(manifestText.toByteArray())
@@ -941,7 +984,44 @@ class TruncatedRepairRetryTest {
         assertTrue(repairPrefs.getBoolean("setup_media_verified", false))
         assertFalse(setup.needsInstallRepair())
 
-        // 4. Missing usr/bin/bash also triggers repair.
+        // 4. The files the server's bootstrap writes again hold its bytes and not the shipped ones, which is no damage.
+        //    What a power cut leaves of one is, and the shipped file comes back.
+        val rewritten = mapOf(
+            "product.json" to "{\"nameShort\": \"VSCodroid\", \"extensionsGallery\": {\"itemUrl\": \"https://open-vsx.org\"}}",
+            "out/vs/code/browser/workbench/workbench.html" to "<html><script>/* the bootstrap's */</script></html>\n",
+            "out/vs/code/browser/workbench/callback.html" to "<html>#Intent;scheme=vscodroid;package=com.vscodroid;end</html>\n",
+        ).mapKeys { File(filesDir, "server/vscode-reh/${it.key}") }
+        rewritten.forEach { (file, body) -> file.writeText(body) }
+        assertFalse(setup.needsInstallRepair(), "what the bootstrap wrote was taken for damage")
+        for ((file, body) in rewritten) {
+            val nuls = String(CharArray(body.length / 2))
+            val damaged = mapOf(
+                "empty" to "", "all NULs" to String(CharArray(body.length)), "cut short" to body.take(body.length / 2),
+                "NULs at its start" to nuls + body.drop(nuls.length), "NULs at its end" to body.dropLast(nuls.length) + nuls,
+            )
+            for ((how, text) in damaged) {
+                file.writeText(text)
+                assertTrue(setup.needsInstallRepair(), "${file.name}, $how, was taken for whole")
+            }
+            assertTrue(file.delete())
+            assertTrue(setup.needsInstallRepair(), "a missing ${file.name} went unseen")
+
+            assertEquals(FirstRunSetup.SetupResult.SUCCESS, runBlocking { setup.runSetup(forceRepair = true) })
+            assertEquals(criticalPayloads.entries.single { it.key.second.endsWith(file.name) }.value, file.readText())
+            assertFalse(setup.needsInstallRepair(), "a repaired ${file.name} is repaired again at every launch")
+        }
+
+        // 5. Writes that may not have reached the medium are checked once more, by the next launch: not by the editor
+        //    this one is about to open, and not at every launch where the device never manages to flush.
+        every { flushWritesToMedia() } returns false
+        serverMain.writeBytes(ByteArray(originalLen))
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, runBlocking { setup.runSetup(forceRepair = true) })
+        assertFalse(setup.hasInterruptedRepair(), "the editor sends the launch back to the splash screen it came from")
+        assertTrue(setup.needsInstallRepair(), "writes a power cut may have taken were recorded as checked")
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, runBlocking { setup.runSetup(forceRepair = true) })
+        assertFalse(setup.needsInstallRepair(), "a device that cannot flush checks the whole install at every launch")
+
+        // 6. Missing usr/bin/bash also triggers repair.
         assertTrue(bashLink.delete())
         assertTrue(setup.needsInstallRepair(), "missing usr/bin/bash must trigger repair")
     }

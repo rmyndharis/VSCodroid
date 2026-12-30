@@ -71,13 +71,11 @@ class SplashDownloadLifetimeTest {
         every { anyConstructed<StatFs>().availableBytes } returns Long.MAX_VALUE
         val listeners = mutableSetOf<AssetPackStateUpdateListener>()
         val requests = mutableListOf<String>()
-        val secondRequested = CountDownLatch(1)
         val packManager = mockk<AssetPackManager>(relaxed = true)
         every { packManager.registerListener(any()) } answers { listeners.add(firstArg()); Unit }
         every { packManager.unregisterListener(any()) } answers { listeners.remove(firstArg()); Unit }
         every { packManager.fetch(any()) } answers {
-            synchronized(requests) { requests.addAll(firstArg<List<String>>()) }
-            if ("toolchain_ruby" in firstArg<List<String>>()) secondRequested.countDown()
+            requests.addAll(firstArg<List<String>>())
             mockk(relaxed = true)
         }
         every { packManager.removePack(any()) } answers { completedPackRemoval() }
@@ -123,7 +121,8 @@ class SplashDownloadLifetimeTest {
         field("tag", "SplashActivity")
         field("toolchainManager", m)
         field("downloadQueue", mutableListOf("toolchain_java", "toolchain_ruby"))
-        field("currentDownloadIndex", 0)
+        val downloading = mutableMapOf<String, Int>()
+        field("downloading", downloading)
         field("cancelled", false)
         val rowType = Class.forName("com.vscodroid.SplashActivity\$ProgressRow")
         val rowConstructor = rowType.getDeclaredConstructor(TextView::class.java, ProgressBar::class.java, TextView::class.java)
@@ -138,11 +137,16 @@ class SplashDownloadLifetimeTest {
         val state = SplashActivity::class.java.getDeclaredMethod(
             "handleDownloadState", String::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
         ).apply { isAccessible = true }
-        m.onStateChange = { pack, status, percent, _, _ -> state.invoke(screen, pack, status, percent) }
-        // What startDownloads does before it asks for the first pack.
+        val javaEnded = CountDownLatch(1)
+        m.onStateChange = { pack, status, percent, _, _ ->
+            state.invoke(screen, pack, status, percent)
+            if (pack == "toolchain_java") javaEnded.countDown()
+        }
+        // What startDownloads does before it asks for the packs.
         queueRunning.set(null, true)
         m.registerListener()
-        m.install("toolchain_java")
+        SplashActivity::class.java.getDeclaredMethod("downloadNext").apply { isAccessible = true }.invoke(screen)
+        assertEquals(listOf("toolchain_java", "toolchain_ruby"), requests, "a pack was not asked of Play while the screen was in front")
 
         val destroy = SplashActivity::class.java.getDeclaredMethod("onDestroy").apply { isAccessible = true }
         try {
@@ -160,7 +164,7 @@ class SplashDownloadLifetimeTest {
                 "unexpected teardown failure: $cause",
             )
         }
-        assertEquals(1, listeners.size, "teardown removed the listener of the pack still downloading")
+        assertEquals(1, listeners.size, "teardown removed the listener of the packs still downloading")
 
         val delivered = File(filesDir, "delivered").apply { mkdirs() }
         File(delivered, "toolchain_java.json").writeText("""{"name":"java","installRoot":"usr/lib/jvm/test"}""")
@@ -177,9 +181,10 @@ class SplashDownloadLifetimeTest {
             every { errorCode() } returns 0
         }
         listeners.toList().forEach { it.onStateUpdate(update("toolchain_java", AssetPackStatus.COMPLETED)) }
-        assertTrue(secondRequested.await(5, TimeUnit.SECONDS), "the completed pack did not start the next selected pack")
+        assertTrue(javaEnded.await(5, TimeUnit.SECONDS), "the delivered pack was not installed once the screen had gone")
         assertEquals("java payload", File(filesDir, "usr/lib/jvm/test/payload").readText())
-        assertEquals(listOf("toolchain_java", "toolchain_ruby"), synchronized(requests) { requests.toList() })
+        assertEquals(setOf("toolchain_ruby"), downloading.keys, "the queue does not wait for the pack still coming")
+        assertEquals(2, requests.size, "Play was asked for a pack from a screen that has gone")
         assertEquals(emptyList<Pair<String, Boolean>>(), answered, "the picker was answered while a pack was still to be fetched")
         assertFalse(
             shouldShowPicker.invoke(again) as Boolean,

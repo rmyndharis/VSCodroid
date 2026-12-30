@@ -38,14 +38,19 @@ import java.nio.file.Files
  * Trust passes down to what a folder holds, and a link inside it that leads out is not held by it, so
  * what opens with a folder besides the folder is asked about too ([untrustedWith]): the folders of the
  * projects directory, the directory's own configuration files ([ProjectsConfigFiles], one item that
- * follows what is in them), and each link deeper in the folder that leads to a place nobody trusted
- * ([walkForLinks]), or the folder itself as one that could not be checked ([UncheckedFolder]).
+ * follows what is in them), the configuration files and packages in the folders above, which the tools
+ * find for the files of this one ([untrustedAbove]), and each link deeper in the folder that leads to a
+ * place nobody trusted ([walkForLinks]), or the folder itself as one that could not be checked
+ * ([UncheckedFolder]).
+ *
+ * A file can open without its folder, and the tools then run what they find around it, so a file is asked
+ * about too, for that alone ([fileOpensWithoutQuestion]).
  *
  * A trust is kept per canonical path ([keyOf]), in the preferences file the rest of the workspace
  * state shares, which a backup leaves out, so a restore onto another phone starts asking again. It is
- * taken back by [forget], which Manage Trusted Folders calls, or by clearing the app's data. The files,
- * the unchecked folders and the places links lead to are kept under keys of their own (see [Opened.key]),
- * which match themselves only and are listed there beside the folders.
+ * taken back by [forget], which Manage Trusted Folders calls, or by clearing the app's data. The files
+ * (those above a folder too), the unchecked folders and the places links lead to are kept under keys of
+ * their own (see [Opened.key]), which match themselves only and are listed there beside the folders.
  */
 internal class WorkspaceTrust(
     private val prefs: SharedPreferences,
@@ -53,6 +58,7 @@ internal class WorkspaceTrust(
     private val mirrorsRoot: () -> String,
     private val untitledRoot: () -> String? = { null },
     private val walkLimits: WalkLimits = WalkLimits(),
+    private val ownTrees: () -> List<String> = { emptyList() },
 ) {
     private val lock = Any()
 
@@ -220,6 +226,8 @@ internal class WorkspaceTrust(
      * trusted: [untrustedIn]'s folders, and then
      *  - the configuration files directly in the projects directory ([ProjectsConfigFiles]), as one
      *    [OpenedKind.FILES] item, where the projects directory opens with [key];
+     *  - what the folders above the one at [path], which is [key] as the editor is given it, hold that is
+     *    run for the files in it ([untrustedAbove]), as [OpenedKind.ABOVE];
      *  - each link deeper in the folder, or in a folder of the projects directory, that leads out of it
      *    to a place nobody trusted ([walkForLinks]), named by its path under [name] and kept under the key of
      *    the place it leads to ([OpenedKind.LINK], [ExactFolder]): that place alone, and not what is under it;
@@ -237,7 +245,7 @@ internal class WorkspaceTrust(
      * Reads the disk, a good part of a repository when it is large: off the main thread, and the walk
      * is bounded ([WalkLimits]). Never throws.
      */
-    fun untrustedWith(key: String, name: String): List<Opened> = try {
+    fun untrustedWith(key: String, name: String, path: String = key): List<Opened> = try {
         val projects = projectsKey()
         val folders = ArrayList<Opened>()
         val files = ArrayList<Opened>()
@@ -281,7 +289,7 @@ internal class WorkspaceTrust(
             val marker = UncheckedFolder.keyFor(root)
             if ((walk == null || !walk.complete) && !isTrustedKey(marker)) unchecked += Opened(label, marker, OpenedKind.UNCHECKED)
         }
-        folders + files + links + unchecked
+        folders + files + untrustedAbove(path, key) + links + unchecked
     } catch (_: Exception) {
         listOf(Opened(name, UncheckedFolder.keyFor(key), OpenedKind.UNCHECKED)).filterNot { isTrustedKey(it.key) }
     }
@@ -294,7 +302,7 @@ internal class WorkspaceTrust(
      */
     fun opensWithoutQuestion(path: String): Boolean = try {
         val key = keyOf(path)
-        (isTrustedKey(key) || isUntitledWorkspaceFile(key)) && untrustedWith(key, File(path).name).isEmpty()
+        (isTrustedKey(key) || isUntitledWorkspaceFile(key)) && untrustedWith(key, File(path).name, path).isEmpty()
     } catch (_: Exception) {
         false
     }
@@ -344,6 +352,79 @@ internal class WorkspaceTrust(
         return if (isTrustedKey(filesKey)) null else Opened(names.joinToString(", "), filesKey, OpenedKind.FILES)
     }
 
+    /**
+     * What lies in the folders above the one at [path], whose key is [key], and is run for the files in it,
+     * the nearest first: the configuration files the tools look for up the tree
+     * ([ProjectsConfigFiles.reachingBelow]), each for what is in it ([ExactFile]), and a folder of packages,
+     * where they find themselves. The folders above [path] as it is written count, which is how the editor
+     * names the files it hands the tools, and those above the place it leads to. A folder that is trusted
+     * answers for what is in it, and so does one of the app's own ([ownTrees]), whose files the editor opens as
+     * the definitions of a language. The projects directory is trusted as that path alone, so the answer for its
+     * own files counts there ([projectsFilesItem]), or the one for the file. [alone] adds what belongs to a file
+     * only while no folder is open ([projectOf]).
+     *
+     * Reads a few names in each folder above, so it is cheap enough to ask often. Off the main thread all the same.
+     */
+    fun untrustedAbove(path: String, key: String = keyOf(path), alone: Boolean = false): List<Opened> {
+        if (!path.startsWith('/')) return emptyList()
+        val projects = projectsKey()
+        val found = ArrayList<Opened>()
+        val read = HashSet<String>()
+        for (start in listOf(File(path).toPath().normalize().toString(), key)) {
+            for (above in generateSequence(parentOf(start), ::parentOf)) {
+                val directory = File(keyOf(above))
+                val isProjects = directory.path == projects
+                if (!read.add(directory.path) || !isProjects && (isTrustedKey(directory.path) || isOwn(directory.path))) continue
+                val under = if (isProjects) "~/projects" else above.trimEnd('/')
+                if (!isProjects || projectsFilesItem(projects) != null) {
+                    ProjectsConfigFiles.reachingBelow(directory)
+                        .mapTo(found) { Opened("$under/$it", ExactFile.keyFor(File(directory, it)), OpenedKind.ABOVE) }
+                }
+                val packages = File(directory, "node_modules")
+                if (packages.isDirectory) found += Opened("$under/node_modules", keyOf(packages.path), OpenedKind.ABOVE)
+                if (alone) found += projectOf(directory, under)
+            }
+        }
+        return found.filterNot { isTrustedKey(it.key) }
+    }
+
+    /**
+     * What [directory], named [under], makes of a file below it while no folder is open: Git then opens the
+     * repository the file is in and runs the programs its configuration names, where it only offers to with a
+     * folder open, and Python starts the interpreter that a `.jedi/project.json` names. A repository is a
+     * `.git` directory, a `.git` file that points at one, or a directory laid out like one, which Git takes for
+     * a repository without any `.git`. Each counts, not the nearest alone: Git passes over one that is not valid.
+     */
+    private fun projectOf(directory: File, under: String): List<Opened> {
+        val found = ArrayList<Opened>()
+        fun has(name: String) = File(directory, name).let { it.exists() || isLink(it) }
+        val git = File(directory, ".git")
+        if (git.isDirectory) found += Opened("$under/.git", keyOf(git.path), OpenedKind.ABOVE)
+        if (git.isFile) found += Opened("$under/.git", ExactFile.keyFor(git), OpenedKind.ABOVE)
+        if (has("HEAD") && (has("refs") || has("commondir"))) {
+            found += Opened(under.ifEmpty { "/" }, ExactFolder.keyFor(directory.path), OpenedKind.ABOVE)
+        }
+        val python = File(directory, ".jedi/project.json")
+        if (python.isFile) found += Opened("$under/.jedi/project.json", ExactFile.keyFor(python), OpenedKind.ABOVE)
+        return found
+    }
+
+    private val ownKeys by lazy { ownTrees().map(::keyOf) }
+
+    /** [key] is a folder of the app's own, or lies in one: what is in them runs whatever is open. */
+    private fun isOwn(key: String): Boolean = ownKeys.any { key == it || key.startsWith("$it/") }
+
+    /**
+     * Whether the file at [path] opens with nothing to ask about: nothing that is run for it is untrusted
+     * ([untrustedAbove]). [alone] while no folder is open. A folder that is open and trusted answers for the
+     * files in it. Never throws: a failure to tell is a no.
+     */
+    fun fileOpensWithoutQuestion(path: String, alone: Boolean): Boolean = try {
+        untrustedAbove(path, alone = alone).isEmpty()
+    } catch (_: Exception) {
+        false
+    }
+
     /** The entries of the directory [path] in name order, and none for one that cannot be listed. */
     private fun listed(path: String): List<File> = File(path).listFiles()?.sortedBy { it.name }.orEmpty()
 
@@ -352,14 +433,17 @@ internal class WorkspaceTrust(
 
     /**
      * [trust] for a path whose [keyOf] is already [key], or for a key of the other kinds an answer is
-     * kept under. The answer for a set of files ([ProjectsConfigFiles.isKey]) replaces the one for the
-     * files as they were: it is for what is in them, and an edit asks again.
+     * kept under. The answer for a set of files ([ProjectsConfigFiles.isKey]), or for one file
+     * ([ExactFile]), replaces the one for them as they were: it is for what is in them, and an edit asks again.
      */
     fun trustKey(key: String) {
         // Not the projects root: see the class comment.
         if (key == projectsKey()) return
         synchronized(lock) {
-            val kept = if (ProjectsConfigFiles.isKey(key)) stored().filterNot(ProjectsConfigFiles::isKey) else stored()
+            val kept = stored().filterNot {
+                ProjectsConfigFiles.isKey(key) && ProjectsConfigFiles.isKey(it) ||
+                    ExactFile.isKey(key) && ExactFile.isKey(it) && ExactFile.pathOf(it) == ExactFile.pathOf(key)
+            }
             prefs.edit { putStringSet(KEY_TRUSTED, kept.toSet() + key) }
         }
     }
@@ -532,6 +616,15 @@ internal class WorkspaceTrust(
                 { Environment.getProjectsDir(app) },
                 { Environment.getSafMirrorsDir(app) },
                 { Environment.getUntitledWorkspacesDir(app) },
+                ownTrees = {
+                    listOf(
+                        Environment.getServerDir(app),
+                        "${app.filesDir}/usr",
+                        Environment.getExtensionsDir(app),
+                        // Where TypeScript keeps the definitions it fetches for a JavaScript project's packages.
+                        "${Environment.getHomeDir(app)}/.cache/typescript",
+                    )
+                },
             )
         }
     }

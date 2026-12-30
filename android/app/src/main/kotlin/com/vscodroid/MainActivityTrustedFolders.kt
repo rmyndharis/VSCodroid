@@ -8,6 +8,7 @@ import androidx.appcompat.widget.LinearLayoutCompat
 import androidx.lifecycle.lifecycleScope
 import com.vscodroid.storage.SafFolderInfo
 import com.vscodroid.storage.SafStorageManager
+import com.vscodroid.webview.ExactFile
 import com.vscodroid.webview.ExactFolder
 import com.vscodroid.webview.ProjectsConfigFiles
 import com.vscodroid.webview.UncheckedFolder
@@ -74,7 +75,8 @@ internal fun MainActivity.showTrustedFoldersDialog() {
  * configuration files ([ProjectsConfigFiles]) read [filesTitle] over the names of the files the answer was
  * given for. A folder whose links could not all be checked ([UncheckedFolder]) reads like the folder's own
  * row, its name put through [uncheckedTitle]. A folder trusted as itself alone ([ExactFolder]: the place a
- * link was trusted to lead to) reads like that folder's own row. Resolves paths: not for the main thread.
+ * link was trusted to lead to) reads like that folder's own row, and so does a configuration file above a
+ * folder that opened ([ExactFile]). Resolves paths: not for the main thread.
  */
 internal fun trustedKeyLabel(
     key: String,
@@ -90,6 +92,7 @@ internal fun trustedKeyLabel(
         uncheckedTitle(name) + "\n" + path
     }
     ExactFolder.isKey(key) -> trustedFolderLabel(ExactFolder.pathOf(key), deviceFolders)
+    ExactFile.isKey(key) -> trustedFolderLabel(ExactFile.pathOf(key), deviceFolders)
     else -> trustedFolderLabel(key, deviceFolders)
 }
 

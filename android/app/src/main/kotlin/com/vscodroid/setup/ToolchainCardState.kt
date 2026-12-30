@@ -127,7 +127,9 @@ class ToolchainCardState(private val mode: ToolchainCardMode) {
      * Ended by a report about the pack that is not a download still running, by an HTTP transfer leaving
      * the process's snapshot ([setDownloading]), which covers one another manager began and reports to,
      * and by [endCancelWaits] when the screen next starts, so a report this screen did not hear holds
-     * the card for no longer than that.
+     * the card for no longer than that. Play promises a CANCELED only for a download stopped in the Play
+     * Store, and its library drops every later report of a session it cancelled for the app, so the
+     * screen also ends a wait for Play after a few seconds ([endCancelWait]).
      */
     private val cancelling = mutableMapOf<String, Long?>()
 
@@ -303,6 +305,13 @@ class ToolchainCardState(private val mode: ToolchainCardMode) {
     fun endCancelWaits() {
         cancelling.clear()
     }
+
+    /**
+     * MANAGER: draws [packName] as cancelled if its card still waits for a cancel's report, and returns
+     * its position, or -1 when it does not wait. For a report that may never come; see [cancelling].
+     */
+    fun endCancelWait(packName: String): Int =
+        if (packName in cancelling) updateState(packName, AssetPackStatus.CANCELED, 0) else -1
 
     /** PICKER: ticks [packName] if it is not ticked, unticks it if it is. */
     fun toggleSelection(packName: String) {

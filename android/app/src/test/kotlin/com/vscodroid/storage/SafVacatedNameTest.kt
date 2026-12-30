@@ -517,6 +517,63 @@ open class SafVacatedNameTest {
         removeDistAndRenameOver("a.txt")
     }
 
+    /** `mv [from] [through]; mv [through] [to]`, heard once both are done, as a watcher that lags hears them. */
+    private fun moveThrough(from: String, through: String, to: String) {
+        assertTrue(File(mirror, from).renameTo(File(mirror, through)), "precondition: $from was not renamed")
+        assertTrue(File(mirror, through).renameTo(File(mirror, to)), "precondition: $through was not renamed")
+        event(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, from)
+        event(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, through)
+        event(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, through)
+        event(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, to)
+    }
+
+    /** `rm -r bak; mv dist bak; mv bak dist`. */
+    @Test
+    fun `a folder removed whose name another folder went through is gone from the device`() {
+        device.addFile("dist/a.txt", "A")
+        device.addFile("bak/b.txt", "B")
+        openWatched()
+        assertTrue(File(mirror, "bak").deleteRecursively())
+        event(FileObserver.DELETE, "bak/b.txt")
+        event(FileObserver.DELETE or SafSyncEngine.IN_ISDIR, "bak")
+        moveThrough("dist", "bak", "dist")
+
+        drain()
+
+        assertEquals(listOf("dist"), device.childNames(""), "the device kept the folder removed")
+        assertEquals("A", device.text("dist/a.txt"))
+        assertNothingTold()
+    }
+
+    /** `mv -T dist empty; mv empty dist`. */
+    @Test
+    fun `a folder back at the name it has on the device is not made again there`() {
+        device.addFile("dist/a.txt", "A")
+        device.addDir("empty")
+        openWatched()
+        moveThrough("dist", "empty", "dist")
+
+        drain()
+
+        assertEquals("A", device.text("dist/a.txt"))
+        assertTrue(device.writeCalls.isEmpty(), "the files the device holds were written again: ${device.writeCalls}")
+        assertNothingTold()
+    }
+
+    /** The same with nothing in `dist`, which may give way to any folder, itself included. */
+    @Test
+    fun `an empty folder back at the name it has on the device stays there`() {
+        device.addDir("dist")
+        device.addDir("empty")
+        openWatched()
+        moveThrough("dist", "empty", "dist")
+
+        drain()
+
+        assertTrue(device.exists("dist"), "the device lost the folder")
+        assertNothingTold()
+    }
+
     /** `mv pkg/inner tmp; mv -T tmp pkg`, which puts a folder in the place of the one around it. */
     @Test
     fun `a folder renamed over the folder it was taken out of takes its place with its history`() {

@@ -74,35 +74,35 @@ class VSCodroidWebChromeClient(
      * (`veto.backups`, which logs "Unload veto: pending backups"), or a save
      * still in flight (`veto.textFiles`). So the callback firing is the editor
      * saying there is work it cannot yet recover, and answering `confirm()` for
-     * everything threw exactly that away, silently. Backups are scheduled about
-     * a second after a keystroke and page timers are throttled while the app is
-     * in the background, so the window is not always a second wide. The
+     * everything threw exactly that away, silently. A backup is written a second
+     * or two after the last change, a notebook's ten seconds after it, and page
+     * timers are throttled while the app is in the background. The
      * workbench vetoes once more under `window.confirmBeforeClose`, whose
      * browser default asks while a modifier key it saw go down has not come up
      * (`veto.confirmBeforeClose`): measured with a Ctrl+Shift sent over remote
      * debugging and never released. The key row releases every modifier it
      * latched, so its chords do not leave one down.
      *
-     * The split is by who asked. A navigation this app performs, opening a
-     * folder or reloading on the way back from the background, has already been
-     * decided by the user through the app's own UI, and putting a browser's
-     * modal in front of it is the noise this override was added to remove:
-     * measured, a same-origin `window.open` drew "Changes you made may not be
-     * saved" over a navigation that was working. Anything else, including a
-     * navigation the page starts on its own, keeps the platform's dialog, which
-     * is the only place the user is offered the choice at all.
+     * The split is by who asked. A navigation this app performs over a page that
+     * is no editor, its loading page or the bare page of a folder that was asked
+     * about, has already been decided by the user through the app's own UI, and
+     * putting a browser's modal in front of it is the noise this override was
+     * added to remove: measured, a same-origin `window.open` drew "Changes you
+     * made may not be saved" over a navigation that was working. Anything else,
+     * including a navigation the page starts on its own, keeps the platform's
+     * dialog, which is the only place the user is offered the choice at all.
      *
      * Returning false is what leaves that dialog standing; the platform then
      * answers the result itself, so the page is never left hanging on an
      * unanswered confirm.
      *
-     * A reload the app starts on its own, because a folder nobody trusted
-     * arrived in what the open page shows ([reloadWaits]), is neither: nobody
-     * chose it, so the work is not thrown away, and the dialog would ask about
-     * a reload nobody asked for without naming why. Its veto is answered
-     * `cancel()`, which keeps the page as it is, and the app tries the reload
-     * again once the work has had time to reach a backup; its last try leaves
-     * the dialog to the person.
+     * A load the app starts over an editor ([reloadWaits]) is neither: the
+     * reload for a folder nobody trusted that arrived in what the open page
+     * shows, the one after a server restart, and the folder just chosen. The
+     * work is not thrown away for it. Its veto is answered `cancel()`, which
+     * keeps the page as it is, and the app tries the load again once the work
+     * has had time to reach a backup; the last try leaves the dialog to the
+     * person.
      */
     override fun onJsBeforeUnload(
         view: WebView?,

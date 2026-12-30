@@ -1,18 +1,11 @@
 package com.vscodroid.webview
 
-import android.content.Context
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
-import android.webkit.WebView
 import com.vscodroid.MainActivity
-import com.vscodroid.activeProductPrefixLoader
 import com.vscodroid.applyConnectionToken
-import com.vscodroid.applyEditorLanguage
-import com.vscodroid.parseServerPathPrefix
-import com.vscodroid.scheduleProductPrefixLoad
-import com.vscodroid.warmProductPathPrefixOnIo
 import com.vscodroid.service.NodeService
 import com.vscodroid.service.mockEditorGateway
 import com.vscodroid.util.Logger
@@ -31,12 +24,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
-import org.junit.jupiter.api.Assertions.assertNull
-import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.io.TempDir
-import java.io.File
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -47,9 +36,6 @@ import kotlin.concurrent.thread
  * rotated server tokens under `Path=/` are never shadowed by stale `/<quality>-<commit>` cookies.
  */
 class ConnectionTokenCookieTest {
-
-    @TempDir
-    lateinit var temp: File
 
     private val port = 41234
     private val cookies = mutableListOf<Pair<String, String>>()
@@ -69,11 +55,7 @@ class ConnectionTokenCookieTest {
 
         mockkStatic(CookieManager::class)
         every { CookieManager.getInstance() } returns manager
-        every { manager.setCookie(any(), any()) } answers {
-            synchronized(cookies) {
-                cookies += firstArg<String>() to secondArg<String>()
-            }
-        }
+        every { manager.setCookie(any(), any()) } answers { cookies += firstArg<String>() to secondArg<String>() }
     }
 
     @AfterEach
@@ -86,16 +68,6 @@ class ConnectionTokenCookieTest {
             .apply { isAccessible = true }
             .set(target, value)
     }
-
-    private fun client() = VSCodroidWebViewClient(
-        allowedPort = { port },
-        resourceRules = noResourceRules(),
-        openFolder = { null },
-        connectionToken = { "live-token" },
-        onCrash = {},
-        onPageLoaded = {},
-        onRetryServer = {},
-    )
 
     @Test
     fun `expiredConnectionTokenCookie formats Max-Age=0 with exact path`() {
@@ -110,216 +82,28 @@ class ConnectionTokenCookieTest {
     }
 
     @Test
-    fun `client tracks observed static prefixes cleanly and bounds capacity`() {
-        val c = client()
-        val view = mockk<WebView>(relaxed = true)
-        val staticUri = mockk<Uri>(relaxed = true)
-        every { staticUri.scheme } returns "http"
-        every { staticUri.host } returns "127.0.0.1"
-        every { staticUri.port } returns port
-        every { staticUri.path } returns "/stable-deadbeef/static/out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html"
-        every { staticUri.encodedPath } returns "/stable-deadbeef/static/out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html"
-        val req = mockk<WebResourceRequest>(relaxed = true)
-        every { req.url } returns staticUri
-        every { req.method } returns "GET"
-        every { req.isForMainFrame } returns false
-        every { req.requestHeaders } returns mapOf("Accept" to "text/html")
-
-        assertNull(c.shouldInterceptRequest(view, req))
-        assertTrue("stable-deadbeef" in c.observedStaticPrefixes())
-
-        // Invalid or traversal prefixes are never recorded, and the cache stays bounded.
-        c.recordStaticPrefix("..")
-        c.recordStaticPrefix("bad/slash")
-        c.recordStaticPrefix("bad;attr")
-        repeat(32) { idx -> c.recordStaticPrefix("stable-$idx") }
-
-        val recorded = c.observedStaticPrefixes()
-        assertFalse(".." in recorded)
-        assertFalse("bad/slash" in recorded)
-        assertFalse("bad;attr" in recorded)
-        assertTrue(recorded.size <= 16, "prefix cache exceeded cap: ${recorded.size}")
-    }
-
-    @Test
-    fun `applyConnectionToken expires observed client prefixes when setting root path`() {
-        val c = client()
-        c.recordStaticPrefix("stable-abc123")
-        val view = mockk<WebView>(relaxed = true)
-        every { view.webViewClient } returns c
-
+    fun `the token goes into the root cookie, and the cookies of the server's own path are ended`() {
         val service = mockk<NodeService>(relaxed = true)
         every { service.getConnectionToken() } returns "rotated-token"
-
-        val appContext = mockk<Context>(relaxed = true)
         val screen = mockk<MainActivity>(relaxed = true)
-        every { screen.applicationContext } returns appContext
         setField(screen, "tag", "MainActivity")
         setField(screen, "nodeService", service)
-        screen.webView = view
 
-        screen.applyConnectionToken(port)
+        screen.applyConnectionToken(port, serverPath = "stable-abc123")
 
-        val snapshot = synchronized(cookies) { cookies.toList() }
-        assertTrue(
-            snapshot.contains("http://127.0.0.1/" to "vscode-tkn=rotated-token; Max-Age=604800; SameSite=Lax; path=/"),
-            "missing live Path=/ cookie: $snapshot",
-        )
-        assertTrue(
-            snapshot.contains(
+        val live = "http://127.0.0.1/" to "vscode-tkn=rotated-token; Max-Age=604800; SameSite=Lax; path=/"
+        assertEquals(
+            listOf(
+                live,
                 "http://127.0.0.1/stable-abc123/" to "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-abc123",
-            ),
-            "missing Max-Age=0 cleanup for /stable-abc123: $snapshot",
-        )
-        assertTrue(
-            snapshot.contains(
                 "http://127.0.0.1/stable-abc123/" to "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-abc123/",
             ),
-            "missing Max-Age=0 cleanup for /stable-abc123/: $snapshot",
-        )
-    }
-
-    @Test
-    fun `applyConnectionToken loads product prefix off main thread and expires stale cookies`() {
-        val filesDir = File(temp, "files")
-        val productFile = File(filesDir, "server/vscode-reh/product.json").apply {
-            parentFile!!.mkdirs()
-            writeText("""{"quality":"stable","commit":"feedface1234"}""")
-        }
-        assertTrue(productFile.isFile)
-        assertEquals("stable-feedface1234", parseServerPathPrefix(productFile.readText()))
-
-        val service = mockk<NodeService>(relaxed = true)
-        every { service.getConnectionToken() } returns "fresh-token"
-
-        val appContext = mockk<Context>(relaxed = true)
-        every { appContext.filesDir } returns filesDir
-        val screen = mockk<MainActivity>(relaxed = true)
-        every { screen.applicationContext } returns appContext
-        setField(screen, "tag", "MainActivity")
-        setField(screen, "nodeService", service)
-
-        val loaderThread = screen.scheduleProductPrefixLoad(appContext, port)
-        assertNotNull(loaderThread, "background product.json loader was not started")
-        assertFalse(loaderThread === Thread.currentThread(), "product.json load must run off main thread")
-        loaderThread!!.join(5_000)
-
-        val afterLoad = synchronized(cookies) { cookies.toList() }
-        assertTrue(
-            afterLoad.contains(
-                "http://127.0.0.1/stable-feedface1234/" to
-                    "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-feedface1234",
-            ),
-            "background product load did not expire stale prefix cookie: $afterLoad",
+            cookies,
         )
 
-        synchronized(cookies) { cookies.clear() }
-        screen.applyConnectionToken(port)
-        val onSubsequentApply = synchronized(cookies) { cookies.toList() }
-        assertTrue(
-            onSubsequentApply.contains(
-                "http://127.0.0.1/" to "vscode-tkn=fresh-token; Max-Age=604800; SameSite=Lax; path=/",
-            ),
-        )
-        assertTrue(
-            onSubsequentApply.contains(
-                "http://127.0.0.1/stable-feedface1234/" to
-                    "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-feedface1234",
-            ),
-            "cached product prefix was not expired during applyConnectionToken: $onSubsequentApply",
-        )
-        assertTrue(
-            onSubsequentApply.contains(
-                "http://127.0.0.1/stable-feedface1234/" to
-                    "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-feedface1234/",
-            ),
-        )
-    }
-
-    @Test
-    fun `applyEditorLanguage followed by applyConnectionToken expires product prefix on cold start`() {
-        val filesDir = File(temp, "cold-start-files")
-        File(filesDir, "server/vscode-reh/product.json").apply {
-            parentFile!!.mkdirs()
-            writeText("""{"quality":"stable","commit":"c01d57a7"}""")
-        }
-
-        val service = mockk<NodeService>(relaxed = true)
-        every { service.getConnectionToken() } returns "cold-token"
-
-        val appContext = mockk<Context>(relaxed = true)
-        every { appContext.filesDir } returns filesDir
-        val screen = mockk<MainActivity>(relaxed = true)
-        every { screen.applicationContext } returns appContext
-        setField(screen, "tag", "MainActivity")
-        setField(screen, "nodeService", service)
-
-        // Mimic loadVSCode order: applyEditorLanguage() starts loading with port=0,
-        // then applyConnectionToken(port) runs immediately afterwards.
-        screen.applyEditorLanguage()
-        screen.applyConnectionToken(port)
-        activeProductPrefixLoader(appContext)?.join(5_000)
-
-        val snapshot = synchronized(cookies) { cookies.toList() }
-        assertTrue(
-            snapshot.contains(
-                "http://127.0.0.1/" to "vscode-tkn=cold-token; Max-Age=604800; SameSite=Lax; path=/",
-            ),
-            "missing Path=/ cookie: $snapshot",
-        )
-        assertTrue(
-            snapshot.contains(
-                "http://127.0.0.1/stable-c01d57a7/" to
-                    "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-c01d57a7",
-            ),
-            "cold-start applyEditorLanguage + applyConnectionToken missed /stable-c01d57a7 cleanup: $snapshot",
-        )
-        assertTrue(
-            snapshot.contains(
-                "http://127.0.0.1/stable-c01d57a7/" to
-                    "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-c01d57a7/",
-            ),
-            "cold-start applyEditorLanguage + applyConnectionToken missed /stable-c01d57a7/ cleanup: $snapshot",
-        )
-    }
-
-    @Test
-    fun `warmProductPathPrefixOnIo allows immediate synchronous prefix expiry on applyConnectionToken`() {
-        val filesDir = File(temp, "sync-warm-files")
-        File(filesDir, "server/vscode-reh/product.json").apply {
-            parentFile!!.mkdirs()
-            writeText("""{"quality":"stable","commit":"51c01d00"}""")
-        }
-
-        val service = mockk<NodeService>(relaxed = true)
-        every { service.getConnectionToken() } returns "warm-token"
-
-        val appContext = mockk<Context>(relaxed = true)
-        every { appContext.filesDir } returns filesDir
-        val screen = mockk<MainActivity>(relaxed = true)
-        every { screen.applicationContext } returns appContext
-        setField(screen, "tag", "MainActivity")
-        setField(screen, "nodeService", service)
-
-        assertEquals("stable-51c01d00", warmProductPathPrefixOnIo(screen))
-        screen.applyConnectionToken(port)
-        assertNull(activeProductPrefixLoader(appContext), "already-warmed prefix should not spawn a background thread")
-
-        val snapshot = synchronized(cookies) { cookies.toList() }
-        assertTrue(
-            snapshot.contains(
-                "http://127.0.0.1/stable-51c01d00/" to
-                    "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-51c01d00",
-            ),
-            "applyConnectionToken did not synchronously expire warmed prefix: $snapshot",
-        )
-        assertTrue(
-            snapshot.contains(
-                "http://127.0.0.1/stable-51c01d00/" to
-                    "vscode-tkn=; Max-Age=0; SameSite=Lax; path=/stable-51c01d00/",
-            ),
-            "applyConnectionToken did not synchronously expire warmed prefix/: $snapshot",
-        )
+        cookies.clear()
+        screen.applyConnectionToken(port, serverPath = "")
+        assertEquals(listOf(live), cookies, "a build without a server tree has no path to name")
     }
 
     @Test

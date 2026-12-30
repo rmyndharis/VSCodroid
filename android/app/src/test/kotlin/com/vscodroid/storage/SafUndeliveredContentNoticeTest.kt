@@ -32,7 +32,7 @@ class SafUndeliveredContentNoticeTest : SafInitialSyncTestBase() {
         val engine = SafSyncEngine(context)
         engine.onUploadIncomplete = { _, count, _ -> incomplete += count }
         val directory = mirrorFile("project")
-        engine.handleMirrorEvent(FileObserver.CREATE, directory, mirror, named("tree"))
+        engine.handleMirrorEvent(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, directory, mirror, named("tree"))
         directory.mkdir()
         File(directory, "one.md").writeText("one")
         File(directory, "two.md").writeText("two")

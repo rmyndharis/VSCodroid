@@ -1,0 +1,450 @@
+Ask before a file opens whose folders nobody trusted
+
+On Android the app asks before a folder opens, because the extensions run
+what they find in it. A file opens without its folder too, by Open File, from
+the command line or from an extension, and the same extensions run what they
+find around it: ESLint and Prettier the packages and the configuration in the
+folders above it, Git the programs its repository names, Python the
+interpreter of its project. None of that reached the question, so a person who
+answered no for a folder ran it all the same by opening one file in it.
+
+Before an editor opens a file, ask the app through the bridge whether anything
+would run for it that nobody trusted. If so, the app asks the person, and the
+editor waits for the answer. A yes is recorded by the app and the file opens as
+ever. After a no the file opens as text the extensions are not sent: its model
+is created with the option for a simple widget, which shouldSynchronizeModel
+reads and nothing else does, so that no extension sees the document or its
+editor, on any way in, a peek view or an extension's openTextDocument included.
+Editing and saving work without them. A notebook needs an extension to be read
+and saved, so that one does not open, and Try Again asks again.
+
+What a file was opened as holds until it is closed: the option is fixed when
+the model is made. So a file with a model is not asked about, and a file that
+was refused is asked about again when it is opened again, not when its tab is
+shown again. With nothing to ask about, and on any other platform, an editor
+opens as before, with no wait.
+
+diff --git a/src/vs/workbench/browser/parts/editor/editorPanes.ts b/src/vs/workbench/browser/parts/editor/editorPanes.ts
+index 6eea8320..cadff3e4 100644
+--- a/src/vs/workbench/browser/parts/editor/editorPanes.ts
++++ b/src/vs/workbench/browser/parts/editor/editorPanes.ts
+@@ -8,8 +8,11 @@ import { IAction } from '../../../../base/common/actions.js';
+ import { Emitter } from '../../../../base/common/event.js';
+ import Severity from '../../../../base/common/severity.js';
+ import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
+-import { EditorExtensions, EditorInputCapabilities, IEditorOpenContext, IVisibleEditorPane, isEditorOpenError } from '../../../common/editor.js';
++import { EditorExtensions, EditorInputCapabilities, EditorResourceAccessor, IEditorOpenContext, IVisibleEditorPane, isEditorOpenError, SideBySideEditor } from '../../../common/editor.js';
+ import { EditorInput } from '../../../common/editor/editorInput.js';
++import { askAboutFiles } from '../../../common/androidFileTrust.js';
++import { URI } from '../../../../base/common/uri.js';
++import { IModelService } from '../../../../editor/common/services/model.js';
+ import { Dimension, show, hide, IDomNodePagePosition, isAncestor, getActiveElement, getWindowById, isEditableElement, $ } from '../../../../base/browser/dom.js';
+ import { Registry } from '../../../../platform/registry/common/platform.js';
+ import { IEditorPaneRegistry, IEditorPaneDescriptor } from '../../editor.js';
+@@ -133,6 +136,14 @@ export class EditorPanes extends Disposable {
+ 
+ 	async openEditor(editor: EditorInput, options: IEditorOptions | undefined, internalOptions: IInternalEditorOpenOptions | undefined, context: IEditorOpenContext = Object.create(null)): Promise<IOpenEditorResult> {
+ 		try {
++			const asked = this.askAboutFiles(editor, context.newInGroup || options?.source === EditorOpenSource.USER);
++			if (asked) {
++				await asked;
++				if (this.groupView.activeEditor !== editor) {
++					return { cancelled: true };
++				}
++			}
++
+ 			return await this.doOpenEditor(this.getEditorPaneDescriptor(editor), editor, options, internalOptions, context);
+ 		} catch (error) {
+ 
+@@ -152,6 +163,17 @@ export class EditorPanes extends Disposable {
+ 		}
+ 	}
+ 
++	/**
++	 * On Android, has the person asked about the files of `editor` before it opens, see `askAboutFiles`. A file
++	 * that is open already keeps what it was opened as until it is closed, so it is not asked about.
++	 */
++	private askAboutFiles(editor: EditorInput, again: boolean): Promise<void> | undefined {
++		const resource = EditorResourceAccessor.getCanonicalUri(editor, { supportSideBySide: SideBySideEditor.BOTH });
++		const modelService = this.instantiationService.invokeFunction(accessor => accessor.get(IModelService));
++		const sides = URI.isUri(resource) ? [resource] : [resource?.primary, resource?.secondary];
++		return askAboutFiles(sides.filter((side): side is URI => !!side && !modelService.getModel(side)), again);
++	}
++
+ 	private async doShowError(error: Error, editor: EditorInput, options: IEditorOptions | undefined, internalOptions: IInternalEditorOpenOptions | undefined, context?: IEditorOpenContext): Promise<IOpenEditorResult> {
+ 
+ 		// Always log the error to figure out what is going on
+diff --git a/src/vs/workbench/common/androidFileTrust.ts b/src/vs/workbench/common/androidFileTrust.ts
+new file mode 100644
+index 00000000..dd7bcd8b
+--- /dev/null
++++ b/src/vs/workbench/common/androidFileTrust.ts
+@@ -0,0 +1,79 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { Schemas } from '../../base/common/network.js';
++import { URI } from '../../base/common/uri.js';
++
++/** What of the page the functions below use: the Android bridge, its token, and the event that ends a question. */
++export interface IFileTrustWindow {
++	AndroidBridge?: {
++		fileOpensWithoutQuestion?(token: string, path: string): boolean;
++		askAboutFile?(token: string, path: string): boolean;
++	};
++	__vscodroid?: { authToken?: string };
++	addEventListener(type: string, listener: () => void, options: { once: boolean }): void;
++}
++
++const page = globalThis as unknown as IFileTrustWindow;
++
++/** The files the person was asked about in this page, so that a tab that is shown again does not ask again. */
++const asked = new Set<string>();
++
++/** The end of the last question: one is asked at a time. */
++let question = Promise.resolve();
++
++/**
++ * Whether the extensions are not to see the file `resource`.
++ *
++ * On Android the app asks before a folder opens, because the extensions run what they find in it. A file can
++ * open without its folder, and they run what they find around it all the same: the linter the packages beside
++ * it, Git the programs its repository names. So a file is withheld until the app answers that nothing would run
++ * for it that nobody trusted. Without the bridge (any other platform) no file is withheld, and with a bridge
++ * that cannot answer every file is.
++ */
++export function isWithheldFromExtensions(resource: URI | undefined, target = page): boolean {
++	const bridge = target.AndroidBridge;
++	if (!bridge || !resource || resource.scheme !== Schemas.file && resource.scheme !== Schemas.vscodeRemote) {
++		return false;
++	}
++	const token = target.__vscodroid?.authToken;
++	try {
++		return !token || bridge.fileOpensWithoutQuestion?.(token, resource.path) !== true;
++	} catch {
++		return true;
++	}
++}
++
++/**
++ * Has the app ask about those of `resources` that are withheld, one after the other, and settles when the
++ * questions are over: `isWithheldFromExtensions` then says what the answer was. Undefined when there is nothing
++ * to ask about. A file that was asked about before is asked about `again` only when the person opens it again.
++ */
++export function askAboutFiles(resources: readonly URI[], again: boolean, target = page): Promise<void> | undefined {
++	const isOwed = (resource: URI) => (again || !asked.has(resource.path)) && isWithheldFromExtensions(resource, target);
++	if (!resources.some(isOwed)) {
++		return undefined;
++	}
++	return question = question.then(async () => {
++		for (const resource of resources) {
++			// Looked at again: the answer to the question before this one can cover the file.
++			if (isOwed(resource)) {
++				asked.add(resource.path);
++				if (ask(resource.path, target)) {
++					await new Promise<void>(resolve => target.addEventListener('vscodroid-file-answered', resolve, { once: true }));
++				}
++			}
++		}
++	});
++}
++
++/** Whether the app asks about the file at `path`, and so says when the question is over. */
++function ask(path: string, target: IFileTrustWindow): boolean {
++	try {
++		return target.AndroidBridge?.askAboutFile?.(target.__vscodroid?.authToken ?? '', path) === true;
++	} catch {
++		return false;
++	}
++}
+diff --git a/src/vs/workbench/common/editor/textEditorModel.ts b/src/vs/workbench/common/editor/textEditorModel.ts
+index 27237cd8..bf3f92ad 100644
+--- a/src/vs/workbench/common/editor/textEditorModel.ts
++++ b/src/vs/workbench/common/editor/textEditorModel.ts
+@@ -5,6 +5,7 @@
+ 
+ import { ITextModel, ITextBufferFactory, ITextSnapshot, ModelConstants } from '../../../editor/common/model.js';
+ import { EditorModel } from './editorModel.js';
++import { isWithheldFromExtensions } from '../androidFileTrust.js';
+ import { ILanguageSupport } from '../../services/textfile/common/textfiles.js';
+ import { URI } from '../../../base/common/uri.js';
+ import { ITextEditorModel, IResolvedTextEditorModel } from '../../../editor/common/services/resolverService.js';
+@@ -169,7 +170,8 @@ export class BaseTextEditorModel extends EditorModel implements ITextEditorModel
+ 	private doCreateTextEditorModel(value: ITextBufferFactory, languageSelection: ILanguageSelection, resource: URI | undefined): ITextModel {
+ 		let model = resource && this.modelService.getModel(resource);
+ 		if (!model) {
+-			model = this.modelService.createModel(value, languageSelection, resource);
++			// The option for a simple widget keeps a model out of the extension host, and does nothing else.
++			model = this.modelService.createModel(value, languageSelection, resource, isWithheldFromExtensions(resource));
+ 			this.createdEditorModel = true;
+ 
+ 			// Make sure we clean up when this model gets disposed
+diff --git a/src/vs/workbench/contrib/notebook/common/notebookEditorModelResolverServiceImpl.ts b/src/vs/workbench/contrib/notebook/common/notebookEditorModelResolverServiceImpl.ts
+index d1142432..495d0fe2 100644
+--- a/src/vs/workbench/contrib/notebook/common/notebookEditorModelResolverServiceImpl.ts
++++ b/src/vs/workbench/contrib/notebook/common/notebookEditorModelResolverServiceImpl.ts
+@@ -24,6 +24,9 @@ import { IFileReadLimits } from '../../../../platform/files/common/files.js';
+ import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+ import { INotebookLoggingService } from './notebookLoggingService.js';
+ import { parse } from '../../../services/notebook/common/notebookDocumentService.js';
++import { createEditorOpenError } from '../../../common/editor.js';
++import { isWithheldFromExtensions } from '../../../common/androidFileTrust.js';
++import { localize } from '../../../../nls.js';
+ 
+ class NotebookModelReferenceCollection extends ReferenceCollection<Promise<IResolvedNotebookEditorModel>> {
+ 
+@@ -271,6 +274,11 @@ export class NotebookModelResolverServiceImpl implements INotebookEditorModelRes
+ 
+ 		const validated = await this.validateResourceViewType(resource, viewType);
+ 
++		if (isWithheldFromExtensions(validated.resource)) {
++			// Extensions read a notebook, run it and save it, so it cannot open without them as a text file can.
++			throw createEditorOpenError(localize('notebookWithheld', "The notebook was not opened: it needs extensions, and the files around it are not trusted."), [], { forceMessage: true });
++		}
++
+ 		const reference = this._data.acquire(validated.resource.toString(), validated.viewType, hasAssociatedFilePath, options?.limits, options?.scratchpad, options?.viewType);
+ 		try {
+ 			const model = await reference.object;
+diff --git a/src/vs/workbench/test/browser/androidFileTrust.test.ts b/src/vs/workbench/test/browser/androidFileTrust.test.ts
+new file mode 100644
+index 00000000..d59317f6
+--- /dev/null
++++ b/src/vs/workbench/test/browser/androidFileTrust.test.ts
+@@ -0,0 +1,235 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { DisposableStore } from '../../../base/common/lifecycle.js';
++import { URI } from '../../../base/common/uri.js';
++import { ILanguageService } from '../../../editor/common/languages/language.js';
++import { shouldSynchronizeModel } from '../../../editor/common/model.js';
++import { createTextBufferFactory } from '../../../editor/common/model/textModel.js';
++import { IModelService } from '../../../editor/common/services/model.js';
++import { IAccessibilityService } from '../../../platform/accessibility/common/accessibility.js';
++import { EditorOpenSource, IEditorOptions } from '../../../platform/editor/common/editor.js';
++import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
++import { IUriIdentityService } from '../../../platform/uriIdentity/common/uriIdentity.js';
++import { EditorPanes } from '../../browser/parts/editor/editorPanes.js';
++import { askAboutFiles, IFileTrustWindow, isWithheldFromExtensions } from '../../common/androidFileTrust.js';
++import { IEditorOpenContext } from '../../common/editor.js';
++import { BaseTextEditorModel } from '../../common/editor/textEditorModel.js';
++import { NotebookModelResolverServiceImpl } from '../../contrib/notebook/common/notebookEditorModelResolverServiceImpl.js';
++import { INotebookService } from '../../contrib/notebook/common/notebookService.js';
++import { IExtensionService } from '../../services/extensions/common/extensions.js';
++import { ILanguageDetectionService } from '../../services/languageDetection/common/languageDetectionWorkerService.js';
++import { TestFileEditorInput, workbenchInstantiationService } from './workbenchTestServices.js';
++
++suite('Android file trust', () => {
++
++	const file = (path: string) => URI.from({ scheme: 'vscode-remote', authority: 'localhost:1', path });
++	const settled = () => new Promise<void>(resolve => setTimeout(resolve, 0));
++
++	/** A page of the app: the files it trusts, the ones it was asked about, and the end of a question. */
++	function page(trusted: string[], token: string | undefined = 'token') {
++		const asked: string[] = [];
++		const waiting: (() => void)[] = [];
++		const target: IFileTrustWindow = {
++			AndroidBridge: {
++				fileOpensWithoutQuestion(given: string, path: string): boolean {
++					assert.strictEqual(given, token);
++					return trusted.includes(path);
++				},
++				askAboutFile(given: string, path: string): boolean {
++					assert.strictEqual(given, token);
++					asked.push(path);
++					return true;
++				}
++			},
++			__vscodroid: { authToken: token },
++			addEventListener: (type, listener) => {
++				assert.strictEqual(type, 'vscodroid-file-answered');
++				waiting.push(listener);
++			},
++		};
++		return { target, asked, answered: async () => { waiting.splice(0).forEach(listener => listener()); await settled(); } };
++	}
++
++	const disposables = new DisposableStore();
++	const plainPage = { ...(globalThis as unknown as IFileTrustWindow) };
++
++	/** Makes the page of this test the page the editor itself asks. */
++	function use({ target }: ReturnType<typeof page>): void {
++		Object.assign(globalThis, target);
++	}
++
++	teardown(() => {
++		disposables.clear();
++		const { AndroidBridge, __vscodroid, addEventListener } = plainPage;
++		Object.assign(globalThis, { AndroidBridge, __vscodroid, addEventListener });
++	});
++
++	test('without the bridge a file is neither withheld nor asked about', () => {
++		const target: IFileTrustWindow = { addEventListener() { } };
++		assert.strictEqual(isWithheldFromExtensions(file('/a'), target), false);
++		assert.strictEqual(askAboutFiles([file('/a')], true, target), undefined);
++	});
++
++	test('a file the app trusts opens with no wait', () => {
++		const { target, asked } = page(['/a']);
++		assert.strictEqual(isWithheldFromExtensions(file('/a'), target), false);
++		assert.strictEqual(askAboutFiles([file('/a')], true, target), undefined);
++		assert.deepStrictEqual(asked, []);
++	});
++
++	test('what is not a file of the device is neither withheld nor asked about', () => {
++		const { target } = page([]);
++		for (const resource of [undefined, URI.parse('untitled:/a'), URI.parse('git:/a'), URI.parse('vscode-userdata:/a')]) {
++			assert.strictEqual(isWithheldFromExtensions(resource, target), false);
++		}
++		assert.strictEqual(isWithheldFromExtensions(URI.file('/a'), target), true);
++	});
++
++	test('a file nobody trusted is withheld until a yes, and its opening waits for the answer', async () => {
++		const trusted: string[] = [];
++		const { target, asked, answered } = page(trusted);
++		let opened = false;
++		askAboutFiles([file('/yes')], true, target)!.then(() => opened = true);
++		await settled();
++		assert.deepStrictEqual([asked, opened, isWithheldFromExtensions(file('/yes'), target)], [['/yes'], false, true]);
++
++		trusted.push('/yes');
++		await answered();
++		assert.deepStrictEqual([opened, isWithheldFromExtensions(file('/yes'), target)], [true, false]);
++	});
++
++	test('a no lets the file open withheld, and it is asked about again only when it is opened again', async () => {
++		const { target, asked, answered } = page([]);
++		let opened = false;
++		askAboutFiles([file('/no')], false, target)!.then(() => opened = true);
++		await settled();
++		await answered();
++		assert.deepStrictEqual([opened, isWithheldFromExtensions(file('/no'), target)], [true, true]);
++
++		assert.strictEqual(askAboutFiles([file('/no')], false, target), undefined, 'a tab that is shown again asked');
++		askAboutFiles([file('/no')], true, target);
++		await settled();
++		assert.deepStrictEqual(asked, ['/no', '/no']);
++		await answered();
++	});
++
++	test('one question at a time, and none for a file the answer before it covered', async () => {
++		const trusted: string[] = [];
++		const { target, asked, answered } = page(trusted);
++		const both = askAboutFiles([file('/one'), file('/two')], true, target)!;
++		const third = askAboutFiles([file('/three')], true, target)!;
++		await settled();
++		assert.deepStrictEqual(asked, ['/one']);
++
++		trusted.push('/one', '/two');
++		await answered();
++		await both;
++		assert.deepStrictEqual(asked, ['/one', '/three']);
++		await answered();
++		await third;
++	});
++
++	test('a file that two groups show at the start is asked about once', async () => {
++		const { target, asked, answered } = page([]);
++		askAboutFiles([file('/both')], false, target);
++		const second = askAboutFiles([file('/both')], false, target)!;
++		await settled();
++		await answered();
++		await second;
++		assert.deepStrictEqual(asked, ['/both']);
++	});
++
++	test('a bridge that cannot answer withholds the file, and one that asks nobody is not waited for', async () => {
++		const gone = () => { throw new Error('gone'); };
++		for (const target of [
++			{ AndroidBridge: {}, __vscodroid: { authToken: 'token' }, addEventListener() { } },
++			{ AndroidBridge: { fileOpensWithoutQuestion: gone, askAboutFile: gone }, __vscodroid: { authToken: 'token' }, addEventListener() { } },
++			{ AndroidBridge: { fileOpensWithoutQuestion: () => true, askAboutFile: () => false }, addEventListener() { } },
++		] satisfies IFileTrustWindow[]) {
++			assert.strictEqual(isWithheldFromExtensions(file('/a'), target), true);
++			await askAboutFiles([file('/a')], true, target);
++		}
++	});
++
++	test('a text file that is withheld gets a model that is not sent to the extensions', () => {
++		const services = workbenchInstantiationService(undefined, disposables);
++		class TextFile extends BaseTextEditorModel {
++			constructor(resource: URI) {
++				super(services.get(IModelService), services.get(ILanguageService), services.get(ILanguageDetectionService), services.get(IAccessibilityService));
++				disposables.add(this);
++				disposables.add(this.createTextEditorModel(createTextBufferFactory('text'), resource));
++			}
++			override isReadonly(): boolean { return false; }
++		}
++		use(page(['/trusted']));
++		assert.deepStrictEqual(['/trusted', '/other'].map(path => shouldSynchronizeModel(new TextFile(file(path)).textEditorModel!)), [true, false]);
++	});
++
++	/** The part of an editor group that opens an editor, with the pane it would show left out. */
++	function group(openModels: string[] = []) {
++		const opened: string[] = [];
++		const groupView: { activeEditor?: TestFileEditorInput } = {};
++		const panes: EditorPanes = Object.assign(Object.create(EditorPanes.prototype), {
++			groupView,
++			instantiationService: { invokeFunction: () => ({ getModel: (uri: URI) => openModels.includes(uri.path) }) },
++			getEditorPaneDescriptor: () => undefined,
++			doOpenEditor: async (_pane: unknown, editor: TestFileEditorInput) => { opened.push(editor.resource.path); return { changed: true }; },
++		});
++		return {
++			opened, groupView,
++			open: (path: string, context: IEditorOpenContext, options?: IEditorOptions) =>
++				panes.openEditor(groupView.activeEditor = disposables.add(new TestFileEditorInput(file(path), 'test')), options, undefined, context),
++		};
++	}
++
++	test('an editor opens after the answer, and not at all when another took its place meanwhile', async () => {
++		const app = page(['/trusted']);
++		use(app);
++		const { opened, open } = group();
++		open('/trusted', { newInGroup: true });
++		assert.deepStrictEqual(opened, ['/trusted'], 'a trusted file waited');
++
++		const left = open('/left', { newInGroup: true });
++		const shown = open('/shown', { newInGroup: true });
++		await settled();
++		assert.deepStrictEqual([app.asked, opened], [['/left'], ['/trusted']]);
++		await app.answered();
++		await app.answered();
++		assert.deepStrictEqual([await left, await shown], [{ cancelled: true }, { changed: true }]);
++		assert.deepStrictEqual(opened, ['/trusted', '/shown']);
++	});
++
++	test('a tab that is shown again does not ask, one the person opens again does, and one that is open elsewhere does not', async () => {
++		const app = page([]);
++		use(app);
++		const { open } = group(['/open']);
++		for (const [path, context, options] of [
++			['/tab', { newInGroup: true }, undefined],
++			['/tab', { newInGroup: false }, undefined],
++			['/tab', { newInGroup: false }, { source: EditorOpenSource.USER }],
++			['/open', { newInGroup: true }, undefined],
++		] as [string, IEditorOpenContext, IEditorOptions | undefined][]) {
++			const opening = open(path, context, options);
++			await settled();
++			await app.answered();
++			await opening;
++		}
++		assert.deepStrictEqual(app.asked, ['/tab', '/tab']);
++	});
++
++	test('a notebook that is withheld does not open', async () => {
++		use(page(['/trusted.ipynb']));
++		const notebooks = {
++			getNotebookTextModel: () => undefined,
++			getContributedNotebookType: () => { throw new Error('opened'); },
++		} as unknown as INotebookService;
++		const instantiation = { createInstance: () => ({ acquire: () => ({ object: Promise.reject(new Error('opened')), dispose() { } }) }) } as unknown as IInstantiationService;
++		const resolver = new NotebookModelResolverServiceImpl(instantiation, notebooks, {} as IExtensionService, { asCanonicalUri: uri => uri } as IUriIdentityService);
++		await assert.rejects(resolver.resolve(file('/trusted.ipynb'), 'jupyter-notebook'), /opened/);
++		await assert.rejects(resolver.resolve(file('/other.ipynb'), 'jupyter-notebook'), /The notebook was not opened/);
++	});
++});

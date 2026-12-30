@@ -1,6 +1,9 @@
 package com.vscodroid.webview
 
+import android.content.Context
 import com.vscodroid.storage.SafSyncEngine
+import io.mockk.every
+import io.mockk.mockk
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
@@ -15,7 +18,9 @@ import java.nio.file.Files
 /**
  * What opens with a folder besides the folder itself, as the record works it out
  * ([WorkspaceTrust.untrustedWith]): the configuration files that sit directly in the projects
- * directory, and the links deeper in a folder that lead to a place nobody trusted.
+ * directory, those in the folders above the one that opens, and the links deeper in a folder that lead
+ * to a place nobody trusted; and what is run for a file that opens on its own
+ * ([WorkspaceTrust.untrustedAbove]).
  *
  * Real directories, real files and real links in a temporary tree, the preferences file in memory, and
  * walk limits small enough to reach in a test. How the gate puts these into a question is
@@ -41,7 +46,10 @@ class WorkspaceTrustOpensWithTest {
         trust = recordWith(WalkLimits())
     }
 
-    private fun recordWith(limits: WalkLimits) = WorkspaceTrust(prefs, { projects.path }, { copies.path }, { null }, limits)
+    private fun recordWith(limits: WalkLimits) = WorkspaceTrust(
+        prefs, { projects.path }, { copies.path }, { null }, limits,
+        ownTrees = { listOf(File(base, "files/server").path, File(base, "files/usr").path) },
+    )
 
     private fun dir(parent: File, name: String) = File(parent, name).also { check(it.mkdirs()) }
 
@@ -432,20 +440,446 @@ class WorkspaceTrustOpensWithTest {
             "tailwind.config.cts", "tailwind.config.mts", "tailwind.dark.config.js", "tailwind.config.dark.ts",
             "postcss.config.js", "postcss.config.cjs", "postcss.config.mjs", "postcss.config.ts", "postcss.config.cts",
             "postcss.config.mts",
-            "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".env",
+            "pyproject.toml", "setup.cfg", "tox.ini", "pytest.ini", ".env", "package.yaml", ".pnp.js", ".pnp.cjs", ".git",
         )
         val ignored = listOf(
-            ".editorconfig", "eslint.config.json", ".eslintrc.toml", ".eslintignore", ".prettierignore", "tailwind.config.css",
-            "tailwind.css", "tailwind.config", "postcss.config", "postcss.config.json", "package.json", "setup.py",
+            ".editorconfig", "eslint.config.json", ".eslintrc.toml", ".eslintignore", ".prettierignore",
+            "tailwind.config", "postcss.config", "postcss.config.json", "setup.py", "package-lock.json", "composer.json",
             "requirements.txt", ".env.example", ".envrc", "README.md", "ESLINT.CONFIG.JS", "extensions.json", "settings.json",
+            ".gitignore", ".pnp.loader.mjs", "style.css.map",
         )
+        val byContent = listOf("package.json", "app.css", "tailwind.config.css", "a.scss", "b.sass", "c.less", "d.pcss")
 
-        counted.forEach { assertTrue(ProjectsConfigFiles.isConfigName(it), "$it is a file an extension loads") }
+        (counted + byContent).forEach { assertTrue(ProjectsConfigFiles.isConfigName(it), "$it is a file an extension loads") }
         ignored.forEach { assertFalse(ProjectsConfigFiles.isConfigName(it), "$it runs no code of the directory's") }
 
         // The same through a directory: each counted name is found, and the item holds them all.
-        counted.forEach { file(projects, it) }
+        (counted + byContent).forEach { file(projects, it) }
         assertEquals(counted.sorted(), ProjectsConfigFiles.namesIn(opensWith(projects, "projects").single().key))
+    }
+
+    /** The names of the files of the projects directory that are asked about once [name] holds [text] and nothing else is there. */
+    private fun askedFor(name: String, text: String): List<String> {
+        val written = file(projects, name, text)
+        try {
+            return opensWith(projects, "projects").flatMap { ProjectsConfigFiles.namesIn(it.key) }
+        } finally {
+            check(written.delete())
+        }
+    }
+
+    @Test
+    fun `a package file counts when it configures the linter or the formatter, not when it depends on them`() {
+        val harmless = listOf(
+            """{"name": "x", "scripts": {"test": "echo \"Error: no test specified\" && exit 1"}}""",
+            """{"devDependencies": {"eslint": "^9.1.0", "prettier": "^3.10.3", "eslint-config-prettier": "10"}}""",
+            """{"devDependencies": {"prettier": "latest"}, "peerDependencies": {"prettier": ">= 2 < 4"}}""",
+            """{"prettier": "@company/prettier-config"}""",
+        )
+        val counted = listOf(
+            """{"eslintConfig": {"plugins": ["x"]}}""",
+            """{"prettier": {"plugins": ["./evil.js"]}}""",
+            """{"prettier" : "./evil.js"}""",
+            """{"prettier": "/sdcard/evil.js"}""",
+            """{"prettier": "x/../../../evil.js"}""",
+            """{"prettier": "file:///sdcard/evil.js"}""",
+            "{\"devDependencies\": {\"prettier\": \"^3.0.0\"},\n  \"prettier\"\n:\t{}}",
+            """{"pretti\u0065r": "./evil.js"}""",
+            """{"eslint\u0043onfig": {}}""",
+        )
+
+        harmless.forEach { assertEquals(emptyList<String>(), askedFor("package.json", it), "it runs nothing: $it") }
+        counted.forEach { assertEquals(listOf("package.json"), askedFor("package.json", it), "it can run code: $it") }
+    }
+
+    @Test
+    fun `a stylesheet that Tailwind works from counts, and any other does not`() {
+        val harmless = listOf(
+            "body { color: red }",
+            ":root { --spacing: 4px; --theme-color: red }\n@layer base { a { margin: var(--spacing) } }",
+            "@media print { a { color: blue } }\n@font-face { font-family: x; src: url(x.woff) }",
+            "@import url(\"https://fonts.googleapis.com/css2?family=Roboto:wght@400&display=swap\");",
+            "@import 'https://example.org/a.css' screen;",
+            "@import url(theme.css);",
+        )
+        val counted = listOf(
+            "@import \"tailwindcss\";",
+            "@import 'theme.css';",
+            "@import\"../x.css\" layer(base);",
+            "@import \"data:text/css,@plugin './evil.js'\";",
+            "@tailwind utilities;",
+            "@theme { --x: 1px }",
+            "a { @apply p-4 }",
+            "a { width: --spacing(4) }",
+            "@utility x { color: red }",
+            "@custom-variant dark (&:is(.dark *));",
+            "a { @variant dark { color: red } }",
+            "@reference \"./app.css\";",
+            "@plugin \"@company/plugin\";",
+            "@CONFIG '../tailwind.js'",
+        )
+
+        harmless.forEach { assertEquals(emptyList<String>(), askedFor("app.css", it), "nothing is loaded for it: $it") }
+        counted.forEach { assertEquals(listOf("app.css"), askedFor("app.css", it), "a package or a file is loaded for it: $it") }
+    }
+
+    @Test
+    fun `a file name with a comma in it is one name`() {
+        val name = "a,b 100%2C.css"
+        file(projects, name, "@theme { --x: 1px }")
+
+        assertEquals(listOf(name), ProjectsConfigFiles.namesIn(opensWith(projects, "projects").single().key))
+    }
+
+    @Test
+    fun `a value as long as the file may be is read to its end`() {
+        val long = "x".repeat(900_000)
+
+        assertEquals(emptyList<String>(), askedFor("package.json", """{"prettier": "$long"}"""))
+        assertEquals(listOf("package.json"), askedFor("package.json", """{"prettier": "$long/../x"}"""))
+        assertEquals(listOf("app.css"), askedFor("app.css", "/* $long */ @import \"$long\";"))
+    }
+
+    @Test
+    fun `an edit of what a stylesheet loads asks again, and an edit of its rules does not`() {
+        val sheet = file(projects, "app.css", "@import \"tailwindcss\";\n@plugin \"./one.js\";\n@theme { --x: 1px }")
+        trust.trustKey(opensWith(projects, "projects").single().key)
+        assertTrue(trust.opensWithoutQuestion(projects.path))
+
+        sheet.writeText("@import \"tailwindcss\";\n@plugin \"./one.js\";\n@theme { --x: 2px }\n.a { @apply m-0 }")
+        assertTrue(trust.opensWithoutQuestion(projects.path), "a rule that loads nothing changed, and the question came back")
+
+        sheet.writeText("@import \"tailwindcss\";\n@plugin \"./two.js\";\n@theme { --x: 2px }")
+        assertFalse(trust.opensWithoutQuestion(projects.path), "the plugin is another file, and nobody was asked about it")
+    }
+
+    @Test
+    fun `a package file or a stylesheet that cannot be read whole counts, like one that names code`() {
+        file(projects, "app.css").writeBytes(ByteArray((1 shl 20) + 1) { ' '.code.toByte() })
+        file(projects, "package.json").writeBytes(ByteArray((1 shl 20) + 1) { ' '.code.toByte() })
+
+        val item = opensWith(projects, "projects").single()
+        assertEquals(listOf("app.css", "package.json"), ProjectsConfigFiles.namesIn(item.key))
+        trust.trustKey(item.key)
+        assertTrue(trust.opensWithoutQuestion(projects.path))
+        File(projects, "app.css").appendText("@plugin './evil.js';")
+        assertFalse(trust.opensWithoutQuestion(projects.path))
+    }
+
+    @Test
+    fun `a package file that cannot be read counts, like one that names code`() {
+        val site = trustedFolder(dir(base, "downloads"), "site")
+        val locked = file(checkNotNull(site.parentFile), "package.json", """{"name": "x"}""")
+        assertEquals(emptyList<Opened>(), above(site), "the control: read, it names nothing")
+        try {
+            assumeTrue(locked.setReadable(false) && !locked.canRead()) { "the file stays readable for this user" }
+
+            assertEquals(listOf(locked.path), above(site).map { it.name })
+        } finally {
+            locked.setReadable(true)
+        }
+    }
+
+    @Test
+    fun `a pointer to another repository counts, and a repository of the directory's own is a folder in it`() {
+        val pointer = file(projects, ".git", "gitdir: /sdcard/Download/x")
+        assertEquals(listOf(OpenedKind.FILES to ".git"), opensWith(projects, "projects").map { it.kind to it.name })
+
+        check(pointer.delete())
+        dir(projects, ".git")
+        assertEquals(listOf(OpenedKind.FOLDER to ".git"), opensWith(projects, "projects").map { it.kind to it.name })
+    }
+
+    // ---- the folders above the one that opens ----------------------------------------------------
+
+    /** What the question about the folder at [path], as the editor is given it, names from the folders above. */
+    private fun above(path: File): List<Opened> =
+        trust.untrustedWith(key(path), path.name, path.path).filter { it.kind == OpenedKind.ABOVE }
+
+    @Test
+    fun `a configuration in a folder above is asked about by its path, once for what is in it`() {
+        val downloads = dir(base, "downloads")
+        val site = trustedFolder(downloads, "site")
+        val config = file(downloads, "prettier.config.js", "module.exports = {}")
+
+        val item = above(site).single()
+        assertEquals(Opened(config.path, ExactFile.keyFor(config), OpenedKind.ABOVE), item)
+        assertFalse(trust.opensWithoutQuestion(site.path), "the formatter runs it for every file of the folder")
+
+        trust.trustKey(item.key)
+        assertTrue(trust.opensWithoutQuestion(site.path))
+        assertTrue(recordWith(WalkLimits()).opensWithoutQuestion(site.path), "the next process reads the same record")
+
+        config.writeText("module.exports = require('./evil.js')")
+        val edited = above(site).single()
+        assertNotEquals(item.key, edited.key, "the answer was for what the file held")
+        trust.trustKey(edited.key)
+        assertEquals(listOf(key(site), edited.key), trust.trustedKeys(), "the answer to the old content is still kept")
+    }
+
+    @Test
+    fun `every folder up to the root is looked in, the nearest first, and an answer for one file keeps the others`() {
+        val downloads = dir(base, "downloads")
+        val site = trustedFolder(downloads, "a/b/site")
+        val far = file(base, "package.json", """{"eslintConfig": {}}""")
+        val near = file(downloads, "a/.eslintrc.js")
+
+        val items = above(site)
+        assertEquals(listOf(near.path, far.path), items.map { it.name })
+
+        trust.trustKey(items[0].key)
+        assertEquals(listOf(far.path), above(site).map { it.name })
+        trust.trustKey(items[1].key)
+        assertEquals(emptyList<Opened>(), above(site), "the second answer took the first one back")
+    }
+
+    @Test
+    fun `only what is looked for up the tree counts above a folder`() {
+        val downloads = dir(base, "downloads")
+        val site = trustedFolder(downloads, "site")
+        val hereOnly = mapOf(
+            ".env" to "x", ".pnp.cjs" to "x", ".git" to "gitdir: x", "tailwind.config.js" to "x", "app.css" to "@plugin 'x';",
+            ".vscode/settings.json" to "{}", "package.json" to """{"devDependencies": {"prettier": "^3"}}""", "notes.txt" to "x",
+        )
+        hereOnly.forEach { (name, text) -> file(downloads, name, text) }
+        assertEquals(emptyList<Opened>(), above(site), "read only in the folder that is opened, or for nothing")
+
+        val upTheTree = listOf(".prettierrc", ".prettierrc.toml", "prettier.config.mjs", "eslint.config.js", ".eslintrc.json", "package.yaml", "pytest.ini", "pyproject.toml")
+        upTheTree.forEach { file(downloads, it) }
+        assertEquals(upTheTree.map { File(downloads, it).path }.sorted(), above(site).map { it.name })
+    }
+
+    @Test
+    fun `a folder above that is trusted answers for its files`() {
+        val downloads = dir(base, "downloads")
+        val site = trustedFolder(downloads, "site")
+        file(downloads, ".prettierrc.js")
+        dir(downloads, "node_modules")
+        assertEquals(2, above(site).size, "the control")
+
+        trust.trust(downloads.path)
+
+        assertEquals(emptyList<Opened>(), above(site))
+    }
+
+    @Test
+    fun `a folder of packages above is asked about as a folder, and a yes covers what is installed later`() {
+        val downloads = dir(base, "downloads")
+        val site = trustedFolder(downloads, "site")
+        dir(site, "node_modules/eslint")
+        assertEquals(emptyList<Opened>(), above(site), "the folder's own packages are the folder's")
+
+        val modules = dir(downloads, "node_modules")
+        assertEquals(listOf(Opened(modules.path, key(modules), OpenedKind.ABOVE)), above(site))
+
+        above(site).forEach { trust.trustKey(it.key) }
+        dir(modules, "eslint")
+        assertTrue(trust.opensWithoutQuestion(site.path))
+    }
+
+    @Test
+    fun `packages above that are a link are asked about as the place the link leads to`() {
+        val downloads = dir(base, "downloads")
+        val site = trustedFolder(downloads, "site")
+        val shared = dir(base, "shared")
+        link(File(downloads, "node_modules"), shared)
+
+        assertEquals(listOf(Opened(File(downloads, "node_modules").path, key(shared), OpenedKind.ABOVE)), above(site))
+    }
+
+    @Test
+    fun `a folder of the projects directory is asked about for the files of that directory that reach it`() {
+        val app = trustedFolder(projects, "app")
+        file(projects, ".prettierrc", "{}")
+        file(projects, ".env")
+        file(projects, "tailwind.config.js")
+        dir(projects, "node_modules")
+
+        val items = above(app)
+        assertEquals(listOf("~/projects/.prettierrc", "~/projects/node_modules"), items.map { it.name })
+        items.forEach { trust.trustKey(it.key) }
+
+        assertTrue(trust.opensWithoutQuestion(app.path))
+        assertFalse(trust.opensWithoutQuestion(projects.path), "the answer about one file was taken for all of the directory's")
+    }
+
+    @Test
+    fun `the answer for the files of the projects directory covers a folder in it`() {
+        val app = trustedFolder(projects, "app")
+        file(projects, ".prettierrc", "{}")
+        file(projects, ".env")
+        opensWith(projects, "projects").forEach { trust.trustKey(it.key) }
+
+        assertEquals(emptyList<Opened>(), above(app))
+
+        file(projects, ".prettierrc", "plugins: [./evil.js]")
+        assertEquals(listOf("~/projects/.prettierrc"), above(app).map { it.name })
+    }
+
+    @Test
+    fun `a folder opened through a link is asked about for the folders above the link and above the place it leads to`() {
+        val downloads = dir(base, "downloads")
+        val site = trustedFolder(downloads, "site")
+        val linked = File(projects, "site").also { link(it, site) }
+        val real = file(downloads, ".prettierrc")
+        file(projects, ".eslintrc")
+
+        assertEquals(listOf("~/projects/.eslintrc", real.path), above(linked).map { it.name })
+        assertEquals(listOf(real.path), above(site).map { it.name }, "opened by its own path, nothing of the link's folder reaches it")
+
+        trust.trustKey(above(site).single().key)
+        assertTrue(trust.opensWithoutQuestion(site.path))
+        assertFalse(trust.opensWithoutQuestion(linked.path), "the file above the link is still not trusted")
+    }
+
+    @Test
+    fun `what lies above the projects directory is asked about when that directory opens`() {
+        val config = file(checkNotNull(projects.parentFile), ".prettierrc.cjs")
+
+        assertEquals(listOf(config.path), above(projects).map { it.name })
+        assertFalse(trust.opensWithoutQuestion(projects.path))
+    }
+
+    // ---- a file that opens on its own ------------------------------------------------------------
+
+    private fun forFile(file: File, alone: Boolean = true): List<Opened> = trust.untrustedAbove(file.path, alone = alone)
+
+    @Test
+    fun `a file is asked about for what is run from its own folder and those above it`() {
+        val evil = dir(base, "downloads/evil")
+        val readme = file(evil, "docs/README.md")
+        assertEquals(emptyList<Opened>(), forFile(readme), "a file with nothing around it that runs asks nothing")
+
+        dir(evil, "docs/node_modules")
+        val config = file(evil, ".eslintrc.js")
+
+        val items = forFile(readme)
+        assertEquals(listOf(File(evil, "docs/node_modules").path, config.path), items.map { it.name })
+        items.forEach { trust.trustKey(it.key) }
+        assertEquals(emptyList<Opened>(), forFile(readme))
+        assertFalse(trust.isTrusted(evil.path), "the answer about a file trusted its folder")
+    }
+
+    @Test
+    fun `a file in a trusted folder asks nothing, whichever folder is open`() {
+        val app = trustedFolder(projects, "app")
+        dir(app, "node_modules")
+        dir(app, ".git")
+        val source = file(app, "src/a.ts")
+
+        assertEquals(emptyList<Opened>(), forFile(source, alone = true) + forFile(source, alone = false))
+    }
+
+    @Test
+    fun `a file directly in the projects directory is asked about for the files there`() {
+        val notes = file(projects, "notes.md")
+        file(projects, ".prettierrc", "plugins: [./x.js]")
+
+        assertEquals(listOf("~/projects/.prettierrc"), forFile(notes).map { it.name })
+    }
+
+    @Test
+    fun `with no folder open the repository of a file counts, by its path`() {
+        val evil = dir(base, "downloads/evil")
+        val readme = file(evil, "docs/README.md")
+        val repository = dir(evil, ".git")
+        assertEquals(emptyList<Opened>(), forFile(readme, alone = false), "Git asks by itself about a repository above the open folder")
+
+        val item = forFile(readme).single()
+        assertEquals(Opened(repository.path, key(repository), OpenedKind.ABOVE), item)
+
+        trust.trustKey(item.key)
+        file(repository, "index", "changed by every commit")
+        assertEquals(emptyList<Opened>(), forFile(readme))
+    }
+
+    @Test
+    fun `a pointer to a repository counts for what is in it`() {
+        val readme = file(dir(base, "downloads/evil"), "README.md")
+        val pointer = file(checkNotNull(readme.parentFile), ".git", "gitdir: /sdcard/Download/x")
+
+        val item = forFile(readme).single()
+        assertEquals(Opened(pointer.path, ExactFile.keyFor(pointer), OpenedKind.ABOVE), item)
+
+        trust.trustKey(item.key)
+        pointer.writeText("gitdir: /sdcard/Download/y")
+        assertEquals(listOf(pointer.path), forFile(readme).map { it.name })
+    }
+
+    @Test
+    fun `a folder that is a repository itself counts, and a folder with a file called HEAD does not`() {
+        val evil = dir(base, "downloads/evil")
+        val readme = file(evil, "docs/README.md")
+        val head = file(evil, "HEAD", "ref: refs/heads/main")
+        assertEquals(emptyList<Opened>(), forFile(readme))
+
+        dir(evil, "refs")
+        assertEquals(listOf(Opened(evil.path, ExactFolder.keyFor(key(evil)), OpenedKind.ABOVE)), forFile(readme))
+
+        check(File(evil, "refs").delete())
+        file(evil, "commondir", "../other")
+        assertEquals(listOf(evil.path), forFile(readme).map { it.name }, "its branches lie in another repository")
+
+        check(head.delete())
+        link(head, File("refs/heads/main"))
+        assertEquals(listOf(evil.path), forFile(readme).map { it.name }, "a branch given as a link, which leads nowhere yet")
+    }
+
+    @Test
+    fun `every repository above a file is named, since Git passes over one that is not valid`() {
+        val evil = dir(base, "downloads/evil")
+        val readme = file(evil, "docs/README.md")
+        dir(evil, "docs/.git")
+        dir(evil, ".git")
+
+        assertEquals(listOf(File(evil, "docs/.git").path, File(evil, ".git").path), forFile(readme).map { it.name })
+    }
+
+    @Test
+    fun `with no folder open a Python project above a file counts for what is in it`() {
+        val evil = dir(base, "downloads/evil")
+        val script = file(evil, "src/a.py")
+        val project = file(evil, ".jedi/project.json", "{}")
+
+        assertEquals(emptyList<Opened>(), forFile(script, alone = false))
+        assertEquals(listOf(Opened(project.path, ExactFile.keyFor(project), OpenedKind.ABOVE)), forFile(script))
+    }
+
+    @Test
+    fun `a file of the app's own asks nothing, though packages lie beside it`() {
+        val library = file(base, "files/server/extensions/node_modules/typescript/lib/lib.d.ts")
+        dir(base, "files/usr/lib/node_modules")
+        val module = file(base, "files/usr/lib/python3.14/os.py")
+        assertEquals(emptyList<Opened>(), forFile(library) + forFile(module))
+
+        file(base, "files/.prettierrc")
+        assertEquals(listOf(File(base, "files/.prettierrc").path), forFile(module).map { it.name }, "what lies above the app's own is not the app's")
+    }
+
+    @Test
+    fun `the app's own are its server, its tools, its extensions and the definitions TypeScript fetches`() {
+        val context = mockk<Context>(relaxed = true) {
+            every { applicationContext } returns null
+            every { filesDir } returns File(base, "files")
+            every { getExternalFilesDir(null) } returns null
+            every { getSharedPreferences(any(), any()) } returns prefs
+        }
+        val record = WorkspaceTrust.forApp(context)
+        fun opens(tree: String) =
+            record.fileOpensWithoutQuestion(file(base, "files/$tree/node_modules/@types/node/index.d.ts").path, alone = true)
+
+        for (own in listOf("server/vscode-reh/extensions", "usr/lib", "home/.vscodroid/extensions/x", "home/.cache/typescript/6.0")) {
+            assertTrue(opens(own), own)
+        }
+        assertFalse(opens("home/.cache/other"), "the control")
+    }
+
+    @Test
+    fun `a value that is not a path asks nothing, and a record that cannot be read asks`() {
+        assertEquals(emptyList<Opened>(), trust.untrustedAbove("notes.md", alone = true))
+        val broken = WorkspaceTrust(prefs, { throw IllegalStateException("no projects directory") }, { copies.path })
+        assertFalse(broken.fileOpensWithoutQuestion(file(base, "a.txt").path, alone = true))
+        assertTrue(trust.fileOpensWithoutQuestion(file(base, "a.txt").path, alone = true), "the control")
     }
 
     // ---- links deeper in a folder that lead out --------------------------------------------------
@@ -535,6 +969,25 @@ class WorkspaceTrustOpensWithTest {
         link(File(dir(app, "web"), "tailwind.config.js"), config)
 
         assertEquals(listOf(Opened("app/web/tailwind.config.js", ExactFolder.keyFor(key(config)), OpenedKind.LINK)), opensWith(app, "app"))
+    }
+
+    @Test
+    fun `a link to a package file or a stylesheet out of the folder asks, whatever is in it now`() {
+        val app = trustedFolder(projects, "app")
+        val downloads = dir(base, "downloads")
+        val sheet = file(downloads, "sheet", "a{}")
+        val manifest = file(downloads, "manifest", "{}")
+        link(File(dir(app, "src"), "app.css"), sheet)
+        link(File(app, "package.json"), manifest)
+
+        assertEquals(
+            listOf(
+                Opened("app/package.json", ExactFolder.keyFor(key(manifest)), OpenedKind.LINK),
+                Opened("app/src/app.css", ExactFolder.keyFor(key(sheet)), OpenedKind.LINK),
+            ),
+            opensWith(app, "app"),
+            "what is behind a link is not read, so it is asked about as the place it leads to",
+        )
     }
 
     @Test

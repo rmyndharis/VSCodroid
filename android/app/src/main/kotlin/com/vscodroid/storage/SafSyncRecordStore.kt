@@ -10,6 +10,7 @@ import java.nio.channels.SeekableByteChannel
 import java.nio.charset.CodingErrorAction
 import java.nio.file.DirectoryNotEmptyException
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.NotDirectoryException
@@ -17,6 +18,7 @@ import java.nio.file.OpenOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import kotlin.concurrent.thread
 import com.vscodroid.storage.SafSyncEngine.ChangesDuringOpen
 import com.vscodroid.storage.SafSyncEngine.Companion.COPY_BUFFER_SIZE
@@ -51,6 +53,9 @@ internal const val RECEIPTS_BASE_PREFIX = "#base "
 internal const val RECEIPTS_COMPACT_BYTES = 64 * 1024L
 internal const val MAX_RECEIPTS_BYTES = 8L * 1024 * 1024
 
+/** Ends a receipt that says the device holds nothing any more at the path before it, nor under it ([recordGone]). */
+private const val RECEIPT_GONE = "\t-"
+
 private enum class ReceiptHeaderState { ABSENT, MATCHES, STALE, UNREADABLE }
 
 private data class ReceiptHeaderInspection(
@@ -83,10 +88,11 @@ internal fun SafSyncEngine.receiptsJournal(record: File): File =
  * Generation token tying a `.receipts` journal to the exact `.synced` file it extends.
  *
  * `writeSyncedRecordImpl` creates its temporary file beside the existing `.synced` before
- * `renameTo`, so POSIX guarantees the replacement carries a distinct `fileKey()` (device + inode).
- * Pairing `fileKey()` with byte size keeps the token invariant across `setLastModified(earlier)`
+ * `renameTo`, so POSIX guarantees the replacement carries a distinct inode.
+ * Pairing it with byte size keeps the token invariant across `setLastModified(earlier)`
  * while rejecting any stale `.receipts` file left behind by a crash between `tmp.renameTo(record)`
- * and `receipts.delete()`. On filesystems where `fileKey()` is unavailable, hashes the regular
+ * and `receipts.delete()`. The device number beside it in `fileKey()` is left out: a reboot can change it.
+ * On filesystems where `fileKey()` is unavailable, hashes the regular
  * `.synced` contents instead so equal-length rewrites with preserved timestamps never collide.
  */
 internal fun recordBaseToken(record: File): String? = recordBaseToken(record, allowFileKey = true)
@@ -103,7 +109,7 @@ internal fun recordBaseToken(record: File, allowFileKey: Boolean): String? = try
     } else {
         val key = if (allowFileKey) attrs.fileKey()?.toString() else null
         if (!key.isNullOrEmpty()) {
-            "$key|${attrs.size()}"
+            "${DISK_NUMBER.replace(key, "(")}|${attrs.size()}"
         } else {
             Files.newByteChannel(
                 path,
@@ -195,25 +201,33 @@ private fun readReceiptsJournal(receipts: File, maxBytes: Long = MAX_RECEIPTS_BY
     }
 }
 
-private fun parseCompleteReceiptRows(bytes: ByteArray, expectedBase: String?): Map<String, String> {
-    if (expectedBase.isNullOrEmpty()) return emptyMap()
+/** The receipts in [bytes] that still stand, in no order that matters: a line that a later one speaks against is left out. */
+private fun parseCompleteReceiptRows(bytes: ByteArray, expectedBase: String?): Collection<String> {
+    if (expectedBase.isNullOrEmpty()) return emptyList()
     val text = String(bytes, Charsets.UTF_8)
     val firstNewline = text.indexOf('\n')
-    if (firstNewline < 0) return emptyMap()
+    if (firstNewline < 0) return emptyList()
     val header = text.substring(0, firstNewline)
-    if (header != RECEIPTS_BASE_PREFIX + expectedBase) return emptyMap()
+    // An earlier build wrote the disk's number too.
+    if (DISK_NUMBER.replace(header, "(") != RECEIPTS_BASE_PREFIX + expectedBase) return emptyList()
     val lastNewline = text.lastIndexOf('\n')
-    if (lastNewline <= firstNewline) return emptyMap()
+    if (lastNewline <= firstNewline) return emptyList()
     val byPath = LinkedHashMap<String, String>()
     for (line in text.substring(firstNewline + 1, lastNewline).split('\n')) {
         if (line.isEmpty()) continue
         val fields = line.split('\t')
+        if (fields[0].isNotEmpty() && fields[0] + RECEIPT_GONE == line) {
+            byPath.keys.removeAll { it == fields[0] || it.startsWith(fields[0] + "/") }
+            // Under a name no receipt of a copy has, so that a file made there since does not take its place.
+            byPath[fields[0] + "/"] = line
+            continue
+        }
         if (fields.size != 4 || fields[0].isEmpty()) continue
         if (fields[1].toLongOrNull() == null || fields[2].toLongOrNull() == null) continue
         if (splitRecordLine(line).second == null) continue
         byPath[fields[0]] = line
     }
-    return byPath
+    return byPath.values
 }
 
 private fun trimIncompleteReceiptTail(receipts: File, minLength: Long) {
@@ -804,7 +818,8 @@ internal fun SafSyncEngine.removeEmptiedFolders(
     notesFrom: Long? = null,
 ) {
     val had = HashSet<String>()
-    readDeviceFolders(record, notesFrom)?.let { had += it.names }
+    val marked = readDeviceFolders(record, notesFrom)
+    marked?.let { had += it.names }
     for (row in rows) {
         val (identity, digest) = splitRecordLine(row)
         if (digest == null) continue
@@ -812,6 +827,10 @@ internal fun SafSyncEngine.removeEmptiedFolders(
         while (folder.isNotEmpty() && had.add(folder)) folder = parentPathOf(folder)
     }
     documents.forEach { if (it.isDirectory) had -= it.relativePath }
+    // One that is not the folder the device had there, by its tag, was made in the app since: [putMirrorOnlyFolders] puts it
+    // on the device.
+    val tags = marked?.tags.takeIf { folderTags.ensure(mirrorDir).isNotEmpty() }.orEmpty()
+    had.removeAll { path -> tags[path]?.let { it.isEmpty() || folderTags.read(File(mirrorDir, path)) != it } == true }
     had.filter { it.isNotEmpty() && shouldWriteBack(it, isDirectory = true) }
         .sortedByDescending { path -> path.count { it == '/' } }
         .forEach { relative ->
@@ -835,6 +854,8 @@ internal fun SafSyncEngine.removeEmptiedFolders(
                 // An ancestor is no longer a regular directory inside the mirror.
             } catch (_: DirectoryNotEmptyException) {
                 // A file or skipped folder remains inside, so keep the directory.
+            } catch (_: InvalidPathException) {
+                // A name holding a NUL, as a record that came back damaged after a power cut has: no folder has it.
             } catch (e: IOException) {
                 Logger.w(tag, "Could not remove a folder ${mirrorDir.name} no longer has on the device: ${e.javaClass.simpleName}")
             }
@@ -1276,27 +1297,59 @@ internal fun SafSyncEngine.recordDeliveredCopyImpl(
     val relative = localFile.toRelativeString(File(root))
     val identity = identityLine(relative, lastModified, length)
     val receipt = recordLine(identity, sha256)
-    val record = File(root + SYNCED_RECORD_SUFFIX)
-    var markedPaths: List<String>? = null
-    synchronized(recordLockFor(record)) {
+    synchronized(recordLockFor(File(root + SYNCED_RECORD_SUFFIX))) {
         if (mirrorAccess[root]?.syncing == true) {
             deliveredDuringSync[localFile.absolutePath] = receipt
             // As a copy the open fetched: the record takes the row only once the open is done.
             changesDuringOpen[root]?.let { markFetched(it, relative, sha256, length) }
             return
         }
+        writeReceipt(localFile, root, receipt, compactThresholdBytes)
+    }?.let { markListed(root, it) }
+}
+
+
+/**
+ * Writes that the device holds nothing any more at [file], nor under it, as a removal has just left it: the rows there
+ * leave the record of the mirror at [mirrorRoot]. Left, they named what the person moved out of the folder and later
+ * brought back as it was, and an open that had to send it took it for what another app had deleted on the device, and
+ * removed the only copy there was. Caller holds the mirror's turn, so that no open reads the record meanwhile.
+ */
+internal fun SafSyncEngine.recordGone(file: File, mirrorRoot: File) {
+    val root = mirrorRoot.absolutePath
+    val path = file.absolutePath
+    if (!mirrorGenerations.containsKey(root) || !path.startsWith(root + File.separator)) return
+    synchronized(recordLockFor(File(root + SYNCED_RECORD_SUFFIX))) {
+        deliveredDuringSync.keys.removeAll { it == path || it.startsWith(path + File.separator) }
+        writeReceipt(file, root, escapeRecordPath(file.toRelativeString(mirrorRoot)) + RECEIPT_GONE)
+    }
+}
+
+
+/**
+ * Adds [receipt], of [localFile], to the journal beside the record of the mirror at [root], with those still waiting, or
+ * leaves it waiting where that cannot be done yet. Answers the files whose receipts were written, or null.
+ */
+private fun SafSyncEngine.writeReceipt(
+    localFile: File,
+    root: String,
+    receipt: String,
+    compactThresholdBytes: Long = RECEIPTS_COMPACT_BYTES,
+): List<String>? {
+    val record = File(root + SYNCED_RECORD_SUFFIX)
+    synchronized(recordLockFor(record)) {
         val recordPath = record.toPath()
         val recordAttrs = try {
             Files.readAttributes(recordPath, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
         } catch (_: NoSuchFileException) {
-            return
+            return null
         } catch (_: Exception) {
             deliveredDuringSync[localFile.absolutePath] = receipt
-            return
+            return null
         }
         if (!recordAttrs.isRegularFile) {
             if (recordAttrs.isSymbolicLink) deliveredDuringSync[localFile.absolutePath] = receipt
-            return
+            return null
         }
         val firstLine = try {
             Files.newByteChannel(
@@ -1310,12 +1363,12 @@ internal fun SafSyncEngine.recordDeliveredCopyImpl(
             }
         } catch (_: Exception) {
             deliveredDuringSync[localFile.absolutePath] = receipt
-            return
+            return null
         }
-        if (firstLine != RECORD_HEADER) return
+        if (firstLine != RECORD_HEADER) return null
         val baseToken = recordBaseToken(record) ?: run {
             deliveredDuringSync[localFile.absolutePath] = receipt
-            return
+            return null
         }
         val expectedHeader = RECEIPTS_BASE_PREFIX + baseToken
         val expectedHeaderBytes = (expectedHeader + "\n").toByteArray(Charsets.UTF_8)
@@ -1323,22 +1376,27 @@ internal fun SafSyncEngine.recordDeliveredCopyImpl(
         val headerInspection = inspectReceiptHeader(receipts, expectedHeaderBytes)
         if (headerInspection.state == ReceiptHeaderState.UNREADABLE) {
             deliveredDuringSync[localFile.absolutePath] = receipt
-            return
+            return null
         }
         // This receipt is newer than any still waiting for the same file.
         deliveredDuringSync.remove(localFile.absolutePath)
+        // What was removed first: a copy still waiting at or under such a path was delivered after its removal.
         val waiting = deliveredDuringSync.entries
             .filter { (file, _) -> file.startsWith(root + File.separator) }
             .map { it.key to it.value }
+            .sortedByDescending { it.second.endsWith(RECEIPT_GONE) }
         val headerMatches = headerInspection.state == ReceiptHeaderState.MATCHES
-        if (headerMatches && headerInspection.size >= compactThresholdBytes) {
+        // An earlier build's, read under another header ([parseCompleteReceiptRows]), is not added to but taken in.
+        val earlierBuilds = headerInspection.state == ReceiptHeaderState.STALE &&
+            (readReceiptsJournal(receipts) as? ReceiptsRead.Loaded)
+                ?.let { parseCompleteReceiptRows(it.bytes, baseToken).isNotEmpty() } == true
+        if (earlierBuilds || headerMatches && headerInspection.size >= compactThresholdBytes) {
             val currentLines = readSyncedRecord(record)?.takeIf { it.firstOrNull() == RECORD_HEADER }
             if (currentLines != null) {
                 val merged = withReceipts(currentLines.drop(1), waiting.map { it.second } + receipt)
                 if (writeSyncedRecordImpl(record, merged)) {
                     waiting.forEach { (file, pending) -> deliveredDuringSync.remove(file, pending) }
-                    markedPaths = waiting.map { it.first } + localFile.absolutePath
-                    return@synchronized
+                    return waiting.map { it.first } + localFile.absolutePath
                 }
             }
         }
@@ -1355,7 +1413,7 @@ internal fun SafSyncEngine.recordDeliveredCopyImpl(
             val baseSize = if (headerMatches) headerInspection.size else 0L
             if (baseSize + payload.size > MAX_RECEIPTS_BYTES) {
                 deliveredDuringSync[localFile.absolutePath] = receipt
-                return@synchronized
+                return null
             }
             val receiptsPath = receipts.toPath()
             if (headerMatches) {
@@ -1384,12 +1442,12 @@ internal fun SafSyncEngine.recordDeliveredCopyImpl(
                 }
             }
             waiting.forEach { (file, pending) -> deliveredDuringSync.remove(file, pending) }
-            markedPaths = waiting.map { it.first } + localFile.absolutePath
+            return waiting.map { it.first } + localFile.absolutePath
         } catch (_: Exception) {
             deliveredDuringSync[localFile.absolutePath] = receipt
+            return null
         }
     }
-    markedPaths?.let { markListed(root, it) }
 }
 
 
@@ -1403,11 +1461,20 @@ internal fun SafSyncEngine.withPendingReceipts(root: String, rows: List<String>)
 }
 
 
-/** [rows] with each of [receipts] in place of the row of its path. */
+/**
+ * [rows] with each of [receipts] in place of the row of its path, and without the rows at and under each path one of
+ * them says the device holds nothing at any more ([recordGone]).
+ */
 internal fun SafSyncEngine.withReceipts(rows: List<String>, receipts: Collection<String>): List<String> {
     if (receipts.isEmpty()) return rows
-    val paths = receipts.mapTo(HashSet()) { it.substringBefore('\t') }
-    return rows.filterNot { it.substringBefore('\t') in paths } + receipts
+    val (left, delivered) = receipts.partition { it.endsWith(RECEIPT_GONE) }
+    val gone = left.mapTo(HashSet()) { it.substringBefore('\t') }
+    val paths = delivered.mapTo(HashSet()) { it.substringBefore('\t') }
+    return rows.filterNot { row ->
+        val path = row.substringBefore('\t')
+        path in paths || gone.isNotEmpty() &&
+            generateSequence(path) { parentPathOf(it).takeIf(String::isNotEmpty) }.any { it in gone }
+    } + delivered
 }
 
 
@@ -1440,6 +1507,36 @@ internal fun SafSyncEngine.writePendingReceipts(mirrorDir: File): Map<String, St
 }
 
 
+/** Whether [line], of the record beside the mirror at [root], is a row without a digest of a copy that is there as it names it. */
+private fun SafSyncEngine.keptInApp(root: String, line: String): Boolean {
+    val (identity, digest) = splitRecordLine(line)
+    val path = unescapeRecordPath(identity.substringBefore('\t'))
+    return digest == null && File(root, path).let { it.isFile && identityLine(path, it) == identity }
+}
+
+
+/**
+ * Drops the rows under [folder] from the record beside the mirror at [root], as the device is about to lose the
+ * documents they name for a folder renamed onto theirs ([removeGivingWay]). Left, they told the next open that another
+ * app had deleted there what the copy still holds, and it removed the copy too. The row of a copy an open keeps inside
+ * the app stays, as in [renameRecordRowsUnder]. False where the record could not be rewritten.
+ */
+internal fun SafSyncEngine.dropRecordRowsUnder(root: File, folder: File): Boolean {
+    val under = escapeRecordPath(folder.toRelativeString(root)) + "/"
+    val record = File(root.path + SYNCED_RECORD_SUFFIX)
+    synchronized(recordLockFor(record)) {
+        val lines = readSyncedRecord(record) ?: return false
+        if (lines.firstOrNull() != RECORD_HEADER) return true
+        val (rows, taken) = withPendingReceipts(root.path, lines.drop(1))
+        val left = rows.filterNot { it.startsWith(under) && !keptInApp(root.path, it) }
+        if (left.size == rows.size) return true
+        if (!writeSyncedRecordImpl(record, left)) return false
+        taken.forEach { (file, receipt) -> deliveredDuringSync.remove(file, receipt) }
+    }
+    return true
+}
+
+
 /**
  * Moves the record's rows under the mirror path [old] to [new], as a directory rename that
  * landed on the device moved the files they name. Left under the old name, a save the
@@ -1467,13 +1564,7 @@ internal fun SafSyncEngine.renameRecordRowsUnder(old: String, new: String): Bool
         val (rows, taken) = withPendingReceipts(root, lines.drop(1))
         if (rows.none { under(it, from) }) return true
         val moved = rows.filter { under(it, from) }.mapTo(HashSet()) { to + it.substringBefore('\t').removePrefix(from) }
-        fun keptThere(line: String): Boolean {
-            val (identity, digest) = splitRecordLine(line)
-            val path = identity.substringBefore('\t')
-            return digest == null && path !in moved && File(root, unescapeRecordPath(path)).let {
-                it.isFile && identityLine(unescapeRecordPath(path), it) == identity
-            }
-        }
+        fun keptThere(line: String) = line.substringBefore('\t') !in moved && keptInApp(root, line)
         val written = writeSyncedRecordImpl(
             record,
             rows.filterNot { under(it, to) && !keptThere(it) }.map { if (under(it, from)) to + it.removePrefix(from) else it },
@@ -1602,6 +1693,27 @@ internal fun SafSyncEngine.matchesRecordedCopy(file: File, relativePath: String,
 }
 
 
+/** When the record of [mirrorDir] was last written; 0 where there is none. */
+internal fun recordTime(mirrorDir: File): Long = File(mirrorDir.path + SYNCED_RECORD_SUFFIX).lastModified()
+
+/**
+ * Whether [file], with the path, time and length [line] names, holds other bytes than the ones it vouches for: two files
+ * copied within a second can share all but their names, as can a file and an edit of it. Read only where the bytes or
+ * the name changed since [since], by the time the filesystem keeps of that, which no program sets.
+ */
+internal fun SafSyncEngine.isAnotherThanRecorded(file: File, relativePath: String, line: String, since: Long): Boolean {
+    val changed = runCatching {
+        Files.getAttribute(file.toPath(), "unix:ctime", LinkOption.NOFOLLOW_LINKS) as FileTime
+    }.getOrNull() ?: return false
+    return changed.toMillis() >= since && splitRecordLine(line).second != null &&
+        matchesRecordedCopy(file, relativePath, line) == false
+}
+
+/** Whether [rows], the record's lines by what identifies each, hold [file] as it is at [path]; see [isAnotherThanRecorded]. */
+internal fun SafSyncEngine.isRecorded(rows: Map<String, String>, path: String, file: File, since: Long): Boolean =
+    rows[identityLine(path, file)]?.let { !isAnotherThanRecorded(file, path, it, since) } ?: false
+
+
 internal fun SafSyncEngine.matchesRecordedCopy(file: OutboundPath, relativePath: String, line: String): Boolean {
     val (identity, digest) = splitRecordLine(line)
     if (digest == null) return false
@@ -1670,15 +1782,7 @@ internal fun SafSyncEngine.readSyncedRecord(record: File): List<String>? =
         if (receiptRows.isEmpty()) {
             return@synchronized lines
         }
-        val overlaid = LinkedHashMap<String, String>()
-        for (row in lines.drop(1)) {
-            if (row.isEmpty()) continue
-            overlaid[row.substringBefore('\t')] = row
-        }
-        for ((path, row) in receiptRows) {
-            overlaid[path] = row
-        }
-        listOf(RECORD_HEADER) + overlaid.values
+        listOf(RECORD_HEADER) + withReceipts(lines.drop(1).filter { it.isNotEmpty() }, receiptRows)
     }
 
 // -- File Watching (Write-back) --

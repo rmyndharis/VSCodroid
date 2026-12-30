@@ -563,6 +563,11 @@ def test_cli_validation_and_dry_run(tmp: pathlib.Path) -> None:
     proc = _run_cli(["--aab", str(aab), "--mapping", str(zip_as_mapping), "--whatsnew-dir", str(whatsnew), "--dry-run"])
     assert proc.returncode != 0 and "ZIP archive" in proc.stderr
 
+    # 1c. Release notes of another version than the one uploaded are refused.
+    proc = _run_cli(["--aab", str(aab), "--whatsnew-dir", str(whatsnew), "--release-name", "1.14.2", "--dry-run"])
+    assert proc.returncode == 1, "notes of another version were admitted"
+    assert "1.14.2" in proc.stderr and "What's new in 1.14.1:" in proc.stderr, proc.stderr
+
     # 2. inProgress without user-fraction is refused.
     proc = _run_cli(["--aab", str(aab), "--whatsnew-dir", str(whatsnew), "--status", "inProgress", "--dry-run"])
     assert proc.returncode != 0 and "--user-fraction" in proc.stderr

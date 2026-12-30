@@ -1,9 +1,13 @@
 package com.vscodroid.setup
 
 import io.mockk.every
+import io.mockk.mockkStatic
 import java.io.File
 import java.io.IOException
+import java.nio.channels.FileChannel
 import java.nio.file.Files
+import java.nio.file.OpenOption
+import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -28,4 +32,15 @@ internal fun blockAtomicWritesTo(dest: File): AtomicWriteFailure {
         throw IOException("No space left on device")
     }
     return failure
+}
+
+/** What each file the writer forces to the medium held at that moment, in order. */
+internal fun textOfForcedFiles(): List<String> {
+    val forced = mutableListOf<String>()
+    mockkStatic(FileChannel::class)
+    every { FileChannel.open(any<Path>(), *anyVararg<OpenOption>()) } answers {
+        firstArg<Path>().toFile().takeIf { it.isFile }?.let { forced += it.readText() }
+        callOriginal()
+    }
+    return forced
 }

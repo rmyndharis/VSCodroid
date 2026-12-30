@@ -6,6 +6,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.res.AssetManager
+import com.vscodroid.R
 import com.vscodroid.util.Logger
 import io.mockk.Runs
 import io.mockk.clearMocks
@@ -226,5 +227,39 @@ class SameVersionPackageReplacementTest {
         assertEquals(FirstRunSetup.SetupResult.SUCCESS, launchSetupDecision())
         verify(exactly = 0) { assets.open(any()) }
         assertEquals(2_000L, stored["setup_package_update_time"])
+    }
+
+    /** Version code 26 took the copy the app had carried away and offers it as a download, which nothing said. */
+    @Test
+    fun `an update from a version that carried Copilot Chat records once that it is off`() {
+        FirstRunSetup.takeRepairNotices()
+        stored["setup_version"] = "1.13.0"
+        stored["setup_version_code"] = 25
+        currentCode = 29L
+        val blocker = blockAtomicWritesTo(second)
+        assertEquals(FirstRunSetup.SetupResult.ERROR, launchSetupDecision())
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices(), "said of an update that is not in place yet")
+        blocker.close()
+
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, launchSetupDecision())
+
+        assertEquals(
+            listOf(R.string.copilot_off_after_update), FirstRunSetup.takeRepairNotices(),
+            "chat went with the update and nothing says where to get it",
+        )
+    }
+
+    @Test
+    fun `a first setup and an update from a version without it say nothing of Copilot Chat`() {
+        FirstRunSetup.takeRepairNotices()
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, launchSetupDecision())
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices(), "a first setup took nothing away")
+
+        stored["setup_version_code"] = 26
+        currentCode = 29L
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, launchSetupDecision())
+
+        assertEquals(29, stored["setup_version_code"], "the update did not run")
+        assertEquals(emptyList<Int>(), FirstRunSetup.takeRepairNotices())
     }
 }

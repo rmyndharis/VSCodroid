@@ -48,7 +48,8 @@ flowchart TD
 flowchart TD
   REPO["GitHub Repository"] --> B1["Pull request to main, and every push to main<br/>build.yml: debug APK, unit tests, instrumented suite compiled<br/>lint.yml: Android lint and the repository self-checks"]
   REPO --> B2["A pull request or push to main touching any of 12 build-configuration, keep-rule, or app-source paths<br/>r8.yml: R8, the resource shrinker, lintVitalRelease, and scripts/verify-r8-keeps.py"]
-  REPO --> B3["Tag v*<br/>release.yml: published server checked against this commit, then signed AAB and APK, toolchain ZIPs, GitHub Release, and Google Play production draft"]
+  REPO --> B3["Dispatched by hand on main<br/>release.yml: published server checked against this commit, then signed AAB and APK and toolchain ZIPs, kept for the tag"]
+  REPO --> B8["Tag v*<br/>release.yml: the files of the dispatched run whose APK a device ran, to a GitHub Release and a Google Play production draft"]
   REPO --> B7["Dispatched by hand on main or a v* tag<br/>play-upload.yml: uploads an existing GitHub Release AAB, R8 mapping, native symbols, and whatsnew/ notes to Google Play"]
   REPO --> B4["Push to main touching docs/site, the user guide, the privacy policy or the changelog, a finished release.yml run, Monday 04:17 UTC, or by hand<br/>pages.yml: publishes the usage site"]
   REPO --> B5["r8.yml: Monday 03:00 UTC, pushes to main, pull requests, or by hand<br/>patch-drift.yml: Monday 04:00 UTC, or by hand"]
@@ -440,7 +441,7 @@ Notes:
 5. Run the minified build as 6.5 describes (including `check-device-run-record.py --tag`,
    `check-unit-test-skips.py`, the 14 `packagingGates`, `verify-r8-keeps.py`, and the
    server pin), then tag the patch version at that commit (e.g., v1.0.1);
-   release.yml triggers on `v*` and signs the AAB
+   release.yml triggers on `v*` and publishes the files of that build
 6. Upload to Play Store with expedited review request
 7. 100% rollout immediately (critical fix)
 ```
@@ -460,7 +461,8 @@ naming the version a user installed.
    at the foot of the file with it: `[Unreleased]` now compares vX.Y.Z...HEAD,
    and a new `[X.Y.Z]` line compares the previous tag with vX.Y.Z. Also update
    the Play Store release notes in `whatsnew/whatsnew-en-US` and
-   `whatsnew/whatsnew-id` (max 500 characters each; validated by
+   `whatsnew/whatsnew-id` (max 500 characters each, the
+   version named in the first line; validated by
    `scripts/check-play-whatsnew.py`)
 2. Bump versionName and versionCode together in android/app/build.gradle.kts. The same version is written by hand in docs/04-TECHNICAL_SPEC.md (the `versionCode` and `versionName` block), in the `versionCode` and `versionName` block under this plan's release steps, and as the placeholder of `VSCodroid Version` in .github/ISSUE_TEMPLATE/bug_report.yml; change all four, since scripts/check-version-copies.py (lint.yml and release.yml) refuses a copy that differs from build.gradle.kts.
    release.yml refuses a tag that disagrees with versionName, and refuses a
@@ -476,7 +478,7 @@ naming the version a user installed.
    without an error, and no debug build and no CI job shows it.
    - Timing: dispatch only after step 3 has landed, so the run builds the
      versionName and versionCode being released: the upgrade below then runs
-     setup for that version, and the commit the run built is the commit to tag
+     setup for that version, and the tag publishes the files of this run
    - Server: the run below starts by comparing every input of the server build
      with the commit the `server-<version>` tag points at, and fails with the
      files that differ when main has moved one since the last publish
@@ -493,11 +495,10 @@ naming the version a user installed.
      arm64 AVDs at both `minSdk` and `targetSdk`, one at a time. Verify
      `python3 scripts/check-device-run-record.py` passes. Commit the complete
      `DEVICE_RUN_RECORD` and `DEVICE_RUN_PACKAGES` together and alone. Repeat
-     both runs if `android/app/src/main`, `android/app/src/androidTest`,
-     `android/app/build.gradle.kts`, `android/gradle/libs.versions.toml`,
-     `scripts/*.c`, `scripts/download-extensions.sh`, `scripts/download-npm.sh`,
-     `wheelhouse.json`, resolved packages (`DEVICE_RUN_PACKAGES` / resolved
-     package TSVs), or the pinned server changes.
+     both runs if the app, its instrumented tests, anything it is packaged with
+     (`TREES` in `check-device-run-record.py` lists the files), resolved packages
+     (`DEVICE_RUN_PACKAGES` / resolved package TSVs), or the pinned server
+     changes.
    - Build: `gh workflow run release.yml --ref main` (the dry run). Once that
      dry run is green, download its signed `release-artifacts` upload:
      `gh run download <run-id> -n release-artifacts -D /tmp/vscodroid-rc`
@@ -524,7 +525,8 @@ naming the version a user installed.
       no "[... is missing from this build]" line, VSCodroid: Open in Browser on
       an https address opens a Custom Tab, and the extra key row swipes through
       its pages. Before the tag exists TC-2 pins the previous release ("falling
-      back to the latest release"): this step tests the app, not the new ZIPs.
+      back to the latest release"): this step tests the app, not the new ZIPs,
+      and e runs the packs built from the same files.
       The app takes that release's ZIPs only when its signed toolchains.sha256
       names it on the first line (`# release <tag>`, written from v1.12.0 on),
       so against v1.11.0 or older TC-2 ends with "The download is from a
@@ -549,25 +551,36 @@ naming the version a user installed.
       `node --version` in a terminal, verifies MainActivity is resumed, saves a
       screenshot for you to inspect, and writes `[minified]` to
       `DEVICE_RUN_RECORD` only after you type `yes`. Commit `DEVICE_RUN_RECORD`
-      alone before tagging (committing it leaves the app sources, Gradle files,
-      `proguard-rules.pro`, `scripts/*.c`, `scripts/download-extensions.sh`,
-      `scripts/download-npm.sh`, and `wheelhouse.json` unchanged from the commit
-      the dry run built)
+      alone before tagging: the tag publishes the files of the dry run, and is
+      refused if any other file differs from the commit that run built
+   e. Toolchains as Google Play delivers them, before tagging too: the APK above
+      downloads them over HTTP. bundletool, from its GitHub releases, installs
+      the AAB of the same run with the Play library's local delivery. It signs
+      with the debug key, so this comes after d. The emulator image needs Google
+      APIs, for its com.android.vending is what the app takes for Google Play:
+      rc=/tmp/vscodroid-rc
+      bundletool build-apks --local-testing --connected-device --output=$rc/play.apks \
+        --bundle=$rc/android/app/build/outputs/bundle/release/app-release.aab
+      unzip -q -d $rc/play $rc/play.apks
+      adb uninstall com.vscodroid
+      adb install-multiple -i com.android.vending $rc/play/splits/*.apk
+      packs=/sdcard/Android/data/com.vscodroid/files/local_testing
+      adb shell "mkdir -p $packs && chmod 775 $packs"
+      adb push $rc/play/asset-slices/*.apk $packs
+      Then run TC-17
    A failure the debug build does not show is a keep rule missing from
    android/app/proguard-rules.pro; read its trace against the artifact's
    mapping.txt. Record the device, API level, run id, headSha and pass or fail
    per item in a comment on the pull request step 3 landed
 5. Tag vX.Y.Z at the commit carrying the committed `DEVICE_RUN_RECORD` from
-   step 4 (whose app sources, Gradle files, `proguard-rules.pro`,
-   `scripts/*.c`, `scripts/download-extensions.sh`, `scripts/download-npm.sh`,
-   and `wheelhouse.json` match the commit the dry run built,
-   `gh run view <run-id> --json headSha`), and push it. release.yml requires the
-   `[minified]` entry in `DEVICE_RUN_RECORD` on the tag (`check-device-run-record.py --tag`),
-   along with `check-unit-test-skips.py`, the 14 `packagingGates`, `verify-r8-keeps.py`,
-   and `checkBundleSize`, signs the AAB and the APK, attaches the toolchain ZIPs
-   and the build manifest, publishes the GitHub Release, and stages the AAB,
-   R8 `mapping.txt`, native symbols, and `whatsnew/` notes as a draft on the
-   Google Play production track (`play-release`)
+   step 4, and push it. release.yml builds nothing on a tag. It requires the
+   `[minified]` entry in `DEVICE_RUN_RECORD` (`check-device-run-record.py --tag`),
+   finds the dry run that built the APK named there, publishes that run's signed
+   AAB and APK, toolchain ZIPs and build manifest as the GitHub Release, and
+   stages the AAB, R8 `mapping.txt`, native symbols, and `whatsnew/` notes as a
+   draft on the Google Play production track (`play-release`). The files of a dry
+   run are kept for 90 days; without them the tag is refused, and step 4 starts
+   again from the dry run
 6. Review the staged draft in Google Play Console and start the staged rollout
    in 6.2. To upload or backfill an already-published tag without rebuilding,
    dispatch `play-upload.yml` on `main` (for example,
@@ -581,7 +594,7 @@ naming the version a user installed.
 Step 1 is gated on the tag path. The "Check the tag matches the app version"
 step in `release.yml` refuses a tag whose `versionName` has no `## [X.Y.Z]`
 heading in `CHANGELOG.md`, so a tag taken with the section still open fails
-before the build starts rather than publishing a version the file does not name.
+rather than publishing a version the file does not name.
 
 The tag is the only honest home for it. A check on a pull request would fail
 every branch that correctly leaves the section open, and the heading is wrong

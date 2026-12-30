@@ -453,6 +453,20 @@ fun workspaceFoldersTrusted(authToken: String, pathsJson: String): Boolean
 // folders with it).
 
 @JavascriptInterface
+fun fileOpensWithoutQuestion(authToken: String, path: String): Boolean
+// Whether the file at an absolute path opens without a question: nothing the extensions would
+// run for it, from its own folder or one above it, is untrusted. With no folder open that
+// includes the repository the file is in and a .jedi/project.json. Asked by patch 0064 before
+// a file opens in the editor; while the answer is false the page keeps the file from the
+// extensions. A relative path and a stale session answer false.
+
+@JavascriptInterface
+fun askAboutFile(authToken: String, path: String): Boolean
+// Asks the person about the file at an absolute path, naming what it would run. True: the page
+// gets a vscodroid-file-answered event on its window when the question is over, and
+// fileOpensWithoutQuestion then has the answer. False: nobody is asked and no event comes.
+
+@JavascriptInterface
 fun publishWorkspaceRoots(authToken: String, pageGeneration: Long, pathsJson: String): Boolean
 // Replaces the current document's complete workspace resource-root set.
 // Empty input closes the set; stale sessions, generations, and relative paths are refused.

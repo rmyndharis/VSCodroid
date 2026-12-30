@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
@@ -440,6 +441,16 @@ android {
             "BUNDLED_EXTENSION_BYTES",
             "${assetBytesUnder("extensions")}L"
         )
+
+        // The path the packaged server serves everything but the page itself under, which it makes of its
+        // product.json. Empty where there is no server tree, as the sizes above are zero.
+        val product = File(assetsDir, "vscode-reh/product.json").takeIf { it.isFile }
+            ?.let { JsonSlurper().parse(it) as Map<*, *> }
+        buildConfigField(
+            "String",
+            "SERVER_PATH_PREFIX",
+            "\"${product?.let { "${it["quality"]}-${it["commit"]}" }.orEmpty()}\""
+        )
     }
 
     buildTypes {
@@ -786,10 +797,11 @@ tasks.withType<Test> {
     // JBR routes java.io through NIO, so static Files mocks intercept class loading.
     // Keep test-worker class loading independent of those filesystem mocks.
     jvmArgs("-Djbr.java.io.use.nio=false")
-    // CI ran out of heap twice at the 512 MiB default. In one full run on Linux
-    // with Temurin 17, the heap reached 768 MiB before a collection. Leave room
-    // for the whole suite to run in one JVM.
-    maxHeapSize = "2g"
+    // As many JVMs as a CI runner has cores. On Linux with Temurin 17 and four cores the suite takes
+    // 10 minutes in four and half an hour in one. Not more on a larger machine: each has a heap of its own.
+    maxParallelForks = Runtime.getRuntime().availableProcessors().coerceAtMost(4)
+    // CI ran out of heap twice at the 512 MiB default, with the whole suite in one JVM.
+    maxHeapSize = "1g"
     // MockK needs reflective access to Files internals for publication failure tests,
     // to UUID's for temporary name collisions, and to ZIP internals for the extraction barrier.
     jvmArgs(

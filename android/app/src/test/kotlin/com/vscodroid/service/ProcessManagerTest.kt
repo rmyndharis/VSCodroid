@@ -2,6 +2,7 @@ package com.vscodroid.service
 
 import android.app.ActivityManager
 import android.content.Context
+import com.vscodroid.util.EditorPortLock
 import com.vscodroid.util.Environment
 import com.vscodroid.util.PortFinder
 import com.vscodroid.util.Logger
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Assumptions.assumeFalse
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -61,6 +63,7 @@ import kotlin.coroutines.CoroutineContext
  * start actually succeed without the bundled Node binary. The private state is
  * reached by reflection rather than widening the production API for a test.
  */
+@ExtendWith(EditorPortLock::class)
 class ProcessManagerTest {
 
     @TempDir
@@ -1926,6 +1929,7 @@ private fun field(name: String) =
  * is make sure the answer the Activity now trusts is the answer the health probe
  * actually gave.
  */
+@ExtendWith(EditorPortLock::class)
 class ServerReadinessTest {
 
     @TempDir
@@ -2399,6 +2403,7 @@ class ReadinessWithdrawalCallSiteTest {
  * line and nothing else; the stub on the port is the same either way, because
  * the point is that the stub's answer is not what decides.
  */
+@ExtendWith(EditorPortLock::class)
 class HeldPortReadinessTest {
 
     @TempDir
@@ -2837,6 +2842,36 @@ class HeldPortReadinessTest {
     }
 
     @Test
+    fun `the silence a server is ended for is measured from its last answer`() {
+        // What is left of its uptime is what its restarts are judged by, so neither the time it answered
+        // in nor the wait for the second miss may be left out or counted twice.
+        val holder = serving(200, reports = commit)
+        childStaysAliveAfterListening()
+        manager.watchIntervalMs = 20
+        val now = java.util.concurrent.atomic.AtomicLong()
+        manager.nanoClock = { now.get() }
+        val crashed = CountDownLatch(1)
+        manager.onServerCrashed = { crashed.countDown() }
+        assertTrue(manager.startServer())
+        holder.proofKey = awaitListening()
+        assertTrue(manager.probeReadiness())
+        now.set(TimeUnit.SECONDS.toNanos(20))
+        // The second of these is asked after the clock moved, and the third after its answer was taken in.
+        val answered = CountDownLatch(3)
+        holder.beforeAnswer = { answered.countDown() }
+        assertTrue(answered.await(10, TimeUnit.SECONDS), "the watch never asked the running server")
+        val dropped = CountDownLatch(2)
+        holder.onDropped = { dropped.countDown() }
+
+        holder.status = null
+        assertTrue(dropped.await(10, TimeUnit.SECONDS), "the watch stopped asking the silent server")
+        now.set(TimeUnit.SECONDS.toNanos(20) + TimeUnit.MILLISECONDS.toNanos(SILENT_SERVER_LIMIT_MS + 1_000L))
+
+        assertTrue(crashed.await(15, TimeUnit.SECONDS), "the silent server was never ended")
+        assertEquals(SILENT_SERVER_LIMIT_MS + 1_000L, manager.silentForMs)
+    }
+
+    @Test
     fun `an answer starts the silence over`() {
         // The limit is for one silence, not for every miss of a session added up: a server that missed
         // an ask a limit ago and misses one now has been silent for one ask. Kills: keeping the start of
@@ -2981,6 +3016,7 @@ class ReadyPollClockTest {
  * neither: adopting without watching trades a loud failure for a silent one,
  * which is the trade the port refusal was removed for, running the other way.
  */
+@ExtendWith(EditorPortLock::class)
 class AdoptionTest {
 
     @TempDir
@@ -3422,6 +3458,33 @@ class AdoptionTest {
         assertTrue(Regex("[0-9A-Za-z_-]{36}").matches(rotated)) {
             "expected a UUID token, got: $rotated"
         }
+    }
+
+    @Test
+    fun `a token that does not read back as it was written is replaced`() {
+        // Kills: taking the rewrite in place on its word. The read that follows it is what says the
+        // file holds the token the page will be given, so a file that reads otherwise is not kept.
+        // The link made at that read names the rewritten file, which tells a kept file from a new one
+        // without comparing inode numbers, which a file system gives out again.
+        val tokenPath = File(tempDir, "token").toPath()
+        Files.setPosixFilePermissions(tokenPath, PosixFilePermissions.fromString("rw-------"))
+        val rewritten = File(tempDir, "rewritten").toPath()
+        manager = spyk(manager, recordPrivateCalls = true)
+        every { manager["readTokenFile"]() } answers {
+            if (Files.exists(rewritten) || tokenPath.toFile().readText() == token) {
+                callOriginal()
+            } else {
+                Files.createLink(rewritten, tokenPath)
+                "another text"
+            }
+        }
+
+        spawnOverStranger()
+
+        assertTrue(Files.exists(rewritten), "the token was not read back after it was rewritten in place")
+        assertFalse(Files.isSameFile(rewritten, tokenPath), "a token file that read back as another text was kept")
+        val rotated = tokenPath.toFile().readText()
+        assertTrue(Regex("[0-9A-Za-z_-]{36}").matches(rotated)) { "expected a UUID token, got: $rotated" }
     }
 
     @Test
@@ -4412,12 +4475,36 @@ class AdoptionTest {
     }
 
     @Test
+    fun `an adopted editor that stopped answering is ended before the restart is asked for`() {
+        // Left running it is still the recorded one, and the start that follows waits out the silence of a
+        // live survivor a second time before it ends it: two minutes of a hung page for one. Kills:
+        // reporting the loss without ending the editor, or before it.
+        val killed = Collections.synchronizedList(mutableListOf<Int>())
+        manager.killRecordedProcess = { killed += it }
+        manager.watchIntervalMs = 50
+        val holder = serving(200)
+        recordEditorServer(pid = 4242, port = holder.port)
+        assertTrue(manager.startServer())
+        assertTrue(manager.probeReadiness())
+        val endedAtTheReport = AtomicReference<List<Int>?>(null)
+        val lost = CountDownLatch(1)
+        manager.onServerCrashed = { endedAtTheReport.set(killed.toList()); lost.countDown() }
+        manager.nanoClock = clockPastTheSilenceLimit()
+
+        holder.status = null
+
+        assertTrue(lost.await(15, TimeUnit.SECONDS), "the watch never declared the wedged editor lost")
+        assertEquals(listOf(4242), endedAtTheReport.get())
+        assertFalse(manager.portHeldByOurEditorServer(), "the restart finds the ended editor recorded and waits for it")
+    }
+
+    @Test
     fun `a stop that lands after the watch lost an adopted editor still ends it`() {
         // The watch clears `adopted` when it declares the editor lost and keeps the run id, and the
         // restart then waits out its backoff. A Stop inside that wait saw no adopted server and no
-        // process, so nothing ended an editor that had stopped answering rather than died: it kept
-        // its heap, its private socket and a place among the 32 phantom processes. Kills: dropping the
-        // run-identity reap from `stopServer`.
+        // process, so nothing ended an editor that had stopped answering rather than died and that the
+        // watch could not end: it kept its heap, its private socket and a place among the 32 phantom
+        // processes. Kills: dropping the run-identity reap from `stopServer`.
         val killed = mutableListOf<Int>()
         manager.killRecordedProcess = { killed += it }
         manager.watchIntervalMs = 50
@@ -4428,11 +4515,16 @@ class AdoptionTest {
         val lost = CountDownLatch(1)
         manager.onServerCrashed = { lost.countDown() }
         manager.nanoClock = clockPastTheSilenceLimit()
+        // Whose it is cannot be read while the watch gives it up, so the watch leaves it alone.
+        val environ = File(tempDir, "proc/4242/environ")
+        val identity = environ.readText()
+        assertTrue(environ.delete())
         // Stops answering and holds the port, so the editor is wedged and not gone.
         holder.status = null
         assertTrue(lost.await(15, TimeUnit.SECONDS), "the watch never declared the wedged editor lost")
         assertFalse(manager.isAdopted(), "the fixture must be in the state a Stop can land in")
         assertTrue(killed.isEmpty(), "nothing may have ended the editor before the Stop")
+        environ.writeText(identity)
 
         stopAndAwaitWatchdog()
 
@@ -5658,6 +5750,7 @@ class HeapOverrideLatchTest {
  * probe meet it the way they would on a device. Preferences are a stand-in that
  * keeps what is written under the port's key.
  */
+@ExtendWith(EditorPortLock::class)
 class HomePortTest {
 
     @TempDir
@@ -6235,6 +6328,7 @@ class HomePortTest {
  * write. The command `/bin/echo` is given as the server prints its own arguments, one of which the cases
  * below make as long, or as many lines, as they need.
  */
+@ExtendWith(EditorPortLock::class)
 class ServerOutputDrainTest {
 
     @TempDir

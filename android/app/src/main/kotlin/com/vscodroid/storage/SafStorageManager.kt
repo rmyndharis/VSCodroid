@@ -960,17 +960,6 @@ class SafStorageManager(context: Context) {
     }
 
     /**
-     * Whether every file under the mirror for [hash] matches a vouched entry in its synced record.
-     * Walks the directory and reads the record, so this must not run on the main thread.
-     */
-    fun holdsOnlyVouchedCopies(hash: String): Boolean {
-        val root = File(com.vscodroid.util.Environment.getSafMirrorsDir(context))
-        val dir = File(root, hash)
-        if (!isMirrorDirectoryName(hash) || !dir.isDirectory) return false
-        return syncEngine.holdsOnlyVouchedCopies(dir)
-    }
-
-    /**
      * Sets aside a local copy after explicit consent to delete potentially unique files.
      *
      * [force] records that consent. A snapshot cannot make an unconfirmed removal safe:

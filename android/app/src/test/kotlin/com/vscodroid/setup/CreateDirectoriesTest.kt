@@ -72,7 +72,7 @@ class CreateDirectoriesTest {
     fun `creates the tree and says nothing about it`() {
         createDirectories()
 
-        for (dir in listOf("home/.ssh", "home/.vscodroid/extensions", "usr/lib/git-core")) {
+        for (dir in listOf("home/.vscodroid/logs", "home/.vscodroid/extensions", "usr/lib/git-core")) {
             assertTrue(File(filesDir, dir).isDirectory, "$dir was not created")
         }
         assertTrue(File(cacheDir, "tmp").isDirectory, "the tmp directory was not created")
@@ -81,14 +81,14 @@ class CreateDirectoriesTest {
 
     @Test
     fun `reports a path occupied by a plain file instead of passing over it`() {
-        val blocked = File(filesDir, "home/.ssh")
+        val blocked = File(filesDir, "home/.vscodroid/logs")
         blocked.parentFile?.mkdirs()
         blocked.writeText("not a directory")
 
         createDirectories()
 
         verify {
-            Logger.w(any(), match { it.startsWith("Could not create home/.ssh") }, any())
+            Logger.w(any(), match { it.startsWith("Could not create home/.vscodroid/logs") }, any())
         }
     }
 

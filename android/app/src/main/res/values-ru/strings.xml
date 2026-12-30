@@ -148,17 +148,21 @@
     <string name="workspace_trust_members">Она также открывает эти папки, которым вы ещё не доверяли: %1$s</string>
     <string name="workspace_trust_inside">В ней есть эти папки, которым вы ещё не доверяли; они открываются вместе с ней: %1$s</string>
     <string name="workspace_trust_files">Она также запускает эти файлы конфигурации из ~/projects, которым вы ещё не доверяли: %1$s</string>
+    <string name="workspace_trust_above">Она также может запускать эти файлы и пакеты из вышестоящих папок, которым вы ещё не доверяли: %1$s</string>
     <string name="workspace_trust_links">В ней есть эти ссылки, ведущие в места, которым вы ещё не доверяли: %1$s</string>
     <string name="workspace_trust_unchecked">Эти папки слишком велики или их не удалось прочитать, поэтому ссылки в них нельзя проверить: %1$s</string>
     <string name="workspace_trust_unreadable">Не удаётся прочитать файл рабочей области, поэтому папки, которые он открывает, нельзя проверить. Исправьте файл и откройте его снова.</string>
     <string name="workspace_trust_title">Открыть папку %1$s?</string>
     <string name="workspace_trust_message">Открытие папки может запустить код из файлов в ней, например конфигурацию редактора и линтера. Открывайте только папки из надёжных источников.</string>
     <string name="workspace_trust_open">Доверять и открыть</string>
+    <string name="file_trust_title">Доверять файлам рядом с %1$s?</string>
+    <string name="file_trust_message">Открытие этого файла может запустить эти файлы и пакеты из его папки и вышестоящих папок, которым вы ещё не доверяли: %1$s\n\nДоверяйте только тому, что получено из надёжных источников. Иначе файл откроется без расширений.</string>
+    <string name="file_trust_without_extensions">Открыть без расширений</string>
     <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
          trusted arrived in `~/projects` while the editor had it open and a minute of tries could
          not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
          confirm before it closes, hold the page until the person acts. The tries go on. -->
-    <string name="projects_reload_waits">В ~/projects появилась папка, которой вы ещё не доверяли. Редактор перезагрузится и спросит о ней, как только ему ничто не помешает, например несохранённые изменения. Чтобы вопрос появился сразу, сохраните изменения или перезагрузите окно.</string>
+    <string name="projects_reload_waits">В ~/projects или в папке выше открытой появилось что-то, чему вы ещё не доверяли. Редактор перезагрузится и спросит об этом, как только ему ничто не помешает, например несохранённые изменения. Чтобы вопрос появился сразу, сохраните изменения или перезагрузите окно.</string>
     <string name="tls_blocked_hostname">%1$s заблокирован: сертификат выдан для другого имени узла.</string>
     <string name="tls_blocked_date">%1$s заблокирован: срок действия сертификата истёк или ещё не наступил.</string>
     <string name="tls_blocked_invalid">%1$s заблокирован: не удалось проверить сертификат.</string>
@@ -370,8 +374,6 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">Эта локальная копия может содержать файлы, которые не попали в папку на устройстве. Перед продолжением сохраните нужные файлы в другом месте и завершите работу с этой копией. Удаление нельзя отменить.</string>
-    <!-- Confirmation when every local file matches the device folder. -->
-    <string name="saf_mirror_clean_copy">Все файлы в этой локальной копии совпадают с папкой на устройстве. Удаление освободит место в хранилище без потери синхронизированных файлов.</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->
@@ -512,6 +514,11 @@
     <string name="toolchain_codex_description">Движок агента Codex для расширения Codex и команды codex</string>
     <string name="toolchain_copilot_description">Расширение GitHub Copilot Chat. Перезапустите сервер после установки или удаления.</string>
     <string name="toolchain_copilot_restart_banner">Перезапустите сервер, чтобы применить изменения GitHub Copilot Chat.</string>
+    <!-- Said once on the splash screen, by the update that took GitHub Copilot Chat out of the app
+         or that needs another version of it than the one installed. The quoted words are the title
+         of the command in the bundled saf-bridge extension (package.nls*.json), as the palette
+         shows it in this language. -->
+    <string name="copilot_off_after_update">После этого обновления GitHub Copilot Chat отключён. Чтобы пользоваться им, выполните «VSCodroid: Наборы инструментов» из палитры команд и установите его там.</string>
     <string name="toolchain_restart_server">Перезапустить сервер</string>
     <string name="toolchain_server_restarting">Перезапуск сервера…</string>
 

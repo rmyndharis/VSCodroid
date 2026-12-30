@@ -1,15 +1,21 @@
 package com.vscodroid.storage
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.FileObserver
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.ProxyFileDescriptorCallback
 import android.os.SystemClock
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -22,6 +28,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -111,6 +118,86 @@ class SafDataPreservationInstrumentedTest {
     }
 
     @Test
+    fun onlyAFileOnStorageVouchesForTheBytesWrittenToIt() {
+        fun vouched(stream: OutputStream) = stream.use {
+            it.write(EDITED)
+            syncWrittenDocument(it)
+        }
+        val resolver = instrumentation.targetContext.contentResolver
+        val shared = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "vscodroid-saf-${System.nanoTime()}.txt")
+        }))
+        try {
+            assertTrue("A file on shared storage", vouched(requireNotNull(resolver.openOutputStream(shared, "wt"))))
+        } finally {
+            resolver.delete(shared, null, null)
+        }
+
+        val (reader, writer) = ParcelFileDescriptor.createPipe()
+        reader.use { assertFalse("A pipe", vouched(ParcelFileDescriptor.AutoCloseOutputStream(writer))) }
+
+        val served = HandlerThread("proxy-document").apply { start() }
+        try {
+            // No onFsync, which the platform then answers for it as a call it does not know.
+            val proxy = context.getSystemService(StorageManager::class.java).openProxyFileDescriptor(
+                ParcelFileDescriptor.MODE_WRITE_ONLY,
+                object : ProxyFileDescriptorCallback() {
+                    override fun onGetSize() = 0L
+                    override fun onWrite(offset: Long, size: Int, data: ByteArray) = size
+                    override fun onRelease() = Unit
+                },
+                Handler(served.looper),
+            )
+            assertFalse("A proxy file that never says it is stored", vouched(ParcelFileDescriptor.AutoCloseOutputStream(proxy)))
+        } finally {
+            served.quitSafely()
+        }
+    }
+
+    @Test
+    fun saveThatThePipeOfAProviderLostIsSentByTheNextOpen() = runBlocking {
+        engine.initialSync(treeUri, mirror) { _, _ -> }
+        val local = File(mirror, SafDocumentsProvider.FILE_NAME)
+        engine.startWatching(mirror, treeUri)
+        control("pipeWrites", Bundle().apply { putBoolean("lose", true) })
+
+        local.writeBytes(EDITED)
+        assertTrue("The save never reached the provider", await { writeOpens() > 0 })
+        engine.stopWatching()
+        engine.shutdown()
+        assertArrayEquals("The control stored what it was told to lose", ORIGINAL, providerBytes())
+
+        control("pipeWrites")
+        engine = SafSyncEngine(context)
+        engine.initialSync(treeUri, mirror) { _, _ -> }
+
+        assertArrayEquals("The older text on the device took the place of the edit", EDITED, local.readBytes())
+        assertTrue("The edit was not sent again", await { providerBytes().contentEquals(EDITED) })
+        assertEquals("Reopening left copies beside the file", listOf(local.name), mirror.list()!!.toList())
+    }
+
+    @Test
+    fun saveThatThePipeOfAProviderStoredIsDoneWithWhenTheFolderCloses() = runBlocking {
+        engine.initialSync(treeUri, mirror) { _, _ -> }
+        val local = File(mirror, SafDocumentsProvider.FILE_NAME)
+        engine.startWatching(mirror, treeUri)
+        control("pipeWrites")
+
+        local.writeBytes(EDITED)
+        assertTrue("The save never reached the provider", await { providerBytes().contentEquals(EDITED) })
+        engine.stopWatching()
+        assertTrue("A stored save was left as one that may be lost", await { engine.uploadsInFlight().isEmpty() })
+        engine.shutdown()
+
+        engine = SafSyncEngine(context)
+        engine.initialSync(treeUri, mirror) { _, _ -> }
+
+        assertArrayEquals(EDITED, local.readBytes())
+        assertArrayEquals(EDITED, providerBytes())
+        assertEquals("Reopening left copies beside the file", listOf(local.name), mirror.list()!!.toList())
+    }
+
+    @Test
     fun deliveredSaveFollowsExternalDeletionAcrossTwoReopens() = runBlocking {
         control("directoryReset", Bundle().apply { putByteArray("bytes", ORIGINAL) })
         engine.initialSync(treeUri, mirror) { _, _ -> }
@@ -170,6 +257,24 @@ class SafDataPreservationInstrumentedTest {
         assertTrue("The reopen did not put the undelivered edit back on the device", stats.getBoolean("exists"))
         assertEquals("The reopen made more than the one document", createsBeforeDeletion + 1, stats.getInt("createCalls"))
         assertArrayEquals("The device did not get the undelivered bytes", undelivered, providerBytes())
+    }
+
+    @Test
+    fun editOfTheTimeAndLengthOfTheDeviceCopyIsSentByTheNextOpen() = runBlocking {
+        engine.initialSync(treeUri, mirror) { _, _ -> }
+        val local = File(mirror, SafDocumentsProvider.FILE_NAME)
+        val fetchedTime = local.lastModified()
+        val edit = ByteArray(ORIGINAL.size) { 'z'.code.toByte() }
+        // No watch runs here, as while the folder is closed, so nothing but the bytes tells of the edit.
+        local.writeBytes(edit)
+        assertTrue("The time could not be restored", local.setLastModified(fetchedTime))
+        assertEquals(fetchedTime, local.lastModified())
+
+        engine.initialSync(treeUri, mirror) { _, _ -> }
+
+        assertArrayEquals("The device copy took the place of the edit", edit, local.readBytes())
+        assertTrue("The edit was not sent", await { providerBytes().contentEquals(edit) })
+        assertEquals("Reopening left copies beside the file", listOf(local.name), mirror.list()!!.toList())
     }
 
     @Test

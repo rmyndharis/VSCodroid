@@ -148,17 +148,21 @@
     <string name="workspace_trust_members">Henüz güvenilmeyen şu klasörleri de açar: %1$s</string>
     <string name="workspace_trust_inside">İçinde henüz güvenilmeyen şu klasörler var ve onunla birlikte açılırlar: %1$s</string>
     <string name="workspace_trust_files">~/projects içindeki henüz güvenilmeyen şu yapılandırma dosyalarını da çalıştırır: %1$s</string>
+    <string name="workspace_trust_above">Üst klasörlerdeki henüz güvenilmeyen şu dosya ve paketleri de çalıştırabilir: %1$s</string>
     <string name="workspace_trust_links">İçinde henüz güvenilmeyen yerlere giden şu bağlantılar var: %1$s</string>
     <string name="workspace_trust_unchecked">Bu klasörler çok büyük veya okunamadı, bu yüzden bağlantıları denetlenemiyor: %1$s</string>
     <string name="workspace_trust_unreadable">Bu çalışma alanı dosyası okunamıyor, bu yüzden açtığı klasörler denetlenemiyor. Dosyayı düzeltip yeniden açın.</string>
     <string name="workspace_trust_title">%1$s klasörü açılsın mı?</string>
     <string name="workspace_trust_message">Bir klasörü açmak, içindeki dosyalardan kod çalıştırabilir; örneğin düzenleyici ve linter yapılandırması. Yalnızca güvendiğiniz kaynaklardaki klasörleri açın.</string>
     <string name="workspace_trust_open">Güven ve aç</string>
+    <string name="file_trust_title">%1$s çevresindeki dosyalara güvenilsin mi?</string>
+    <string name="file_trust_message">Bu dosyayı açmak, kendi klasöründeki ve üst klasörlerdeki henüz güvenilmeyen şu dosya ve paketleri çalıştırabilir: %1$s\n\nYalnızca güvendiğiniz kaynaklardan gelenlere güvenin. Aksi halde dosya uzantılar olmadan açılır.</string>
+    <string name="file_trust_without_extensions">Uzantılar olmadan aç</string>
     <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
          trusted arrived in `~/projects` while the editor had it open and a minute of tries could
          not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
          confirm before it closes, hold the page until the person acts. The tries go on. -->
-    <string name="projects_reload_waits">~/projects klasörüne henüz güvenilmeyen bir klasör geldi. Kaydedilmemiş değişiklikler gibi engelleyen bir şey kalmadığında düzenleyici yeniden yüklenip bu klasörü soracak. Hemen sorulması için değişikliklerinizi kaydedin veya pencereyi yeniden yükleyin.</string>
+    <string name="projects_reload_waits">~/projects klasörüne veya açık klasörün üst klasörlerinden birine henüz güvenilmeyen bir öğe geldi. Kaydedilmemiş değişiklikler gibi engelleyen bir şey kalmadığında düzenleyici yeniden yüklenip bunu soracak. Hemen sorulması için değişikliklerinizi kaydedin veya pencereyi yeniden yükleyin.</string>
     <string name="tls_blocked_hostname">%1$s engellendi: sertifikadaki ad bu adresle eşleşmiyor.</string>
     <string name="tls_blocked_date">%1$s engellendi: sertifikasının süresi dolmuş veya henüz geçerli değil.</string>
     <string name="tls_blocked_invalid">%1$s engellendi: sertifikası doğrulanamadı.</string>
@@ -360,8 +364,6 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">Bu yerel kopya, cihaz klasörüne hiç aktarılmamış dosyalar içerebilir. Devam etmeden önce gereken dosyaları başka bir yere kaydedin ve bu kopyayı kullanan işleri durdurun. Kaldırma işlemi geri alınamaz.</string>
-    <!-- Confirmation when every local file matches the device folder. -->
-    <string name="saf_mirror_clean_copy">Bu yerel kopyadaki tüm dosyalar cihaz klasörüyle eşleşiyor. Kaldırıldığında eşitlenen dosyalar kaybolmadan depolama alanı açılır.</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->
@@ -496,6 +498,11 @@
     <string name="toolchain_codex_description">Codex uzantısı ve codex komutu için Codex ajan motoru</string>
     <string name="toolchain_copilot_description">GitHub Copilot Chat uzantısı. Yükledikten veya kaldırdıktan sonra sunucuyu yeniden başlatın.</string>
     <string name="toolchain_copilot_restart_banner">GitHub Copilot Chat değişikliklerini uygulamak için sunucuyu yeniden başlatın.</string>
+    <!-- Said once on the splash screen, by the update that took GitHub Copilot Chat out of the app
+         or that needs another version of it than the one installed. The quoted words are the title
+         of the command in the bundled saf-bridge extension (package.nls*.json), as the palette
+         shows it in this language. -->
+    <string name="copilot_off_after_update">Bu güncellemeden sonra GitHub Copilot Chat kapalı. Kullanmak için Komut Paleti\'nden \"VSCodroid: Araç zincirlerini yönet\" komutunu çalıştırıp oradan yükleyin.</string>
     <string name="toolchain_restart_server">Sunucuyu yeniden başlat</string>
     <string name="toolchain_server_restarting">Sunucu yeniden başlatılıyor…</string>
 

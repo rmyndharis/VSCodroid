@@ -129,6 +129,13 @@ class SafRenamePairingTest {
     }
 
     @Test
+    fun `the last to leave with the arriving one's identity is the source`() {
+        // The kernel gives the number of a folder that is gone to the next one made, and tells of the two halves of a
+        // rename one after the other.
+        assertEquals("a", sourceFor("b", vanished("gone", ago = 50, identity = 1), vanished("a", ago = 5, identity = 1), arriving = 1))
+    }
+
+    @Test
     fun `a half that carries no identity is judged by the window and the count`() {
         // A directory past the watch limit has none recorded, and an arrival already moved on cannot be read.
         assertEquals("util", sourceFor("helpers", vanished("util", ago = 5), arriving = "helpers"))

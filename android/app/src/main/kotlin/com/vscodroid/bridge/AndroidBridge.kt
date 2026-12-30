@@ -660,6 +660,10 @@ class AndroidBridge(
      * nobody can vouch for is asked about.
      */
     private val folderIsTrusted: (String) -> Boolean = { false },
+    /** Whether the file at a path opens with nothing to ask about, for [fileOpensWithoutQuestion]; like [folderIsTrusted]. */
+    private val fileIsTrusted: (String) -> Boolean = { false },
+    /** Asks the person about the file at a path, for [askAboutFile]. */
+    private val onAskAboutFile: (String) -> Unit = {},
 ) {
     private val tag = "AndroidBridge"
 
@@ -1085,6 +1089,33 @@ class AndroidBridge(
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * Whether the file at [path], absolute, may open in the editor with nothing to ask about.
+     *
+     * A file opens without its folder, by Open File or from an extension, and what the extensions run for it
+     * is then in folders nobody was asked about. Patch 0064 asks here before a file opens and, on false, has
+     * the person asked ([askAboutFile]). While the answer is false the page keeps the file from the
+     * extensions, so false is the safe answer to anything that is not a path. A few names in each folder
+     * above the file are read while the page waits for this call.
+     */
+    @JavascriptInterface
+    fun fileOpensWithoutQuestion(authToken: String, path: String): Boolean {
+        if (!security.validateToken(authToken)) return false
+        return path.startsWith('/') && fileIsTrusted(path)
+    }
+
+    /**
+     * Has the person asked about the file at [path]. The answer is in [fileOpensWithoutQuestion] once the
+     * page is told that the question is over, by a `vscodroid-file-answered` event on its window. False when
+     * nobody is asked, and then no event comes.
+     */
+    @JavascriptInterface
+    fun askAboutFile(authToken: String, path: String): Boolean {
+        if (!security.validateToken(authToken) || !path.startsWith('/')) return false
+        onAskAboutFile(path)
+        return true
     }
 
     /**

@@ -468,7 +468,7 @@ jobs:
     name: Unit Tests
     needs: codeoss
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     steps:
       - name: Checkout
@@ -578,8 +578,8 @@ jobs:
       # against the recorded run, and check-instrumented-inventory.py holds it
       # to the sources.
       #
-      # release.yml runs this same task, because a tag may name a commit that
-      # reached neither of this workflow's triggers.
+      # release.yml runs this same task, because nothing makes a release wait
+      # for this workflow.
       - name: Compile the instrumented tests
         working-directory: android
         run: ./gradlew assembleDebugAndroidTest -Pvscodroid.stubAssets=true

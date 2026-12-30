@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the release workflow's actual version extraction against Gradle fixtures."""
 
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -122,6 +123,88 @@ class ReleaseVersionsTest(unittest.TestCase):
         result = self.on_main("B", remote=None)
         self.assertNotEqual(0, result.returncode)
         self.assertIn("no origin/main", result.stdout + result.stderr)
+
+
+class TestedReleaseTest(unittest.TestCase):
+    """The step that finds the build a tag publishes, run against a repository and a `gh` of its own."""
+
+    APK = "android/app/build/outputs/apk/release/app-release.apk"
+    GH = """#!/bin/bash
+case "$1 $2" in
+    "run list") cat "$FIXTURE/runs" ;;
+    "run download") cp -R "$FIXTURE/$3" "$7" ;;
+    *) echo "Unexpected call: $*" >&2; exit 97 ;;
+esac
+"""
+
+    def publish(self, *runs, after_the_record=False):
+        """Runs newest first: the commit each was built from ("old", "tested" or a commit id) and its APK, or None for
+        a run whose artifact is gone. HEAD holds the record of a device run of the APK b"tested". Answers the step's
+        result and the APK it leaves for the publishing jobs."""
+        start = SOURCE.index("        run: |\n", SOURCE.index("      - name: Fetch the release a device ran\n"))
+        script = SOURCE[start:SOURCE.index("\n      - name: ", start)].splitlines()[1:]
+        with tempfile.TemporaryDirectory() as directory:
+            root, fixture = Path(directory) / "repo", Path(directory) / "fixture"
+            root.mkdir()
+            fixture.mkdir()
+
+            def git(*args):
+                return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True,
+                                      env=ENV).stdout.strip()
+
+            git("init", "-q")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            commits = {}
+
+            def commit(name, file, text):
+                (root / file).write_text(text)
+                git("add", "--", file)
+                git("commit", "-qm", name)
+                commits[name] = git("rev-parse", "HEAD")
+
+            commit("old", "app", "1")
+            commit("tested", "app", "2")
+            commit("record", "DEVICE_RUN_RECORD", f"[minified]\napk-sha256 {hashlib.sha256(b'tested').hexdigest()}\n")
+            if after_the_record:
+                commit("later", "app", "3")
+            for number, (_, apk) in enumerate(runs):
+                if apk is not None:
+                    (fixture / str(number) / self.APK).parent.mkdir(parents=True)
+                    (fixture / str(number) / self.APK).write_bytes(apk)
+            (fixture / "runs").write_text("".join(f"{number}:{commits.get(built_from, built_from)}\n"
+                                                  for number, (built_from, _) in enumerate(runs)))
+            (fixture / "gh").write_text(self.GH)
+            (fixture / "gh").chmod(0o755)
+            result = subprocess.run(
+                ["bash", "-e", "-c", "\n".join(line[10:] for line in script)], cwd=root, capture_output=True, text=True,
+                env={**ENV, "PATH": f"{fixture}{os.pathsep}{os.environ['PATH']}", "FIXTURE": str(fixture)},
+            )
+            apk = root / "artifacts" / self.APK
+            return result, apk.read_bytes() if apk.exists() else None
+
+    def test_a_tag_publishes_the_build_the_device_ran(self):
+        for runs in (
+            [("tested", b"tested")],
+            # A newer run of another tree, of a commit this clone has never seen, a second build of the tested tree
+            # and one that is no longer kept: each is passed over.
+            [("old", b"tested"), ("tested", b"tested")],
+            [("0" * 40, b"tested"), ("tested", b"tested")],
+            [("tested", b"built again"), ("tested", b"tested")],
+            [("tested", None), ("tested", b"tested")],
+        ):
+            result, apk = self.publish(*runs)
+            self.assertEqual(0, result.returncode, (runs, result.stdout + result.stderr))
+            self.assertEqual(b"tested", apk, runs)
+            self.assertIn(f"Run {len(runs) - 1} built ", result.stdout, runs)
+
+    def test_a_tag_no_device_run_stands_behind_publishes_nothing(self):
+        for runs in ([], [("old", b"tested")], [("tested", b"built again")], [("tested", None)]):
+            result, _ = self.publish(*runs)
+            self.assertNotEqual(0, result.returncode, runs)
+            self.assertIn("No finished dry run of this tree", result.stdout, runs)
+        result, _ = self.publish(("tested", b"tested"), after_the_record=True)
+        self.assertNotEqual(0, result.returncode, "a change made after the device run was published with its build")
 
 
 class ReleaseAssetNamingTest(unittest.TestCase):

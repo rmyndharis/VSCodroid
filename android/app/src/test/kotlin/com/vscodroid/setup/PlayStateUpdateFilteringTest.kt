@@ -4,10 +4,13 @@ import android.content.Context
 import android.content.pm.InstallSourceInfo
 import android.content.pm.PackageManager
 import android.os.StatFs
+import com.google.android.gms.tasks.OnSuccessListener
+import com.google.android.gms.tasks.Task
 import com.google.android.play.core.assetpacks.AssetPackManager
 import com.google.android.play.core.assetpacks.AssetPackManagerFactory
 import com.google.android.play.core.assetpacks.AssetPackState
 import com.google.android.play.core.assetpacks.AssetPackStateUpdateListener
+import com.google.android.play.core.assetpacks.AssetPackStates
 import com.google.android.play.core.assetpacks.model.AssetPackErrorCode
 import com.google.android.play.core.assetpacks.model.AssetPackStatus
 import com.vscodroid.util.Logger
@@ -27,6 +30,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -150,6 +155,23 @@ class PlayStateUpdateFilteringTest {
         listeners.toList().forEach { it.onStateUpdate(state) }
     }
 
+    /** What Play says of the C/C++ pack when it is asked, each time at once, or as the returned call is made. */
+    private fun playAnswers(status: Int, later: Boolean = false): () -> Unit {
+        val answers = mockk<AssetPackStates> {
+            every { packStates() } returns mapOf("toolchain_cpp" to packState("toolchain_cpp", status))
+        }
+        val asked = mutableListOf<OnSuccessListener<in AssetPackStates>>()
+        val task = mockk<Task<AssetPackStates>>()
+        every { task.addOnSuccessListener(any()) } answers {
+            val listener = firstArg<OnSuccessListener<in AssetPackStates>>()
+            if (later) asked += listener else listener.onSuccess(answers)
+            task
+        }
+        every { task.addOnFailureListener(any()) } returns task
+        every { packManager.getPackStates(any()) } returns task
+        return { asked.forEach { it.onSuccess(answers) } }
+    }
+
     @Test
     fun `Play NOT_INSTALLED emitted after removePack does not clear an installed C++ card`() {
         val delivery = deliverCppPack()
@@ -205,6 +227,7 @@ class PlayStateUpdateFilteringTest {
         m.install("toolchain_cpp")
 
         emit(packState("toolchain_cpp", AssetPackStatus.DOWNLOADING, 40L, 100L))
+        playAnswers(AssetPackStatus.DOWNLOADING)
         // Simulate a delayed NOT_INSTALLED broadcast from an earlier removePack.
         emit(packState("toolchain_cpp", AssetPackStatus.NOT_INSTALLED))
 
@@ -250,12 +273,105 @@ class PlayStateUpdateFilteringTest {
         m.install("toolchain_cpp")
 
         emit(packState("toolchain_cpp", AssetPackStatus.DOWNLOADING, 30L, 100L))
+        playAnswers(AssetPackStatus.DOWNLOADING)
         emit(packState("toolchain_cpp", 9999))
 
         assertEquals(listOf(AssetPackStatus.DOWNLOADING), events.toList())
         val card = cardState.card("toolchain_cpp")
         assertEquals(30, card.progressPercent)
         assertEquals(ToolchainAction.CANCEL, card.action)
+    }
+
+    /** The first-run row of such a pack stayed at "Waiting", with every toolchain behind it, until the person cancelled. */
+    @ParameterizedTest
+    @ValueSource(ints = [AssetPackStatus.NOT_INSTALLED, AssetPackStatus.UNKNOWN, 9999])
+    fun `a request Play has dropped ends as failed and can be made again`(said: Int) {
+        val events = Collections.synchronizedList(mutableListOf<Pair<Int, ToolchainFailure?>>())
+        val m = manager()
+        m.onStateChange = { _, status, _, why, _ -> events.add(status to why) }
+        m.registerListener()
+        m.install("toolchain_cpp")
+        emit(packState("toolchain_cpp", AssetPackStatus.PENDING))
+
+        playAnswers(AssetPackStatus.NOT_INSTALLED)
+        emit(packState("toolchain_cpp", said))
+
+        assertEquals(
+            listOf(AssetPackStatus.PENDING to null, AssetPackStatus.FAILED to ToolchainFailure.INTERNAL), events.toList(),
+        )
+        m.install("toolchain_cpp")
+        verify(exactly = 2) { packManager.fetch(listOf("toolchain_cpp")) }
+    }
+
+    @Test
+    fun `Play saying that it had dropped a request does not end the one made since`() {
+        val events = Collections.synchronizedList(mutableListOf<Int>())
+        val m = manager()
+        m.onStateChange = { _, status, _, _, _ -> events.add(status) }
+        m.registerListener()
+        m.install("toolchain_cpp")
+        val answer = playAnswers(AssetPackStatus.NOT_INSTALLED, later = true)
+        emit(packState("toolchain_cpp", AssetPackStatus.NOT_INSTALLED))
+        m.cancel("toolchain_cpp")
+        m.install("toolchain_cpp")
+
+        answer()
+
+        assertTrue(events.isEmpty(), "the new request was reported as ended: $events")
+    }
+
+    /** The library tells of the part it was copying as the download was cancelled once it has copied it. */
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `progress of a cancelled download does not bring its card back until it is asked for again`(ownScreen: Boolean) {
+        val cardState = ToolchainCardState(ToolchainCardMode.MANAGER)
+        val m = manager()
+        val screen = if (ownScreen) m else manager()
+        screen.onStateChange = { packName, status, percent, _, transferId ->
+            cardState.updateState(packName, status, percent, transferId)
+        }
+        m.registerListener()
+        screen.registerListener()
+        m.install("toolchain_cpp")
+        emit(packState("toolchain_cpp", AssetPackStatus.TRANSFERRING, 100L, 100L))
+        assertEquals(ToolchainAction.CANCEL, cardState.card("toolchain_cpp").action)
+
+        m.cancel("toolchain_cpp")
+        cardState.updateState("toolchain_cpp", AssetPackStatus.CANCELED, 0)
+        emit(packState("toolchain_cpp", AssetPackStatus.TRANSFERRING, 100L, 100L))
+        assertEquals(ToolchainAction.INSTALL, cardState.card("toolchain_cpp").action)
+
+        m.install("toolchain_cpp")
+        emit(packState("toolchain_cpp", AssetPackStatus.PENDING))
+        assertEquals(ToolchainAction.CANCEL, cardState.card("toolchain_cpp").action)
+    }
+
+    /** Only a download under way can be cancelled on Play: one that had ended, or that it goes on with, is delivered. */
+    @ParameterizedTest
+    @ValueSource(strings = ["queued", "later", "gone", "found"])
+    fun `a toolchain delivered though its download was cancelled is given back and not installed`(delivered: String) {
+        val delivery = deliverCppPack()
+        every { packManager.getPackLocation("toolchain_cpp") } answers {
+            if (delivered == "gone") null else mockk { every { assetsPath() } returns delivery.path }
+        }
+        val events = Collections.synchronizedList(mutableListOf<Int>())
+        val m = manager()
+        m.onStateChange = { _, status, _, _, _ -> events.add(status) }
+        m.registerListener()
+        m.install("toolchain_cpp")
+        val busy = CountDownLatch(1)
+        ioExecutorOf(m).execute { busy.await(5, TimeUnit.SECONDS) }
+
+        if (delivered == "queued") emit(packState("toolchain_cpp", AssetPackStatus.COMPLETED, 100L, 100L))
+        m.cancel("toolchain_cpp")
+        if (delivered == "later" || delivered == "gone") emit(packState("toolchain_cpp", AssetPackStatus.COMPLETED, 100L, 100L))
+        if (delivered == "found") m.reconcileDeliveredPacks()
+        busy.countDown()
+        awaitIo(m)
+
+        assertEquals(emptyList<String>(), m.getInstalledToolchains())
+        assertEquals(listOf(AssetPackStatus.CANCELED), events.toList())
+        verify(atLeast = 1) { packManager.removePack("toolchain_cpp") }
     }
 
     @Test

@@ -214,7 +214,7 @@ class ExternalUrlHandoffTest {
         callbackSecretMatches(offered, AuthTabWindow.nonceFor(requestId))
 
     /**
-     * [AuthTabWindow] is an object and this suite runs in one JVM, so what these
+     * [AuthTabWindow] is an object and the classes share a JVM, so what these
      * cases write through the real API outlives them. mockk's cleanup covers
      * mocks, not that.
      */

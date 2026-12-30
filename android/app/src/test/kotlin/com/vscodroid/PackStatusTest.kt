@@ -73,71 +73,13 @@ class PackStatusTest {
 }
 
 /**
- * Tests for [isCurrentDownload]: the check that decides whether a terminal
- * state is allowed to move the queue.
+ * The wiring the class above cannot reach.
  *
- * This is the invariant the old code never expressed: it deduplicated by pack
- * name, which stops the same pack advancing twice and does nothing about a
- * different pack advancing once. The listener is registered for the app rather
- * than for one fetch, and every queued pack has a progress row, so a state
- * naming a pack that is not the current download reaches the handler.
- *
- * These have the same boundary as the tests above, and it is worth stating twice
- * because the first draft of this comment claimed otherwise: deleting the
- * isCurrentDownload guard from handleDownloadState leaves every test here green,
- * and the rest of the unit suite with them. Measured, with the results directory
- * cleared first. Nothing in this project can *run* a call inside an Activity
- * method -- there is no Robolectric -- so what these pin is the rule;
- * [DownloadStateWiringTest] pins that the code still consults it.
- */
-class CurrentDownloadTest {
-
-    private val queue = listOf("toolchain_ruby", "toolchain_java")
-
-    @Test
-    fun `the pack being downloaded advances the queue`() {
-        assertTrue(isCurrentDownload("toolchain_ruby", queue, 0))
-    }
-
-    @Test
-    fun `a pack still queued behind the current one does not`() {
-        // The skip that mattered: java reporting anything while ruby is
-        // downloading would have stepped over ruby and left it uninstalled,
-        // with its row still reading "installing".
-        assertFalse(isCurrentDownload("toolchain_java", queue, 0))
-    }
-
-    @Test
-    fun `a pack the queue has already passed does not`() {
-        // This is also how a repeat is handled. The first report moves the
-        // index, so a second report for the same pack is no longer current --
-        // no separate bookkeeping needed.
-        assertFalse(isCurrentDownload("toolchain_ruby", queue, 1))
-    }
-
-    @Test
-    fun `nothing advances the queue once it has passed the end`() {
-        // Otherwise a late arrival reaches launchMain() a second time.
-        assertFalse(isCurrentDownload("toolchain_java", queue, queue.size))
-    }
-
-    @Test
-    fun `nothing advances the queue before it has started`() {
-        // downloadNext() starts at -1 and pre-increments.
-        assertFalse(isCurrentDownload("toolchain_go", queue, -1))
-    }
-}
-
-/**
- * The wiring the two classes above cannot reach.
- *
- * Both of them say, correctly, that deleting a guard call from
- * handleDownloadState leaves their own tests green. That is true of every
- * predicate extracted out of an Activity: the rule can be pinned, the call to it
- * cannot, and both failures are silent. Losing the isCurrentDownload call lets a
- * state naming any other pack step the queue over whichever pack is genuinely
- * downloading; losing the isTerminalPackStatus call stops the queue advancing at
- * all and strands first-run setup on the progress screen.
+ * It says, correctly, that deleting the guard call from handleDownloadState
+ * leaves its own tests green. That is true of every predicate extracted out of
+ * an Activity: the rule can be pinned, the call to it cannot, and the failure is
+ * silent. Losing the isTerminalPackStatus call stops the queue advancing at all
+ * and strands first-run setup on the progress screen.
  *
  * Robolectric would run the call and costs more than the gap: a JUnit 4 runner in
  * a module on `useJUnitPlatform()` with no vintage engine, `isIncludeAndroidResources`
@@ -161,11 +103,11 @@ class DownloadStateWiringTest {
     private fun code(body: String) = SourceScan.withoutComments(body)
 
     @Test
-    fun `handleDownloadState still consults both predicates`() {
+    fun `handleDownloadState still asks whether the status is terminal`() {
         val raw = bodyOf("private fun handleDownloadState(")
 
         // The brace matcher is the weak part, so it is bounded rather than trusted:
-        // an extraction that ran to the end of the file would contain both names for
+        // an extraction that ran to the end of the file would contain the name for
         // entirely the wrong reason. Measured on the raw span, not the stripped one --
         // this method is mostly comment, and stripping first would put a correct
         // extraction under the floor. 3,758 characters when this was written, in a
@@ -177,11 +119,6 @@ class DownloadStateWiringTest {
 
         val body = code(raw)
 
-        assertTrue(
-            body.contains("isCurrentDownload("),
-            "handleDownloadState no longer asks whether the pack is the current download, " +
-                "so a state naming any other pack can step the queue over the one downloading",
-        )
         assertTrue(
             body.contains("isTerminalPackStatus("),
             "handleDownloadState no longer asks whether the status is terminal, so the " +

@@ -123,7 +123,8 @@ internal fun FirstRunSetup.setupGitCaBundleImpl() {
             bundle.isFile && (bundle.length() > 0 || storePems?.isEmpty() == true) &&
             bundle.lastModified() >= (caDir?.lastModified() ?: 0) &&
             marker.isFile &&
-            runCatching { marker.readText() }.getOrNull() == fingerprint
+            // NULs in the bundle are text a power cut took, which the fingerprint does not know about.
+            runCatching { marker.readText() == fingerprint && 0.toByte() !in bundle.readBytes() }.getOrDefault(false)
         ) {
             return
         }
@@ -141,7 +142,7 @@ internal fun FirstRunSetup.setupGitCaBundleImpl() {
         // no bundle at all, and either one gets rebuilt next time.
         // A successful empty store is authoritative: copying raw roots would
         // restore trust the owner removed. Only an unavailable provider falls back.
-        val written = writeAtomically(bundle) { out ->
+        val written = writeAtomically(bundle, durable = true) { out ->
             if (storePems != null) {
                 for (pem in storePems) out.write(pem.toByteArray())
             } else {
@@ -166,7 +167,8 @@ internal fun FirstRunSetup.setupGitCaBundleImpl() {
         // the same permanent-staleness failure the atomic write above exists
         // to prevent, arriving by the other door. In this order a crash
         // anywhere leaves the marker absent or disagreeing, which is a
-        // mismatch, which is a rebuild.
+        // mismatch, which is a rebuild. A power cut too, because the bundle
+        // is on the medium by now.
         if (!writeAtomically(marker) { it.write(fingerprint.toByteArray()) }) {
             Logger.w(tag, "Could not record the user-CA fingerprint; the bundle will be rebuilt next launch")
         }
@@ -629,19 +631,21 @@ private fun relinkCopilotAlias(link: File, target: String, tag: String) {
  * Sets up ~/.ssh/ directory, default ssh_config (auto-accept first connection,
  * ed25519 key, keepalive), and correct file permissions. Runs from setup and does
  * not overwrite existing user SSH config; a link whose file has gone is also
- * written through at launch ([repairTruncatedSetupFiles]).
+ * written through at launch ([repairTruncatedSetupFiles]). A ~/.ssh that is a link
+ * is a folder the person keeps elsewhere: the config is written there and nothing
+ * else is changed, and one that leads nowhere is left for them.
  */
 internal fun FirstRunSetup.setupSshDefaultsImpl() {
     val homeDir = context.filesDir.absolutePath + "/home"
     val sshDir = File(homeDir, ".ssh")
-    if (!ensureUnredirectedDir(context.filesDir, sshDir)) {
-        Logger.w(tag, "Could not prepare home/.ssh; path is redirected or not a directory")
+    if (!sshDir.isDirectory && !sshDir.mkdirs()) {
+        Logger.w(tag, "Could not prepare home/.ssh; it is not a directory, or a link to one that is not there")
         return
     }
 
     // Set directory permissions to 700 (owner only)
     try {
-        Os.chmod(sshDir.absolutePath, 448) // 0700 octal = 448 decimal
+        if (!Files.isSymbolicLink(sshDir.toPath())) Os.chmod(sshDir.absolutePath, 448) // 0700 octal = 448 decimal
     } catch (e: Exception) {
         Logger.d(tag, "Failed to chmod .ssh: ${e.message}")
     }
@@ -928,6 +932,7 @@ private fun FirstRunSetup.reconcileNpmrcFile(
             ""
         }
         val carriedOver = existing
+            .replace("\u0000", "") // Where a power cut took text and kept the length.
             .lines()
             .filterNot { ownedLine.containsMatchIn(it) }
             .dropLastWhile { it.isBlank() }
@@ -939,7 +944,7 @@ private fun FirstRunSetup.reconcileNpmrcFile(
         // equal to what was just written to it, so every launch would rewrite an
         // already-correct file for ever.
         if (existing == expectedContent && !isLink) return@holdingWriteLock true
-        val ok = writeAtomically(npmrc) { it.write(expectedContent.toByteArray(Charsets.ISO_8859_1)) }
+        val ok = writeAtomically(npmrc, durable = true) { it.write(expectedContent.toByteArray(Charsets.ISO_8859_1)) }
         if (ok) {
             Logger.d(tag, "Updated ${npmrc.name}")
         } else {
@@ -1158,7 +1163,7 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
                             generateSequence(aside.lastModified()) { it + 1 }
                                 .map { File("${aside.path}.$it") }
                                 .first { !it.exists() && !Files.isSymbolicLink(it.toPath()) },
-                        )) && writeAtomically(aside, { Logger.w(tag, it) }) { it.write(bytes ?: ByteArray(0)) }
+                        )) && writeAtomically(aside, { Logger.w(tag, it) }, durable = true) { it.write(bytes ?: ByteArray(0)) }
                         )
                 }
                 // The rewrite is not expected to throw (a failed write is
@@ -1276,21 +1281,24 @@ internal fun FirstRunSetup.repairTruncatedSetupFilesImpl() {
     // writes them only when the app updates, so a folder that came back without the file left
     // tmux windows without .bashrc and the terminal's ssh without its config (it runs bare when
     // the config cannot be read) until the next update. A plain file that is gone is the
-    // person's deletion and is left to setup, as a plain settings.json is.
+    // person's deletion and is left to setup, as a plain settings.json is. One of nothing but
+    // NULs is what a power cut leaves, and setup would keep it for being there.
     for ((file, write) in listOf(
         File(context.filesDir, "home/.ssh/config") to ::writeSshConfig,
         File(context.filesDir, "home/.bash_profile") to ::writeBashProfile,
         File(context.filesDir, "home/.tmux.conf") to ::writeTmuxConf,
     )) {
         holdingWriteLock(file) {
-            if (!Files.isSymbolicLink(file.toPath()) || file.exists()) return@holdingWriteLock
+            val gone = Files.isSymbolicLink(file.toPath()) && !file.exists()
+            val zeroed = file.length() > 0 && runCatching { file.readText().all { it == '\u0000' } }.getOrDefault(false)
+            if (!gone && !zeroed) return@holdingWriteLock
             val written = runCatching { write() }
                 .onFailure { Logger.e(tag, "Writing the file a ${file.name} link names threw", it as? Exception) }
                 .getOrDefault(false)
-            if (written) {
-                Logger.i(tag, "Wrote the file a ${file.name} link names, which had gone")
+            if (!written) {
+                Logger.w(tag, if (gone) linkedFileUnwritten(file) else "Could not write ${file.name}, which holds only NULs")
             } else {
-                Logger.w(tag, linkedFileUnwritten(file))
+                Logger.i(tag, if (gone) "Wrote the file a ${file.name} link names, which had gone" else "Rewrote a ${file.name} of NULs")
             }
         }
     }

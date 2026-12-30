@@ -14,7 +14,9 @@ import android.provider.DocumentsProvider;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -34,6 +36,9 @@ public final class SafDocumentsProvider extends DocumentsProvider {
     private volatile CountDownLatch readRelease = new CountDownLatch(0);
     private final AtomicInteger deleteCalls = new AtomicInteger();
     private volatile boolean failDirectoryListing;
+    /** Whether a write goes through a pipe, and then whether what came through it is lost instead of stored. */
+    private volatile boolean pipeWrites;
+    private volatile boolean losePipedWrites;
 
     @Override
     public boolean onCreate() {
@@ -138,6 +143,7 @@ public final class SafDocumentsProvider extends DocumentsProvider {
         File file = FILE_NAME.equals(documentId) ? document() : directoryDocument(documentId);
         if (mode.contains("w")) {
             writeOpens.incrementAndGet();
+            if (pipeWrites) return pipeInto(file);
         } else {
             CountDownLatch release = readRelease;
             readEntered.countDown();
@@ -153,13 +159,36 @@ public final class SafDocumentsProvider extends DocumentsProvider {
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode));
     }
 
+    /** A write end whose bytes are stored in {@code file}, or lost, only once the writer has closed it, as an upload is. */
+    private ParcelFileDescriptor pipeInto(File file) throws FileNotFoundException {
+        boolean lose = losePipedWrites;
+        try {
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+            new Thread(() -> {
+                File taken = new File(getContext().getCacheDir(), "piped-" + System.nanoTime());
+                try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
+                    Files.copy(in, taken.toPath());
+                    if (!lose) Files.move(taken.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException exception) {
+                    throw new IllegalStateException("The fixture could not take a piped write", exception);
+                } finally {
+                    taken.delete();
+                }
+            }).start();
+            return pipe[1];
+        } catch (IOException exception) {
+            throw new FileNotFoundException(exception.getMessage());
+        }
+    }
+
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
         if (!"reset".equals(method) && !"read".equals(method) && !"stats".equals(method)
                 && !"blockRead".equals(method) && !"releaseRead".equals(method)
                 && !"directoryReset".equals(method) && !"directoryAdd".equals(method)
                 && !"directoryEdit".equals(method) && !"directoryRead".equals(method)
-                && !"directoryStats".equals(method) && !"directoryFailListing".equals(method)) {
+                && !"directoryStats".equals(method) && !"directoryFailListing".equals(method)
+                && !"pipeWrites".equals(method)) {
             return super.call(method, arg, extras);
         }
         try {
@@ -181,6 +210,7 @@ public final class SafDocumentsProvider extends DocumentsProvider {
                     }
                     clearDirectory();
                     failDirectoryListing = false;
+                    pipeWrites = false;
                     if (extras != null && extras.getBoolean("empty")) {
                         Files.deleteIfExists(file.toPath());
                     } else {
@@ -217,6 +247,10 @@ public final class SafDocumentsProvider extends DocumentsProvider {
                     break;
                 case "directoryFailListing":
                     failDirectoryListing = true;
+                    break;
+                case "pipeWrites":
+                    pipeWrites = true;
+                    losePipedWrites = extras != null && extras.getBoolean("lose");
                     break;
                 case "read":
                     result.putByteArray("bytes", Files.readAllBytes(file.toPath()));

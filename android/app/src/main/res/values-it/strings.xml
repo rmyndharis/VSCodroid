@@ -148,17 +148,21 @@
     <string name="workspace_trust_members">Apre anche queste cartelle, non ancora considerate attendibili: %1$s</string>
     <string name="workspace_trust_inside">Contiene queste cartelle, non ancora considerate attendibili, che si aprono con essa: %1$s</string>
     <string name="workspace_trust_files">Esegue anche questi file di configurazione di ~/projects, non ancora considerati attendibili: %1$s</string>
+    <string name="workspace_trust_above">Può anche eseguire questi file e pacchetti delle cartelle superiori, non ancora considerati attendibili: %1$s</string>
     <string name="workspace_trust_links">Contiene questi collegamenti, che portano a posizioni non ancora considerate attendibili: %1$s</string>
     <string name="workspace_trust_unchecked">Queste cartelle sono troppo grandi o non è stato possibile leggerle, quindi i loro collegamenti non possono essere verificati: %1$s</string>
     <string name="workspace_trust_unreadable">Impossibile leggere questo file dell\'area di lavoro, quindi le cartelle che apre non possono essere verificate. Correggi il file, poi aprilo di nuovo.</string>
     <string name="workspace_trust_title">Aprire la cartella %1$s?</string>
     <string name="workspace_trust_message">L\'apertura di una cartella può eseguire codice dai file al suo interno, come la configurazione dell\'editor e del linter. Apri solo cartelle provenienti da fonti attendibili.</string>
     <string name="workspace_trust_open">Considera attendibile e apri</string>
+    <string name="file_trust_title">Considerare attendibili i file intorno a %1$s?</string>
+    <string name="file_trust_message">L\'apertura di questo file può eseguire questi file e pacchetti della sua cartella e delle cartelle superiori, non ancora considerati attendibili: %1$s\n\nConsidera attendibile solo ciò che proviene da fonti attendibili. Altrimenti il file si apre senza estensioni.</string>
+    <string name="file_trust_without_extensions">Apri senza estensioni</string>
     <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
          trusted arrived in `~/projects` while the editor had it open and a minute of tries could
          not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
          confirm before it closes, hold the page until the person acts. The tries go on. -->
-    <string name="projects_reload_waits">In ~/projects è arrivata una cartella non ancora considerata attendibile. L\'editor si ricarica per chiedere di essa appena nulla lo impedisce, ad esempio modifiche non salvate. Per ricevere subito la domanda, salva le modifiche o ricarica la finestra.</string>
+    <string name="projects_reload_waits">In ~/projects o in una cartella superiore a quella aperta è arrivato qualcosa di non ancora considerato attendibile. L\'editor si ricarica per chiedere conferma appena nulla lo impedisce, ad esempio modifiche non salvate. Per ricevere subito la domanda, salva le modifiche o ricarica la finestra.</string>
     <string name="tls_blocked_hostname">Bloccato %1$s: certificato emesso per un altro nome host.</string>
     <string name="tls_blocked_date">Bloccato %1$s: certificato scaduto o non ancora valido.</string>
     <string name="tls_blocked_invalid">Bloccato %1$s: impossibile convalidare il certificato.</string>
@@ -365,8 +369,6 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">Questa copia locale potrebbe contenere file mai trasferiti nella cartella del dispositivo. Salva altrove i file necessari e interrompi il lavoro sulla copia prima di continuare. La rimozione non può essere annullata.</string>
-    <!-- Confirmation when every local file matches the device folder. -->
-    <string name="saf_mirror_clean_copy">Tutti i file in questa copia locale corrispondono alla cartella del dispositivo. Rimuoverla libera spazio di archiviazione senza perdere alcun file sincronizzato.</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->
@@ -504,6 +506,11 @@
     <string name="toolchain_codex_description">Motore dell\'agente Codex per l\'estensione Codex e il comando codex</string>
     <string name="toolchain_copilot_description">Estensione GitHub Copilot Chat. Riavvia il server dopo l\'installazione o la rimozione.</string>
     <string name="toolchain_copilot_restart_banner">Riavvia il server per applicare le modifiche di GitHub Copilot Chat.</string>
+    <!-- Said once on the splash screen, by the update that took GitHub Copilot Chat out of the app
+         or that needs another version of it than the one installed. The quoted words are the title
+         of the command in the bundled saf-bridge extension (package.nls*.json), as the palette
+         shows it in this language. -->
+    <string name="copilot_off_after_update">GitHub Copilot Chat è disattivato dopo questo aggiornamento. Per usarlo, esegui \"VSCodroid: Gestisci le toolchain\" dal Riquadro comandi e installalo da lì.</string>
     <string name="toolchain_restart_server">Riavvia server</string>
     <string name="toolchain_server_restarting">Riavvio del server…</string>
 

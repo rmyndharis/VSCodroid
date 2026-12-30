@@ -204,10 +204,10 @@ jobs:
             git archive "$TAG" whatsnew | tar -x -C release-assets
             whatsnew_dir="release-assets/whatsnew"
           else
-            echo "note: tag $TAG predates whatsnew/; using whatsnew/ from $GITHUB_REF_NAME"
+            echo "note: tag $TAG predates whatsnew/; using whatsnew/ from $GITHUB_REF_NAME, which must name $TAG"
             whatsnew_dir="whatsnew"
           fi
-          python3 scripts/check-play-whatsnew.py "$whatsnew_dir"
+          python3 scripts/check-play-whatsnew.py "$whatsnew_dir" "${TAG#v}"
 
           {
             echo "version_name=${TAG#v}"

@@ -36,8 +36,9 @@ Eight assertions:
     `continue-on-error` that ALLOWED_CONDITIONS does not list. They only check
     something, so a workflow that has lost one, or skips it, parses, loads and
     runs green, and none of the rules above can see an absence. In release.yml the
-    check of the device run record has to be the step right after checkout, so that a
-    tag and a dry run are refused for it before anything is built;
+    check of the device run record has to be the step right after checkout, in the job
+    of the tag and in the job of the build, so that both are refused for it before
+    anything is fetched or built;
   * a publish never reads the tarball cache: build-vscode-oss.yml hands the
     shared build `fresh: true`, and that build skips its cache when given it;
   * every `apt-get update` runs under `timeout <seconds>` in a step with
@@ -318,6 +319,7 @@ REQUIRED_STEPS = {
         "Require every artifact, and report its size",
         "Name release downloads with tag",
         "Generate checksums",
+        "Fetch the release a device ran",
         "Upload AAB and native symbols to Google Play",
     ),
 }
@@ -335,7 +337,9 @@ ALLOWED_CONDITIONS = {
         "Publish immutable commit-scoped server archive": "steps.before.outputs.immutable_exists != 'true'",
     },
     "release.yml": {
-        "Check the tag matches the app version": "github.event_name == 'push'",
+        # A tag publishes the files of a run started by hand, which is the only one that builds.
+        "tested-release": "github.event_name == 'push'",
+        "build-release": "github.event_name == 'workflow_dispatch'",
         "Remove the decoded keystore": "always()",
         # The publishing job, whose gate the fourth rule asks about as well.
         "github-release": "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
@@ -460,19 +464,26 @@ def conditioned_steps(name, doc, wanted):
 # The check that a device has run what is about to ship comes right after the checkout, ahead of the tag check and of
 # everything that takes time, so that a tag and a dry run both go red for it before anything is built.
 FIRST_GATE = "Check device runs at minSdk and targetSdk certify this tree"
+FIRST_GATE_RUNS = {
+    "tested-release": "python3 scripts/check-device-run-record.py --tag",
+    "build-release": "python3 scripts/check-device-run-record.py",
+}
 
 
 def first_gate_problems(doc):
-    """Complaints when FIRST_GATE is not the step after checkout in release.yml's build-release job."""
-    steps = ((doc.get("jobs") or {}).get("build-release") or {}).get("steps") or []
-    expected = "python3 scripts/check-device-run-record.py ${{ github.event_name == 'push' && '--tag' || '' }}"
-    if len(steps) > 1 and str(steps[0].get("uses", "")).startswith("actions/checkout@") \
-            and steps[1].get("name") == FIRST_GATE:
-        if steps[1] == {"name": FIRST_GATE, "run": expected}:
-            return []
-        return [f"release.yml must run {expected} unconditionally after checkout"]
-    return [f"release.yml: {FIRST_GATE!r} is not the step right after checkout in job build-release, so something "
-            f"that takes time or touches a secret can run before a tag with no device run behind it is refused"]
+    """Complaints when FIRST_GATE is not the step after checkout in the two jobs of release.yml that start a release."""
+    bad = []
+    for job, expected in FIRST_GATE_RUNS.items():
+        steps = ((doc.get("jobs") or {}).get(job) or {}).get("steps") or []
+        if len(steps) > 1 and str(steps[0].get("uses", "")).startswith("actions/checkout@") \
+                and steps[1].get("name") == FIRST_GATE:
+            if steps[1] != {"name": FIRST_GATE, "run": expected}:
+                bad.append(f"release.yml: job {job} must run {expected} unconditionally after checkout")
+        else:
+            bad.append(f"release.yml: {FIRST_GATE!r} is not the step right after checkout in job {job}, so something "
+                       f"that takes time or touches a secret can run before a tag with no device run behind it is "
+                       f"refused")
+    return bad
 
 
 def verification_problems(name, doc):
@@ -798,8 +809,8 @@ def play_publish_gate_problems(doc):
         )
     needs = job.get("needs") or []
     needs_set = {needs} if isinstance(needs, str) else set(needs)
-    if not {"build-release", "github-release"} <= needs_set:
-        bad.append("release.yml: job play-release must need both build-release and github-release")
+    if not {"tested-release", "github-release"} <= needs_set:
+        bad.append("release.yml: job play-release must need both tested-release and github-release")
     return bad
 
 
@@ -1056,21 +1067,23 @@ def self_test() -> int:
     if first_gate_problems(docs["release.yml"]):
         print("  FAIL   self-test: release.yml's first gate was refused where it stands")
         return 1
-    moved = copy.deepcopy(docs["release.yml"])
-    steps = moved["jobs"]["build-release"]["steps"]
-    steps[1], steps[2] = steps[2], steps[1]
-    gone = without_step(docs["release.yml"], FIRST_GATE)
-    if not first_gate_problems(moved) or not first_gate_problems(gone):
-        print("  FAIL   self-test: a device run check that is not the step after checkout was admitted")
+    if len(first_gate_problems(without_step(docs["release.yml"], FIRST_GATE))) != len(FIRST_GATE_RUNS):
+        print("  FAIL   self-test: a release job without the device run check was admitted")
         return 1
-    for changes in ({"run": "true"}, {"run": "python3 scripts/check-device-run-record.py --self-test"},
-                    {"run": "python3 scripts/check-device-run-record.py"},
-                    {"if": "false"}, {"continue-on-error": True}):
-        edited = copy.deepcopy(docs["release.yml"])
-        edited["jobs"]["build-release"]["steps"][1].update(changes)
-        if not first_gate_problems(edited):
-            print(f"  FAIL   self-test: a release could skip the device check with {changes!r}")
+    for job, other in zip(FIRST_GATE_RUNS, reversed(FIRST_GATE_RUNS.values())):
+        moved = copy.deepcopy(docs["release.yml"])
+        steps = moved["jobs"][job]["steps"]
+        steps[1], steps[2] = steps[2], steps[1]
+        if not first_gate_problems(moved):
+            print(f"  FAIL   self-test: a device run check that is not the step after checkout was admitted in {job}")
             return 1
+        for changes in ({"run": "true"}, {"run": "python3 scripts/check-device-run-record.py --self-test"},
+                        {"run": other}, {"if": "false"}, {"continue-on-error": True}):
+            edited = copy.deepcopy(docs["release.yml"])
+            edited["jobs"][job]["steps"][1].update(changes)
+            if not first_gate_problems(edited):
+                print(f"  FAIL   self-test: {job} could skip the device check with {changes!r}")
+                return 1
     print("  ok     self-test: a moved, missing or disabled device check is refused")
 
     refreshing = sorted(name for name, doc in docs.items() if any(
@@ -1223,7 +1236,7 @@ def self_test() -> int:
         ("play-release without if", lambda d: d["jobs"]["play-release"].pop("if", None)),
         ("play-release with wrong environment", lambda d: d["jobs"]["play-release"].update(environment="other")),
         ("play-release with contents: write", lambda d: d["jobs"]["play-release"]["permissions"].update(contents="write")),
-        ("play-release without github-release dependency", lambda d: d["jobs"]["play-release"].update(needs=["build-release"])),
+        ("play-release without github-release dependency", lambda d: d["jobs"]["play-release"].update(needs=["tested-release"])),
     ):
         edited = copy.deepcopy(every["release.yml"])
         edit(edited)

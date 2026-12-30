@@ -17,7 +17,7 @@ one API level and holds:
   * the git TREE/BLOB/glob ids of android/app/src/main, android/app/src/androidTest,
     android/app/build.gradle.kts, android/gradle/libs.versions.toml, scripts/*.c,
     scripts/exec-table-row.h, scripts/termux-exec.patch, scripts/download-extensions.sh,
-    scripts/download-npm.sh, and wheelhouse.json. Git object
+    scripts/download-npm.sh, wheelhouse.json and the files of PACKAGING. Git object
     ids, unlike a commit id, survive a squash merge, so a record made on a branch holds on
     main when those inputs did not change;
   * the server the run was made against: the name and sha256 of the tarball in server/, which
@@ -32,7 +32,7 @@ Only `--write` makes it, and it refuses unless the run was clean and whole: Grad
 (device-test.sh asks for no record otherwise), no test failed or errored, the number of tests is
 the number of `@Test` in the sources (the count check-instrumented-inventory.py keeps), no more
 than the two tests that skip by design skipped and any skipped test the results name is one of
-them, the device is arm64, nothing under the two trees is uncommitted (staged, unstaged or
+them, the device is arm64, nothing it certifies is uncommitted (staged, unstaged or
 untracked: the APK that ran is built from the working tree, the record names the commit), and
 the server in server/ is the pinned one and is what the packaged assets were copied from.
 It is not a signature. A person set on lying can write the file; what it stops is the release
@@ -65,6 +65,12 @@ PACKAGES = "DEVICE_RUN_PACKAGES"
 GRADLE = "android/app/build.gradle.kts"
 KEEP_RULES = "android/app/proguard-rules.pro"
 HEADER = "# VSCodroid device run record. Written by scripts/device-test.sh --instrumented. Do not edit."
+# What else the APK is packaged from. The server tree is not named: the record holds its digest.
+PACKAGING = (
+    "VSCODE_LOC_COMMIT", "android/*.kts", "android/gradle.properties", "android/gradle/wrapper/*", "licenses/*",
+    "scripts/build-*.sh", "scripts/build-nls-bundles.py", "scripts/download-*.sh", "scripts/fetch-vscode-oss.sh",
+    "scripts/gen-*.py", "scripts/lib/*.sh", "scripts/package-assets.sh", "scripts/patch-*.py",
+)
 # The git objects the record certifies: what the debug APK is built from, and what is run against it.
 TREES = (
     ("main-tree", "android/app/src/main"),
@@ -77,6 +83,7 @@ TREES = (
     ("download-extensions", "scripts/download-extensions.sh"),
     ("download-npm", "scripts/download-npm.sh"),
     ("wheelhouse", "wheelhouse.json"),
+    ("packaging", PACKAGING),
 )
 MINIFIED_TREES = (
     ("main-tree", "android/app/src/main"),
@@ -99,7 +106,7 @@ BASE_PACKAGE_TSVS = (
 NUMBERS = ("tests", "failures", "errors", "skipped", "api")
 FIELDS = ("main-tree", "androidtest-tree", "app-build", "versions",
           "scripts-c", "exec-table-row-h", "termux-exec-patch",
-          "download-extensions", "download-npm", "wheelhouse",
+          "download-extensions", "download-npm", "wheelhouse", "packaging",
           "server-name", "server-sha256",
           "packages-sha256", "tests", "failures", "errors", "skipped", "api", "abi", "device", "date", "commit")
 MINIFIED_FIELDS = ("main-tree", "app-build", "versions", "keep-rules",
@@ -137,19 +144,11 @@ def git(root, *args):
 
 
 def resolve_tree_id(root, target):
-    """Resolve a committed git tree, blob, or glob target deterministically."""
-    if "*" not in target and "?" not in target and "[" not in target:
+    """Resolve a committed git tree, blob, glob target, or a tuple of blobs and globs deterministically."""
+    if isinstance(target, str) and "*" not in target and "?" not in target and "[" not in target:
         return git(root, "rev-parse", f"HEAD:{target}")
-    target_parts = PurePosixPath(target).parts
-    static_parts = []
-    for part in target_parts:
-        if any(ch in part for ch in "*?["):
-            break
-        static_parts.append(part)
-    ls_args = ["ls-tree", "-r", "HEAD"]
-    if static_parts:
-        ls_args.append("/".join(static_parts))
-    listing = git(root, *ls_args)
+    patterns = [PurePosixPath(part).parts for part in ((target,) if isinstance(target, str) else target)]
+    listing = git(root, "ls-tree", "-r", "HEAD")
     if listing is None:
         return None
     rows = []
@@ -158,9 +157,8 @@ def resolve_tree_id(root, target):
             continue
         meta, _, rel = raw.partition("\t")
         rel_parts = PurePosixPath(rel).parts
-        if len(rel_parts) != len(target_parts):
-            continue
-        if not all(fnmatch.fnmatchcase(r, t) for r, t in zip(rel_parts, target_parts)):
+        if not any(len(rel_parts) == len(parts) and all(map(fnmatch.fnmatchcase, rel_parts, parts))
+                   for parts in patterns):
             continue
         parts = meta.split()
         if len(parts) != 3:
@@ -176,7 +174,8 @@ def resolve_tree_id(root, target):
 
 def dirty_status(root, entries, extra_paths):
     """Return porcelain status for tracked trees, blobs, globs, and extra paths."""
-    paths = [target for _, target in entries] + list(extra_paths)
+    paths = [path for _, target in entries for path in ((target,) if isinstance(target, str) else target)]
+    paths += extra_paths
     specs = [
         f":(glob){p}" if any(ch in p for ch in "*?[") else p
         for p in paths
@@ -334,7 +333,8 @@ def check(root=ROOT, tag=False):
         else:
             for run in runs:
                 if head != run[name]:
-                    problems.append(f"API {run['api']}: {tree} is not the tree the run saw: the record holds "
+                    what = tree if isinstance(tree, str) else f"one of {', '.join(tree)}"
+                    problems.append(f"API {run['api']}: {what} is not the tree the run saw: the record holds "
                                     f"{run[name][:12]}, HEAD has {head[:12]}")
     expected = sum(load("check-instrumented-inventory").count_tests(root / "android/app/src/androidTest").values())
     if not expected:
@@ -812,6 +812,11 @@ def self_test() -> int:
         results(root)
         return root
 
+    nameless = [part for part in PACKAGING if resolve_tree_id(ROOT, part) is None]
+    if nameless:
+        print(f"  FAIL   self-test: PACKAGING names what is not in this repository: {', '.join(nameless)}")
+        return 1
+
     def record(root, api="29", abi="arm64-v8a"):
         return write(root, root / "android/app/build/outputs/androidTest-results/connected", api, abi,
                      "fixture/device:16")
@@ -979,6 +984,8 @@ def self_test() -> int:
          moves_on("scripts/download-npm.sh", "#!/bin/bash\nexit 1\n")),
         ("a change to wheelhouse.json", "wheelhouse.json is not the tree",
          moves_on("wheelhouse.json", '{"wheels": ["demo"]}\n')),
+        *((f"a change to {path}", "scripts/patch-*.py is not the tree", moves_on(path, "changed after the run\n"))
+          for path in ("scripts/build-native-addons.sh", "scripts/patch-default-shell.py", "android/gradle.properties")),
         ("a test added", "sources hold 4",
          moves_on("android/app/src/androidTest/kotlin/BTest.kt", "class BTest {\n    @Test fun four() {}\n}\n")),
         ("a server republished and pinned again", "pins",
@@ -1066,6 +1073,8 @@ def self_test() -> int:
          lambda r: put(r, "scripts/download-npm.sh", "#!/bin/bash\necho dirty\n"), {}, 2),
         ("dirty wheelhouse.json", "uncommitted change",
          lambda r: put(r, "wheelhouse.json", '{"dirty": true}\n'), {}, 2),
+        ("a build script that is not committed", "uncommitted change",
+         lambda r: put(r, "scripts/build-native-addons.sh", "#!/bin/bash\n"), {}, 2),
         ("no VSCODE_VERSION", "VSCODE_VERSION cannot be read", lambda r: (r / "VSCODE_VERSION").unlink(), {}, 2),
         ("no server tarball", "is missing: run scripts/fetch-vscode-oss.sh",
          lambda r: (r / f"server/{tarball}").unlink(), {}, 2),

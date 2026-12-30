@@ -117,6 +117,13 @@ class ProcessManager internal constructor(
     private var endedWhenSilent: Process? = null
 
     /**
+     * How long the server that was last ended for its silence, or lost, had not answered: time its process
+     * lived and served nobody, which its uptime must not be credited with. See `NodeService.handleServerCrash`.
+     */
+    @Volatile
+    internal var silentForMs = 0L
+
+    /**
      * The epoch [healthWatchThread] was started for, guarded by [readinessLock]: [probeReadiness] can
      * publish readiness more than once for one run, and one watch is enough.
      */
@@ -2355,10 +2362,10 @@ class ProcessManager internal constructor(
      * tsserver's own `--max-old-space-size` from `typescript.tsserver.maxTsServerMemory`,
      * whose upstream default is 3072 with no reference to device RAM, and
      * tsserver is forked by the Extension Host so nothing here is on its path.
-     * On devices with RAM <= 4 GB (or `isLowRamDevice == true`), setup derives a
+     * On devices with RAM <= 4 GB (or `isLowRamDevice == true`), the app derives a
      * proportional cap via [tsServerMemoryCeilingMb] (`256` on low-RAM devices,
-     * `clamp(totalRamMb / 8, 256, 512)` on <= 4096 MB) and writes it into
-     * `Machine/settings.json` unless the user has already configured that key;
+     * `clamp(totalRamMb / 8, 256, 512)` on <= 4096 MB) and `server.js` makes it
+     * the default of that setting, which a value of the user's still overrides;
      * devices above 4 GB retain upstream's 3072 default.
      */
     private fun heapCeilingForDevice(): Int = try {
@@ -2758,6 +2765,8 @@ class ProcessManager internal constructor(
                 readinessEpoch.get()
             }
             Logger.w(tag, "Adopted editor is gone or stopped answering; treating it as lost")
+            // One that lives is still the recorded one, and the start that follows would wait its silence out again.
+            reapRecordedEditorServer("it stopped answering", editorNote)
             synchronized(readinessLock) {
                 if (!isShuttingDown && readinessEpoch.get() == exitEpoch) {
                     onServerCrashed?.invoke(ADOPTED_SERVER_LOST)
@@ -2818,12 +2827,14 @@ class ProcessManager internal constructor(
     ): Thread = thread(name = name, isDaemon = true) {
         var misses = 0
         var silentSince = 0L
+        var answeredAt = nanoClock()
         try {
             while (owned()) {
                 Thread.sleep(watchIntervalMs)
                 if (!owned()) return@thread
                 if (answering()) {
                     misses = 0
+                    answeredAt = nanoClock()
                     continue
                 }
                 misses++
@@ -2835,6 +2846,7 @@ class ProcessManager internal constructor(
                     }
                     continue
                 }
+                silentForMs = TimeUnit.NANOSECONDS.toMillis(nanoClock() - answeredAt)
                 lost()
                 return@thread
             }

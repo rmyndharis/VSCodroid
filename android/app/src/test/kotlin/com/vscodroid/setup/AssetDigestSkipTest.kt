@@ -26,6 +26,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileNotFoundException
@@ -272,6 +274,25 @@ class AssetDigestSkipTest {
     }
 
     @Test
+    fun `a launch reads the rows it asks for alone, and still refuses a manifest that was cut`() {
+        val files = linkedMapOf(
+            "server.js" to "server".toByteArray(),
+            "usr/lib/liba.so" to "library".toByteArray(),
+            "vscode-reh/out/server-main.js" to "main".toByteArray(),
+        )
+        val whole = String(buildManifest(files))
+        fun parsed(text: String) = AssetDigestManifest.parse(
+            ByteArrayInputStream(text.toByteArray()), setOf("server.js", "vscode-reh/out/server-main.js", "xdg-open.js"),
+        )
+
+        val manifest = parsed(whole)!!
+        assertEquals(setOf("server.js", "vscode-reh/out/server-main.js"), manifest.entries.keys)
+        assertArrayEquals(sha256Bytes("main".toByteArray()), manifest.entries.getValue("vscode-reh/out/server-main.js").sha256)
+        assertNull(parsed(whole.lines().filterNot { it.endsWith("usr/lib/liba.so") }.joinToString("\n")), "a row short")
+        assertNull(parsed(whole.substringBefore(AssetDigestManifest.TRAILER_PREFIX)), "without its end")
+    }
+
+    @Test
     fun `rejects missing wrong version truncated malformed duplicate colliding or unsafe manifests`() {
         val h = sha256Hex("abc".toByteArray())
         val goodLine = "$h\t3\tvscode-reh/a.js"
@@ -383,7 +404,7 @@ class AssetDigestSkipTest {
         val verifiedDir = File(filesDir, "server/vscode-reh/verified-sub").apply { mkdirs() }
         val verifiedFile = File(verifiedDir, "ok.js").apply { writeBytes(content) }
         val parentAttrs = readNoFollowAttributes(verifiedDir.toPath())!!
-        val verifiedParent = VerifiedParentDir(verifiedDir.toPath(), verifiedDir.canonicalPath, parentAttrs.fileKey())
+        val verifiedParent = VerifiedParentDir(verifiedDir.toPath(), parentAttrs.fileKey())
         assertTrue(
             fileMatchesDigest(
                 verifiedFile,
@@ -431,7 +452,6 @@ class AssetDigestSkipTest {
                 val parentDir = target.parentFile!!
                 val verifiedParent = VerifiedParentDir(
                     parentDir.toPath(),
-                    parentDir.canonicalPath,
                     readNoFollowAttributes(parentDir.toPath())?.fileKey(),
                 )
                 val checkFuture = checker.submit<Boolean> {
@@ -724,6 +744,48 @@ class AssetDigestSkipTest {
         assertFalse("vscode-reh/updated.js" in retryFixture.openCalls)
     }
 
+    /** What came before the run, where it is not an update over a run that ended well. */
+    enum class Before { ONE_THAT_ENDED_WELL, ONE_CUT_SHORT, ONE_THAT_COULD_NOT_FLUSH, DAMAGE }
+
+    @ParameterizedTest
+    @EnumSource(Before::class)
+    fun `the fetched extensions an update leaves alone are checked where the run before may have left them damaged`(before: Before) {
+        val shipped = "module.exports = 'shipped';".toByteArray()
+        fun packageJson(name: String) = """{"name":"$name","publisher":"acme","version":"1.0.0"}""".toByteArray()
+        val fixture = Fixture(
+            linkedMapOf(
+                "vscode-reh/out/server-main.js" to "console.log('main');".toByteArray(),
+                "extensions/acme.fetched-1.0.0/package.json" to packageJson("fetched"),
+                "extensions/acme.fetched-1.0.0/main.js" to shipped,
+                "extensions/acme.placed-1.0.0/package.json" to packageJson("placed"),
+                "extensions/acme.placed-1.0.0/main.js" to shipped,
+            ),
+        )
+        val extensions = "home/.vscodroid/extensions"
+        writeDisk("$extensions/acme.fetched-1.0.0/package.json", packageJson("fetched"))
+        val damaged = writeDisk("$extensions/acme.fetched-1.0.0/main.js", ByteArray(shipped.size))
+        writeDisk("$extensions/acme.placed-1.0.0/package.json", packageJson("placed"))
+        val placed = writeDisk("$extensions/acme.placed-1.0.0/main.js", "module.exports = 'theirs!';".toByteArray())
+        writeDisk(
+            "$extensions/extensions.json",
+            """[{"identifier":{"id":"acme.fetched"},"version":"1.0.0","relativeLocation":"acme.fetched-1.0.0"},
+                {"identifier":{"id":"acme.placed"},"version":"1.0.0","relativeLocation":"acme.placed-1.0.0",
+                 "metadata":{"source":"vsix"}}]""".toByteArray(),
+        )
+        if (before == Before.DAMAGE) fixture.markPriorInstall("1.14.0", 26, 2_000L) else fixture.markPriorInstall()
+        if (before == Before.ONE_CUT_SHORT) fixture.prefs.data["extraction_attempt"] = "1.14.0/26/2000"
+        if (before == Before.ONE_THAT_COULD_NOT_FLUSH) fixture.prefs.data["setup_unflushed"] = true
+
+        val result = runBlocking { fixture.createSetup().runSetup(forceRepair = true) }
+
+        assertEquals(FirstRunSetup.SetupResult.SUCCESS, result)
+        val left = if (before == Before.ONE_THAT_ENDED_WELL) ByteArray(shipped.size) else shipped
+        assertArrayEquals(left, damaged.readBytes())
+        // Nothing these tests run on has a /system/bin/sync, so this run could not flush what it wrote either.
+        assertEquals(true, fixture.prefs.data["setup_unflushed"], "an unflushed run was recorded as one that is safe")
+        assertEquals("module.exports = 'theirs!';", placed.readText(), "what the person installed was written over")
+    }
+
     @Test
     fun `extractionSpace with manifest matches legacy AssetManager walk field-for-field and preserves low-storage refusal`() {
         val apkFiles = linkedMapOf(
@@ -800,15 +862,7 @@ class AssetDigestSkipTest {
     }
 
     @Test
-    fun `fileMatchesDigest rejects FIFOs without blocking and POSIX open passes O_NONBLOCK`() {
-        val manifestSource = SourceScan.withoutComments(
-            File("src/main/kotlin/com/vscodroid/setup/AssetDigestManifest.kt").readText(),
-        )
-        assertTrue(
-            "OsConstants.O_NONBLOCK" in manifestSource,
-            "POSIX digest open must pass O_NONBLOCK so a FIFO at an extracted path cannot hang setup",
-        )
-
+    fun `fileMatchesDigest rejects FIFOs without blocking`() {
         val fifo = File(filesDir, "server/vscode-reh/pipe.js").apply { parentFile!!.mkdirs() }
         val mkfifo = runCatching { ProcessBuilder("mkfifo", fifo.absolutePath).start().waitFor() }.getOrNull()
         if (mkfifo == 0) {

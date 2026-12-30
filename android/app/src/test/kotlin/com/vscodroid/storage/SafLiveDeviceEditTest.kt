@@ -2020,6 +2020,29 @@ class SafLiveDeviceEditTest {
     }
 
     /**
+     * A file deleted in the editor that another app deleted too, before the delete read the document or right after.
+     * There is nothing left to keep, and no document that refused to go, and the notice said one of the two.
+     */
+    @ParameterizedTest(name = "before the delete read it: {0}")
+    @ValueSource(booleans = [true, false])
+    fun `a delete of a document another app deleted too says nothing`(beforeTheRead: Boolean) {
+        open()
+        fun deletedElsewhere() {
+            deviceHasDocument = false
+            gone += uris.getValue(docId)
+        }
+        every { DocumentsContract.deleteDocument(any(), any()) } answers { deletedElsewhere(); false }
+        if (beforeTheRead) deletedElsewhere()
+        val file = File(mirror, "notes.txt").apply { delete() }
+
+        engine.handleMirrorEvent(FileObserver.DELETE, file, mirror, treeUri)
+        engine.runWriteBackLoop { false }
+
+        assertEquals(emptyList<File>(), kept, "the person was told the device kept a document it does not have")
+        assertEquals(emptyList<String>(), deleteNotices, "the person was told the device would not delete it")
+    }
+
+    /**
      * A delete must read the device bytes even when metadata cannot answer. The failed read
      * keeps a held save's foreign version, including after the idle turn dropped its hold.
      */

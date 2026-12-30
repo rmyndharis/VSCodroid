@@ -337,19 +337,19 @@ class WorkspaceUrlRoundTripTest {
      */
     @Test
     fun `a closed folder is recorded as closed, from the URL that says so`() {
-        val bridge = SourceScan.withoutComments(
+        val follow = SourceScan.withoutComments(
             SourceScan.body(
                 SourceScan.read("src/main/kotlin/com/vscodroid/MainActivity.kt"),
-                "private fun initBridge(",
+                "private fun followPage(",
             ),
         )
 
-        assertTrue(bridge.contains("emptyWindowUrl(url, serverPort)")) {
+        assertTrue(follow.contains("emptyWindowUrl(url, serverPort)")) {
             "the page-loaded callback no longer asks whether the workbench closed the " +
                 "folder, so the closed state is remembered for as long as the WebView " +
                 "lives and no longer"
         }
-        assertTrue(bridge.contains("rememberWorkspaceFolder(null)")) {
+        assertTrue(follow.contains("rememberWorkspaceFolder(null)")) {
             "nothing clears the remembered folder, so closing it and relaunching puts " +
                 "the user back into the folder they closed"
         }
@@ -357,18 +357,18 @@ class WorkspaceUrlRoundTripTest {
 
     @Test
     fun `a failed selected path clears only the live workspace after the page loads`() {
-        val bridge = SourceScan.withoutComments(
+        val follow = SourceScan.withoutComments(
             SourceScan.body(
                 SourceScan.read("src/main/kotlin/com/vscodroid/MainActivity.kt"),
-                "private fun initBridge(",
+                "private fun followPage(",
             ),
         )
-        val invalid = SourceScan.body(bridge, "else if (isWorkbenchUrl(url, serverPort) &&")
+        val invalid = SourceScan.body(follow, "else if (isWorkbenchUrl(url, serverPort) &&")
         assertTrue(invalid.contains("openWorkspaceFolder = null"))
         assertTrue(invalid.contains("openWorkspaceRoot = null"))
         assertFalse(invalid.contains("rememberWorkspaceFolder("))
         assertFalse(invalid.contains("workspacePrefs"))
-        assertTrue(bridge.contains("workbenchSelection(workspaceQueryFromUrl(url))?.kind"))
+        assertTrue(follow.contains("workbenchSelection(workspaceQueryFromUrl(url))?.kind"))
     }
 
     @Test

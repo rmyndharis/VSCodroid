@@ -4,20 +4,15 @@ on:
   push:
     tags:
       - "v*"
-  # A build the signed artifacts can be exercised by without publishing one.
-  # Nothing else in this repository builds `assembleRelease` or `bundleRelease`
-  # with the real keystore: r8.yml runs the shrinker against a stub tree and
-  # stops short of signing, and build.yml builds debug. So the whole
-  # release-only half -- validateSigningRelease, packageRelease, bundleRelease,
-  # checkBundleSize, the symbol zip, the toolchain ZIPs and their digest
-  # manifest -- was reachable only by pushing a tag, which is to say only by
-  # publishing. A failure there is discovered on the one build that cannot be
-  # taken back.
+  # The build, and the only one: a tag publishes what a dispatched run built and
+  # a device ran, and builds nothing itself (tested-release). Nothing else in this
+  # repository builds `assembleRelease` or `bundleRelease` with the real keystore:
+  # r8.yml runs the shrinker against a stub tree and stops short of signing, and
+  # build.yml builds debug.
   #
   # It cannot publish. `github-release` is the only job that writes anything
-  # outward, and it is gated on `github.event_name == 'push'`; the tag/version
-  # gate at the top of build-release is gated the same way, because there is no
-  # tag on this path to compare against. The gate is on the TRIGGER and not on
+  # outward, and it is gated on `github.event_name == 'push'`, as is the job it
+  # takes its files from. The gate is on the TRIGGER and not on
   # the ref, and that distinction is the whole guarantee: a workflow_dispatch
   # can be aimed at a tag ref, so `startsWith(github.ref, 'refs/tags/v')` would
   # be true for a dispatched run and would publish from one. The ref test is
@@ -65,8 +60,8 @@ permissions:
 # tag to move, while the pointer is read on every sideloaded install. What
 # reaches it is narrower than it was: the version gate below refuses a tag
 # force-pushed to another commit, so a second run is either a re-run of the
-# first from the Actions page, which replays its event and rebuilds the same
-# commit, or a tag deleted and pushed again, which the gate lets through on
+# first from the Actions page, which replays its event and publishes the same
+# files, or a tag deleted and pushed again, which the gate lets through on
 # purpose.
 # `draft: true` is no shortcut to it either, because `finalizeRelease` returns
 # early when that input is set and the release would never be published at all.
@@ -81,51 +76,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-release:
-    name: Build Release
+  # What a tag does: it hands the files of a dispatched run to the jobs that
+  # publish. A build made at the tag would not be the one a device ran. The
+  # Termux packages it resolves move almost every day, so it either stopped on a
+  # package that had moved since the device runs, or went out with toolchains
+  # nobody had started.
+  tested-release:
+    name: Tested Release
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    # All five release secrets (TOOLCHAIN_SIGNING_KEY_PEM, KEYSTORE_BASE64,
-    # KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD) are stored in the
-    # `release` environment rather than repository secrets. It allows only
-    # main and v* tags, so a workflow on any other branch cannot read what is
-    # stored in it, and a dispatch from another ref is refused before the
-    # first step. Deployments to this environment require a reviewer.
+    # For its reviewer: nothing after this job asks before it publishes to GitHub.
     environment: release
-    # Two Gradle release builds plus ~450 MB of toolchain downloads, ~90 MB of
-    # them the C/C++ toolchain's. Raised before the first tag rather than after
-    # one times out at 90%.
-    timeout-minutes: 90
-    env:
-      # The addons, the glibc shim, the exec interceptor, the trampoline and
-      # the Claude shim in a release are compiled with this one. build.yml pins
-      # the same version, and check-build-steps.py fails the two drifting
-      # apart: an APK built against another NDK is a different binary from the
-      # one every gate ran over.
-      NDK_VERSION: "27.2.12479018"
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Reads the artifact another run uploaded.
+      actions: read
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Tags and history are needed to compare this release against the
-          # previous one, and to find the server-<version> tag the server check
-          # below compares against. The default shallow fetch has neither, and
-          # the comparison would quietly pass by finding nothing.
+          # previous one and this tree against the one that was built. The default
+          # shallow fetch has neither.
           fetch-depth: 0
-          # This job runs Gradle plugins, npm postinstalls and several download
-          # scripts, and it holds the signing secrets. It never pushes: the one
-          # step that reaches GitHub asks the API with GH_TOKEN scoped to itself,
-          # and the git commands here only read local history. A persisted token
-          # would be readable by all of that for ninety minutes. Where checkout
-          # stores it is deliberately not named here: it has moved between major
-          # versions, and this setting is right whatever the location is.
           persist-credentials: false
 
-      # Run before any build or signing step, including on a dispatched dry run.
       # Each required API level must have a clean run on these trees with the
-      # pinned server. Pull requests exercise the checker with fixtures instead.
+      # pinned server, and a device must have run the APK about to be published.
       - name: Check device runs at minSdk and targetSdk certify this tree
-        run: python3 scripts/check-device-run-record.py ${{ github.event_name == 'push' && '--tag' || '' }}
+        run: python3 scripts/check-device-run-record.py --tag
 
       # A tag that does not name the version it builds makes every later question
       # about what a device is running unanswerable: the tag is the only durable
@@ -135,16 +116,6 @@ jobs:
       # say the name, and a tag that disagrees with it points them all at the
       # wrong commit.
       - name: Check the tag matches the app version
-        # Tag path only, because every question it asks needs a tag: the name to
-        # compare against versionName, the predecessor to compare versionCode
-        # against, and the CHANGELOG heading that has to have been renamed by
-        # the moment of tagging. On a dispatched run `github.ref_name` is a
-        # branch, so the first `case` would refuse it, and the CHANGELOG rule
-        # would refuse every branch that correctly still says Unreleased --
-        # which is the reason the step's own comment gives for not running it on
-        # a pull request. Nothing is lost: no dispatched run publishes, so there
-        # is no artefact for a wrong version to end up on.
-        if: github.event_name == 'push'
         env:
           TAG: ${{ github.ref_name }}
           # What the ref pointed at before this push and what it points at now.
@@ -169,9 +140,9 @@ jobs:
           # was cut from the old commit: versionName still matches the tag,
           # versionCode still beats the version before it, and the three CHANGELOG
           # rules were all satisfied when the tag was first taken. The run then
-          # rebuilds, re-signs and replaces the assets of a release that is
-          # already public, with a tree of everything merged since, still
-          # labelled the same versionName and versionCode.
+          # replaces the assets of a release that is already public, with a build
+          # of everything merged since, still labelled the same versionName and
+          # versionCode.
           # FirstRunSetup.setupIsStale also compares the package update time,
           # but migrations are version-based and release identity is ambiguous.
           #
@@ -323,22 +294,97 @@ jobs:
             exit 1
           fi
 
+      # The run is found by what it built: the APK whose digest `[minified]` holds,
+      # so the bundle, the toolchain ZIPs and mapping.txt beside it are of the same
+      # build. And its commit has to hold what this one holds, the record alone
+      # aside, which is committed after the run it describes: the tag names the
+      # source of the files it publishes.
+      - name: Fetch the release a device ran
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tested=$(awk '$1 == "apk-sha256" { print $2 }' DEVICE_RUN_RECORD)
+          apk=artifacts/android/app/build/outputs/apk/release/app-release.apk
+          for run in $(gh run list --workflow release.yml --event workflow_dispatch --status success \
+                         --limit 30 --json databaseId,headSha --jq '.[] | "\(.databaseId):\(.headSha)"'); do
+            git diff --quiet "${run#*:}" HEAD -- . ':!DEVICE_RUN_RECORD' || continue
+            rm -rf artifacts
+            gh run download "${run%%:*}" --name release-artifacts --dir artifacts || continue
+            if [ "$(sha256sum < "$apk" | cut -d ' ' -f 1)" = "$tested" ]; then
+              echo "Run ${run%%:*} built ${run#*:}, and its APK is the one the device ran."
+              exit 0
+            fi
+          done
+          echo "::error::No finished dry run of this tree built the APK that DEVICE_RUN_RECORD names" \
+               "(sha256 $tested), or its artifact has expired. Dispatch release.yml on main, record" \
+               "its APK with scripts/device-test.sh --minified, and tag the commit of that record."
+          exit 1
+
+      - name: Hand the tested files to the publishing jobs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-artifacts
+          if-no-files-found: error
+          path: artifacts/
+
+  build-release:
+    name: Build Release
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # All five release secrets (TOOLCHAIN_SIGNING_KEY_PEM, KEYSTORE_BASE64,
+    # KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD) are stored in the
+    # `release` environment rather than repository secrets. It allows only
+    # main and v* tags, so a workflow on any other branch cannot read what is
+    # stored in it, and a dispatch from another ref is refused before the
+    # first step. Deployments to this environment require a reviewer.
+    environment: release
+    # Two Gradle release builds plus ~450 MB of toolchain downloads, ~90 MB of
+    # them the C/C++ toolchain's. Raised before the first tag rather than after
+    # one times out at 90%.
+    timeout-minutes: 90
+    env:
+      # The addons, the glibc shim, the exec interceptor, the trampoline and
+      # the Claude shim in a release are compiled with this one. build.yml pins
+      # the same version, and check-build-steps.py fails the two drifting
+      # apart: an APK built against another NDK is a different binary from the
+      # one every gate ran over.
+      NDK_VERSION: "27.2.12479018"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Tags and history are needed to find the server-<version> tag the server
+          # check below compares against. The default shallow fetch has neither.
+          fetch-depth: 0
+          # This job runs Gradle plugins, npm postinstalls and several download
+          # scripts, and it holds the signing secrets. It never pushes: the one
+          # step that reaches GitHub asks the API with GH_TOKEN scoped to itself,
+          # and the git commands here only read local history. A persisted token
+          # would be readable by all of that for ninety minutes. Where checkout
+          # stores it is deliberately not named here: it has moved between major
+          # versions, and this setting is right whatever the location is.
+          persist-credentials: false
+
+      # Run before any build or signing step.
+      # Each required API level must have a clean run on these trees with the
+      # pinned server. Pull requests exercise the checker with fixtures instead.
+      - name: Check device runs at minSdk and targetSdk certify this tree
+        run: python3 scripts/check-device-run-record.py
+
       # This workflow builds no server. It ships the server-<version> asset that
       # build-vscode-oss.yml published, and the fetch step below compares only the
       # pin, patches/ and branding/product.json with it: an edit to
-      # build-vscode-oss.sh or patch-js-debug-env.py passes, and the tag ships the
-      # tree the earlier script built. A patch edit is refused there, but only
-      # once the tag exists. This asks first, before anything is built, whether a
-      # file that decides the tree differs from the commit the server tag points
-      # at, which each publish moves to the commit it built.
+      # build-vscode-oss.sh or patch-js-debug-env.py passes, and the release ships
+      # the tree the earlier script built. This asks first, before anything is
+      # built, whether a file that decides the tree differs from the commit the
+      # server tag points at, which each publish moves to the commit it built.
       #
       # It also compares the digest of the asset the release carries now with SERVER_SHA256,
       # the line committed after the last publish. The asset is replaced in place by every
       # publish and the digest the fetch step reads comes from the same release, so without
       # the committed line a replaced asset is accepted. gh needs the token, which only
       # reads release metadata.
-      #
-      # No `if:`, so a dispatched dry run answers the way the tag would.
       - name: Check the published server was built from the same inputs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -392,10 +438,10 @@ jobs:
           cache-provider: external
 
       # The gates lint.yml and build.yml run, applied here to the tree actually
-      # being published. Both of those fire on pull_request and on push to main;
-      # neither fires on a tag, and a tag is free to name a commit that reached
-      # main through neither path. So a tagged build passes them only because
-      # this block runs them again, on the one build type that also runs R8.
+      # being published. Both of those fire on pull_request and on push to main,
+      # and nothing makes a release wait for them. So what is published passes
+      # them only because this block runs them again, on the one build type that
+      # also runs R8.
       #
       # Before the downloads on purpose. Each reads committed source only, and
       # failing in twenty seconds beats failing after six minutes of fetching.
@@ -628,17 +674,13 @@ jobs:
       # table. Everything else is reported, including a package upstream has no
       # build.sh for, because Termux repackaging is ordinary upstream activity
       # and a gate that failed on it would be switched off. A host that will not
-      # answer at all (a raw.githubusercontent.com outage or rate limit) ends in
-      # a printed skip on workflow_dispatch, while --require-answer on tag pushes
-      # (github.event_name == 'push') fails the run; a run that could read hardly
-      # any of the map fails either way, since that is the package names having
-      # moved and not the network. Its answers are cached on disk but stay out
-      # of the download cache below on purpose: a cache belongs to the ref that
-      # wrote it, so no tag can restore another tag's, and the key this job
-      # restores under is written on the default branch, where nothing runs
-      # this. Every release reads upstream cold.
+      # answer at all (a raw.githubusercontent.com outage or rate limit) fails
+      # the run too (--require-answer), as does one that could read hardly any of
+      # the map, since that is the package names having moved and not the network.
+      # Its answers are cached on disk but stay out of the download cache below on
+      # purpose, so every release reads upstream cold.
       - name: Compare recorded licences against Termux
-        run: python3 scripts/check-termux-licenses.py ${{ github.event_name == 'push' && '--require-answer' || '' }}
+        run: python3 scripts/check-termux-licenses.py --require-answer
 
       - name: Install system dependencies
         # See build.yml: the runner's baked apt index goes stale as Ubuntu drops
@@ -906,9 +948,9 @@ jobs:
           bash scripts/download-codex.sh
           bash scripts/download-copilot.sh
 
-      # The unit suite ran on every pull request and on no tag, which put the
-      # published build on the wrong side of it. Before the signing keystore is
-      # decoded, so a failure here never reaches a step handling a secret.
+      # The unit suite of the build that is published, not only of the pull
+      # requests that led to it. Before the signing keystore is decoded, so a
+      # failure here never reaches a step handling a secret.
       #
       # And after the toolchain download, which used to sit below it. One case
       # in ToolchainRegistryTest measures each pack's real tree against the size
@@ -928,14 +970,11 @@ jobs:
         run: python3 scripts/check-unit-test-skips.py android/app/build/test-results/testDebugUnitTest
 
       # The other half of what lint.yml is for. The block above re-runs its
-      # python and node gates on a tag, and stopped short of the task the
-      # workflow is named after: `./gradlew lint` appears in exactly one place,
-      # lint.yml, which fires on pull_request and on push to main and not on a
-      # tag. Fatal-severity issues are covered on this path already, because
+      # python and node gates, and this the task the workflow is named after.
+      # Fatal-severity issues are covered on this path already, because
       # lintVital sits in the assembleRelease graph and checks nothing else, so
-      # what was missing is errors and warnings, which `abortOnError` and
-      # `warningsAsErrors` in android/app/build.gradle.kts make fail a build. A
-      # tag cut from a hotfix branch that reached neither trigger met none of it.
+      # what this adds is errors and warnings, which `abortOnError` and
+      # `warningsAsErrors` in android/app/build.gradle.kts make fail a build.
       #
       # Before the keystore, with the rest of the re-run block, so a failure here
       # never reaches a step handling a secret.
@@ -947,21 +986,16 @@ jobs:
       # android/app/build.gradle.kts so that a label Google sets on its own
       # schedule cannot turn every build red, and lint has no setting that keeps
       # the blocking label an error, so a dependency Play Console refuses passes
-      # the step above. Lint still writes it into the report, and a tag is the
+      # the step above. Lint still writes it into the report, and this is the
       # last moment to stop it before the GitHub release is public and the store
       # upload is refused. Here and not in lint.yml, because a pull request is
       # not where a label Google added overnight should be answered.
       - name: Refuse a dependency Play Console would block
         run: python3 scripts/check-lint-baseline.py --play-console-labels android/app/build/reports
 
-      # The last thing build.yml does that a tag did not. Nothing runs the
-      # instrumented suite -- no runner measured here can, see
+      # Nothing runs the instrumented suite -- no runner measured here can, see
       # androidTest/README.md -- so compiling it is the whole of what CI can
-      # offer, and that compile lived in build.yml's test job alone, which fires
-      # on pull_request and on push to main. A tag cut from a branch that
-      # reached neither got a signed build whose on-device suite may not even
-      # build, and the person told to run that suite before tagging finds out
-      # after the tag exists.
+      # offer.
       #
       # Cheap here. The androidTest APK carries none of the bundled tree, which
       # is measurable rather than assumed: its merged-asset directory
@@ -1025,7 +1059,7 @@ jobs:
       # Check the release mapping produced by assembleRelease (shared by
       # bundleRelease on the same release variant) before packaging or
       # publishing. r8.yml verifies a stubbed build on pull requests and pushes
-      # to main, while a tag build must still hold the actual shipped mapping
+      # to main, while this build must still hold the actual shipped mapping
       # to the keep rules and forbidden compat-API checks.
       - name: Verify R8 keep rules against release mapping
         run: python3 scripts/verify-r8-keeps.py
@@ -1063,9 +1097,9 @@ jobs:
       # than in the release job, which only ever sees the artifacts.
       #
       # Every Termux component is resolved from a live index at fetch time and
-      # nothing recorded the answer, so re-running this workflow on the same tag
-      # could ship different binaries with nothing to say so, and a bug report
-      # against a released version could not be tied to the binaries it shipped.
+      # nothing recorded the answer, so two builds of one commit could hold
+      # different binaries with nothing to say so, and a bug report against a
+      # released version could not be tied to the binaries it shipped.
       # A record, not a lock: Termux drops superseded .deb files from its pool,
       # so a hard pin would break on every upstream bump.
       - name: Record what this build resolved
@@ -1223,7 +1257,7 @@ jobs:
           # downloads, and the app would refuse every toolchain.
           #
           # Written by the script that also signs it, which the unit suite runs
-          # into the app's own reader, not by shell nothing but a tag run
+          # into the app's own reader, not by shell nothing but a release build
           # executes. Its first line names this release (v<versionName>), and the
           # app refuses a signed manifest that names another. The self-test goes
           # first, here, because this step has no secret in its environment.
@@ -1345,7 +1379,7 @@ jobs:
   github-release:
     name: GitHub Release
     runs-on: ubuntu-latest
-    needs: build-release
+    needs: tested-release
     # The one job that publishes, and the one gate that keeps a dispatched run
     # from doing so. Everything outward-facing this workflow does happens here:
     # the release is created, and every asset a device later resolves through
@@ -1368,8 +1402,8 @@ jobs:
     # that path.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     # The only job that writes. It builds nothing and downloads nothing beyond
-    # the artifact build-release produced, so the write scope is held for the
-    # few seconds it is used rather than for the ninety minutes above.
+    # the artifact tested-release handed over, so the write scope is held for the
+    # few seconds it is used.
     permissions:
       contents: write
 
@@ -1409,7 +1443,7 @@ jobs:
             "artifacts/android/app/build/outputs/bundle/release/VSCodroid-${TAG}-symbols.zip"
 
       # Nothing is fetched or built here. Everything the release publishes was
-      # produced by one run of build-release, so the AAB's asset packs and the
+      # produced by one build, so the AAB's asset packs and the
       # ZIPs attached below cannot disagree about which toolchain version this
       # release ships.
       - name: Generate checksums
@@ -1522,7 +1556,7 @@ jobs:
     name: Google Play Draft
     runs-on: ubuntu-latest
     needs:
-      - build-release
+      - tested-release
       - github-release
     # Same tag-push allowlist gate as github-release so a workflow_dispatch
     # dry run never uploads to Google Play. Stages a draft release on the

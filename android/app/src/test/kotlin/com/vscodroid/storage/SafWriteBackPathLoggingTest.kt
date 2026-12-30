@@ -150,6 +150,12 @@ class SafWriteBackPathLoggingTest {
         }
     }
 
+    /** The device has [docUri] at [path], as a listing left it: a job looks up there what it is to reach as it is sent. */
+    private fun listedAt(path: String) {
+        engine.resetCache(treeUri)
+        engine.cacheDocId(treeUri, path, DocumentsContract.getDocumentId(docUri))
+    }
+
     @Test
     fun `a create the provider refuses does not repeat its message`() {
         completeEmptyListing()
@@ -178,6 +184,7 @@ class SafWriteBackPathLoggingTest {
         val file = File(mirror, "notes.txt")
         deliverFileBaseline(engine, resolver, file, docUri, mirror)
         assertTrue(file.delete())
+        listedAt("notes.txt")
         emitted.clear()
         every { DocumentsContract.deleteDocument(any(), any()) } throws providerRefusal
 
@@ -225,6 +232,7 @@ class SafWriteBackPathLoggingTest {
     @Test
     fun `a move the provider refuses does not repeat its message`() {
         every { DocumentsContract.moveDocument(any(), any(), any(), any()) } throws providerRefusal
+        listedAt("legacy")
 
         writeBack(
             SyncJob(

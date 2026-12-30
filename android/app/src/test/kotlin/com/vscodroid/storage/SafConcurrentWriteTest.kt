@@ -986,7 +986,7 @@ class SafConcurrentWriteTest {
         fun document(tree: String) = mockk<Uri>(relaxed = true).also {
             every { it.toString() } returns "content://test/tree/$tree/document/shared"
             every { it.authority } returns "test"
-            every { DocumentsContract.getDocumentId(it) } returns "shared"
+            every { DocumentsContract.getDocumentId(it) } returns "doc:notes.md"
         }
         val parentDocument = document("parent")
         val childDocument = document("child")

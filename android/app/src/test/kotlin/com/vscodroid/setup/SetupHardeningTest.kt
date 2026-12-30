@@ -162,18 +162,124 @@ class SetupHardeningTest {
     fun `createDirectories unlinks symlinks under filesDir and cacheDir tmp`() {
         val outside = File(tempDir, "outside").apply { mkdirs() }
         val kept = File(outside, "secret.txt").apply { writeText("secret") }
-        File(filesDir, "home").mkdirs()
-        val sshLink = File(filesDir, "home/.ssh")
-        Files.createSymbolicLink(sshLink.toPath(), outside.toPath())
+        File(filesDir, "usr/share").mkdirs()
+        val shippedLink = File(filesDir, "usr/share/terminfo")
+        Files.createSymbolicLink(shippedLink.toPath(), outside.toPath())
 
         val tmpLink = File(cacheDir, "tmp")
         Files.createSymbolicLink(tmpLink.toPath(), File(tempDir, "dangling-target").toPath())
 
         invokeCreateDirectories()
 
-        assertTrue(sshLink.isDirectory && !Files.isSymbolicLink(sshLink.toPath()))
+        assertTrue(shippedLink.isDirectory && !Files.isSymbolicLink(shippedLink.toPath()))
         assertTrue(tmpLink.isDirectory && !Files.isSymbolicLink(tmpLink.toPath()))
         assertTrue(kept.isFile)
+    }
+
+    /** Has the APK bundle one extension, `vscodroid.test-1.0.0`, of one file. */
+    private fun bundleOneExtension() {
+        every { assets.list("extensions") } returns arrayOf("vscodroid.test-1.0.0")
+        every { assets.list("extensions/vscodroid.test-1.0.0") } returns arrayOf("package.json")
+        every { assets.open("extensions/vscodroid.test-1.0.0/package.json") } answers {
+            ByteArrayInputStream("""{"publisher":"vscodroid","name":"test","version":"1.0.0"}""".toByteArray())
+        }
+    }
+
+    /** Links [path] in the person's home to a folder of theirs elsewhere, and answers that folder. */
+    private fun linkIntoHome(path: String): File {
+        val theirs = File(tempDir, "dotfiles/${path.substringAfterLast('/')}").apply { mkdirs() }
+        val link = File(filesDir, "home/$path").apply { parentFile!!.mkdirs() }
+        Files.createSymbolicLink(link.toPath(), theirs.toPath())
+        return theirs
+    }
+
+    @Test
+    fun `an ssh folder and an extensions folder the person linked stay linked, and setup works in them`() {
+        // Replaced by an empty folder at an update, the keys, the hosts and every installed extension were
+        // gone from the app, with nothing said: the folders they were in are elsewhere and look whole.
+        val ssh = linkIntoHome(".ssh")
+        val key = File(ssh, "id_ed25519").apply { writeText("key") }
+        val extensions = linkIntoHome(".vscodroid/extensions")
+        val installed = File(extensions, "acme.tool-1.0.0").apply { mkdirs() }
+        bundleOneExtension()
+
+        invokeCreateDirectories()
+        FirstRunSetup(context).setupSshDefaultsImpl()
+        FirstRunSetup(context).extractBundledExtensionsImpl()
+
+        for ((path, theirs) in listOf(".ssh" to ssh, ".vscodroid/extensions" to extensions)) {
+            val link = File(filesDir, "home/$path")
+            assertTrue(Files.isSymbolicLink(link.toPath()), "the link at $path was replaced")
+            assertEquals(theirs.canonicalFile, link.canonicalFile)
+        }
+        assertEquals("key", key.readText())
+        assertTrue(File(ssh, "config").readText().contains("IdentityFile"), "the ssh defaults were not written through the link")
+        assertTrue(installed.isDirectory)
+        assertTrue(File(extensions, "vscodroid.test-1.0.0/package.json").isFile, "the bundled extension was not unpacked through the link")
+        assertFalse(File(extensions, "vscodroid.test-1.0.0/$UNPACK_MARKER_NAME").exists())
+    }
+
+    @Test
+    fun `a link in the place of a bundled extension is replaced in a linked extensions folder too`() {
+        val extensions = linkIntoHome(".vscodroid/extensions")
+        val project = File(tempDir, "project").apply { mkdirs() }
+        val bundled = File(extensions, "vscodroid.test-1.0.0")
+        Files.createSymbolicLink(bundled.toPath(), project.toPath())
+        bundleOneExtension()
+
+        FirstRunSetup(context).extractBundledExtensionsImpl()
+
+        assertTrue(Files.isSymbolicLink(File(filesDir, "home/.vscodroid/extensions").toPath()))
+        assertTrue(bundled.isDirectory && !Files.isSymbolicLink(bundled.toPath()))
+        assertTrue(File(bundled, "package.json").isFile)
+        assertEquals(emptyList<String>(), project.list()!!.toList(), "the extension was unpacked into a project")
+    }
+
+    @Test
+    fun `an update takes the older copy of a bundled extension out of a linked extensions folder`() {
+        // Left there, it stayed on the list the editor reads, and the new one was never loaded.
+        val extensions = linkIntoHome(".vscodroid/extensions")
+        val older = File(extensions, "vscodroid.test-0.9.0").apply { mkdirs() }
+        File(older, "package.json").writeText("""{"publisher":"vscodroid","name":"test","version":"0.9.0"}""")
+        val elsewhere = File(tempDir, "project").apply { mkdirs() }
+        val source = File(elsewhere, "main.js").apply { writeText("// theirs") }
+        Files.createSymbolicLink(File(older, "linked").toPath(), elsewhere.toPath())
+        val list = File(extensions, "extensions.json").apply {
+            writeText(
+                """[{"identifier":{"id":"vscodroid.test"},"version":"0.9.0","relativeLocation":"vscodroid.test-0.9.0"}]""",
+            )
+        }
+        bundleOneExtension()
+
+        FirstRunSetup(context).extractBundledExtensionsImpl()
+
+        assertFalse(older.exists(), "the older copy is still there")
+        assertTrue(source.isFile, "a link inside the old copy was followed")
+        val listed = JSONArray(list.readText())
+        assertEquals(
+            listOf("vscodroid.test-1.0.0"),
+            (0 until listed.length()).map { listed.getJSONObject(it).getString("relativeLocation") },
+        )
+    }
+
+    @Test
+    fun `a linked ssh folder that is not there is left alone, and a missing extensions folder is made`() {
+        // The app runs without the first, and what it leads to can be back at the next launch. Without the
+        // second there is no editor.
+        val ssh = linkIntoHome(".ssh").apply { assertTrue(delete()) }
+        val extensions = linkIntoHome(".vscodroid/extensions").apply { assertTrue(delete()) }
+        bundleOneExtension()
+
+        invokeCreateDirectories()
+        FirstRunSetup(context).setupSshDefaultsImpl()
+        FirstRunSetup(context).extractBundledExtensionsImpl()
+
+        assertTrue(Files.isSymbolicLink(File(filesDir, "home/.ssh").toPath()), "the link was replaced")
+        assertFalse(ssh.exists())
+        val made = File(filesDir, "home/.vscodroid/extensions")
+        assertTrue(made.isDirectory && !Files.isSymbolicLink(made.toPath()))
+        assertTrue(File(made, "vscodroid.test-1.0.0/package.json").isFile)
+        assertFalse(extensions.exists())
     }
 
     @Test
@@ -1429,7 +1535,7 @@ class SetupHardeningTest {
     }
 
     @Test
-    fun `setupSshDefaultsImpl guards redirected home ssh before chmod`() {
+    fun `setupSshDefaultsImpl changes the mode of no linked folder, and stops at a plain file`() {
         val outside = File(tempDir, "outside-ssh").apply { mkdirs() }
         val homeDir = File(filesDir, "home").apply { mkdirs() }
         val sshDir = File(homeDir, ".ssh")
@@ -1448,15 +1554,12 @@ class SetupHardeningTest {
 
         FirstRunSetup(context).setupSshDefaultsImpl()
 
-        assertFalse(Files.isSymbolicLink(sshDir.toPath()), "redirected home/.ssh must be unlinked")
-        assertTrue(sshDir.isDirectory)
-        assertTrue(File(sshDir, "config").isFile)
-        assertFalse(File(outside, "config").exists(), "ssh config must not be written into outside target")
-        assertTrue(chmodCalls.none { it.first == outside.absolutePath })
+        assertTrue(Files.isSymbolicLink(sshDir.toPath()), "a linked home/.ssh is the person's")
+        assertEquals(listOf(File(sshDir, "config").absolutePath), chmodCalls.map { it.first })
 
         // Regular file at home/.ssh must bail before Os.chmod.
         chmodCalls.clear()
-        sshDir.deleteRecursively()
+        assertTrue(sshDir.delete())
         sshDir.writeText("not-a-dir")
         FirstRunSetup(context).setupSshDefaultsImpl()
         assertTrue(chmodCalls.isEmpty(), "Os.chmod must not run when home/.ssh is not a directory")

@@ -1,0 +1,182 @@
+Back up edits when the app asks
+
+The web workbench protects an edit that has no backup yet by a veto when the
+page is left. The app ends the page in two ways that have no unload to veto:
+Stop Server closes it, and the server ends first, with the extension host that
+writes a notebook's backup. A notebook is backed up ten seconds after its last
+change, and up to a second later in a page nobody sees, whose timers run once a
+second, so an edit made just before that was lost.
+
+The backup tracker now answers the app, through a function on the window,
+whether an edit has no backup of its present content, and backs such an edit up
+at once instead of after its delay. The app asks again until the answer is no,
+then goes on. It also asks before it loads another folder over an open page, or
+the editor again after a server restart, where a veto would refuse that load.
+Asking again leaves a backup that is being made alone. Backups made without
+being asked for are scheduled as before.
+
+diff --git a/src/vs/workbench/services/workingCopy/browser/workingCopyBackupTracker.ts b/src/vs/workbench/services/workingCopy/browser/workingCopyBackupTracker.ts
+index b57cf4c6..8fb385ef 100644
+--- a/src/vs/workbench/services/workingCopy/browser/workingCopyBackupTracker.ts
++++ b/src/vs/workbench/services/workingCopy/browser/workingCopyBackupTracker.ts
+@@ -6,8 +6,10 @@
+ import { IWorkingCopyBackupService } from '../common/workingCopyBackup.js';
+ import { IWorkbenchContribution } from '../../../common/contributions.js';
+ import { IFilesConfigurationService } from '../../filesConfiguration/common/filesConfigurationService.js';
++import { IWorkingCopy } from '../common/workingCopy.js';
+ import { IWorkingCopyService } from '../common/workingCopyService.js';
+ import { ILifecycleService, ShutdownReason } from '../../lifecycle/common/lifecycle.js';
++import { mainWindow } from '../../../../base/browser/window.js';
+ import { ILogService } from '../../../../platform/log/common/log.js';
+ import { WorkingCopyBackupTracker } from '../common/workingCopyBackupTracker.js';
+ import { IWorkingCopyEditorService } from '../common/workingCopyEditorService.js';
+@@ -27,6 +29,28 @@ export class BrowserWorkingCopyBackupTracker extends WorkingCopyBackupTracker im
+ 		@IEditorService editorService: IEditorService,
+ 	) {
+ 		super(workingCopyBackupService, workingCopyService, logService, lifecycleService, filesConfigurationService, workingCopyEditorService, editorService);
++
++		// The app closes the page, and ends the server that writes a notebook's backup, with no unload to veto. It asks
++		// here first, and again for as long as the answer is yes.
++		Object.defineProperty(mainWindow, '__vscodroidBackUpEdits', { configurable: true, value: () => this.backUpEdits() });
++	}
++
++	// The content each working copy was last backed up with on request, so that a backup being made is not started over.
++	private readonly requestedBackups = new WeakMap<IWorkingCopy, number>();
++
++	/** Backs up now what is modified and has no backup of its present content, and answers whether anything is. */
++	private backUpEdits(): boolean {
++		const pending = this.workingCopyService.modifiedWorkingCopies.filter(workingCopy =>
++			!this.workingCopyBackupService.hasBackupSync(workingCopy, this.getContentVersion(workingCopy)));
++		for (const workingCopy of pending) {
++			const contentVersion = this.getContentVersion(workingCopy);
++			if (this.requestedBackups.get(workingCopy) !== contentVersion) {
++				this.requestedBackups.set(workingCopy, contentVersion);
++				this.scheduleBackup(workingCopy, 0);
++			}
++		}
++
++		return pending.length > 0;
+ 	}
+ 
+ 	protected onFinalBeforeShutdown(reason: ShutdownReason): boolean {
+diff --git a/src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts b/src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts
+index eb7608d9..90d27e72 100644
+--- a/src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts
++++ b/src/vs/workbench/services/workingCopy/common/workingCopyBackupTracker.ts
+@@ -166,7 +166,7 @@ export abstract class WorkingCopyBackupTracker extends Disposable {
+ 		}
+ 	}
+ 
+-	private scheduleBackup(workingCopy: IWorkingCopy): void {
++	protected scheduleBackup(workingCopy: IWorkingCopy, delay = this.getBackupScheduleDelay(workingCopy)): void {
+ 
+ 		// Clear any running backup operation
+ 		this.cancelBackupOperation(workingCopy);
+@@ -206,7 +206,7 @@ export abstract class WorkingCopyBackupTracker extends Disposable {
+ 			if (!cts.token.isCancellationRequested) {
+ 				this.doClearPendingBackupOperation(workingCopyIdentifier);
+ 			}
+-		}, this.getBackupScheduleDelay(workingCopy));
++		}, delay);
+ 
+ 		// Keep in map for disposal as needed
+ 		this.pendingBackupOperations.set(workingCopyIdentifier, {
+diff --git a/src/vs/workbench/services/workingCopy/test/browser/androidEditBackup.test.ts b/src/vs/workbench/services/workingCopy/test/browser/androidEditBackup.test.ts
+new file mode 100644
+index 00000000..48834913
+--- /dev/null
++++ b/src/vs/workbench/services/workingCopy/test/browser/androidEditBackup.test.ts
+@@ -0,0 +1,93 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { timeout } from '../../../../../base/common/async.js';
++import { mainWindow } from '../../../../../base/browser/window.js';
++import { URI } from '../../../../../base/common/uri.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
++import { InMemoryTestWorkingCopyBackupService, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
++import { TestWorkingCopy } from '../../../../test/common/workbenchTestServices.js';
++import { BrowserWorkingCopyBackupTracker } from '../../browser/workingCopyBackupTracker.js';
++import { IWorkingCopyBackup } from '../../common/workingCopy.js';
++import { IWorkingCopyBackupService } from '../../common/workingCopyBackup.js';
++import { IWorkingCopyService } from '../../common/workingCopyService.js';
++
++suite('Android edit backup', () => {
++
++	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
++
++	/** An open notebook, whose own backup comes ten seconds after its last change and takes a moment to make. */
++	class Notebook extends TestWorkingCopy {
++
++		readonly backupDelay = 10000;
++		backups = 0;
++
++		override async backup(): Promise<IWorkingCopyBackup> {
++			this.backups++;
++			await timeout(30);
++
++			return {};
++		}
++
++		edit(): void {
++			this.setContent('edited');
++			this.setDirty(true);
++		}
++	}
++
++	function openNotebook(): Notebook {
++		const instantiationService = workbenchInstantiationService(undefined, disposables);
++		instantiationService.stub(IWorkingCopyBackupService, disposables.add(new InMemoryTestWorkingCopyBackupService()));
++		const notebook = disposables.add(new Notebook(URI.file('/notebook.ipynb')));
++		disposables.add(instantiationService.get(IWorkingCopyService).registerWorkingCopy(notebook));
++		disposables.add(instantiationService.createInstance(BrowserWorkingCopyBackupTracker));
++
++		return notebook;
++	}
++
++	/** What the app asks the page. */
++	const backUpEdits = () => (mainWindow as unknown as { __vscodroidBackUpEdits(): boolean }).__vscodroidBackUpEdits();
++
++	/** Asks as the app does, until no edit is left without a backup. */
++	async function untilBackedUp(): Promise<void> {
++		for (let asked = 0; backUpEdits(); asked++) {
++			assert.ok(asked < 100, 'an edit was left without a backup');
++			await timeout(5);
++		}
++	}
++
++	test('an edit is backed up when the app asks, once however often it does', async () => {
++		const notebook = openNotebook();
++		assert.strictEqual(backUpEdits(), false);
++
++		notebook.edit();
++		assert.strictEqual(backUpEdits(), true);
++		await untilBackedUp();
++		assert.strictEqual(notebook.backups, 1);
++	});
++
++	test('an edit made after that is backed up too', async () => {
++		const notebook = openNotebook();
++		notebook.edit();
++		await untilBackedUp();
++
++		notebook.edit();
++		assert.strictEqual(backUpEdits(), true);
++		notebook.edit();
++		await untilBackedUp();
++		assert.strictEqual(notebook.backups, 2);
++	});
++
++	test('a file that is saved meanwhile is left without one', async () => {
++		const notebook = openNotebook();
++		notebook.edit();
++		assert.strictEqual(backUpEdits(), true);
++		notebook.setDirty(false);
++		assert.strictEqual(backUpEdits(), false);
++		await timeout(50);
++		assert.strictEqual(notebook.backups, 0);
++	});
++});

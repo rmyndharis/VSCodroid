@@ -19,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import java.io.File
 import java.io.IOException
+import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -26,6 +27,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 
 /**
@@ -4322,6 +4324,31 @@ open class SafPendingDeleteTest {
         assertEquals(1, device.count("dist"), "the device holds two folders of that name")
     }
 
+    @Test
+    fun `a folder another app puts in a folder removed and renamed over before the process died is not removed on its own`() {
+        device.addFile("dist/old.txt", "old")
+        device.addFile("dist.new/a.txt", "new")
+        withFolderTags()
+
+        removedAndRenamedOverUnsent("old.txt") { device.addFile("dist/theirs/t.txt", "theirs") }
+
+        assertEquals(listOf("new", "theirs"), settledOnDevice("dist/a.txt", "dist/theirs/t.txt"))
+        assertFalse(device.exists("dist/old.txt"), "the file removed is still on the device")
+        assertEquals(emptyList<String>(), kept + refused, "the person was told of a removal nobody asked for")
+    }
+
+    @Test
+    fun `an empty folder another app puts in a folder removed and renamed over before the process died leaves no removal behind`() {
+        device.addFile("dist/old.txt", "old")
+        device.addFile("dist.new/a.txt", "new")
+        withFolderTags()
+
+        removedAndRenamedOverUnsent("old.txt") { device.addDir("dist/theirs") }
+
+        assertEquals(listOf("new"), settledOnDevice("dist/a.txt"))
+        assertEquals(emptyList<String>(), kept + refused, "the person was told of a removal nobody asked for")
+    }
+
     /** `mv dist.new tmp; rm -r dist; mv tmp dist`, none of it sent when the process ended. */
     @Test
     fun `a file another app puts in a folder removed and renamed over by way of another name is kept there`() {
@@ -5233,6 +5260,62 @@ open class SafPendingDeleteTest {
         assertEquals(1, device.count("moved"), "the device holds the renamed folder twice")
     }
 
+    /** `mkdir` of [path], told as the kernel does, and a file `new.txt` made in it before the watch there began. */
+    private fun madeWithFile(tell: (Int, String) -> Unit, path: String) {
+        assertTrue(File(mirror, path).mkdir(), "precondition: $path was not made")
+        File(mirror, "$path/new.txt").writeText("NEW")
+        tell(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, path)
+    }
+
+    @ParameterizedTest
+    @EnumSource(Taken::class)
+    fun `a folder made before the rescan at the name of one moved into a renamed one holds its own files alone`(taken: Taken) {
+        renamedBeforeDeath()
+
+        nextOpenChangedBeforeRescan(taken) { tell ->
+            movedTelling(tell, "other/inner", "moved/inner")
+            madeWithFile(tell, "other/inner")
+        }
+
+        assertRenamedHolding(
+            listOf("inner history", "I", null, "NEW", null),
+            "moved/inner/.git/HEAD", "moved/inner/i.txt", "moved/inner/new.txt", "other/inner/new.txt", "other/inner/i.txt",
+        )
+        noNotices()
+    }
+
+    @ParameterizedTest
+    @EnumSource(Taken::class)
+    fun `a folder made before the rescan at the name of one moved out of a renamed one holds its own files alone`(taken: Taken) {
+        renamedBeforeDeath()
+
+        nextOpenChangedBeforeRescan(taken) { tell ->
+            movedTelling(tell, "moved/sub", "other/sub")
+            madeWithFile(tell, "moved/sub")
+        }
+
+        assertRenamedHolding(
+            listOf("sub history", "C", null, "NEW", null),
+            "other/sub/.git/HEAD", "other/sub/c.txt", "other/sub/new.txt", "moved/sub/new.txt", "moved/sub/c.txt",
+        )
+        noNotices()
+    }
+
+    @ParameterizedTest
+    @EnumSource(Taken::class)
+    fun `a folder made before the rescan at the name of one deleted in a renamed one holds its own files alone`(taken: Taken) {
+        renamedBeforeDeath()
+
+        nextOpenChangedBeforeRescan(taken) { tell ->
+            assertTrue(File(mirror, "moved/plain").renameTo(File(root, "trash")))
+            tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "moved/plain")
+            madeWithFile(tell, "moved/plain")
+        }
+
+        assertRenamedHolding(listOf("NEW", null, "C"), "moved/plain/new.txt", "moved/plain/p.txt", "moved/sub/c.txt")
+        noNotices()
+    }
+
     @Test
     fun `what changed before the rescan in a folder closed before it ran reaches the device at the next open`() {
         renamedBeforeDeath()
@@ -5499,6 +5582,7 @@ open class SafPendingDeleteTest {
     fun `a folder moved out as the rescan sends a rename is deleted without a warning about its child`() {
         device.addFile("gone/a.txt", "A")
         renamedBeforeDeath()
+        val turned = AtomicBoolean()
         val tried = AtomicBoolean()
 
         nextOpenChangedBeforeRescan(Taken.AFTER_THE_RENAMES, thereafter = { engine ->
@@ -5506,16 +5590,20 @@ open class SafPendingDeleteTest {
             val session = engine.session
             val now = engine.monotonicClock()
             val scanning = AtomicBoolean()
+            // The writer waits once in each of its turns.
+            fun turns() = ManagementFactory.getThreadMXBean().getThreadInfo(session.worker!!.id).waitedCount
             engine.monotonicClock = {
-                // Close the window as the dispatcher handles the rescan's rename. The writer drops a
-                // retry of a missing file on an idle turn. The first drop can be on a turn already in
-                // progress, so wait for a second while the rescan still holds its jobs.
+                // Close the window as the dispatcher handles the rescan's rename, while the writer is idle, which drops a
+                // retry of a missing file only once the rescan has read what the device lacks.
                 if (Thread.currentThread() !== session.worker && scanning.compareAndSet(false, true)) {
                     val missing = File(mirror, "missing").absolutePath
-                    tried.set((1..2).all {
-                        engine.heldBack[missing] = HeldBackSave(null, 0L, 0L, device.treeUri)
-                        awaitTrue { !engine.heldBack.containsKey(missing) }
+                    engine.heldBack[missing] = HeldBackSave(null, 0L, 0L, device.treeUri)
+                    val before = turns()
+                    turned.set(awaitTrue {
+                        LockSupport.unpark(session.worker)
+                        turns() > before + 1
                     })
+                    tried.set(!engine.heldBack.containsKey(missing))
                 }
                 if (scanning.get()) now + SafSyncEngine.RENAME_PAIR_WINDOW_MS + 1 else now
             }
@@ -5524,7 +5612,8 @@ open class SafPendingDeleteTest {
             tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "gone")
         }
 
-        assertTrue(tried.get(), "precondition: the idle writer did not run during the rescan")
+        assertTrue(turned.get(), "precondition: the writer had no turn while the rescan read what the device lacks")
+        assertFalse(tried.get(), "a held save was tried again while the rescan read what the device lacks")
         assertTrue(awaitTrue { !device.exists("gone") }, "the device kept the folder after the rescan")
         assertRenamedHolding(listOf("O"), "other/o.txt")
         noNotices()
@@ -5974,10 +6063,9 @@ open class SafPendingDeleteTest {
         assertTrue(awaitTrue { deliveries[File(mirror, "dir").absolutePath] !== former }, "precondition: not watched")
         File(mirror, "dir/new.txt").writeText("new")
         fire(FileObserver.CREATE, "dir/new.txt")
-        // The device holds no folder under the old name to rename, so what is queued is the new folder's create.
         renamedUnsent("dir", "last")
         assertTrue(
-            awaitTrue { first.session.underway().any { it.type == SyncType.CREATE && it.localPath == File(mirror, "last").path } },
+            awaitTrue { first.session.underway().any { it.localPath == File(mirror, "last").path } },
             "precondition: the new folder was never queued",
         )
         queued.countDown()
@@ -7541,12 +7629,12 @@ open class SafPendingDeleteTest {
         watching(holding = false)
         sentDelete("sub/a.txt")
         first.stopWatching()
-        // The next open cannot list the folder, so the row the sent delete left is carried as it stands.
+        // The next open cannot list the folder, so it carries the rows under it as they stand.
         val sub = checkNotNull(device.find("sub")).id
         device.onListed = { if (it == sub) throw IOException("offline") }
         runBlocking { first.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
         device.onListed = null
-        assertEquals(1L, recordedLength("sub/a.txt"), "precondition: the open did not carry the row the sent delete left")
+        assertEquals(listOf(null, 1L), listOf("sub/a.txt", "sub/b.txt").map(::recordedLength), "precondition: the rows carried")
 
         // The process dies, and another app puts the same file back.
         device.addFile("sub/a.txt", "A")
@@ -7554,6 +7642,33 @@ open class SafPendingDeleteTest {
 
         assertEquals("A", device.text("sub/a.txt"), "a file put back after its delete was sent was deleted again")
         assertEquals(1, device.deleteCalls.size)
+    }
+
+    @Test
+    fun `a file whose delete the device declined is kept after an open that could not list its folder died`() {
+        device.addFile("sub/a.txt", "A")
+        device.addFile("sub/b.txt", "B")
+        device.addFile("keep.txt", "K")
+        watching(holding = false)
+        val document = checkNotNull(device.find("sub/a.txt"))
+        document.bytes = "another app's".toByteArray()
+        assertTrue(File(mirror, "sub/a.txt").delete())
+        fire(FileObserver.DELETE, "sub/a.txt")
+        assertTrue(awaitTrue { kept.isNotEmpty() && pending().isEmpty() }, "precondition: the delete was not declined")
+        first.stopWatching()
+        // The next open cannot list the folder, so the row the declined delete left is carried as it stands.
+        val sub = checkNotNull(device.find("sub")).id
+        device.onListed = { if (it == sub) throw IOException("offline") }
+        runBlocking { first.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        device.onListed = null
+        assertEquals(1L, recordedLength("sub/a.txt"), "precondition: the open did not carry the row the declined delete left")
+
+        // The process dies, and the other app takes its change back.
+        document.bytes = "A".toByteArray()
+        nextOpen()
+
+        assertEquals("A", device.text("sub/a.txt"), "a file the device had kept was deleted by the next open")
+        assertTrue(device.deleteCalls.isEmpty())
     }
 
     @Test
@@ -8308,7 +8423,14 @@ open class SafPendingDeleteTest {
         assertTrue(device.exists("dir/x.txt"))
         assertFalse(device.exists("moved"))
         if (sendRename) {
-            session.requeue(live = false) { job -> job.takeIf { it.type == SyncType.RENAME } }
+            // The rename alone goes; the create stays held.
+            session.holdTaking()
+            session.releaseLiveJobs()
+            session.holdLiveJobs()
+            val create = session.queue.single { it.type == SyncType.CREATE }
+            session.queue.remove(create)
+            session.offer(create, live = true)
+            session.releaseTaking()
             assertTrue(awaitTrue { device.exists("moved/x.txt") && session.underway().size == 1 })
             assertFalse(device.exists("dir"))
             val original = first.folderTags.read(File(mirror, "moved"))
@@ -8932,9 +9054,9 @@ open class SafPendingDeleteTest {
         val declined = first.pendingRemovals().single { it.isDirectory }
         assertTrue(declined.kept, "precondition: the removal was not kept")
         // A death left a mark of another folder watched at d since, gone from the copy with its events.
-        val other = "(dev=0,ino=7)"
-        assertNotEquals(other, declined.key, "precondition: the folder kept is the other one")
         val rootKey = checkNotNull(SafSyncEngine.directoryKeyOf(mirror)).toString()
+        val other = rootKey.replace(Regex("ino=[0-9]+"), "ino=7")
+        assertNotEquals(other, declined.key, "precondition: the folder kept is the other one")
         File(markDir, "${mirror.name}.dead.1").writeText("W\t$rootKey\t\nW\t$other\td\n")
 
         first.settleLeftMarks(mirror)

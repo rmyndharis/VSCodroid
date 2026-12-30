@@ -148,17 +148,21 @@
     <string name="workspace_trust_members">아직 신뢰하지 않은 다음 폴더도 함께 열립니다: %1$s</string>
     <string name="workspace_trust_inside">이 폴더에는 아직 신뢰하지 않은 다음 폴더가 있으며 함께 열립니다: %1$s</string>
     <string name="workspace_trust_files">아직 신뢰하지 않은 ~/projects의 다음 설정 파일도 함께 실행됩니다: %1$s</string>
+    <string name="workspace_trust_above">아직 신뢰하지 않은 상위 폴더의 다음 파일과 패키지도 실행될 수 있습니다: %1$s</string>
     <string name="workspace_trust_links">이 폴더에는 아직 신뢰하지 않은 위치로 연결되는 다음 링크가 있습니다: %1$s</string>
     <string name="workspace_trust_unchecked">다음 폴더는 너무 크거나 읽을 수 없어 링크를 확인할 수 없습니다: %1$s</string>
     <string name="workspace_trust_unreadable">이 작업 영역 파일을 읽을 수 없어 열리는 폴더를 확인할 수 없습니다. 파일을 수정한 다음 다시 여세요.</string>
     <string name="workspace_trust_title">%1$s 폴더를 열까요?</string>
     <string name="workspace_trust_message">폴더를 열면 편집기와 린터 설정처럼 폴더 안 파일의 코드가 실행될 수 있습니다. 신뢰할 수 있는 출처의 폴더만 여세요.</string>
     <string name="workspace_trust_open">신뢰하고 열기</string>
+    <string name="file_trust_title">%1$s 주변의 파일을 신뢰할까요?</string>
+    <string name="file_trust_message">이 파일을 열면 같은 폴더와 상위 폴더에 있는, 아직 신뢰하지 않은 다음 파일과 패키지가 실행될 수 있습니다: %1$s\n\n신뢰할 수 있는 출처의 항목만 신뢰하세요. 신뢰하지 않으면 파일은 확장 없이 열립니다.</string>
+    <string name="file_trust_without_extensions">확장 없이 열기</string>
     <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
          trusted arrived in `~/projects` while the editor had it open and a minute of tries could
          not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
          confirm before it closes, hold the page until the person acts. The tries go on. -->
-    <string name="projects_reload_waits">아직 신뢰하지 않은 폴더가 ~/projects에 추가되었습니다. 저장하지 않은 변경 사항처럼 방해하는 것이 없어지는 대로 편집기를 다시 로드하여 이 폴더에 대해 묻습니다. 지금 확인하려면 변경 사항을 저장하거나 창을 다시 로드하세요.</string>
+    <string name="projects_reload_waits">아직 신뢰하지 않은 항목이 ~/projects 또는 열린 폴더의 상위 폴더에 추가되었습니다. 저장하지 않은 변경 사항처럼 방해하는 것이 없어지는 대로 편집기를 다시 로드하여 이에 대해 묻습니다. 지금 확인하려면 변경 사항을 저장하거나 창을 다시 로드하세요.</string>
     <string name="tls_blocked_hostname">%1$s 차단됨: 인증서가 다른 호스트 이름으로 발급되었습니다.</string>
     <string name="tls_blocked_date">%1$s 차단됨: 인증서가 만료되었거나 아직 유효하지 않습니다.</string>
     <string name="tls_blocked_invalid">%1$s 차단됨: 인증서를 검증할 수 없습니다.</string>
@@ -355,8 +359,6 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">이 로컬 사본에는 기기 폴더로 전송되지 않은 파일이 있을 수 있습니다. 계속하기 전에 필요한 파일을 다른 곳에 저장하고 이 사본을 사용하는 작업을 중지하세요. 제거한 후에는 되돌릴 수 없습니다.</string>
-    <!-- Confirmation when every local file matches the device folder. -->
-    <string name="saf_mirror_clean_copy">이 로컬 사본의 모든 파일이 기기 폴더와 일치합니다. 로컬 사본을 제거하면 동기화된 파일을 잃지 않고 저장 공간을 확보할 수 있습니다.</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->
@@ -488,6 +490,11 @@
     <string name="toolchain_codex_description">Codex 확장과 codex 명령을 위한 Codex 에이전트 엔진</string>
     <string name="toolchain_copilot_description">GitHub Copilot Chat 확장. 설치하거나 제거한 후 서버를 다시 시작하세요.</string>
     <string name="toolchain_copilot_restart_banner">GitHub Copilot Chat 변경 사항을 적용하려면 서버를 다시 시작하세요.</string>
+    <!-- Said once on the splash screen, by the update that took GitHub Copilot Chat out of the app
+         or that needs another version of it than the one installed. The quoted words are the title
+         of the command in the bundled saf-bridge extension (package.nls*.json), as the palette
+         shows it in this language. -->
+    <string name="copilot_off_after_update">이 업데이트 이후 GitHub Copilot Chat이 꺼져 있습니다. 사용하려면 명령 팔레트에서 \"VSCodroid: 툴체인 관리\"를 실행하고 그곳에서 설치하세요.</string>
     <string name="toolchain_restart_server">서버 다시 시작</string>
     <string name="toolchain_server_restarting">서버를 다시 시작하는 중…</string>
 

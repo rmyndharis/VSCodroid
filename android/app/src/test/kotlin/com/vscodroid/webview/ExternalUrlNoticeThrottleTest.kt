@@ -98,7 +98,7 @@ class ExternalUrlNoticeThrottleTest {
     fun setUp() {
         announced.clear()
         // The one piece of state under test that outlives the case that set it:
-        // the whole suite runs in one JVM and nothing else zeroes it. Every case
+        // the classes share a JVM and nothing else zeroes it. Every case
         // here happens to announce before it reaches the cap, so the reading it
         // leaves behind is harmless today; a case that reached the cap without
         // announcing would otherwise depend on which cases ran before it.

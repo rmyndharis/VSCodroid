@@ -670,6 +670,8 @@ class SafQueuedWriteBackTest {
     fun `a folder rename still runs when the renamed folder is deleted before the drain`() {
         onDevice("dirA")
         onDevice("dirA/x.txt", "x")
+        val kept = mutableListOf<String>()
+        engine.onKeptOnDevice = { file, _, _ -> kept += file.relativeTo(mirror).path }
 
         // mv dirA dirB && rm -r dirB, inside one poll.
         observe(FileObserver.MOVED_FROM or isDirFlag, "dirA")
@@ -683,9 +685,10 @@ class SafQueuedWriteBackTest {
         verify(exactly = 1) { DocumentsContract.renameDocument(any(), any(), "dirB") }
         assertEquals(setOf("dirB", "dirB/x.txt"), device.keys)
         // Nothing here read the folder's files, so the device cannot be asked to delete what
-        // the event could not name, and the user is told that, rather than the old folder
-        // quietly staying under its old name.
-        assertEquals(setOf("dirB/x.txt", "dirB"), refused.toSet())
+        // the event could not name, nor the folder with it in there, and the user is told that,
+        // rather than the old folder quietly staying under its old name.
+        assertEquals(listOf("dirB/x.txt"), refused)
+        assertEquals(listOf("dirB"), kept)
     }
 
     @Test
@@ -1413,6 +1416,8 @@ class SafQueuedWriteBackTest {
         onDevice("a/fa.txt", "fa")
         onDevice("c")
         onDevice("c/fc.txt", "fc")
+        val kept = mutableListOf<String>()
+        engine.onKeptOnDevice = { file, _, _ -> kept += file.relativeTo(mirror).path }
 
         // mv a b && rm -r b && mv c b, inside one poll. The device holds no b at either
         // pairing, so both renames are offered for the same name, and only one can land.
@@ -1428,12 +1433,12 @@ class SafQueuedWriteBackTest {
 
         // The first rename gave way to the second, so the delete of `b` between them is of
         // what the device still holds as `a`, and is looked up there. Nothing here read
-        // what `a` holds, so it is not deleted, as a delete that cannot name its document
-        // never is, and it is told of, as such a delete is: the next open brings `a` into
-        // the editor again. Where the open read it, it goes ([SafProviderClaimWaitTest]).
+        // what `a` holds, so it is not deleted, and it is told of, as such a delete is: the
+        // next open brings `a` into the editor again. Where the open read it, it goes
+        // ([SafProviderClaimWaitTest]).
         assertEquals(setOf("a", "a/fa.txt", "b", "b/fc.txt"), device.keys)
-        assertEquals(emptyList<String>(), lost)
-        assertEquals(listOf("a"), refused, "the folder the device kept was not told of")
+        assertEquals(emptyList<String>(), lost + refused)
+        assertEquals(listOf("a"), kept, "the folder the device kept was not told of")
     }
 
     /**
@@ -2841,9 +2846,10 @@ class SafQueuedWriteBackTest {
         }
         assertEquals("made in the new folder", text("src/new.txt"), "a file made in the new folder never reached the device")
         assertEquals(emptyList<String>(), lost + refused)
-        // The folder moved out stays on the device, and the next open brings what it held back into the new one.
+        // The folder moved out left the device too, and the next open brings nothing of it back into the new one.
+        assertEquals(setOf("0.txt", "src", "src/new.txt"), device.keys)
         runBlocking { engine.initialSync(treeUri, mirror) { _, _ -> } }
-        assertEquals("alpha", File(mirror, "src/a.txt").readText())
+        assertEquals(listOf("new.txt"), File(mirror, "src").list().orEmpty().toList())
     }
 
     /**

@@ -37,7 +37,7 @@ class BeforeUnloadTest {
     /**
      * The refusal branch logs, and `android.util.Log` throws on a plain JVM.
      * Unmocked afterwards because mockkStatic replaces the class for the whole
-     * process and this suite runs in one JVM; see BridgeTokenUniformityTest.
+     * process and the classes share one; see BridgeTokenUniformityTest.
      */
     @BeforeEach
     fun setUp() {
