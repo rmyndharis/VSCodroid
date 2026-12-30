@@ -141,7 +141,7 @@ open class SafReplacedFolderTest {
     /** The process ends with nothing of what it heard sent, and the next one opens the folder, after [meanwhile]. */
     private fun dies(meanwhile: () -> Unit = {}) {
         hearAll()
-        engine.dispatched()
+        engine.ends()
         val ended = engine.monotonicClock()
         engine.monotonicClock = { ended }
         meanwhile()

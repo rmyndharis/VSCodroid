@@ -78,7 +78,7 @@ class SafLandedRenameCarryTest {
     private fun prepare(engine: SafSyncEngine) = engine.apply {
         folderTags = tags
         // A process that ended writes nothing more: what the engines before were told of is handled first.
-        engines.forEach { it.dispatched() }
+        engines.forEach { it.ends() }
         directoryWatchFactory = { _, _ ->
             object : OpenWatch {
                 override fun start() = Unit
