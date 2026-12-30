@@ -114,7 +114,7 @@ class SafLandedRenameCarryTest {
             engine.directoryWatchFactory = first.directoryWatchFactory
             engine.monotonicClock = { 10_000L }
         }
-        runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(engine, device.treeUri, mirror)
         engine.startWatching(mirror, device.treeUri)
         settle(engine)
         return engine
@@ -261,9 +261,13 @@ class SafLandedRenameCarryTest {
 
         var atRename: Map<File, ByteArray?>? = null
         device.onRename = { if (atRename == null) atRename = appFiles() }
+        // The device takes no removal yet, or a comparison made once the rename is over can send it in this process.
+        device.refuseDeletes = true
         renamedUnsent("dir", "moved")
         second.dispatched()
         sentOut(second)
+        compared(second)
+        device.refuseDeletes = false
         device.onRename = null
         assertEquals("A", device.text("moved/a.txt"), "precondition: the device did not rename the folder")
         putBack(checkNotNull(atRename))
@@ -297,7 +301,7 @@ class SafLandedRenameCarryTest {
         assertTrue(blocker.mkdir(), "precondition: nothing stands in the way of the rewrite")
         val blocked = prepare(SafSyncEngine(device.context))
         assertThrows(PendingRemovalsUnsavedException::class.java) {
-            runBlocking { blocked.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+            opensNext(blocked, device.treeUri, mirror)
         }
         assertFalse(File(mirror, "moved/a.txt").exists(), "the open copied the removed file back")
         // The failed rewrite of the record clears what stands at its scratch name; the journal's does not.
@@ -773,7 +777,7 @@ class SafLandedRenameCarryTest {
         device.addDir("added")
         val ended = prepare(SafSyncEngine(device.context))
         ended.beforeOpenRecord = { throw IOException("the process ends here") }
-        runCatching { runBlocking { ended.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } } }
+        runCatching { opensNext(ended, device.treeUri, mirror) }
         assertTrue(File(mirror, "added").isDirectory, "precondition: the open did not copy the folder in")
         device.removeElsewhere("added")
 

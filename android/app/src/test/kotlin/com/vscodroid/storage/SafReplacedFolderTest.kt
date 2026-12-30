@@ -127,7 +127,7 @@ open class SafReplacedFolderTest {
     }
 
     private fun open() {
-        runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(engine, device.treeUri, mirror)
         engine.startWatching(mirror, device.treeUri)
         settle(engine)
     }
@@ -3670,9 +3670,7 @@ open class SafReplacedFolderTest {
         hearAll()
         assertTrue(holding.await(20, TimeUnit.SECONDS), "the watcher's thread never came to the new folder")
         clock.addAndGet(SafSyncEngine.RENAME_PAIR_WINDOW_MS * 2)
-        val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while ("a" in onDevice() && System.nanoTime() < until) Thread.sleep(10)
-        val sent = "a" !in onDevice()
+        val sent = awaitTrue(10_000) { !device.exists("a") }
         held.countDown()
 
         assertTrue(sent, "the removal waited for the watcher's thread")
