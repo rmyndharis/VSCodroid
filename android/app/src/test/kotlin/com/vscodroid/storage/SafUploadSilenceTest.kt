@@ -120,8 +120,8 @@ class SafUploadSilenceTest {
     }
 
     /** The event alone, without the write-back thread's pass over it. */
-    private fun observe(entry: String) {
-        engine.handleMirrorEvent(FileObserver.CREATE, File(mirror, entry), mirror, treeUri)
+    private fun observe(entry: String, kind: Int = 0) {
+        engine.handleMirrorEvent(FileObserver.CREATE or kind, File(mirror, entry), mirror, treeUri)
     }
 
     /** The write-back thread's pass over whatever the events queued. */
@@ -143,7 +143,7 @@ class SafUploadSilenceTest {
      * inotify reports the create, and the tree fills in while the queue is drained.
      */
     private fun deliverDirectory(name: String, fill: (File) -> Unit) {
-        observe(name)
+        observe(name, SafSyncEngine.IN_ISDIR)
         File(mirror, name).apply { mkdirs() }.also(fill)
         drain()
     }

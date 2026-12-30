@@ -818,7 +818,8 @@ internal fun SafSyncEngine.removeEmptiedFolders(
     notesFrom: Long? = null,
 ) {
     val had = HashSet<String>()
-    readDeviceFolders(record, notesFrom)?.let { had += it.names }
+    val marked = readDeviceFolders(record, notesFrom)
+    marked?.let { had += it.names }
     for (row in rows) {
         val (identity, digest) = splitRecordLine(row)
         if (digest == null) continue
@@ -826,6 +827,10 @@ internal fun SafSyncEngine.removeEmptiedFolders(
         while (folder.isNotEmpty() && had.add(folder)) folder = parentPathOf(folder)
     }
     documents.forEach { if (it.isDirectory) had -= it.relativePath }
+    // One that is not the folder the device had there, by its tag, was made in the app since: [putMirrorOnlyFolders] puts it
+    // on the device.
+    val tags = marked?.tags.takeIf { folderTags.ensure(mirrorDir).isNotEmpty() }.orEmpty()
+    had.removeAll { path -> tags[path]?.let { it.isEmpty() || folderTags.read(File(mirrorDir, path)) != it } == true }
     had.filter { it.isNotEmpty() && shouldWriteBack(it, isDirectory = true) }
         .sortedByDescending { path -> path.count { it == '/' } }
         .forEach { relative ->

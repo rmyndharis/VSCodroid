@@ -17,10 +17,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Moving, deleting and renaming folders in quick succession in a device folder no longer removes the moved files at the next open or leaves a folder behind under its old name.
-- Folders that swap names or replace each other through a temporary name in a device folder end up the same on the device, except in some cases where a folder involved is still being made or copied there.
+- Folders that swap names or replace each other through a temporary name in a device folder end up the same on the device, also while one of them is still being made or copied there.
+- A folder renamed to a name that another had just left no longer gets that one's files on the device.
 - Moving a folder into a directory that already holds its old name, under a new one, no longer leaves a second copy on the device.
 - A folder that was just moved or replaced in a device folder is still watched, so later saves in it reach the device.
 - A folder moved into one that was just made again and then deleted no longer comes back at the next open.
+- An empty folder made at a name another folder had just left is no longer removed at the next open when the app's process ended before it was sent.
+- The app's process ending while a folder was being moved under another name no longer leaves a second copy of it on the device.
+- Closing a device folder before a folder moved in it has reached the device now says so, and the next open still sends it.
+- A folder deleted in the Explorer after it was moved while a file was still being saved into it is deleted on the device too.
+- A new folder deleted right after another was moved into it no longer comes back at the next open when the app's process ended before the deletion was sent.
+- A name used for a file and then for a folder, or the other way round, no longer leaves the old one or an empty file on the device.
 - Folder moves and removals that had not reached the device yet are still sent after the phone restarts.
 - A folder renamed or a file deleted while its device folder is being opened is now renamed or deleted on the device too.
 - An edit that leaves a file's size and time unchanged is sent to the device at the next open.

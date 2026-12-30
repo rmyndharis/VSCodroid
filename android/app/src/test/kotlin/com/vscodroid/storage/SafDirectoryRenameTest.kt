@@ -830,6 +830,8 @@ class SafDirectoryRenameTest {
         deviceFolderHolding("notes.txt")
         val file = File(mirror, "notes.txt")
         val document = DocumentsContract.buildDocumentUriUsingTree(treeUri, "doc:notes.txt")
+        // The document listed at that name is the one the event named, which the delete asks as it is sent.
+        every { DocumentsContract.getDocumentId(document) } returns "doc:notes.txt"
         deliverFileBaseline(engine, resolver, file, document, mirror)
         assertTrue(file.delete(), "the delivered mirror file must leave before MOVED_FROM")
         assertTrue(!file.isDirectory, "fixture check: the old name is gone")

@@ -703,18 +703,20 @@ private fun SafSyncEngine.pauseForListing(pauseMs: Long, gaps: ListingGaps): Boo
  * A rename is asked only where the job of a folder above makes this one: queued behind the job that makes [dir] itself,
  * it takes from the name what that job puts there.
  */
-internal fun SafSyncEngine.madeForOneThatLeft(dir: File, askedAs: String?): Boolean {
+internal fun SafSyncEngine.madeForOneThatLeft(dir: File, askedAs: String?): Boolean =
+    madeFor(dir, askedAs).let { it != null && it != directoryKeyOf(dir)?.toString() }
+
+/** The identity of the folder a document was just made for at [dir]; see [madeForOneThatLeft]. */
+private fun SafSyncEngine.madeFor(dir: File, askedAs: String?): String? {
     val (sent, pending) = writeBackSession.get()?.beingSentAndPending() ?: (null to emptyList())
-    val heardThere = (listOfNotNull(sent) + pending).firstNotNullOfOrNull { job ->
+    return (listOfNotNull(sent) + pending).firstNotNullOfOrNull { job ->
         when {
             job.madeKey != null && job.localPath == dir.absolutePath -> job.madeKey
             sent?.localPath != dir.absolutePath && job.type == SyncType.RENAME && job.isDirectory &&
                 job.previousPath == dir.absolutePath -> job.lineKey
             else -> null
         }
-    }
-    val madeFor = heardThere ?: askedAs
-    return madeFor != null && madeFor != directoryKeyOf(dir)?.toString()
+    } ?: askedAs
 }
 
 /**
@@ -728,21 +730,27 @@ internal fun SafSyncEngine.madeForOneThatLeft(dir: File, askedAs: String?): Bool
  * rename over an existing name, which is what `mv` and a git checkout do. Resolving
  * first is also what makes the MODIFY-on-unknown fallback in [processWriteBack]
  * safe to keep. Answers false where the device took no document for it. With [alone],
- * a folder is made without what is in it, which a rename queued behind this brings.
+ * a folder is made without what is in it, which a rename queued behind this brings. A write [ofFile] sends nothing of
+ * a folder that has taken the name since: its own event does.
  */
 internal fun SafSyncEngine.createInSafImpl(
     localFile: File, parentSafUri: Uri, treeUri: Uri, mirrorRoot: File,
-    access: OutboundAccess? = null, mutation: ProviderMutation? = null, alone: Boolean = false,
+    access: OutboundAccess? = null, mutation: ProviderMutation? = null, alone: Boolean = false, insteadOf: String? = null,
+    ofFile: Boolean = localFile.isFile,
 ): Boolean {
     if (isLink(localFile)) return false
-    val created = createOneInSaf(localFile, parentSafUri, treeUri, mirrorRoot, access, mutation)
+    val created = createOneInSaf(localFile, parentSafUri, treeUri, mirrorRoot, access, mutation, ofFile = ofFile)
     if (created == null) {
+        if (ofFile && localFile.isDirectory) return false
         // The provider refused, and the file exists only inside the app. Exactly
         // what onWriteBackFailed already means, so it says it rather than a second
         // wording of the same fact. Until this line the caller returned on the null
         // and the user was never told: a file they created in the editor simply was
         // not on the device, and the difference only shows after an uninstall.
-        announceLost(localFile)
+        // Where a folder that left the name is on the device there still, it is that one's to go first.
+        if (!localFile.isFile || recordedFolders(mirrorRoot)?.containsKey(localFile.toRelativeString(mirrorRoot)) != true ||
+            !leaveToComparison(writeBackSession.get(), localFile)
+        ) announceLost(localFile)
         return false
     }
     if (created.localFile.isDirectory && !alone && !created.forOneThatLeft) {
@@ -756,7 +764,7 @@ internal fun SafSyncEngine.createInSafImpl(
         // never deleted when it cannot.
         createChildrenInSaf(
             created.localFile, created.uri, treeUri, mirrorRoot, access, mutation = mutation,
-            movedHere = writeBackSession.get()?.let(::queuedRenames).orEmpty(),
+            movedHere = writeBackSession.get()?.let(::queuedRenames).orEmpty(), insteadOf = insteadOf,
         )
     }
     return true
@@ -780,7 +788,7 @@ internal fun SafSyncEngine.createInSafImpl(
 internal fun SafSyncEngine.createOneInSaf(
     localFile: File, parentSafUri: Uri, treeUri: Uri, mirrorRoot: File,
     access: OutboundAccess? = null, mutation: ProviderMutation? = null,
-    listings: ChildListings? = null, plannedAs: String? = null,
+    listings: ChildListings? = null, plannedAs: String? = null, ofFile: Boolean = localFile.isFile,
 ): CreatedDocument? {
     // Another write was in the way for longer than is waited: held for a later try, and said by the caller. Not for
     // a drain the folder was opened anew behind, whose open has seen to the file.
@@ -794,6 +802,7 @@ internal fun SafSyncEngine.createOneInSaf(
             began = true
             createOneInSaf(
                 localFile, parentSafUri, treeUri, mirrorRoot, mutation = owned, listings = listings, plannedAs = plannedAs,
+                ofFile = ofFile,
             )
         }
         return if (began) created else inTheWay()
@@ -813,14 +822,15 @@ internal fun SafSyncEngine.createOneInSaf(
     if (access != null) return inTurn(mutation)
     if (!ownsProviderMutation(parentSafUri, mutation)) return null
     var file = localFile
-    // The identity of a folder this call makes a document for.
+    // Whether the document is a folder's, whatever stands at the name by now, and the identity of the one it is made for.
+    var ofFolder = localFile.isDirectory
     var madeAs: String? = null
     return try {
-        if (isLink(localFile) || (!localFile.isDirectory && !localFile.isFile)) return null
+        if (isLink(localFile) || (!ofFolder && !localFile.isFile) || ofFile && ofFolder) return null
         val parentDocId = DocumentsContract.getDocumentId(parentSafUri)
         val existing = findChildDocument(treeUri, parentDocId, localFile.name, listings)
         val existingDocId = existing?.docId
-        if (existing?.isDirectory != null && existing.isDirectory != localFile.isDirectory) {
+        if (existing?.isDirectory != null && existing.isDirectory != ofFolder) {
             // The device holds the other kind under this name. Writing a file into a
             // folder, or making entries inside a file, is refused by the provider and
             // was tried anyway, twice, on every save; the entry stays inside the app
@@ -840,16 +850,20 @@ internal fun SafSyncEngine.createOneInSaf(
             // Made here, it was renamed on the device for the folder as that one's rename was heard.
             if (plannedAs != null && !localFile.isDirectory) return null
             // A new empty document must already have recoverable local bytes.
-            if (localFile.isFile) openOutboundSource(localFile, mirrorRoot).use { }
-            else validateOutboundDirectory(localFile, mirrorRoot)
-            if (localFile.isDirectory) madeAs = plannedAs ?: directoryKeyOf(localFile)?.toString()
-            val nothingSent = localFile.isFile &&
+            // Asked of its kind once: a folder that left the name in between was made there as an empty file.
+            ofFolder = !localFile.isFile
+            // Nor is the folder that took a file's name made for the file: its own event sends it.
+            if (ofFile && ofFolder) return null
+            if (ofFolder) validateOutboundDirectory(localFile, mirrorRoot)
+            else openOutboundSource(localFile, mirrorRoot).use { }
+            if (ofFolder) madeAs = plannedAs ?: directoryKeyOf(localFile)?.toString()
+            val nothingSent = !ofFolder &&
                 (recordUploadIntentImpl(localFile.absolutePath) ?: run {
                     deferWriteBack(localFile, null, treeUri, say = false)
                     announceLost(localFile)
                     return null
                 })
-            val mimeType = if (localFile.isDirectory) {
+            val mimeType = if (ofFolder) {
                 DocumentsContract.Document.MIME_TYPE_DIR
             } else {
                 CREATED_FILE_MIME_TYPE
@@ -877,8 +891,11 @@ internal fun SafSyncEngine.createOneInSaf(
         file =
             if (existingDocId == null) {
                 val stored = storedDocumentName(docUri)
-                // Made under this name where the device held nothing of it.
-                madeAs?.takeIf { stored == localFile.name }?.let { dropDeparturesFrom(localFile.absolutePath, it) }
+                // Made under this name where the device held nothing of it. The departure of the one it was made for
+                // stays, whatever stands there by now: what was moved into that one goes into this document.
+                if (ofFolder && stored == localFile.name) {
+                    madeFor(localFile, madeAs)?.let { dropDeparturesFrom(localFile.absolutePath, it) }
+                }
                 mirrorNamedAsStoredImpl(docUri, localFile, stored, mirrorRoot)
             } else {
                 localFile
@@ -888,11 +905,12 @@ internal fun SafSyncEngine.createOneInSaf(
         // by a deleted namesake would otherwise set that emptiness aside. Known
         // to be, it can be deleted again where the device has no room for its text,
         // or where its file has left the name by now.
-        if (existingDocId == null && madeAs == null) {
+        if (existingDocId == null && !ofFolder) {
             withCurrentMemory(access) { deviceSeen[file.absolutePath] = EMPTY_DOCUMENT }
         }
         var delivered = false
-        if (file.isFile) {
+        // Not where a file has taken the name of the folder by now: its own event sends it.
+        if (file.isFile && !ofFolder) {
             // The same question [handleMirrorEvent] asks before queueing a job, asked
             // again here because this path does not come through it. A directory
             // create, or a move whose other half never arrived, walks the tree
@@ -929,7 +947,7 @@ internal fun SafSyncEngine.createOneInSaf(
         val parentRelPath = cachedPathOf(treeUri, parentDocId)
         // What the pass now knows of that folder: this document is in it, under the name the device gave it.
         if (existingDocId == null) {
-            listings?.added(parentDocId, file.name, ChildDocument(DocumentsContract.getDocumentId(docUri), file.isDirectory))
+            listings?.added(parentDocId, file.name, ChildDocument(DocumentsContract.getDocumentId(docUri), ofFolder))
         }
         if (parentRelPath != null) {
             // [file] and not [localFile]. Where the provider stored the document under
@@ -942,14 +960,23 @@ internal fun SafSyncEngine.createOneInSaf(
             withCurrentMemory(access) {
                 cacheDocId(treeUri, relPath, DocumentsContract.getDocumentId(docUri))
             }
+        } else writeBackSession.get()?.forgottenDocIds?.let { claimed ->
+            // In a folder whose rename was claimed meanwhile, with the rest of what that one is known to hold.
+            claimed.entries.firstOrNull { it.value == parentDocId }?.let { (path, _) ->
+                claimed["$path/${file.name}"] = DocumentsContract.getDocumentId(docUri)
+            }
         }
-        val forOneThatLeft = file.isDirectory && madeForOneThatLeft(file, madeAs)
-        if (file.isDirectory) {
+        val stands = ofFolder && file.isDirectory
+        // Read before it is asked whether it is that one still: another can take the name at any time.
+        val folderTag = if (stands && !madeForOneThatLeft(file, madeAs)) folderTags.ensure(file) else ""
+        val forOneThatLeft = file.isDirectory && (!ofFolder || madeForOneThatLeft(file, madeAs))
+        // Not one the device had already, found for a folder that has left the name: that is the one the record has there.
+        if (stands && !forOneThatLeft || ofFolder && existingDocId == null) {
             markHeld(mirrorRoot, file)
             // The device holds this folder now, which the record of the folders it holds says, so that a process that ends
             // before the next open does not leave a folder with nothing in it for another app to remove and this app to
-            // make again. Without a tag where the folder it was made for has left the name: another stands there now.
-            noteDeviceFolder(mirrorRoot, file, tagged = !forOneThatLeft)
+            // make again. Without a tag where the folder it was made for has left the name, whatever stands there now.
+            noteDeviceFolder(mirrorRoot, file, if (forOneThatLeft) "" else folderTag)
         }
         CreatedDocument(docUri, file, delivered, forOneThatLeft)
     } catch (e: Exception) {
@@ -1171,6 +1198,7 @@ internal fun SafSyncEngine.createChildrenInSaf(
     delivered: MutableSet<String>? = null,
     mutation: ProviderMutation? = null,
     movedHere: Collection<String> = emptyList(),
+    insteadOf: String? = null,
 ) {
     val plan = uploadPlan(localDir, MAX_UPLOAD_ENTRIES)
     val entries = plan.entries
@@ -1199,6 +1227,13 @@ internal fun SafSyncEngine.createChildrenInSaf(
         }
     }
     val made = HashSet<String>()
+    // A folder the device has at another name is not made again: the comparison to come sends its rename. Not where one was
+    // made already, nor one that goes along with a folder made in place of a rename, from [insteadOf] (by absolute path).
+    val session = writeBackSession.get()?.takeIf { isWatching }
+    val tags = session?.let { recordedFolders(mirrorRoot) }.orEmpty()
+    val ofRename = insteadOf?.let { old ->
+        tags.keys.filterTo(HashSet()) { File(mirrorRoot, it).path.startsWith(old + File.separator) }
+    }.orEmpty()
     // With the folders made here for ones that left their names meanwhile: what is at such a name is another's.
     val notThisOnes = movedHere.toMutableList()
     for (original in entries) {
@@ -1210,6 +1245,15 @@ internal fun SafSyncEngine.createChildrenInSaf(
             continue
         }
         val entry = movedMirrorFile(original, movedDirectories)
+        if (session != null && entry.isDirectory && isAtOdds(session, mirrorRoot, entry, tags - ofRename)) {
+            // Its rename brings it where that has been heard by now, or else the one the comparison sends.
+            awaitHandled(session)
+            if (entry.absolutePath in queuedRenames(session) || leaveToComparison(session, entry)) {
+                made += path
+                notThisOnes += path
+                continue
+            }
+        }
         // Split rather than chained: `parentFile` is a platform type, so the
         // chained form indexed the map with a String? and the compiler warned
         // about it. An entry with no parent cannot be placed anywhere.

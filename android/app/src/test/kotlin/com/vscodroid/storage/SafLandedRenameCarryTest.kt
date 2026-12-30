@@ -12,6 +12,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.io.IOException
 
@@ -227,9 +229,13 @@ class SafLandedRenameCarryTest {
         // Not empty, so that it outlasts the failed rewrites, which clear what stands at their scratch name.
         val blocker = File(record.path + SafSyncEngine.PARTIAL_SUFFIX)
         assertTrue(File(blocker, "stays").mkdirs(), "precondition: nothing stands in the way of the record's rewrite")
+        // The device takes no removal yet, or the comparison made for the rows that stay behind sends it in this session.
+        device.refuseDeletes = true
         renamedUnsent("dir", "moved")
         second.dispatched()
         sentOut(second)
+        compared(second)
+        device.refuseDeletes = false
         assertEquals("A", device.text("moved/a.txt"), "precondition: the device did not rename the folder")
         assertTrue(recordNames("dir/b.txt"), "precondition: the record's rows followed the rename")
         assertTrue(blocker.deleteRecursively())
@@ -400,12 +406,16 @@ class SafLandedRenameCarryTest {
         refusedRemoval()
         val blocker = File(first.deleteJournal().path + SafSyncEngine.PARTIAL_SUFFIX)
         assertTrue(blocker.mkdir(), "precondition: nothing stands in the way of the journal's rewrite")
+        // The device takes no removal yet, or the comparison made for the line that stays behind sends it in this session.
+        device.refuseDeletes = true
         renamedUnsent("dir", "moved")
         first.dispatched()
         sentOut()
+        compared(first)
+        device.refuseDeletes = false
         assertTrue(blocker.delete(), "precondition: the directory in the way of the journal's rewrite stayed")
         assertEquals("A", device.text("moved/a.txt"), "precondition: the device did not rename the folder")
-        assertEquals(setOf("dir/a.txt", "dir"), pending(), "precondition: the removal's line followed the rename")
+        assertTrue(pending().containsAll(listOf("dir/a.txt", "dir")), "precondition: the removal's line followed the rename")
         assertTrue(recordNames("dir/b.txt") && !recordNames("moved/b.txt"), "precondition: the record's rows followed the rename")
     }
 
@@ -422,8 +432,7 @@ class SafLandedRenameCarryTest {
 
     @Test
     fun `an open that cannot save where a pending removal went fails, and the open after sends it`() {
-        renamedWhileTheJournalCannotBeReplaced()
-        first.stopWatching()
+        lostRemovalThenRenamed(RenameJobReached.DEVICE_RENAMED, thenOpen = false)
 
         openFailsWhileItCannotReplace(first.deleteJournal())
         nextOpenWatching()
@@ -447,8 +456,8 @@ class SafLandedRenameCarryTest {
     fun `a folder that keeps no identity is renamed on the device where a folder moved about inside it tells the rename`() {
         device.addDir("o/i")
         device.addFile("keep.txt", "K")
+        fakeTags.refused += "o"
         watching()
-        fakeTags.forget(File(mirror, "o"))
         // Put there by another app: a rename carries it, and a delete and a create do not.
         device.addFile("o/other.txt", "O")
         assertTrue(File(mirror, "o").renameTo(File(mirror, "p")))
@@ -611,6 +620,8 @@ class SafLandedRenameCarryTest {
         first.dispatched()
         first.session.releaseTaking()
         sentOut()
+        // Nor does it try again, once the device would take it.
+        compared(first)
         device.onRename = null
         device.refuseRenames = false
         device.refusedCreates = emptySet()
@@ -776,9 +787,8 @@ class SafLandedRenameCarryTest {
     fun `an empty folder another app removed from the device is not made again where the folder could not keep its identity`() {
         device.addDir("empty")
         device.addFile("keep.txt", "K")
+        fakeTags.refused += "empty"
         watching()
-        // As a filesystem with no room left for the attribute leaves it.
-        fakeTags.forget(File(mirror, "empty"))
         device.removeElsewhere("empty")
 
         nextOpenWatching()
@@ -910,13 +920,21 @@ class SafLandedRenameCarryTest {
         first.noteMoved(File(mirror, "empty"), File(mirror, "new"), key)
     }
 
+    /** Where nothing tells the folder at the new name from the one the line is of, that one gives way on the device. */
+    private fun withoutTags() {
+        tags = NoFolderTags
+        first.folderTags = NoFolderTags
+    }
+
     private fun assertNewKeepsItsFile() {
         assertEquals("A", File(mirror, "new/a.txt").takeIf { it.isFile }?.readText(), "the file is gone from the app")
         assertEquals("A", device.text("new/a.txt"), "the file is gone from the device")
     }
 
-    @Test
-    fun `a folder that gives way on the device to one renamed onto it at the next open keeps its files`() {
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a folder that gives way on the device to one renamed onto it at the next open keeps its files`(tagged: Boolean) {
+        if (!tagged) withoutTags()
         device.addFile("src/a.txt", "A")
         device.addDir("empty")
         wentThroughTheNameOfAnEmptyFolder()
@@ -928,15 +946,36 @@ class SafLandedRenameCarryTest {
     }
 
     @Test
-    fun `a folder that gives way on the device keeps its files where the process ends as the device removes it`() {
+    fun `a folder the device has at its new name keeps its files where the process ends as the empty folder it went through is removed`() {
         device.addFile("src/a.txt", "A")
         device.addDir("empty")
         wentThroughTheNameOfAnEmptyFolder()
+        val empty = checkNotNull(device.find("empty")).id
         var ended: Map<File, ByteArray?>? = null
         device.onDelete = { if (ended == null) ended = appFiles() }
         nextOpenWatching()
         device.onDelete = null
-        putBack(checkNotNull(ended) { "precondition: nothing gave way on the device" })
+        assertEquals(listOf(empty), device.deleteCalls.toList(), "the folder at its new name gave way on the device")
+        putBack(checkNotNull(ended) { "precondition: the empty folder was not removed on the device" })
+
+        nextOpenWatching()
+
+        assertNewKeepsItsFile()
+    }
+
+    @Test
+    fun `a folder that gives way on the device keeps its files where the process ends as the device removes it`() {
+        withoutTags()
+        device.addFile("src/a.txt", "A")
+        device.addDir("empty")
+        wentThroughTheNameOfAnEmptyFolder()
+        val new = checkNotNull(device.find("new")).id
+        var ended: Map<File, ByteArray?>? = null
+        device.onDelete = { if (ended == null) ended = appFiles() }
+        nextOpenWatching()
+        device.onDelete = null
+        assertEquals(listOf(new), device.deleteCalls.toList(), "precondition: the folder at the new name did not give way")
+        putBack(checkNotNull(ended))
         device.removeElsewhere("new")
         device.addDir("empty")
 
@@ -946,8 +985,10 @@ class SafLandedRenameCarryTest {
     }
 
     /** The record keeps such a copy with a row without a digest, and the folder it is in is renamed onto on the device. */
-    @Test
-    fun `a copy the app keeps to itself in a folder that gives way on the device is not sent there`() {
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a copy the app keeps to itself in a folder that gives way on the device is not sent there`(tagged: Boolean) {
+        if (!tagged) withoutTags()
         device.addFile("src/a.txt", "A")
         device.addFile("src/kept.txt", "K")
         device.addDir("empty")

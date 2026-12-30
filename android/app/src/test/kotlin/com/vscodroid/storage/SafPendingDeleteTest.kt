@@ -19,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.EnumSource
 import java.io.File
 import java.io.IOException
+import java.lang.management.ManagementFactory
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -26,6 +27,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 
 /**
@@ -5580,6 +5582,7 @@ open class SafPendingDeleteTest {
     fun `a folder moved out as the rescan sends a rename is deleted without a warning about its child`() {
         device.addFile("gone/a.txt", "A")
         renamedBeforeDeath()
+        val turned = AtomicBoolean()
         val tried = AtomicBoolean()
 
         nextOpenChangedBeforeRescan(Taken.AFTER_THE_RENAMES, thereafter = { engine ->
@@ -5587,16 +5590,20 @@ open class SafPendingDeleteTest {
             val session = engine.session
             val now = engine.monotonicClock()
             val scanning = AtomicBoolean()
+            // The writer waits once in each of its turns.
+            fun turns() = ManagementFactory.getThreadMXBean().getThreadInfo(session.worker!!.id).waitedCount
             engine.monotonicClock = {
-                // Close the window as the dispatcher handles the rescan's rename. The writer drops a
-                // retry of a missing file on an idle turn. The first drop can be on a turn already in
-                // progress, so wait for a second while the rescan still holds its jobs.
+                // Close the window as the dispatcher handles the rescan's rename, while the writer is idle, which drops a
+                // retry of a missing file only once the rescan has read what the device lacks.
                 if (Thread.currentThread() !== session.worker && scanning.compareAndSet(false, true)) {
                     val missing = File(mirror, "missing").absolutePath
-                    tried.set((1..2).all {
-                        engine.heldBack[missing] = HeldBackSave(null, 0L, 0L, device.treeUri)
-                        awaitTrue { !engine.heldBack.containsKey(missing) }
+                    engine.heldBack[missing] = HeldBackSave(null, 0L, 0L, device.treeUri)
+                    val before = turns()
+                    turned.set(awaitTrue {
+                        LockSupport.unpark(session.worker)
+                        turns() > before + 1
                     })
+                    tried.set(!engine.heldBack.containsKey(missing))
                 }
                 if (scanning.get()) now + SafSyncEngine.RENAME_PAIR_WINDOW_MS + 1 else now
             }
@@ -5605,7 +5612,8 @@ open class SafPendingDeleteTest {
             tell(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, "gone")
         }
 
-        assertTrue(tried.get(), "precondition: the idle writer did not run during the rescan")
+        assertTrue(turned.get(), "precondition: the writer had no turn while the rescan read what the device lacks")
+        assertFalse(tried.get(), "a held save was tried again while the rescan read what the device lacks")
         assertTrue(awaitTrue { !device.exists("gone") }, "the device kept the folder after the rescan")
         assertRenamedHolding(listOf("O"), "other/o.txt")
         noNotices()

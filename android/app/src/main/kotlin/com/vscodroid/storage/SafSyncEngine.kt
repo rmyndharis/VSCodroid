@@ -250,7 +250,7 @@ class SafSyncEngine(internal val context: Context) {
 
     /** Whether events [changes] should have heard may have been lost: one it heard, or one seen since it began. */
     internal fun lostEvents(changes: ChangesDuringOpen): Boolean =
-        changes.overflowed || eventQueue.let { it != null && it.epoch != changes.epochAtStart }
+        changes.overflowed || changes.leftOpen.isNotEmpty() || eventQueue.let { it != null && it.epoch != changes.epochAtStart }
 
     /**
      * Maximum queued live observer callbacks per [WatchSession] before new callbacks escalate
@@ -580,6 +580,11 @@ class SafSyncEngine(internal val context: Context) {
         }
     }
 
+    /** Whether the device holds a document at [relativePath], in the tree [treeUri], as far as this engine knows. */
+    internal fun knowsDocument(treeUri: Uri, relativePath: String): Boolean = synchronized(docIdCache) {
+        cacheTree == treeUri && (docIdCache.containsKey(relativePath) || relativePath in renamedDocIds)
+    }
+
     /** The path the cache holds [docId] at, or null when it holds it nowhere or does not speak for [treeUri]. */
     internal fun cachedPathOf(treeUri: Uri, docId: String): String? = synchronized(docIdCache) {
         if (cacheTree != treeUri) return null
@@ -815,6 +820,8 @@ class SafSyncEngine(internal val context: Context) {
             // and a move into a folder made then, went nowhere. Emptied for this folder, it is filled again by lookups.
             if (cacheTree != safUri) resetCache(safUri)
             val opening = WatchSession(mirrorDir, mirrorGenerations[mirrorDir.absolutePath], safUri)
+            opening.onlyOnDevice = recordedFolders(mirrorDir).orEmpty().filter { it.value.isEmpty() && nothingAt(File(mirrorDir, it.key)) }.keys
+            opening.compares = folderTags.ensure(mirrorDir).isNotEmpty()
             changes?.let { opening.since = it.since }
             // Before the session is published, which a loss the probe finds reaches at once ([onEventsLost]).
             opening.rescanWaitsForReplay = changes != null
@@ -931,8 +938,10 @@ class SafSyncEngine(internal val context: Context) {
             // lock a watch is added under, so a folder the watcher takes up meanwhile is turned with the rest.
             val recording = if (pausing && !shutDown && session.root != null) {
                 ChangesDuringOpen(afterSwitch = true, epochAtStart = eventQueue?.epoch ?: 0L, since = session.since).also {
-                    // Events the watcher lost, whose rescan this stop may cut short: the recording answers for them.
-                    if (session.overflowed) it.markOverflow()
+                    // Events the watcher lost, or names left open, whose rescan this stop may cut short: the recording
+                    // answers for them, and for those the drain below leaves.
+                    if (session.overflowed || session.comparing) it.markOverflow()
+                    it.leftOpen = session.unsettled
                     // And what it could not watch, past the cap.
                     it.capped = session.watchLimitAnnounced.get()
                     it.mark = session.mark
@@ -961,13 +970,16 @@ class SafSyncEngine(internal val context: Context) {
                 watchedDirectoryKeys.clear()
             }
             val closing = session
+            closing.markAtStop = closing.mark?.let(::readMark)
             // What the kernel still holds for the watches stopped here is written down as it arrives. A stop that records
             // nothing, as a teardown's, answers for the events the watcher lost too: those its rescan may not have
             // reached, and those the fence finds lost.
             val mark = closing.mark.takeIf { recording == null }
-            closing.root?.takeIf { stopped.isNotEmpty() }?.let { root ->
+            // Nor what a comparison it cuts short had yet to find.
+            val cutShort = closing.overflowed || closing.comparing
+            closing.root?.takeIf { stopped.isNotEmpty() || cutShort }?.let { root ->
                 endWatch(EndedWatch(root, stopped, mark, recording == null && closing.watchLimitAnnounced.get()) {
-                    recording == null && (closing.overflowed || eventQueue.let { it != null && it.epoch != epochAtStop })
+                    recording == null && (cutShort || closing.unsettled.isNotEmpty() || eventQueue.let { it != null && it.epoch != epochAtStop })
                 })
             } ?: mark?.delete()
             // Stop accepting new observer callbacks for this session and wait briefly for any
@@ -1743,6 +1755,9 @@ class SafSyncEngine(internal val context: Context) {
         @Volatile var overflowed: Boolean = false
             private set
 
+        /** The names the watcher this took over from left open ([WatchSession.unsettled]), for the rescan of a switch that failed. */
+        @Volatile var leftOpen: Set<String> = emptySet()
+
         fun markOverflow() {
             overflowed = true
         }
@@ -2443,17 +2458,18 @@ class SafSyncEngine(internal val context: Context) {
                         return@directoryWatchFactory
                     }
                     val taken = owner.takenAs(event, localFile)
+                    val within = identity
                     // On disk before it is queued, read while the folder's identity is still filed under its name; and
                     // for a watch already stopped, whose events the kernel queued before the stop ([EndedWatch]).
                     val heard = noteHeardEvent(
                         owner, taken, localFile, rootDir, placed = File(dir, path), of = of, known = inside[path],
-                        within = identity,
+                        within = within,
                     )
                     if (isWatching) dispatchObserverEvent(owner, rootDir, safTreeUri) {
                         heard.departure?.let { owner.handledLeft = it }
                         handleMirrorEvent(
                             taken, localFile, rootDir, safTreeUri, owner, observed = true, departure = heard.departure,
-                            lineKey = heard.key, of = of,
+                            lineKey = heard.key, of = of, heardIn = within,
                         )
                         for (rename in heard.found) {
                             handleMirrorEvent(
@@ -2691,10 +2707,11 @@ class SafSyncEngine(internal val context: Context) {
         lineKey: Any? = null,
         movedOut: Boolean = false,
         of: String? = null,
+        heardIn: Any? = null,
     ) = inHandlingTurn(sourceSession) {
         handleMirrorEventImpl(
             event, localFile, rootDir, safTreeUri, sourceSession, departedKey, replayed, recordedAt, observed, departure,
-            lineKey, movedOut, of,
+            lineKey, movedOut, of, heardIn,
         )
         // Not at an event ahead of its arrival, which can find it there already: what left it was sent ahead of its rename.
         if (event == (FileObserver.MOVED_TO or IN_ISDIR)) tellUnheard(localFile, rootDir, safTreeUri, sourceSession, replayed)
@@ -3408,7 +3425,7 @@ class SafSyncEngine(internal val context: Context) {
          * by then, which providers answer with an invented one. Where a rename queued
          * between the two takes the first one's result away from that name, the two do
          * not meet, and [processWriteBack] keeps the first. A delete goes for a later
-         * delete and for a later write of the same kind, and for no other. A file removed and written again is
+         * delete or write of the same kind, and for no other. A file removed and written again is
          * overwritten in place, and the save queued behind a checkout's unlink holds the
          * document the delete would have removed, so the delete has to be the one that is
          * dropped. A file replaced by a folder, or a folder by a file, is not the document
@@ -3418,9 +3435,7 @@ class SafSyncEngine(internal val context: Context) {
         internal fun supersededByLaterJob(job: SyncJob, later: SyncJob): Boolean = when (job.type) {
             SyncType.CREATE, SyncType.MODIFY -> true
             SyncType.RENAME -> later.type == SyncType.RENAME
-            SyncType.DELETE -> later.type == SyncType.DELETE ||
-                ((later.type == SyncType.CREATE || later.type == SyncType.MODIFY) &&
-                    later.isDirectory == job.isDirectory)
+            SyncType.DELETE -> later.type != SyncType.RENAME && later.isDirectory == job.isDirectory
         }
 
         /** The directory part of a mirror-relative path; empty for a top-level entry. */

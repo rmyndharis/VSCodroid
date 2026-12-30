@@ -8,6 +8,7 @@ import io.mockk.unmockkAll
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -28,6 +29,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.LockSupport
 
 /**
  * A folder made at the name another has just left, before the device was told of the departure.
@@ -158,7 +160,10 @@ open class SafReplacedFolderTest {
         everythingIsSent()
     }
 
-    /** What the kernel queued is heard and sent, a departure's window over, as is a held save's wait. */
+    /** Whether nothing is left to compare with what the device holds, and no comparison is to come or under way. */
+    private fun compared() = engine.session.run { unsettled.isEmpty() && !comparing && !overflowPending.get() }
+
+    /** What the kernel queued is heard and sent, a departure's window over, as is a held save's wait, and compared. */
     private fun everythingIsSent() {
         handling.countDown()
         engine.dispatched()
@@ -177,6 +182,18 @@ open class SafReplacedFolderTest {
                 },
                 "a departure was never settled",
             )
+        }
+        repeat(2) {
+            assertTrue(
+                awaitTrue {
+                    // Which begins as the worker finds nothing to send, and it looks again once it is woken.
+                    LockSupport.unpark(engine.session.worker)
+                    compared() && engine.session.underway().isEmpty() &&
+                        engine.session.worker?.state == Thread.State.TIMED_WAITING && compared()
+                },
+                "what was left open was never compared",
+            )
+            engine.dispatched()
         }
     }
 
@@ -303,6 +320,9 @@ open class SafReplacedFolderTest {
         walk("")
         return tree
     }
+
+    /** [onDevice] for a poll while the device is written to: a walk the writer cuts through tells of nothing yet. */
+    private fun onDeviceNow(): Map<String, String> = runCatching { onDevice() }.getOrDefault(emptyMap())
 
     /**
      * The device holds what the folder shows, at once and after the next open, which leaves the folder as it was; and
@@ -663,9 +683,19 @@ open class SafReplacedFolderTest {
         )
     }
 
+    /**
+     * Two folders trade names through a third while the device gives no answer, so no free name either, and it answers
+     * again before anything is sent, or only once the folder is closed.
+     */
     @ParameterizedTest
-    @EnumSource(Heard::class)
-    fun `folders that take each other's names while the device can give no free one are right after the next open`(heard: Heard) {
+    @CsvSource(
+        "AS_IT_HAPPENS, false", "AND_HANDLED_LATER, false", "BUT_THE_LAST_ONE, false", "AFTERWARDS, false",
+        "AFTERWARDS_ONE_BY_ONE, false", "AS_IT_HAPPENS, true", "AND_HANDLED_LATER, true", "BUT_THE_LAST_ONE, true",
+        "AFTERWARDS, true", "AFTERWARDS_ONE_BY_ONE, true",
+    )
+    fun `folders that take each other's names while the device can give no free one are right in the end`(
+        heard: Heard, closed: Boolean,
+    ) {
         for (name in listOf("a", "b")) {
             device.addFile("$name/$name.txt", name)
             device.addFile("$name/.git/HEAD", "ref $name")
@@ -682,22 +712,28 @@ open class SafReplacedFolderTest {
         handling.countDown()
         hearAll()
         engine.dispatched()
-        device.offline = false
+        if (!closed) device.offline = false
         engine.session.releaseTaking()
         everythingIsSent()
-        val unsent = if (heard == Heard.AS_IT_HAPPENS) emptyList() else listOf("only in the app a", "only in the app b")
-        assertEquals(unsent, told.sorted(), "the person was not told once of each folder")
-        reopen()
+        if (closed) {
+            engine.shutdown()
+            // By the names of the folders where their moves were to be sent, and else by what the device has not in them.
+            val names = if (heard == Heard.AS_IT_HAPPENS) listOf("tmp", "a", "b") else listOf("tmp", "b.txt", "a.txt")
+            assertEquals(names.map { "only in the app $it" }, told)
+            told.clear()
+            device.offline = false
+            nextProcess()
+        }
 
-        assertEquals(
-            mapOf(
-                "a" to "/", "a/.git" to "/", "a/.git/HEAD" to "ref b", "a/b.txt" to "b",
-                "b" to "/", "b/.git" to "/", "b/.git/HEAD" to "ref a", "b/a.txt" to "a", "tmp" to "/",
-            ),
-            onDevice(),
+        val wanted = mapOf(
+            "a" to "/", "a/.git" to "/", "a/.git/HEAD" to "ref b", "a/b.txt" to "b",
+            "b" to "/", "b/.git" to "/", "b/.git/HEAD" to "ref a", "b/a.txt" to "a", "tmp" to "/",
         )
+        assertEquals(wanted, onDevice())
+        reopen()
+        assertEquals(wanted, onDevice())
         assertEquals(mapOf("a" to "/", "a/b.txt" to "b", "b" to "/", "b/a.txt" to "a", "tmp" to "/"), treeOf(mirror))
-        assertEquals(unsent, told.sorted())
+        assertEquals(emptyList<String>(), told)
     }
 
     @ParameterizedTest
@@ -811,19 +847,16 @@ open class SafReplacedFolderTest {
 
     /**
      * Has [send] offer a job, moves the folder `lib` to [to] once the device is about to carry that job out, and has the
-     * move heard once the device is about to be given a folder of that name from the mirror, which has it by then.
+     * move heard once that job is over.
      */
     private fun moveIntoOneBeingSent(to: String, send: () -> Unit) {
         val moved = CountDownLatch(1)
-        val making = CountDownLatch(1)
-        val offered = CountDownLatch(1)
         val sending = CountDownLatch(1)
         fun hold(name: String) {
             if (name == File(to).parent) { sending.countDown(); moved.await(20, TimeUnit.SECONDS) }
-            if (name == File(to).name) { making.countDown(); offered.await(20, TimeUnit.SECONDS) }
         }
         device.onCreate = ::hold
-        device.onRename = { if (moved.count > 0) hold(it) }
+        device.onRename = ::hold
 
         heard = Heard.AS_IT_HAPPENS
         send()
@@ -831,10 +864,30 @@ open class SafReplacedFolderTest {
         heard = Heard.AFTERWARDS
         move("lib", to)
         moved.countDown()
-        assertTrue(making.await(20, TimeUnit.SECONDS), "the folder was never made from the mirror")
+        assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "what was heard was never sent")
         hearAll()
         engine.dispatched()
-        offered.countDown()
+    }
+
+    /** `d/new.txt` is still being made on the device as `d` is moved, and the folder is removed before that is done. */
+    @Test
+    fun `a folder removed after it was moved while a file was being made there goes from the device too`() {
+        device.addFile("d/a.txt", "A")
+        open()
+        val sending = CountDownLatch(1)
+        val moved = CountDownLatch(1)
+        device.onCreate = { if (it == "new.txt") { sending.countDown(); moved.await(20, TimeUnit.SECONDS) } }
+        write("d/new.txt", "N")
+        hearAll()
+        engine.dispatched()
+        assertTrue(sending.await(20, TimeUnit.SECONDS), "setup: the file was never made on the device")
+        move("d", "d2")
+        deleteInExplorer("d2")
+        hearAll()
+        engine.dispatched()
+        moved.countDown()
+
+        assertDeviceFollows()
     }
 
     /**
@@ -864,7 +917,7 @@ open class SafReplacedFolderTest {
         moved.countDown()
         // As a copy of it is made there, or, where none is, once what was heard is sent.
         assertTrue(
-            awaitTrue { onDevice().keys.count { it.endsWith("z.txt") } == 2 || engine.session.underway().isEmpty() },
+            awaitTrue { onDeviceNow().keys.count { it.endsWith("z.txt") } == 2 || engine.session.underway().isEmpty() },
             "what was heard was never sent",
         )
 
@@ -887,7 +940,7 @@ open class SafReplacedFolderTest {
         heard = Heard.AFTERWARDS
         move("lib", "n")
         moved.countDown()
-        assertTrue(awaitTrue { "n" in onDevice() || "m" in onDevice() || "k" in onDevice() }, "the folder was never made")
+        assertTrue(awaitTrue { onDeviceNow().keys.any { it == "n" || it == "m" || it == "k" } }, "the folder was never made")
 
         assertDeviceFollows()
     }
@@ -935,7 +988,7 @@ open class SafReplacedFolderTest {
         moved.countDown()
         // As a copy of it is made there, or, where none is, once the folder has gone on.
         assertTrue(
-            awaitTrue { copying.count == 0L || (if (again) "k" else "m") in onDevice() },
+            awaitTrue { copying.count == 0L || (if (again) "k" else "m") in onDeviceNow() },
             "the folder was never made on the device",
         )
         move("n", "lib")
@@ -962,7 +1015,7 @@ open class SafReplacedFolderTest {
         dies {
             moved.countDown()
             assertTrue(
-                awaitTrue { "tmp" in onDevice() && engine.session.worker?.state == Thread.State.TIMED_WAITING },
+                awaitTrue { "tmp" in onDeviceNow() && engine.session.worker?.state == Thread.State.TIMED_WAITING },
                 "the folder was never made",
             )
         }
@@ -996,7 +1049,7 @@ open class SafReplacedFolderTest {
         moved.countDown()
         // As a copy of it is made there, or, where none is, once the folder has gone on.
         assertTrue(
-            awaitTrue { copying.count == 0L || (if (again) "p/k" else "p/m") in onDevice() },
+            awaitTrue { copying.count == 0L || (if (again) "p/k" else "p/m") in onDeviceNow() },
             "the folder was never made on the device",
         )
         move("p/n", "lib")
@@ -1058,7 +1111,7 @@ open class SafReplacedFolderTest {
         move("p/c", "p/d")
         move("p/e", "p/c")
         moved.countDown()
-        assertTrue(awaitTrue { "p/c" in onDevice() }, "the device was never given the folder at the first one's name")
+        assertTrue(awaitTrue { "p/c" in onDeviceNow() }, "the device was never given the folder at the first one's name")
         hearAll()
         engine.dispatched()
         assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "what was heard was never sent")
@@ -1240,8 +1293,8 @@ open class SafReplacedFolderTest {
      * as its making is handled. Its watch has begun by then, so what went into it is heard there, and the folder at the
      * name once the device has answered is another. Taken for the one heard made, that one was sent as new with what it
      * holds while the device's own stayed where it was, and the first reached its new name without what the device alone
-     * holds of it. With [late] the device is asked for the new folder before the folder is heard to arrive at its new
-     * name, and the other to leave its own.
+     * holds of it. With [late] what comes of the making and the first two moves is over before the folder is heard to
+     * arrive at its new name, and the other to leave its own.
      */
     @ParameterizedTest
     @ValueSource(booleans = [false, true])
@@ -1250,14 +1303,6 @@ open class SafReplacedFolderTest {
         device.addFile("repo/.git/HEAD", "ref")
         device.addFile("lib/z.txt", "Z")
         open()
-        val making = CountDownLatch(1)
-        val heardAll = CountDownLatch(1)
-        device.onCreate = {
-            if (late && it == "tmp" && making.count > 0) {
-                making.countDown()
-                heardAll.await(20, TimeUnit.SECONDS)
-            }
-        }
         val asked = AtomicBoolean(false)
         device.onListed = {
             if (asked.compareAndSet(false, true)) {
@@ -1274,14 +1319,197 @@ open class SafReplacedFolderTest {
         if (late) {
             repeat(3) { events.removeFirst()() }
             engine.dispatched()
-            assertTrue(making.await(20, TimeUnit.SECONDS), "precondition: the device was never asked for the new folder")
+            assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "what was heard was never sent")
         }
         hearAll()
         engine.dispatched()
-        heardAll.countDown()
         assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "what was heard was never sent")
 
         assertDeviceFollows("t2/old/.git" to "/", "t2/old/.git/HEAD" to "ref")
+    }
+
+    /**
+     * The same folders, with [first] of the moves made before the making of the new folder is handled, and the rest as
+     * the device is asked about it. Nothing watched the new folder as the other went into it. Renamed on the device, the
+     * folder made there for it stood in the record without its tag, so nothing sent what had come into it: the one moved
+     * there was made again from the mirror, without what the device alone holds of it, and stayed under its old name
+     * too until the next open. With two of the moves, the new folder has left its name before it is heard made, and
+     * nothing told which folder its rename was of: the folder the device was given at the name, with what the one that
+     * took the name holds, went on to the new name. [early] of the events that follow are handled before the device is
+     * asked for the folder.
+     */
+    @ParameterizedTest
+    @CsvSource("1, 0", "1, 1", "1, 2", "2, 0", "2, 1", "2, 2")
+    fun `a folder moved into a new one before that one is heard made goes where it does`(first: Int, early: Int) {
+        device.addFile("repo/x.txt", "X")
+        device.addFile("repo/.git/HEAD", "ref")
+        device.addFile("lib/z.txt", "Z")
+        open()
+        val asked = AtomicBoolean(false)
+        device.onListed = {
+            if (asked.compareAndSet(false, true)) {
+                if (first < 2) move("tmp", "t2")
+                move("lib", "tmp")
+            }
+        }
+        heard = Heard.AFTERWARDS
+        mkdir("tmp")
+        move("repo", "tmp/old")
+        if (first == 2) move("tmp", "t2")
+        events.removeFirst()()
+        engine.dispatched()
+        assertTrue(asked.get(), "precondition: the device was never asked as the folder was heard made")
+        repeat(early) { events.removeFirst()() }
+        engine.dispatched()
+        assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "what was heard was never sent")
+        hearAll()
+        engine.dispatched()
+        assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "what was heard was never sent")
+
+        assertDeviceFollows("t2/old/.git" to "/", "t2/old/.git/HEAD" to "ref")
+    }
+
+    /**
+     * Two folders in a new one, and while the device makes that one, the first leaves its name and the second takes it.
+     * Listed once the device has made the new folder, each is sent at the name it has by then, so the device's folder at
+     * a name is that of the one standing there. The rename of the one that left the name, heard since, took that folder
+     * along, and the other never reached the device. With [out] the first leaves the new folder; otherwise the two swap
+     * names through a third, the first move heard before the other two are made.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `a folder in a new one is not renamed for another that left the name before the device had it`(out: Boolean) {
+        device.addFile("k.txt", "K")
+        open()
+        val making = CountDownLatch(1)
+        val moved = CountDownLatch(1)
+        device.onCreate = {
+            if (it == "p" && moved.count > 0) {
+                making.countDown()
+                moved.await(20, TimeUnit.SECONDS)
+            }
+        }
+        heard = Heard.AFTERWARDS
+        mkdir("p")
+        mkdir("p/c")
+        write("p/c/x.txt", "1")
+        mkdir("p/e")
+        write("p/e/x.txt", "2")
+        hearAll()
+        engine.dispatched()
+        assertTrue(making.await(20, TimeUnit.SECONDS), "precondition: the device was never asked for the new folder")
+        if (out) {
+            move("p/c", "d")
+            move("p/e", "p/c")
+        } else {
+            move("p/c", "p/t")
+            hearAll()
+            engine.dispatched()
+            move("p/e", "p/c")
+            move("p/t", "p/e")
+        }
+        moved.countDown()
+        assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "what was heard was never sent")
+
+        assertDeviceFollows()
+    }
+
+    /** Two folders with a history, one in the other, and a third, opened, with what is done next heard once it is over. */
+    private fun openThreeWithHistory() {
+        device.addFile("a/g.txt", "G")
+        device.addFile("a/.git/HEAD", "a")
+        device.addFile("a/b/f.txt", "F")
+        device.addFile("a/b/.git/HEAD", "b")
+        device.addFile("c/h.txt", "H")
+        device.addFile("c/.git/HEAD", "c")
+        open()
+        heard = Heard.AFTERWARDS
+    }
+
+    /**
+     * The folder the new one is in has another name on the device until its own rename, heard later, has run. Sent ahead
+     * of that, the move found no folder to go into, and the folder was made again from the mirror, without its history,
+     * beside the one the device kept.
+     */
+    @Test
+    fun `a folder moved into a new one goes there once the folder that one is in has its name`() {
+        openThreeWithHistory()
+
+        mkdir("c/b")
+        move("a/b", "c/b/a")
+        mkdir("c/b/b")
+        mkdir("a/c")
+        move("c", "a/c/a")
+
+        assertDeviceFollows(
+            "a/.git" to "/", "a/.git/HEAD" to "a", "a/c/a/.git" to "/", "a/c/a/.git/HEAD" to "c",
+            "a/c/a/b/a/.git" to "/", "a/c/a/b/a/.git/HEAD" to "b",
+        )
+    }
+
+    /**
+     * A new folder left its name, another was renamed to that name and moved on, and the new one came back elsewhere. Its
+     * rename, looked up as it ran, found the other's folder at the name on the device and took that one along.
+     */
+    @Test
+    fun `a new folder that left its name is not renamed for one renamed there since and moved on`() {
+        openThreeWithHistory()
+
+        mkdir("a/t")
+        move(File(mirror, "a/t"), File(outside, "t"))
+        move("a/b", "a/t")
+        move(File(outside, "t"), File(mirror, "t"))
+        move("a/t", "t/a")
+
+        assertDeviceFollows(
+            "a/.git" to "/", "a/.git/HEAD" to "a", "c/.git" to "/", "c/.git/HEAD" to "c",
+            "t/a/.git" to "/", "t/a/.git/HEAD" to "b",
+        )
+    }
+
+    /**
+     * A new folder came to a name and went on with the folder it was in, so nothing is at that name once its arrival is
+     * handled, while a folder that had left is found where it stands, under the new one. Taken for what came, as the one
+     * thing that had left, the device's folder went to the new one's name.
+     */
+    @Test
+    fun `a folder found where it went is not taken for one that came to a name nothing is at any more`() {
+        openThreeWithHistory()
+
+        mkdir("t")
+        move(File(mirror, "a"), File(outside, "a"))
+        move("t", "c/a")
+        move("c", "t")
+        move(File(outside, "a"), File(mirror, "t/a/a"))
+
+        assertDeviceFollows(
+            "t/.git" to "/", "t/.git/HEAD" to "c", "t/a/a/.git" to "/", "t/a/a/.git/HEAD" to "a",
+            "t/a/a/b/.git" to "/", "t/a/a/b/.git/HEAD" to "b",
+        )
+    }
+
+    /**
+     * Two folders were on their way as one of them came to a name in the folder the other had just left, and that folder
+     * was renamed before any of it was heard: nothing is at the name to be asked which one came. Taken for the one that
+     * had just left, as a rename there reads, the device's folder of that one went to the name, and the one that came was
+     * kept on the device beside a copy.
+     */
+    @ParameterizedTest
+    @EnumSource(Heard::class)
+    fun `a folder that came where another had just left is not taken for that one in a folder renamed since`(heard: Heard) {
+        openThreeWithHistory()
+        this.heard = heard
+
+        move(File(mirror, "c"), File(outside, "c"))
+        move(File(mirror, "a/b"), File(outside, "b"))
+        move(File(outside, "c"), File(mirror, "a/a"))
+        move(File(outside, "b"), File(mirror, "a/a/c"))
+        move("a", "t")
+
+        assertDeviceFollows(
+            "t/.git" to "/", "t/.git/HEAD" to "a", "t/a/.git" to "/", "t/a/.git/HEAD" to "c",
+            "t/a/c/.git" to "/", "t/a/c/.git/HEAD" to "b",
+        )
     }
 
     /**
@@ -1471,7 +1699,7 @@ open class SafReplacedFolderTest {
     /** Found on the device at the name it left, another's folder went on to the new name with the other's files. */
     @ParameterizedTest
     @ValueSource(booleans = [false, true])
-    fun `a folder is not renamed on the device for one renamed away before another's was made there at its name`(fresh: Boolean) {
+    fun `a new folder renamed away goes on without what the one that took its name holds`(fresh: Boolean) {
         device.addFile("lib/z.txt", "Z")
         if (!fresh) device.addFile("lib/.git/HEAD", "ref")
         open()
@@ -1479,7 +1707,7 @@ open class SafReplacedFolderTest {
         if (fresh) {
             mkdir("e")
             write("e/y.txt", "Y")
-            assertTrue(awaitTrue { "e/y.txt" in onDevice() }, "the other folder was never made")
+            assertTrue(awaitTrue { "e/y.txt" in onDeviceNow() }, "the other folder was never made")
         }
         val other = if (fresh) "e" else "lib"
         heard = Heard.AFTERWARDS
@@ -1493,7 +1721,7 @@ open class SafReplacedFolderTest {
         move(other, "n")
         hearAll()
         first.countDown()
-        assertTrue(awaitTrue { "n" in onDevice() && engine.session.underway().isEmpty() }, "the folder was never made")
+        assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "what was heard was never sent")
         handling.countDown()
         engine.dispatched()
         assertTrue(awaitTrue { engine.session.underway().isEmpty() }, "what was heard was never sent")
@@ -1515,11 +1743,14 @@ open class SafReplacedFolderTest {
         if (fresh) {
             mkdir("e")
             write("e/y.txt", "Y")
-            assertTrue(awaitTrue { "e/y.txt" in onDevice() }, "the folder was never made")
+            assertTrue(awaitTrue { "e/y.txt" in onDeviceNow() }, "the folder was never made")
         }
         val other = if (fresh) "e" else "lib"
+        // Sent before it was renamed, it would be on the device to be renamed there.
+        engine.session.holdTaking()
         mkdir("a")
         move("a", "b")
+        engine.session.releaseTaking()
         assertTrue(sending.await(20, TimeUnit.SECONDS), "nothing was sent")
         heard = Heard.AFTERWARDS
         move("b", "c")
@@ -1618,15 +1849,20 @@ open class SafReplacedFolderTest {
         device.addFile("lib/.git/HEAD", "ref: refs/heads/main")
         open()
 
-        engine.session.holdTaking()
+        val over = CountDownLatch(1)
+        device.onRename = {
+            if (it == "new" && over.count > 0) {
+                heard = Heard.AFTERWARDS
+                move("t", "t2")
+                hearAll()
+                engine.dispatched()
+                over.countDown()
+            }
+        }
         heard = Heard.AS_IT_HAPPENS
         mkdir("t")
         move("lib", "t/new")
-        heard = Heard.AFTERWARDS
-        move("t", "t2")
-        val over = hearTheRestAsTheDeviceGets("t")
-        engine.session.releaseTaking()
-        assertTrue(over.await(20, TimeUnit.SECONDS), "the folder was never sent into the new one")
+        assertTrue(over.await(20, TimeUnit.SECONDS), "the folder was never renamed on the device")
 
         assertDeviceFollows("t2/new/.git" to "/", "t2/new/.git/HEAD" to "ref: refs/heads/main")
     }
@@ -1938,6 +2174,83 @@ open class SafReplacedFolderTest {
         move("src", "tmp/old")
 
         assertDeviceFollows("tmp/old/.git" to "/", "tmp/old/.git/HEAD" to "ref")
+    }
+
+    /**
+     * The folder was out of the new one again as the watch of that one began, and was removed before its coming back
+     * was handled, so nothing was at its name to be asked. It stayed watched in the new one, was told of as gone from
+     * there once that one was renamed, and its removal was sent there: the device kept it at its own name, empty.
+     */
+    @ParameterizedTest
+    @EnumSource(Heard::class)
+    fun `a folder back from a new one before its watch there begins is removed where the device has it`(heard: Heard) {
+        device.addFile("src/x.txt", "X")
+        device.addFile("src/s/y.txt", "Y")
+        device.addFile("lib/z.txt", "Z")
+        open()
+
+        mkdir("tmp")
+        move("src", "tmp/old")
+        this.heard = heard
+        asTheWatchBeginsOf("tmp", { move("tmp/old", "src") })
+        move("tmp", "t2")
+        remove("src")
+
+        assertDeviceFollows()
+    }
+
+    /**
+     * A rename gives way where its folder is removed before it is sent, and the removal takes the folder at the name the
+     * device still has it at. Another folder had been renamed to that name meanwhile, behind the rename that was to free
+     * it. Sent ahead of the removal, it found the name taken, was made there from the copy, over the folder to be removed,
+     * and stayed on the device under its old name too.
+     */
+    @ParameterizedTest
+    @EnumSource(Heard::class)
+    fun `a folder renamed to a name whose folder went on and was removed takes that name on the device`(heard: Heard) {
+        device.addFile("c/f.txt", "F")
+        device.addFile("d/g.txt", "G")
+        device.addFile("a/x.txt", "X")
+        open()
+        this.heard = heard
+
+        engine.session.holdTaking()
+        move("c", "a/a")
+        mkdir("a/n")
+        move("d", "c")
+        move(File(mirror, "a/a"), File(outside, "a"))
+        move("a/n", "a/a")
+        handling.countDown()
+        hearAll()
+        engine.dispatched()
+        engine.session.releaseTaking()
+
+        assertDeviceFollows()
+    }
+
+    @ParameterizedTest
+    @EnumSource(Heard::class)
+    fun `a folder renamed to a name whose folder went on and was replaced by another takes that name on the device`(
+        heard: Heard,
+    ) {
+        device.addFile("c/f.txt", "F")
+        device.addFile("d/g.txt", "G")
+        device.addFile("e/h.txt", "H")
+        device.addFile("a/x.txt", "X")
+        open()
+        this.heard = heard
+
+        engine.session.holdTaking()
+        move("c", "a/a")
+        move("d", "c")
+        deleteInExplorer("a/a")
+        move("e", "a/a")
+        handling.countDown()
+        hearAll()
+        engine.dispatched()
+        engine.session.releaseTaking()
+
+        assertDeviceFollows()
     }
 
     /**
@@ -2533,7 +2846,7 @@ open class SafReplacedFolderTest {
 
     @ParameterizedTest
     @ValueSource(strings = ["refused", "stored under another name", "stored under a name it does not give"])
-    fun `a folder whose new place the device was to make is gone from it after the next open`(tmp: String) {
+    fun `a folder whose new place the device was to make goes from it with that place`(tmp: String) {
         device.addFile("src/x.txt", "X")
         device.addFile("keep.txt", "K")
         open()
@@ -2551,7 +2864,7 @@ open class SafReplacedFolderTest {
         engine.session.releaseTaking()
         everythingIsSent()
 
-        assertEquals(setOf("keep.txt", "src", "src/x.txt"), onDevice().keys)
+        assertEquals(setOf("keep.txt"), onDevice().keys)
         reopen()
         assertEquals(setOf("keep.txt"), onDevice().keys)
         assertEquals(setOf("keep.txt"), treeOf(mirror).keys)
@@ -4032,6 +4345,320 @@ open class SafReplacedFolderTest {
         assertEquals(mapOf("keep.txt" to "K"), treeOf(mirror))
         assertEquals(mapOf("keep.txt" to "K"), onDevice())
         assertEquals(emptyList<String>(), told)
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [true, false])
+    fun `a folder moved into one just being made as the device folder closes goes there on the device`(handled: Boolean) {
+        device.addFile("lib/z.txt", "Z")
+        device.addFile("lib/.git/HEAD", "ref")
+        device.addFile("k.txt", "K")
+        open()
+        var closing: Thread? = null
+        val waited = CopyOnWriteArrayList<Boolean>()
+        device.onCreate = { name ->
+            if (name == "a") move("lib", "a/b/c")
+            // Heard once what is in `a` has been listed to be made, and handled at once or by when it is asked for, and
+            // the folder closes on it.
+            if (name == "b") {
+                if (!handled) handlingWaits()
+                hearAll()
+                if (handled) engine.dispatched()
+                closing = Thread {
+                    if (!handled) {
+                        waited += awaitTrue { engine.session.worker?.state == Thread.State.TIMED_WAITING }
+                        handling.countDown()
+                        engine.dispatched()
+                    }
+                    engine.shutdown()
+                }.apply { start() }
+                if (handled) waited += awaitTrue { !engine.isWatching }
+            }
+        }
+        mkdir("a")
+        mkdir("a/b")
+        hearAll()
+        assertTrue(awaitTrue { closing != null }, "setup: `a/b` was never made on the device")
+        closing!!.join(20_000)
+        assertEquals(listOf(true), waited.toList(), "setup: the folder was not closed where the script has it close")
+
+        assertEquals(
+            mapOf(
+                "a" to "/", "a/b" to "/", "a/b/c" to "/", "a/b/c/.git" to "/", "a/b/c/.git/HEAD" to "ref",
+                "a/b/c/z.txt" to "Z", "k.txt" to "K",
+            ),
+            onDevice(),
+        )
+        assertEquals(emptyList<String>(), told)
+    }
+
+    @Test
+    fun `no comparison begins while the job in hand is only just being left to it`() {
+        val session = WatchSession().apply { compares = true }
+        session.offer(SyncJob(SyncType.RENAME, "/m/b", null, null, null, 0L), live = false)
+        val job = session.take()!!
+        assertTrue(session.defer(job.localPath, 0L))
+
+        assertFalse(
+            session.beginComparing(session.lastQueued()),
+            "what that job renames would be taken for one on its way, and sent by neither",
+        )
+        session.finished()
+        val looked = session.lastQueued()
+        session.offer(SyncJob(SyncType.DELETE, "/m/d", null, null, null, 0L), live = false)
+        assertFalse(session.beginComparing(looked), "what was queued since nothing was on its way is to be left to it too")
+        assertTrue(session.beginComparing(session.lastQueued()))
+        assertFalse(session.defer("/m/c", 0L), "left to one that has begun, it would be asked after by none")
+    }
+
+    @Test
+    fun `a folder removed and made again at its name is on the device once the device folder has closed`() {
+        device.addFile("dist/a.txt", "A")
+        open()
+        remove("dist")
+        mkdir("dist")
+        tags.forget(File(mirror, "dist"))
+        write("dist/b.txt", "B")
+        hearAll()
+        engine.dispatched()
+        engine.shutdown()
+
+        assertEquals(mapOf("dist" to "/", "dist/b.txt" to "B"), onDevice())
+        assertEquals(emptyList<String>(), told)
+    }
+
+    /**
+     * `repo` and `lib` swap names through a folder that is gone by the time it is to be made, which leaves them to a
+     * comparison. What is heard from then on waits to be handled.
+     */
+    private fun swapped() {
+        for ((path, text) in listOf("repo/a/f.txt" to "R", "repo/a/.git/HEAD" to "unread", "lib/a/f.txt" to "L", "k.txt" to "K")) {
+            device.addFile(path, text)
+        }
+        open()
+        engine.session.holdTaking()
+        mkdir("n")
+        hearAll()
+        engine.dispatched()
+        move("repo", "n/r")
+        move("lib", "repo")
+        move("n/r", "lib")
+        remove("n")
+        hearAll()
+        engine.dispatched()
+        handlingWaits()
+        engine.session.releaseTaking()
+        assertTrue(awaitTrue { engine.session.deferringSince != null }, "setup: nothing was left to a comparison")
+    }
+
+    /** Of the folders of one name in the two, the one the app did not read whole is told from the other by which it is in. */
+    @Test
+    fun `folders in two that swapped names as the process ended stay with their own`() {
+        for ((path, text) in listOf("repo/a/f.txt" to "R", "repo/a/.git/HEAD" to "unread", "lib/a/f.txt" to "L")) {
+            device.addFile(path, text)
+        }
+        open()
+        engine.session.holdTaking()
+        move("repo", "t")
+        move("lib", "repo")
+        move("t", "lib")
+        dies()
+
+        assertEquals(treeOf(mirror) + mapOf("lib/a/.git" to "/", "lib/a/.git/HEAD" to "unread"), onDevice())
+        assertEquals("R", File(mirror, "lib/a/f.txt").readText())
+        assertEquals(emptyList<String>(), told)
+    }
+
+    /** What [meanwhile] does is heard ahead of the comparison's turn, which comes while the device is given a file. */
+    private fun heardAheadOfTheComparison(meanwhile: () -> Unit) {
+        clock.incrementAndGet()
+        val given = CountDownLatch(1)
+        val taken = CountDownLatch(1)
+        val takes = device.onWritten
+        device.onWritten = { node, bytes ->
+            given.countDown()
+            taken.await(20, TimeUnit.SECONDS)
+            takes(node, bytes)
+        }
+        write("k.txt", "K2")
+        meanwhile()
+        hearAll()
+        assertTrue(awaitTrue { engine.session.overflowPending.get() }, "setup: no comparison ever waited")
+        handling.countDown()
+        assertTrue(given.await(20, TimeUnit.SECONDS), "setup: the file was never sent")
+        engine.dispatched()
+        taken.countDown()
+    }
+
+    /** Has [act] done once on the thread that compares, at the first tag it reads while [at] holds. */
+    private fun asItCompares(at: () -> Boolean = { true }, act: () -> Unit): CountDownLatch {
+        val done = CountDownLatch(1)
+        val once = AtomicBoolean()
+        engine.folderTags = object : FolderTags by tags {
+            override fun read(dir: File): String {
+                if (engine.session.comparing && Thread.currentThread().name == "saf-observer-dispatch" && at() &&
+                    once.compareAndSet(false, true)
+                ) {
+                    act()
+                    done.countDown()
+                }
+                return tags.read(dir)
+            }
+        }
+        return done
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["repo/a repo/b", "repo/a lib/c", "repo q"])
+    fun `a folder renamed as a comparison is about to begin is the one the device renames`(names: String) {
+        swapped()
+        heardAheadOfTheComparison { names.split(' ').let { (from, to) -> move(from, to) } }
+
+        assertDeviceFollows("lib/a/.git" to "/", "lib/a/.git/HEAD" to "unread")
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun `what a comparison was to send is told of where the folder closes before it is over`(queued: Boolean) {
+        swapped()
+        move("repo/a", "repo/b")
+        hearAll()
+        var closing: Thread? = null
+        val cut = asItCompares({ !queued || engine.session.queued().any { it.type == SyncType.RENAME } }) {
+            closing = Thread { engine.shutdown() }.apply { start() }
+            awaitTrue { !engine.isWatching }
+        }
+        handling.countDown()
+        assertTrue(cut.await(20, TimeUnit.SECONDS), "setup: nothing was compared")
+        closing!!.join(20_000)
+
+        assertEquals(listOf("only in the app b", "only in the app lib", "only in the app repo"), told.sorted())
+        told.clear()
+        nextProcess()
+        assertEquals(treeOf(mirror) + mapOf("lib/a/.git" to "/", "lib/a/.git/HEAD" to "unread"), onDevice())
+        assertEquals(emptyList<String>(), told)
+    }
+
+    /** The job of each was left at the name it had then, which the folder it is in has left since for the one the device has it by. */
+    @ParameterizedTest
+    @ValueSource(strings = ["x.txt", "n/x.txt"])
+    fun `what is new in a folder moved away and back is told of where the folder closes before it is compared`(new: String) {
+        device.addFile("e/f.txt", "E")
+        swapped()
+        move("e", "t")
+        if ('/' in new) mkdir("t/n")
+        write("t/$new", "new")
+        move("t", "e")
+        hearAll()
+        var closing: Thread? = null
+        val cut = asItCompares {
+            closing = Thread { engine.shutdown() }.apply { start() }
+            awaitTrue { !engine.isWatching }
+        }
+        handling.countDown()
+        assertTrue(cut.await(20, TimeUnit.SECONDS), "setup: nothing was compared")
+        closing!!.join(20_000)
+
+        assertEquals(listOf("lib", "repo", new.substringBefore('/')).sorted().map { "only in the app $it" }, told.sorted())
+        told.clear()
+        nextProcess()
+        assertEquals(treeOf(mirror) + mapOf("lib/a/.git" to "/", "lib/a/.git/HEAD" to "unread"), onDevice())
+        assertEquals(emptyList<String>(), told)
+    }
+
+    @Test
+    fun `what was put back as it was before the folder closes is not told of`() {
+        swapped()
+        move("lib", "t")
+        move("repo", "lib")
+        move("t", "repo")
+        hearAll()
+        engine.shutdown()
+
+        assertEquals(emptyList<String>(), told)
+        nextProcess()
+        assertEquals(treeOf(mirror) + mapOf("repo/a/.git" to "/", "repo/a/.git/HEAD" to "unread"), onDevice())
+        assertEquals(emptyList<String>(), told)
+    }
+
+    @Test
+    fun `a switch that fails goes on to compare what was left`() {
+        swapped()
+        val pausing = Thread { engine.pauseWatching() }
+        synchronized(engine.watchersLock) {
+            pausing.start()
+            // It has noted by then what was left open, and stops the watcher once it has this lock.
+            assertTrue(awaitTrue { pausing.state == Thread.State.BLOCKED }, "setup: the watcher was never to stop")
+            handling.countDown()
+            assertTrue(awaitTrue { engine.session.comparing }, "setup: nothing was compared")
+        }
+        pausing.join(20_000)
+        assertEquals(listOf("only in the app lib", "only in the app repo"), told.sorted())
+        told.clear()
+        engine.startWatching(mirror, device.treeUri)
+
+        assertDeviceFollows("lib/a/.git" to "/", "lib/a/.git/HEAD" to "unread")
+    }
+
+    @Test
+    fun `events lost as a comparison is about to begin have a rescan of their own`() {
+        device.addDir("e")
+        swapped()
+        assertTrue(awaitTrue { engine.session.overflowPending.get() }, "setup: no comparison ever waited")
+        synchronized(engine.vanishedLock) {
+            handling.countDown()
+            // It asks what is on its way, and waits for this lock to be told.
+            assertTrue(
+                awaitTrue {
+                    Thread.getAllStackTraces().keys.any { it.name == "saf-observer-dispatch" && it.state == Thread.State.BLOCKED }
+                },
+                "setup: the comparison never came to its turn",
+            )
+            // The kernel ended a watch, and what it told of that is lost: only a rescan begins them all again.
+            watches.remove(SafSyncEngine.directoryKeyOf(File(mirror, "e")))
+            engine.onEventsLost()
+        }
+
+        assertDeviceFollows("lib/a/.git" to "/", "lib/a/.git/HEAD" to "unread")
+    }
+
+    @Test
+    fun `what was lost while a comparison waits its turn is read again too`() {
+        device.addFile("k.txt", "K")
+        open()
+        // The folder is gone from its name once the device has it, which leaves its place to be compared.
+        device.onCreate = { name ->
+            if (name == "x") {
+                move("x", "y")
+                handlingWaits()
+                hearAll()
+            }
+        }
+        mkdir("x")
+        hearAll()
+        assertTrue(
+            awaitTrue {
+                clock.addAndGet(100)
+                LockSupport.unpark(engine.session.worker)
+                engine.session.overflowPending.get()
+            },
+            "setup: no comparison ever waited",
+        )
+        File(mirror, "k.txt").writeText("K2")
+        engine.onEventsLost()
+        // And the rename is on its way as its turn comes.
+        val asked = CountDownLatch(1)
+        val answers = CountDownLatch(1)
+        device.onRename = {
+            asked.countDown()
+            answers.await(20, TimeUnit.SECONDS)
+        }
+        handling.countDown()
+        assertTrue(asked.await(20, TimeUnit.SECONDS), "setup: the rename was never sent")
+        engine.dispatched()
+        answers.countDown()
+
+        assertDeviceFollows()
     }
 
     companion object {

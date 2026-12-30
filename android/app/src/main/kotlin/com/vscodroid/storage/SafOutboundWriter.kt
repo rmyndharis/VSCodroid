@@ -28,9 +28,12 @@ import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.LockSupport
 import kotlin.concurrent.thread
 import com.vscodroid.storage.SafSyncEngine.Companion.COPY_BUFFER_SIZE
+import com.vscodroid.storage.SafSyncEngine.Companion.RENAME_PAIR_WINDOW_MS
 import com.vscodroid.storage.SafSyncEngine.Companion.WRITEBACK_POLL_MS
 import com.vscodroid.storage.SafSyncEngine.Companion.HELD_BACK_RETRY_FIRST_MS
 import com.vscodroid.storage.SafSyncEngine.Companion.HELD_BACK_RETRY_MAX_MS
@@ -382,6 +385,7 @@ internal fun SafSyncEngine.retryHeldBackImpl(session: WatchSession): Boolean {
             session, SyncJob(
                 SyncType.MODIFY, path, held.docUri, null, if (creates) held.tree else null, Long.MIN_VALUE,
                 relativePath = if (creates) file.toRelativeString(root) else "",
+                isDirectory = file.isDirectory,
                 mirrorRoot = session.root,
                 generation = access.generation,
                 seq = Long.MIN_VALUE,
@@ -476,7 +480,9 @@ internal fun SafSyncEngine.runWriteBackLoopImpl(session: WatchSession, isRunning
                 // The arrival of a move into a renamed folder can still be waiting on the dispatcher.
                 // A stop drains those events before expiring departures.
                 if (session.owed == null && expireVanished(session)) continue
-                if (retryHeldBack(session)) continue
+                if (compareUnsettled(session)) continue
+                // Not while a scan reads what the device lacks: a folder tried again takes in one that the scan sends as a rename.
+                if (session.owed == null && !session.overflowPending.get() && !session.scanning && retryHeldBack(session)) continue
                 // Parked, not slept: a stop wakes it with unpark. An interrupt lands in whatever the
                 // thread is doing, and in the middle of a save the next read of the local file fails
                 // on it, leaving the device document cut short.
@@ -500,6 +506,18 @@ internal fun SafSyncEngine.runWriteBackLoopImpl(session: WatchSession, isRunning
     while (remaining != null) {
         try { processWriteBackImpl(session, remaining) } finally { session.finished() }
         remaining = session.take(draining = true)
+    }
+    // Closed before the comparison they were left to was over: the next open sends them. Not what the device has by then,
+    // of which a folder can hold more: what is new in it was left at the name it had before that folder was moved.
+    if (session !== this.session && session.left.isNotEmpty()) session.root?.let { root ->
+        val folders = recordedFolders(root)
+        val rows = readSyncedRecord(File(root.path + SYNCED_RECORD_SUFFIX)).orEmpty().drop(1).associateBy { splitRecordLine(it).first }
+        fun sent(file: File): Boolean = file.toRelativeString(root).let {
+            if (file.isDirectory) folderTagProves(folders, it, file) else isRecorded(rows, it, file, session.since)
+        }
+        session.left.map(::File).flatMap { left ->
+            if (sent(left)) uploadPlan(left, MAX_UPLOAD_ENTRIES) { sent(it.parentFile) && !sent(it) }.entries else listOf(left)
+        }.forEach(::announceLost)
     }
     // Said after the last poll rather than before it, so the flag is never set while
     // this thread could still deliver: an event that reads it answers "nothing will
@@ -1158,13 +1176,18 @@ internal fun SafSyncEngine.validateOutboundDirectory(localFile: File, mirrorRoot
 
 /**
  * Whether the folder [job] removes, which was moved out of the mirror, is not back at its name, which alone undoes the
- * removal: nothing stands there, or another does. Not asked for a folder removed outright, whose name is written again
- * in place once what was in it has been removed by name.
+ * removal: nothing stands there, or another does. One removed outright is not back, and its name is written again in
+ * place once what was in it has been removed by name, but where the record says that what stands there is another folder.
  */
 private fun SafSyncEngine.leftForGood(job: SyncJob): Boolean {
-    if (job.type != SyncType.DELETE || !job.isDirectory || job.outright) return false
-    val left = job.lineKey?.takeIf { sentTo(it).isEmpty() } ?: return false
+    if (job.type != SyncType.DELETE || !job.isDirectory) return false
     val folder = File(job.localPath)
+    if (job.outright) {
+        if (!folder.isDirectory) return false
+        val tag = job.mirrorRoot?.let { recordedFolders(it)?.get(job.relativePath) }.orEmpty()
+        return tag.isNotEmpty() && folderTags.read(folder) != tag
+    }
+    val left = job.lineKey?.takeIf { sentTo(it).isEmpty() } ?: return false
     return isLink(folder) || !folder.isDirectory ||
         isAnotherFolder(folder, left) { job.mirrorRoot?.let { recordedFolders(it) }?.get(job.relativePath) }
 }
@@ -1178,11 +1201,125 @@ internal fun SafSyncEngine.processWriteBackImpl(session: WatchSession, queued: S
     }
 }
 
+/**
+ * Whether [job] is left to the comparison to come ([compareUnsettled]), and marks it so: the record says the device has
+ * another folder than the job counts on, at the name it takes a folder from, makes one at or removes one from, or a job
+ * before it was left. The comparison sends the renames that are due, from what the device has, and what else differs.
+ * Once it has begun a job does what it can, unless something heard since opens another.
+ */
+internal fun SafSyncEngine.leftToComparison(
+    session: WatchSession,
+    job: SyncJob,
+    root: File?,
+    atOdds: Boolean = !session.compared && (session.deferringSince != null || countsOnAnother(session, job, root)),
+): Boolean {
+    if (!atOdds || !session.defer(job.localPath, monotonicClock())) return false
+    // Not taken from its name, the device has it there: known there again, or what is removed of it since is not found.
+    if (job.type == SyncType.RENAME) knownAgain(job, session.takeForgotten(job))
+    return true
+}
+
+/**
+ * Whether [job] is of a file that no job left before it can bear on: its folder is the device's of that name, by [folders],
+ * those of the record.
+ */
+internal fun SafSyncEngine.standsAlone(
+    session: WatchSession, job: SyncJob, root: File?,
+    folders: Lazy<Map<String, String>?> = lazy { root?.let(::recordedFolders) },
+): Boolean {
+    if (job.isDirectory || root == null || job.localPath in session.left) return false
+    val folder = File(job.localPath).parentFile
+    return folder == root || folderTagProves(folders.value, folder.toRelativeString(root), folder)
+}
+
+/** Whether [job] counts on another folder than the device has by the record of the mirror under [root]; see [leftToComparison]. */
+private fun SafSyncEngine.countsOnAnother(session: WatchSession, job: SyncJob, root: File?): Boolean {
+    if (root == null || session.root == null) return false
+    val tags = (if (job.isDirectory) recordedFolders(root) else null) ?: return false
+    val dir = File(job.localPath)
+    if (job.type != SyncType.DELETE && dir.parentFile != root && isAtOdds(session, root, dir.parentFile, tags) &&
+        // Unless it was heard in the folder the device has there, whatever the mirror has at the name by now.
+        (job.heardIn == null || session.markedFolders()[parentPathOf(job.relativePath)] != job.heardIn)
+    ) return true
+    return when (job.type) {
+        SyncType.CREATE, SyncType.MODIFY -> isAtOdds(session, root, dir, tags)
+        SyncType.DELETE -> holdsOneKept(session, root, job.relativePath, tags)
+        SyncType.RENAME -> {
+            val from = job.previousPath?.let { File(it).toRelativeString(root) }.orEmpty()
+            val there = tags[from].orEmpty()
+            // The folder of the job, where it stands at its new name still: without a tag, the device never had it.
+            val here = directoryKeyOf(dir)?.let { job.lineKey == null || it.toString() == job.lineKey } == true
+            val own = job.folderTag.ifEmpty { if (here) folderTags.read(dir) else "" }
+            val names = namesTagged(tags, own)
+            val now by lazy { whereNow(root, mapOf(from to own.ifEmpty { there }))[from] }
+            when {
+                // It went on from a folder that neither side has any more.
+                nothingAt(dir.parentFile) && tags[parentPathOf(job.relativePath)] == null && now != null -> true
+                // One looked up as it runs is taken from any of them but a name its folder was left standing at.
+                names.isNotEmpty() ->
+                    from !in names && (!job.resolveAtRun || names.all { session.leftStanding.containsKey(File(root, it).path) })
+                // Not its own by the tag, or by the identity of the folder the mirror has with the tag it has there.
+                // Where the mirror has that one nowhere, one taken by its time alone can be any other that was removed,
+                // unless the one taken for it has gone too: either is a removal of what the device has.
+                else -> there.isNotEmpty() && (here || own.isNotEmpty() || now.let {
+                    if (it == null) job.guessed && !goneSince(session, job) else directoryKeyOf(it)?.toString() != job.lineKey
+                })
+            }
+        }
+    }
+}
+
+/**
+ * Waits until every event raised before now has been handled, for as long as one half of a rename waits for the other at the
+ * most, and not while the folder closes.
+ */
+internal fun SafSyncEngine.awaitHandled(session: WatchSession) {
+    val handled = CountDownLatch(1)
+    val behind: () -> Unit = { session.dispatchObserverEvent(observerQueueCapacity) { handled.countDown() } }
+    eventQueue.let { if (it == null) behind() else it.fence(behind) }
+    val deadline = System.nanoTime() + RENAME_PAIR_WINDOW_MS * 1_000_000L
+    try {
+        while (isWatching && session === this.session && System.nanoTime() < deadline) {
+            if (handled.await(10, TimeUnit.MILLISECONDS)) return
+        }
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+    }
+}
+
+/**
+ * Whether the folder the rename [job] is of was heard removed since, or heard to leave its new name, where no folder made
+ * or moved in has come since: that can be the same one.
+ */
+private fun SafSyncEngine.goneSince(session: WatchSession, job: SyncJob): Boolean =
+    runCatching { pendingRemovals() }.getOrDefault(emptyList()).any {
+        it.isDirectory && it.key != null && it.key == job.lineKey && (it.unlinked ||
+            it.path == job.localPath && it.movedTo == null && !it.kept &&
+            session.underway().none { later -> later.seq > job.seq && later.type == SyncType.CREATE && later.isDirectory })
+    }
+
+/** Takes out of [WatchSession.forgottenDocIds] what the claim of the rename [job] put there. */
+private fun WatchSession.takeForgotten(job: SyncJob): Map<String, String> {
+    val old = File(job.previousPath ?: return emptyMap()).toRelativeString(job.mirrorRoot ?: return emptyMap())
+    return forgottenDocIds.filterKeys { it == old || it.startsWith("$old/") }.onEach { (path, id) -> forgottenDocIds.remove(path, id) }
+}
+
+/** Puts back in the cache what the claim of the rename [job] took out of it, [forgotten]: not sent, it left the device as it was. */
+private fun SafSyncEngine.knownAgain(job: SyncJob, forgotten: Map<String, String>) {
+    val tree = job.safTreeUri ?: return
+    for ((path, id) in forgotten) if (cachedDocId(tree, path) == null) cacheDocId(tree, path, id)
+}
 
 internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: SyncJob) {
     val mirrorRoot = queued.mirrorRoot ?: session.root
     val access = mirrorRoot?.let {
         outboundAccess(it, queued.generation ?: session.generation)
+    }
+    if (session.deferringSince != null && !standsAlone(session, queued, mirrorRoot) && leftToComparison(session, queued, mirrorRoot)) return
+    // What was raised by now can say why the device has another there: asked again once that has been handled.
+    val atOdds = countsOnAnother(session, queued, mirrorRoot) && run {
+        awaitHandled(session)
+        !session.compared && countsOnAnother(session, queued, mirrorRoot)
     }
     // A rename's dropped saves leave the session before the debounce below can skip the job: one
     // that gives way to a later rename onto its name has nowhere to send them, and left behind
@@ -1267,6 +1404,7 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
         // not on the device yet, and what stands at its old name by the time of the delete is another.
         if (queued.type == SyncType.RENAME) {
             if (queued.previousPath?.let(::mayHold) == true) session.gaveWay[queued.localPath] = queued
+            knownAgain(queued, session.takeForgotten(queued))
         }
         // A removal given way to what stands at its name since, or to a later removal there with a line of its own, is
         // done with. A rename's line stays: what it replaced is on the device until a delete or an open takes it.
@@ -1276,6 +1414,8 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
         }
         return
     }
+    // Said of what is not skipped for a later one.
+    if (leftToComparison(session, queued, mirrorRoot, atOdds)) return
     if (queued.type == SyncType.RENAME) {
         // No removal is told of an empty folder this one took the place of, as rename(2) does: still at the name a rename
         // that gave way left it at, the device kept it.
@@ -1296,7 +1436,13 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
     val back = queued.type == SyncType.CREATE && queued.isDirectory && !queued.lineKey.isNullOrEmpty() &&
         session.leftStanding[queued.localPath]?.key == queued.lineKey && mirrorRoot != null &&
         folderTagProves(recordedFolders(mirrorRoot), queued.relativePath, File(queued.localPath))
-    if (queued.type == SyncType.CREATE && queued.isDirectory) session.backAgain(queued.localPath, queued.lineKey)
+    if (queued.type == SyncType.CREATE && queued.isDirectory) {
+        val key = queued.lineKey.orEmpty()
+        // One given the number of the folder kept there is not that one, which stays kept.
+        if (!back && session.leftStanding[queued.localPath]?.key == key && mirrorRoot != null &&
+            isAnotherFolder(File(queued.localPath), key) { recordedFolders(mirrorRoot)?.get(queued.relativePath) }
+        ) session.identityGone(key) else session.backAgain(queued.localPath, key)
+    }
     // Nothing made since at a folder still on the device under a name it left, while its rename is still to be sent.
     val into = session.standingAt(queued.localPath)
     if (into?.second?.renamePending == true) {
@@ -1313,22 +1459,31 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
     val sendable = if (left != null) {
         queued.copy(type = SyncType.CREATE, safDocUri = null, safSourceParentUri = null, resolveAtRun = false)
     } else queued
-    val job = if (sendable.resolveAtRun) resolvedAtRun(sendable, access, session) else sendable
+    val job = if (sendable.resolveAtRun) resolvedAtRun(sendable, access, session) else stillThere(sendable, access)
     // The deletes queued before a rename's claim have been sent by now, in queue order: what the claim took out of the
     // cache is of no use to them any more ([WatchSession.forgottenDocIds]).
-    if (queued.type == SyncType.RENAME) queued.previousPath?.let { previous ->
-        val old = mirrorRoot?.let { File(previous).relativeTo(it).path } ?: return@let
-        session.forgottenDocIds.keys.removeAll { it == old || it.startsWith("$old/") }
-    }
+    val forgotten = if (queued.type != SyncType.RENAME) emptyMap() else session.takeForgotten(queued) + session.takeForgotten(job)
     // Nothing the device holds takes the new name, and what stands there now a later job makes, or takes away.
-    if (queued.type == SyncType.RENAME && job.type == SyncType.CREATE && givesWay(job)) return
+    if (queued.type == SyncType.RENAME && job.type == SyncType.CREATE &&
+        // Nor is it made anew while the device has it at another name than the rename could take it from.
+        (givesWay(job) || leftToComparison(session, job, mirrorRoot))
+    ) {
+        knownAgain(queued, forgotten)
+        return
+    }
+    // A removal looked up at another name is of what the device has there.
+    if (job.type == SyncType.DELETE && job.localPath != queued.localPath && leftToComparison(session, job, mirrorRoot)) return
 
     Logger.d(tag, "Write-back: ${job.type} ${job.localPath}")
+
+    // Whether what the job was queued for can be what stands at its name: where a folder has taken that of a file, its
+    // own event sends it. Sent for the file, one that came from another name was made anew, beside the one the device has.
+    fun holdsItsOwn(file: File) = file.exists() && (job.isDirectory || !file.isDirectory)
 
     when (job.type) {
         SyncType.MODIFY -> {
             val localFile = File(job.localPath)
-            if (!localFile.exists()) {
+            if (!holdsItsOwn(localFile)) {
                 rememberDroppedSave(session, job.localPath)
                 return
             }
@@ -1388,7 +1543,7 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
         }
         SyncType.CREATE -> {
             val localFile = File(job.localPath)
-            val made = if (localFile.exists()) createInQueuedParent(job, localFile, access, mirrorRoot, alone)
+            val made = if (holdsItsOwn(localFile)) createInQueuedParent(job, localFile, access, mirrorRoot, alone)
             else false.also { rememberDroppedSave(session, job.localPath) }
             // A rename made from the mirror instead has put the folder at its new name on the device.
             if (made && job.isDirectory) {
@@ -1479,9 +1634,12 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                             val left = leftForGood(job)
                             val vacated = session.queued().any { it.seq > job.seq && renamesAway(it, job.localPath) }
                             val carried = left || vacated
+                            // Nor another folder than the device has here by the record: the one removed is there still.
+                            val there = if (currentKind == true) mirrorRoot?.let { recordedFolders(it)?.get(job.relativePath) }.orEmpty() else ""
                             replacedLocally = !carried && !isLink(current) && currentKind != null &&
                                 (currentKind == job.isDirectory ||
-                                    documentIsDirectory(job.safDocUri) == currentKind)
+                                    documentIsDirectory(job.safDocUri) == currentKind) &&
+                                (there.isEmpty() || folderTags.read(current) == there)
                             fun isGone() = job.safTreeUri != null && providerHoldsImpl(job.safTreeUri, job.relativePath) == false
                             val alreadyGone = !replacedLocally && job.isDirectory && isGone()
                             // Another folder has opened since, and the ids that tell what is in this one went with
@@ -1529,7 +1687,10 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                     }
                 }
                 if (keptFolder) keepDeletePending(line, queued.lineKey, job.localPath)
-                if (replacedLocally || markDone(session, queued.localPath, job.localPath)) {
+                // Dealt with at another name ([resolvedAtRun]), it says nothing of a folder the device still has at its own.
+                val elsewhere = job.localPath != queued.localPath && job.isDirectory &&
+                    mirrorRoot?.let { recordedFolders(it) }?.containsKey(queued.relativePath) == true
+                if (replacedLocally || markDone(session, *listOfNotNull(queued.localPath.takeUnless { elsewhere }, job.localPath).toTypedArray())) {
                     if (!keptFolder) clearDeletePending(line, queued.isDirectory, queued.lineKey)
                     if (job.localPath != queued.localPath) clearDeletePending(job.localPath, job.isDirectory, job.lineKey)
                 }
@@ -1740,6 +1901,12 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                     renameDeviceMemoryUnder(File(it), actualFile, rows = carried, directory = job.isDirectory)
                                 } ?: true
                                 val followed = carried && rowsFollowed
+                                // One made for this folder while another had its name is told by its tag from here.
+                                val renamedTo = job.mirrorRoot?.let { actualFile.toRelativeString(it) }
+                                if (followed && job.isDirectory && renamedTo != null && recordedFolders(job.mirrorRoot)?.get(renamedTo) == "") {
+                                    val own = job.folderTag.ifEmpty { if (occupant != null) folderTags.ensure(localFile) else "" }
+                                    if (own.isNotEmpty()) noteDeviceFolder(job.mirrorRoot, actualFile, own)
+                                }
                                 job.mirrorRoot?.let { markHeld(it, actualMirror) }
                                 // Last of what the rename leaves written down: the departure's line tells a process that
                                 // ended before here, from the rows and the lines under the old name, that the device took
@@ -1754,7 +1921,11 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                                     val heldBelow = job.knownBelow + job.previousPath?.let {
                                         forgetCachedSubtree(job.safTreeUri, File(it).relativeTo(job.mirrorRoot).path)
                                     }.orEmpty()
-                                    refileRenamedChildren(job.safTreeUri, actualPath, storedId, heldBelow.toSet())
+                                    // And what was made in it since its rename, or that of a folder it is in, was claimed.
+                                    val old = job.previousPath?.let { File(it).relativeTo(job.mirrorRoot).path + "/" }
+                                    val madeSince = (forgotten.keys + session.forgottenDocIds.keys)
+                                        .filter { old != null && it.startsWith(old) }.map { it.removePrefix(old.orEmpty()) }
+                                    refileRenamedChildren(job.safTreeUri, actualPath, storedId, (heldBelow + madeSince).toSet())
                                     if (actualMirror == actualFile) {
                                         val following = if (actualMirror != localFile) {
                                             session.queued().filter {
@@ -1781,11 +1952,26 @@ internal fun SafSyncEngine.processWriteBackJob(session: WatchSession, queued: Sy
                             }
                         }
                         if (renamed == null && !relocated) {
-                            if (!localFile.exists()) {
+                            if ((targetParentUri == null || blocked) && leaveToComparison(session, localFile)) {
+                                // The folder it goes into is still to come, or is elsewhere by now, or another is to leave
+                                // the name first: made there from the mirror, what this one holds went into that one.
+                                knownAgain(job, forgotten)
+                            } else if (!localFile.exists()) {
                                 stays()
                             } else if (targetParentUri == null || job.safTreeUri == null || mirrorRoot == null) {
                                 dropped(renamedSaves)
-                            } else if (createInSafImpl(localFile, targetParentUri, job.safTreeUri, mirrorRoot, mutation = mutation)) {
+                            } else if (createInSafImpl(
+                                    localFile, targetParentUri, job.safTreeUri, mirrorRoot, mutation = mutation,
+                                    insteadOf = job.previousPath, ofFile = !job.isDirectory,
+                                )
+                            ) {
+                                // One that was removed and that the device keeps for what it holds unread, whose removal
+                                // the comparison left to this job.
+                                if (blocked && session.compares && !session.leftStanding.containsKey(localFile.path) &&
+                                    holdsUnread(localFile.path, isDirectory = true)
+                                ) {
+                                    keepUnread(localFile, job.relativePath, isDirectory = true, changed = false)
+                                }
                                 // The new name is made from the mirror and the folder stays under the old one, which no
                                 // open sends a rename of now.
                                 if (job.isDirectory) job.previousPath?.let {
@@ -1857,6 +2043,8 @@ private fun SafSyncEngine.folderToGoInto(tree: Uri, path: String, root: File?, a
             null
         } else made?.also {
             synchronized(docIdCache) { if (cacheTree == tree) renamedDocIds[path] = DocumentsContract.getDocumentId(it) }
+            // For a comparison that takes the place of the jobs behind this one, which else leaves it there.
+            noteDeviceFolder(root, File(root, path), "")
         }
     }
 }
@@ -2178,6 +2366,19 @@ private fun SafSyncEngine.leaveUnsent(
 }
 
 /**
+ * [job] without the document it names where that has gone to another name since its event, along with a folder renamed on
+ * the device: by an id that does not change with the name, the save or the delete reached the document at its new one.
+ */
+private fun SafSyncEngine.stillThere(queued: SyncJob, access: OutboundAccess?): SyncJob {
+    val tree = queued.safTreeUri ?: return queued
+    // Nor the folder it goes in where that one has gone, and another has the name.
+    val job = queued.copy(safParentUri = queued.safParentUri?.let { resolveDocumentUriImpl(tree, parentPathOf(queued.relativePath), access) })
+    val id = job.safDocUri?.takeIf { job.type == SyncType.DELETE || job.type == SyncType.MODIFY }?.let(DocumentsContract::getDocumentId) ?: return job
+    val now = cachedDocId(tree, job.relativePath) ?: resolveDocumentUriImpl(tree, job.relativePath, access)?.let(DocumentsContract::getDocumentId)
+    return if (now == null || now == id) job.copy(safDocUri = job.safDocUri.takeIf { now != null }) else job.copy(safDocUri = null)
+}
+
+/**
  * [job] with the device documents it names looked up now, for a job whose event came while what puts them there was
  * still queued or being sent, as a rename of its path or of a folder above it, or its create ([SyncJob.resolveAtRun]);
  * that has run by now, in queue order.
@@ -2224,7 +2425,7 @@ internal fun SafSyncEngine.resolvedAtRun(queued: SyncJob, access: OutboundAccess
     val from = namesTagged(folders, queued.folderTag).filter { session.leftStanding[File(root, it).path] == null }
         .run { firstOrNull { it == heard } ?: firstOrNull { it != queued.relativePath } } ?: heard
     val job = queued.copy(previousPath = File(root, from).path, previousName = File(from).name)
-    val target = job.safParentUri ?: resolveDocumentUriImpl(tree, parentPathOf(job.relativePath), access)
+    val target = resolveDocumentUriImpl(tree, parentPathOf(job.relativePath), access)
     // Free, or taken by a folder, which gives way when the job renames or stays, the new name then made from the mirror
     // ([removeGivingWay]). Never a folder the source is in, nor the source itself, back at its own name: there is
     // nothing to send then, and given way to itself an empty one was deleted and any other written again file by file.
@@ -2247,14 +2448,17 @@ internal fun SafSyncEngine.resolvedAtRun(queued: SyncJob, access: OutboundAccess
     val sourceParent = if (source != null && crosses) resolveDocumentUriImpl(tree, parentPathOf(from), access) else null
     if (source == null || crosses && sourceParent == null) {
         val pending = if (job.lineKey == null) emptyList() else runCatching { pendingRemovals() }.getOrDefault(emptyList())
-        val goesOn = pending.any { it.key == job.lineKey && it.movedTo == job.previousPath }
+        // Nor done with where the device has taken the rename and the rows still name the old one, as they could not be
+        // saved: the next open moves them by its line.
+        val goesOn = pending.any { it.key == job.lineKey && it.movedTo == job.previousPath } ||
+            folder != null && own.isNotEmpty() && folders?.get(from) == own && providerHoldsImpl(tree, from) == false
         return job.copy(
             type = SyncType.CREATE, safParentUri = target, overHeld = false,
             previousPath = job.previousPath.takeUnless { goesOn },
         )
     }
     // With what the claim of a later rename, of a folder that held this one, took out of the cache.
-    val knownBelow = withCurrentMemory(access) { forgetCachedSubtree(tree, from) }.orEmpty() +
+    val knownBelow = withCurrentMemory(access) { forgetCachedSubtree(tree, from, session) }.orEmpty() +
         session.forgottenDocIds.keys.filter { it.startsWith("$from/") }.map { it.removePrefix("$from/") }
     return job.copy(
         safDocUri = source, safParentUri = target, safSourceParentUri = sourceParent, knownBelow = job.knownBelow + knownBelow,
@@ -2295,9 +2499,21 @@ internal fun SafSyncEngine.holdsAnothers(
  * every few minutes, and the folder's own create or the next open puts it there.
  */
 internal fun SafSyncEngine.holdUnlessFolderIsGone(file: File, treeUri: Uri, folder: String) {
-    if (providerHoldsImpl(treeUri, folder) != false) deferWriteBack(file, null, treeUri) else announceLost(file)
+    if (providerHoldsImpl(treeUri, folder) != false) deferWriteBack(file, null, treeUri)
+    else if (!leaveToComparison(writeBackSession.get(), file)) announceLost(file)
 }
 
+/**
+ * Leaves [file], and what each job after this one is of, to the comparison to come ([compareUnsettled]): it sends what is
+ * due from what the device has by then. False once that has begun, unless something heard since opens another: the job
+ * does what it can.
+ */
+internal fun SafSyncEngine.leaveToComparison(session: WatchSession?, file: File): Boolean {
+    if (session?.root == null || !session.compares) return false
+    // Not on the thread that handles what is heard, which would wait for itself.
+    if (session.compared && writeBackSession.get() === session) awaitHandled(session)
+    return session.defer(file.absolutePath, monotonicClock())
+}
 
 /** Whether something stands at [file] and the device holds a document of its kind at [relativePath]. */
 internal fun SafSyncEngine.holdsWhatStands(tree: Uri, relativePath: String, file: File, access: OutboundAccess? = null): Boolean =
@@ -2318,6 +2534,7 @@ internal fun SafSyncEngine.replayRenamedWrites(
     val delivered = mutableSetOf<String>()
     val listings = ChildListings()
     val movedHere = queuedRenames(session)
+    val folders = if (paths.isEmpty()) emptyMap() else recordedFolders(root).orEmpty()
     for (path in paths.distinct().sortedBy { it.count { character -> character == '/' } }) {
         val suffix = path.removePrefix(job.relativePath + "/")
         val file = File(directory, suffix)
@@ -2328,6 +2545,8 @@ internal fun SafSyncEngine.replayRenamedWrites(
             rememberDroppedSave(session, file.absolutePath)
             continue
         }
+        // One that the device has at another name, or has another at the name of, is the comparison's to send.
+        if (file.isDirectory && isAtOdds(session, root, file, folders) && leaveToComparison(session, file)) continue
         val parentPath = file.parentFile.relativeTo(root).path
         val parentUri = resolveDocumentUriImpl(treeUri, parentPath)
         if (parentUri == null) {
@@ -2336,7 +2555,7 @@ internal fun SafSyncEngine.replayRenamedWrites(
         }
         val created = createOneInSaf(file, parentUri, treeUri, root, mutation = mutation, listings = listings)
         if (created == null) announceLost(file)
-        else if (created.localFile.isDirectory) {
+        else if (created.localFile.isDirectory && !created.forOneThatLeft) {
             createChildrenInSaf(
                 created.localFile, created.uri, treeUri, root, delivered = delivered, mutation = mutation,
                 movedHere = movedHere,
@@ -2389,7 +2608,9 @@ internal fun SafSyncEngine.createInQueuedParent(
             return false
         }
     }
-    return createInSafImpl(localFile, parentUri, treeUri, mirrorRoot, access, alone = alone)
+    return createInSafImpl(
+        localFile, parentUri, treeUri, mirrorRoot, access, alone = alone, insteadOf = job.previousPath, ofFile = !job.isDirectory,
+    )
 }
 
 

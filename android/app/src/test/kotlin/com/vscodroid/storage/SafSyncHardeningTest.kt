@@ -970,7 +970,7 @@ class SafSyncHardeningTest {
         assertTrue(endBefore!! < mark.length(), "folderLogEnd must stop at the last complete newline")
 
         val added = File(mirror, "added").apply { mkdirs() }
-        engine.noteDeviceFolder(mirror, added)
+        engine.noteDeviceFolder(mirror, added, engine.folderTags.ensure(added))
         val parsed = engine.recordedFolders(mirror)
         assertNotNull(parsed)
         assertTrue("sub" in parsed!! && "added" in parsed, "trimmed append must preserve complete rows and add new folder: $parsed")

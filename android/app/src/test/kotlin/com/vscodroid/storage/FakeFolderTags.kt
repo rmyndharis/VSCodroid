@@ -17,7 +17,17 @@ internal class FakeFolderTags : FolderTags {
 
     override fun read(dir: File): String = numberOf(dir)?.let(tags::get).orEmpty()
 
-    override fun ensure(dir: File): String = numberOf(dir)?.let { tags.computeIfAbsent(it) { "tag-${made.incrementAndGet()}" } }.orEmpty()
+    /** The names of the folders that get no tag, as where the filesystem has no room left for the attribute. */
+    val refused = HashSet<String>()
+
+    /** Their numbers, so that one refused stays so under any name. */
+    private val without = HashSet<String>()
+
+    override fun ensure(dir: File): String {
+        val number = numberOf(dir) ?: return ""
+        if (dir.name in refused) without += number
+        return if (number in without) "" else tags.computeIfAbsent(number) { "tag-${made.incrementAndGet()}" }
+    }
 
     /** [dir] has no tag, whichever folder it is now. */
     fun forget(dir: File) {

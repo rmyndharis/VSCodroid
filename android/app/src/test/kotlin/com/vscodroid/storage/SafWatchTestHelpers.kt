@@ -3,6 +3,7 @@ package com.vscodroid.storage
 import org.junit.jupiter.api.Assertions.assertTrue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.LockSupport
 
 /**
  * Shared polling and watcher-settling helpers for SAF sync tests.
@@ -49,8 +50,25 @@ internal fun SafSyncEngine.dispatched() {
 }
 
 /**
+ * Waits until [engine] has compared the mirror with the device for each name its jobs left open, and has sent what that
+ * told: a rename the device was not ready for is sent by the comparison, once nothing else is on its way.
+ */
+internal fun compared(engine: SafSyncEngine) = repeat(2) {
+    assertTrue(
+        awaitTrue {
+            // It begins as the worker finds nothing to send, and the worker looks again once it is woken.
+            LockSupport.unpark(engine.session.worker)
+            fun over() = engine.session.run { unsettled.isEmpty() && !comparing && !overflowPending.get() && underway().isEmpty() }
+            over() && engine.session.worker?.state == Thread.State.TIMED_WAITING && over()
+        },
+        "what the jobs left open was never compared",
+    )
+    engine.dispatched()
+}
+
+/**
  * Waits until [engine], watching since its open, has sent what that open recorded
- * and what it asked a rescan for.
+ * and what it asked a rescan for, and what either left to a comparison.
  */
 internal fun settle(
     engine: SafSyncEngine,
@@ -64,4 +82,5 @@ internal fun settle(
     )
     engine.dispatched()
     assertTrue(awaitTrue { engine.session.underway().isEmpty() }, unsentMessage)
+    compared(engine)
 }

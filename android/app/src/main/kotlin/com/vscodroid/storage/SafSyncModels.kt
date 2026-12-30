@@ -125,6 +125,10 @@ internal data class SyncJob(
     val previousPath: String? = null,
     /** For a RENAME, the tag of the folder where it arrived, by which the record tells where the device has it; else empty. */
     val folderTag: String = "",
+    /** For a RENAME, whether the folder that came is taken for the one that left by their times alone ([ClaimedDeparture]). */
+    val guessed: Boolean = false,
+    /** For a folder heard made or moved, the identity of the folder it came into, as the watch of that one told; else null. */
+    val heardIn: String? = null,
     /**
      * For a RENAME, the number of the departure from [previousPath] it carries ([SafSyncEngine.leftPath]): once it
      * lands, the old name is done with only if nothing left it since.
@@ -610,6 +614,10 @@ internal class WatchSession(
      */
     val handling = ReentrantLock()
 
+    /** The tag of each folder watched, by its identity as text, and the tags of those heard removed ([holdsOneKept]). */
+    val tagOf = ConcurrentHashMap<String, String>()
+    val goneTags: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     /** The folders told to arrive at a path and gone from it before they could be watched there, by absolute path. */
     val goneBefore = ConcurrentHashMap<String, Any>()
 
@@ -622,6 +630,90 @@ internal class WatchSession(
      * ([SafSyncEngine.sendUnheardRemovals]).
      */
     val claiming: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * The names, by absolute path, at which the mirror and the device may hold different folders by what was heard, or by
+     * what a job found: looked at once nothing is on its way ([SafSyncEngine.compareUnsettled]).
+     */
+    val unsettled: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** The folders only the device had as the session began, by path from the mirror's root: another app put them there. */
+    @Volatile var onlyOnDevice: Set<String> = emptySet()
+
+    /** Whether a comparison has begun since the last name was left open, after which a job does what it can. */
+    @Volatile var compared = false
+        get() = field || !compares
+
+    /** Whether the mirror's folders carry tags, without which there is nothing to compare by. */
+    @Volatile var compares = false
+
+    /** Whether a comparison is under way. */
+    @Volatile var comparing = false
+
+    /**
+     * When a job was first left to the comparison to come, on the watcher's clock, to which each one after it that can count
+     * on that one is left too; null while none is.
+     */
+    @Volatile var deferringSince: Long? = null
+
+    /** What was left to a comparison that has not queued what it found, by absolute path. */
+    val left: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Leaves [name] to the comparison to come, at [now], or answers that one has begun, which asks after no more. */
+    fun defer(name: String, now: Long): Boolean = synchronized(queue) {
+        if (compared) return false
+        if (deferringSince == null) deferringSince = now
+        left += name
+        unsettled += name
+        true
+    }
+
+    /** The number of the last job queued, for [beginComparing]. */
+    fun lastQueued(): Long = nextSeq.get()
+
+    /**
+     * Begins the comparison that jobs were left to, or answers that one was queued since [looked], or that the job in hand is
+     * only just being left to it: taken for one on its way, what it renames was sent by neither.
+     */
+    fun beginComparing(looked: Long): Boolean = synchronized(queue) {
+        if (nextSeq.get() != looked || inFlight?.let { it.localPath in left } == true) return false
+        begunWith = deferringSince to unsettled.toSet()
+        comparing = true
+        compared = true
+        deferringSince = null
+        unsettled.clear()
+        // Nor does a rename that gave way say anything more: what the device holds is found.
+        gaveWay.clear()
+        true
+    }
+
+    /** Since when jobs were left, and the names left open, as the comparison under way began. */
+    private var begunWith: Pair<Long?, Set<String>> = null to emptySet()
+
+    /**
+     * Ends the comparison under way. One [cut] short, by the folder's closing, has not begun: what was left to it still is,
+     * and so is what comes after that, and the next open sends it.
+     */
+    fun endComparing(cut: Boolean) = synchronized(queue) {
+        comparing = false
+        if (cut) {
+            compared = false
+            deferringSince = begunWith.first
+            unsettled += begunWith.second
+        }
+    }
+
+    /** Leaves [name] open by what was heard of it. */
+    fun leaveOpen(name: String) {
+        if (!compares) return
+        compared = false
+        unsettled += name
+    }
+
+    /** Leaves [name] open by what a scan found. One made for a comparison does not begin another: it would find the same. */
+    fun foundOpen(name: String) {
+        if (comparing) unsettled += name else leaveOpen(name)
+    }
 
     /** The folders each one that left held, by its identity ([SafSyncEngine.tellUnheard]). */
     val heldLeaving = ConcurrentHashMap<Any, HeldLeaving>()
@@ -666,6 +758,12 @@ internal class WatchSession(
      * into, and which its end hands on or takes away.
      */
     @Volatile var mark: File? = null
+
+    /** What [mark] said as the session stopped, for the drain after that, by when it can be gone. */
+    @Volatile var markAtStop: WatchMark? = null
+
+    /** The folder the device has at each name, by identity as text, as [mark] tells. */
+    fun markedFolders(): Map<String, String> = (markAtStop ?: mark?.let(::readMark))?.folders.orEmpty()
 
     val queue = ConcurrentLinkedQueue<SyncJob>()
 
@@ -741,7 +839,7 @@ internal class WatchSession(
      * what a delete looked up when it runs finds at the new name is still at the old one on the device
      * ([SafSyncEngine.resolvedAtRun]). Only while a rename onto the name is still queued and nothing has been made
      * again there: a folder moved out of the mirror queues nothing, and a delete of what was made at its name since
-     * is not one of the folder the rename left. Read and written by the write-back thread.
+     * is not one of the folder the rename left. Read and written by the write-back thread, and emptied as a comparison begins.
      */
     val gaveWay = ConcurrentHashMap<String, SyncJob>()
 
@@ -822,6 +920,12 @@ internal class WatchSession(
     /** Whether an inotify queue overflow occurred during this watch session. */
     @Volatile var overflowed = false
 
+    /** Whether events were lost that no rescan has begun to make up for yet. */
+    @Volatile var rescanDue = false
+
+    /** Whether a rescan or a comparison is reading the mirror. */
+    @Volatile var scanning = false
+
     /**
      * Whether the person has been told this session that directories below the watch cap are unwatched, and
      * that a rescan after lost events could not be completed: once each, however often the cap is met or
@@ -884,7 +988,8 @@ internal class WatchSession(
                         if (queuedRescan !== this) return
                         queuedRescan = null
                     }
-                    action()
+                    scanning = true
+                    try { action() } finally { scanning = false }
                 }
             }
             queuedRescan = rescan
@@ -965,7 +1070,10 @@ internal class InboundEntry(val attributes: BasicFileAttributes, val digest: Byt
                 other.digest != null && digest.contentEquals(other.digest)
 }
 
-/** [forOneThatLeft] says that the folder at the name is another than the document was made for ([madeForOneThatLeft]). */
+/**
+ * [forOneThatLeft] says that the folder at the name is not what the document was made for: another folder
+ * ([madeForOneThatLeft]), or one that took the name of a file.
+ */
 internal class CreatedDocument(
     val uri: Uri, val localFile: File, val delivered: Boolean, val forOneThatLeft: Boolean = false,
 )
