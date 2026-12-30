@@ -43,6 +43,9 @@ import java.util.concurrent.locks.LockSupport
 internal class DeviceFolderScript(private val base: File, pathIds: Boolean, held: List<String>) : AutoCloseable {
     private val mirror = File(base, "0123456789ab").apply { mkdirs() }
     private val outside = File(base, "outside").apply { mkdirs() }
+
+    /** The folders removed, which keep their numbers: Linux may give that of a deleted one to the next one made. */
+    private val removed = File(base, "removed").apply { mkdirs() }
     private val device = SafVirtualDevice(pathIds = pathIds)
     private val tags = FakeFolderTags()
 
@@ -371,7 +374,8 @@ internal class DeviceFolderScript(private val base: File, pathIds: Boolean, held
     private fun remove(file: File) {
         val key = if (file.isDirectory) SafSyncEngine.directoryKeyOf(file) else null
         file.listFiles()?.sorted()?.forEach(::remove)
-        assertTrue(file.delete(), "$file cannot be removed")
+        val gone = if (key == null) file.delete() else file.renameTo(File(removed, "${removed.list()!!.size}"))
+        assertTrue(gone, "$file cannot be removed")
         if (key != null) {
             watches.remove(key)
             unread.remove(key)?.let(unreadInRemoved::add)
