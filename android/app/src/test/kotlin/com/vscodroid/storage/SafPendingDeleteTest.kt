@@ -139,7 +139,7 @@ open class SafPendingDeleteTest {
     /** The next process opens the folder as the editor does, recording, and [sending] what the open recorded. */
     private fun nextOpen(sending: Boolean = true, beforeSending: (SafSyncEngine) -> Unit = {}): SafSyncEngine {
         val engine = prepare(SafSyncEngine(device.context))
-        runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(engine, device.treeUri, mirror)
         val changes = checkNotNull(engine.takeChangesDuringOpen(mirror)) { "the open kept no record of its changes" }
         if (sending) {
             beforeSending(engine)
@@ -162,7 +162,7 @@ open class SafPendingDeleteTest {
             disk = appFiles()
             throw ProcessDeath()
         }
-        val died = runCatching { runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } } }
+        val died = runCatching { opensNext(engine, device.treeUri, mirror) }
         engine.beforeOpenRecord = {}
         engine.afterOwnMove = {}
         assertTrue(died.exceptionOrNull() is ProcessDeath, "precondition: the open did not die as arranged: $died")
@@ -556,7 +556,7 @@ open class SafPendingDeleteTest {
         val engine = prepare(SafSyncEngine(device.context))
         // [fire] then tells this engine's watches, as it told the first one's.
         if (heard) engine.directoryWatchFactory = first.directoryWatchFactory
-        runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(engine, device.treeUri, mirror)
         engine.startWatching(mirror, device.treeUri)
         settle(engine)
         return engine
@@ -1523,7 +1523,7 @@ open class SafPendingDeleteTest {
             }
         }
         if (lateInIt) engine.beforeOpenRecord = now else device.onListed = { now() }
-        runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(engine, device.treeUri, mirror)
         device.onListed = null
         assertTrue(changed, "precondition: the folder was not changed as it opened")
         engine.startWatching(mirror, device.treeUri)
@@ -5024,7 +5024,7 @@ open class SafPendingDeleteTest {
                 }.map { },
             )
         }
-        runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(engine, device.treeUri, mirror)
         engine.startWatching(mirror, device.treeUri)
         assertTrue(awaitTrue { done.get() != null }, "precondition: the folder was not changed before the rescan")
         done.get().getOrThrow()
@@ -5054,7 +5054,7 @@ open class SafPendingDeleteTest {
                 }.map { },
             )
         }
-        runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(engine, device.treeUri, mirror)
         engine.startWatching(mirror, device.treeUri)
         assertTrue(awaitTrue { done.get() != null }, "precondition: the folder was not changed before the rescan")
         done.get().getOrThrow()
@@ -5423,7 +5423,7 @@ open class SafPendingDeleteTest {
     fun `a file saved in a folder renamed before the process died, once the rescan has run, is sent as it is saved`() {
         renamedBeforeDeath()
         val (engine, tell) = hearing()
-        runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(engine, device.treeUri, mirror)
         engine.startWatching(mirror, device.treeUri)
         assertTrue(
             awaitTrue { engine.session.keysAtOpen == null && engine.session.underway().isEmpty() && device.exists("moved/a.txt") },
@@ -7911,7 +7911,7 @@ open class SafPendingDeleteTest {
 
         // Another engine of the same process, as a screen made again while the old one closes, opens the folder.
         val other = prepare(SafSyncEngine(device.context)).apply { processToken = first.processToken }
-        runBlocking { other.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(other, device.treeUri, mirror)
 
         assertTrue(mark in marks(), "an open took the mark of a watch still running in its process")
         assertEquals(emptySet<String>(), pending(), "a removal was inferred from the mark of a watch still running")

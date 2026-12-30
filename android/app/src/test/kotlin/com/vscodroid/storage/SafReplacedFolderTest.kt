@@ -127,7 +127,7 @@ open class SafReplacedFolderTest {
     }
 
     private fun open() {
-        runBlocking { engine.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(engine, device.treeUri, mirror)
         engine.startWatching(mirror, device.treeUri)
         settle(engine)
     }

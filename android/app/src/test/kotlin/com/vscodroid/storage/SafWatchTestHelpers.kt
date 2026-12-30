@@ -1,6 +1,9 @@
 package com.vscodroid.storage
 
+import android.net.Uri
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertTrue
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.LockSupport
@@ -48,6 +51,22 @@ internal fun SafSyncEngine.dispatched() {
         "precondition: what was told was never handled",
     )
 }
+
+/**
+ * [engine] opens [mirror] as the next process does. The engine that stands for the process before can be at a last job still,
+ * which a process that ended is not: an open refused for that, which has touched nothing, is tried again.
+ */
+internal fun opensNext(engine: SafSyncEngine, treeUri: Uri, mirror: File, recordChanges: Boolean = true) = assertTrue(
+    awaitTrue {
+        try {
+            runBlocking { engine.initialSync(treeUri, mirror, recordChanges) { _, _ -> } }
+            true
+        } catch (_: FolderBusyException) {
+            false
+        }
+    },
+    "the folder was never free to open",
+)
 
 /**
  * Waits until [engine] has compared the mirror with the device for each name its jobs left open, and has sent what that
