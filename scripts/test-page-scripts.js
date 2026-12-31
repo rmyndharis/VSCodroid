@@ -217,8 +217,8 @@ const allRawStrings = collectRawStrings();
 const evalScripts = allRawStrings.filter((r) => r.evalCtx || r.docStartCtx);
 assert.strictEqual(
     evalScripts.length,
-    18,
-    `expected 18 raw strings directly in evaluateJavascript(...) call sites, found ${evalScripts.length}`,
+    19,
+    `expected 19 raw strings directly in evaluateJavascript(...) call sites, found ${evalScripts.length}`,
 );
 
 // Rule 2 (independent of call-site formatting): every `inject*` in MainActivityPageScripts.kt
@@ -231,8 +231,8 @@ const injectDecls = [...pageScriptsSrc.matchAll(/^\s*(?:private|internal)\s+fun\
 );
 assert.strictEqual(
     injectDecls.length,
-    16,
-    `expected 16 inject* declarations in MainActivityPageScripts.kt, found ${injectDecls.length}`,
+    17,
+    `expected 17 inject* declarations in MainActivityPageScripts.kt, found ${injectDecls.length}`,
 );
 for (const fn of injectDecls) {
     const match = evalScripts.find((r) => r.enclosingFun === fn);
@@ -267,8 +267,8 @@ const scriptsToParse = [
 ];
 assert.strictEqual(
     scriptsToParse.length,
-    25,
-    `expected 25 total page scripts to parse, found ${scriptsToParse.length}`,
+    26,
+    `expected 26 total page scripts to parse, found ${scriptsToParse.length}`,
 );
 
 // Rule 4: every non-HTML raw string across the MainActivity modules must be covered by scriptsToParse,
@@ -285,8 +285,8 @@ const parsedLocations = new Set(scriptsToParse.map((r) => `${r.rel}:${r.line}`))
 const mainActivityRawStrings = allRawStrings.filter((r) => MAIN_ACTIVITY_FILES.has(path.basename(r.rel)));
 assert.strictEqual(
     mainActivityRawStrings.length,
-    23,
-    `expected 23 total raw strings across MainActivity modules, found ${mainActivityRawStrings.length}`,
+    24,
+    `expected 24 total raw strings across MainActivity modules, found ${mainActivityRawStrings.length}`,
 );
 const mainActivityHtmlDocs = mainActivityRawStrings.filter((r) =>
     /^\s*<(?:html|div)\b/i.test(r.body),

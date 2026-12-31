@@ -105,6 +105,7 @@
 | KB-62 | A suggestion list after the screen is turned | In a plain-text file holding `alpine` on one line and `alpha1` on another, on a new line type `alp` and open the suggestion list (Ctrl on the extra key row, then Space on the keyboard) so that the word is underlined and the list is open. With a keyboard that underlines words, turn the phone to landscape and back with the list still open, then type `h`. Press Tab on the extra key row. Repeat on another new line, using Enter on a hardware keyboard in place of Tab | The list follows the typed word and shows `alpha1` for `alph`. Neither Tab nor Enter puts `alpine` in place of the typed letters, because `alpine` no longer fits `alph` | | |
 | KB-63 | A keyboard put away with Back, and the screen turned | On a phone, tap a word so the keyboard comes up, then press Back to put it away. Turn the phone to landscape and back to portrait right after. Drag to scroll the file without tapping. Tap a word, type `alp` so that it is underlined, press Back, and turn the phone | The keyboard stays down after each turn and after the scroll: a scroll does not bring it back, and a turn right after Back, or while the word is underlined, does not bring it back either | | |
 | KB-64 | The extra key row's Tab inside a word, then a letter | On a keyboard that underlines words, in a plain-text file holding `WORD ONE`, tap between `WO` and `RD`, tap **tab** on the extra key row, then type `z` | The line reads `WO  zRD ONE`: the two spaces of the Tab, the letter right after them, and nothing else changed or repeated | | |
+| KB-65 | The caret and the menu in a text box | In the Explorer hold a file, tap Rename, and tap the middle of the selected name; tap another place, then type a letter. Hold the name until the menu opens, tap Copy, hold again and tap Select All, then Cut, then hold and tap Paste, and press the keyboard's Enter. Do the taps and the hold in the Search view's box and in Quick Open as well | The first tap puts the caret where it landed and the letter goes in there. The keyboard never goes down and up. The menu stays open until an item is tapped, each item does its work with the box still open, and after Select All it opens again. The file has the new name | | |
 
 ## 4. Screen & Orientation
 
@@ -128,6 +129,7 @@
 | SC-16 | The first-run failure screen fits a landscape phone at the largest font | Set the font size to the largest and turn the phone to landscape. On a fresh install with the data partition filled to leave about 1 GB free, launch through SplashActivity and, once the progress bar moves, fill what is left so the unpack runs out of space. Scroll the message, tap Retry with the space still full, then free the space and tap Retry again | The failure screen opens on the message, starting at "Setup failed while:" rather than at the icon; a fading edge shows where lines are hidden and the message scrolls to its last line; Retry stays in view below it and never covers it. With the space still full, Retry shows the storage message with a figure to free; after freeing it, Retry resumes the unpack and reaches the toolchain picker | | |
 | SC-17 | Full screen hides the system bars and keeps its choice | Run **View: Toggle Full Screen** from the Command Palette. Swipe in from the top edge, then wait. Turn the phone to landscape. Open a file and tap in it so the keyboard rises, then put the keyboard away. Close the app from recents, open it again, then run the command once more to leave. On a phone with a camera hole, look at the side the hole is on | The status and navigation bars go and the editor grows into the room; the swipe shows the bars for a moment and they hide again without leaving full screen; landscape and the keyboard keep their layout; after a relaunch the bars are still hidden and the command leaves full screen; the camera hole never covers the Activity Bar | | |
 | SC-18 | Zen Mode hides the system bars and survives a restart | Run **View: Toggle Zen Mode**. Close the app from recents and open it again, then run the command once more to leave. Then run **View: Toggle Full Screen**, run Zen Mode on and off, and run Full Screen again to leave | Zen Mode hides the status and navigation bars along with the workbench parts; after a relaunch Zen Mode is back with the bars still hidden; leaving it shows the bars again. With full screen already on, Zen Mode on and off leaves the bars hidden | | |
+| SC-19 | The page of an extension fits a phone | On a phone in portrait, open the Extensions view and tap an installed extension. Turn to landscape, with the side bar open and then closed, and drag its text up. Do it once more for an extension whose page shows a long message under its buttons, one disabled for this environment say, and drag up from its name | In portrait the name, the publisher and every button are in view. In landscape the buttons are beside the name and the text has more than half of the page. Under a long message the page scrolls up as a whole until the text can be read | | |
 
 ## 5. Editor Operations
 
@@ -355,6 +357,7 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | SF-30 | A device folder opens in place with All files access | With a folder in Documents that another app filled, a git repository in it among the files: run **VSCodroid: Allow All Files Access**, tap **Continue** and switch the access on in Android's screen (on Android 10 answer Allow to its question). Run **VSCodroid: Open Folder from Device**, tap **Open in Place**, pick the folder and trust it. Create a file in the folder from another app. In a terminal there run `./script.sh` on a script in it, then `sh script.sh`, and open Source Control | The question **How should the folder open?** offers Open in Place and Open a Copy. The folder opens by its path with every file showing and no warning; the other app's file shows in the Explorer within seconds; `./script.sh` answers `Permission denied` and `sh script.sh` runs; Source Control offers **Manage Unsafe Repositories** and lists the changes once the repository is picked there | | |
 | SF-31 | Without the access nothing changes, and the warning offers it | With All files access off, run **VSCodroid: Open Folder from Device**. Then open a folder of Documents by typing its path under **In the app's storage**, tap **Allow All Files Access** in the warning, tap **Continue**, switch the access on and go back | Android's folder picker opens at once, with no question. The folder opened by path shows its subfolders only and the warning offers Open Folder from Device, Allow All Files Access and Don't Show Again. A few seconds after the access is on, the Explorer lists the folder's files (on Android 10 the folder opened by path is refused before the access, as before) | | |
 | SF-32 | Folders moved and renamed in one go | In a device folder make `a/src/one.txt`, `src/two.txt`, `a/x/f.txt` and `b/x/f.txt`, each with other text, and wait until a file manager shows them. Then run as one line in the terminal `mv a/src old; mkdir tmp; mv src tmp/app; mv tmp src; mv a/x b/y; mv b/x a/x; mv b/y b/x`. Compare in the file manager after ten seconds, then open the folder again | The device shows `old/one.txt`, `src/app/two.txt` and the two `f.txt` with each other's text, and no `a/src`, `tmp`, `b/y` or folder with `.moving-` in its name. Opening the folder again changes nothing on either side | | |
+| SF-33 | A file dragged in from another app | Put Android's Files app and VSCodroid side by side in split screen, with a `.txt` file and an image in the folder Files shows. Drag the text file onto a folder in the Explorer, onto an open file in the editor, and onto the editor with every file closed; then type in it. Drag the image onto the folder and type in the text file again. Then drag a word from another app, a browser say, into an open file | On the folder each file is copied there with its size. On the editor the text file opens with its text, with or without a file open there, and what is typed first is in the document Files shows. After the image the save fails with a notice that offers Save As, and the text stays in the editor. The word is inserted where it was dropped | | |
 
 ---
 
@@ -375,8 +378,8 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 |----------|-------|------|------|------|
 | Device Matrix | 4 | | | |
 | Android Versions | 7 | | | |
-| Keyboard Input | 64 | | | |
-| Screen & Orientation | 18 | | | |
+| Keyboard Input | 65 | | | |
+| Screen & Orientation | 19 | | | |
 | Editor Operations | 31 | | | |
 | Extensions | 9 | | | |
 | Background/Foreground | 11 | | | |
@@ -384,9 +387,9 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | Performance | 11 | | | |
 | Toolchains | 15 | | | |
 | Terminal & Tools | 20 | | | |
-| SAF & Files | 32 | | | |
+| SAF & Files | 33 | | | |
 | Display Language | 6 | | | |
-| **Total** | **233** | | | |
+| **Total** | **236** | | | |
 
 **Overall Result**: [ ] PASS / [ ] FAIL
 

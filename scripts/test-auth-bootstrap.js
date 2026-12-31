@@ -24,7 +24,7 @@ const injections = ['injectSafeAreaCSS', 'injectBridgeRelay', 'injectMemoryPress
     'injectTouchTargetCSS', 'injectKeyboardGuard', 'injectTouchContextMenu', 'injectCaretDrag',
     'injectListEditKeeper', 'injectComposingEnter', 'injectTerminalTypedCharacters', 'injectLeaveCurtain', 'injectFullScreenShim',
     'injectWindowOpenOverride',
-    'injectClipboardReadFallback', 'injectDownloadCapture'];
+    'injectClipboardReadFallback', 'injectDownloadCapture', 'injectFileDrop'];
 
 function run(code, verdict, { staleView = false, stalePage = false } = {}) {
     const events = [], view = {};

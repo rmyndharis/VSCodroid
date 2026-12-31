@@ -1589,6 +1589,11 @@ In a file:
   code, because the editor draws its own selection rather than the system's:
   the handles above are the editor's, and Cut, Copy and Paste are in its menu.
 
+In a text box, such as the one that renames a file, the search box or Quick Open:
+
+- Tap where you want the caret, also while the whole name is selected.
+- Press and hold for Cut, Copy, Paste and Select All.
+
 In the file tree:
 
 - Press and hold a file for about a second, then lift: Cut, Copy, Rename, Delete
@@ -1598,6 +1603,11 @@ In the file tree:
   which is how VS Code behaves on a desktop as well.
 - So moving a file is: hold it, tap Cut, hold the folder you want it in, tap
   Paste.
+- A file can be dragged in from another app, such as Files beside VSCodroid in
+  split screen. Drop it on a folder to copy it there, or on the editor to open
+  it. What you change in a file dropped on the editor is saved where it came
+  from, but only until something else is dragged in: then a save fails with a
+  notice, and **Save As** in it keeps your changes.
 
 In the status bar:
 

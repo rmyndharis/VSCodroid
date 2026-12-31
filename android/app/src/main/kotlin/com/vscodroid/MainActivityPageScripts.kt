@@ -79,6 +79,8 @@ internal fun MainActivity.injectBridgeToken() {
         injectClipboardReadFallback()
         // Keeps a downloaded blob readable long enough to be saved, and names it
         injectDownloadCapture()
+        // Takes a .txt or .html file dragged in from another app for the file it is
+        injectFileDrop()
         // Open in Browser, SSH keys and About are contributed by the bundled bridge
         // extension, which registers them through the extension API and reaches Android
         // over the relay below. They cannot be injected from here: the workbench is an
@@ -1510,9 +1512,31 @@ internal fun MainActivity.injectKeyboardGuard() {
  * the editor from seeing the same press, which is what the editor got
  * before this change too (focus was in the menu).
  *
- * The gate is the editing host, not the menu. Focus moving into a menu
- * from anywhere else, the explorer say, moves no keyboard and is left
- * alone, so a mouse-and-keyboard tablet loses nothing.
+ * The gate is what holds focus, not the menu: an editing host, or a text box
+ * such as the Explorer's rename box or the Search view's, which raises the
+ * keyboard the same way. Focus moving into a menu from anywhere else, the
+ * explorer say, moves no keyboard and is left alone, so a mouse-and-keyboard
+ * tablet loses nothing.
+ *
+ * The menu of a text box sits next to the box, so in a rename box it is inside
+ * the list's row, and a list takes focus at every touch in it. That ended the
+ * edit before the lift that picks the item: Copy, Cut and Paste closed the box
+ * and did nothing. So while the start of a touch in a menu is handed out, only
+ * a menu can take focus. `window.event` tells that, and not a flag a timer
+ * clears: a finger that lifts at once has its item run before the timer, and
+ * the box Rename opens then got no focus and no keyboard.
+ *
+ * A tap on the selected text of a text box puts the caret there. Chromium
+ * answers one on a selection a script made, which shows no handles, with the
+ * context menu, and only the next with the caret. A rename box opens with the
+ * name selected, and the workbench's menu took focus and gave it back to the
+ * same selection without handles, so every tap was the first: the keyboard went
+ * down and up again and the caret could not be put anywhere. The selection is
+ * dropped at the tap's `mousedown`, which comes before Chromium looks at it, so
+ * the tap is the ordinary one. A long press sends no `mousedown` and still
+ * opens the menu, a mouse still drags the selection, and a read-only box, which
+ * takes no caret, keeps its menu. Measured on API 35 to 37 emulators with
+ * WebView 134 and 149.
  *
  * The same shadow root is why the keybinding labels in that menu could not
  * be styled from the page: the host is created with `:host { all: initial }`
@@ -1569,18 +1593,37 @@ internal fun MainActivity.injectTouchContextMenu() {
                 return !!el.closest('.monaco-menu-container');
             }
 
+            // A box the soft keyboard types into, which a setting's number box is too.
+            var NO_TEXT = /^(button|checkbox|color|file|image|radio|range|reset|submit)$/;
+            function textBox(el) {
+                return !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !NO_TEXT.test(el.type)));
+            }
+
             var focus = HTMLElement.prototype.focus;
             HTMLElement.prototype.focus = function() {
+                // The list a rename box is in takes focus at the touch on its menu. See the KDoc.
+                var now = window.event;
+                if (now && now.type === 'touchstart' && inMenu(now.target) && !inMenu(this)) return;
                 var held = document.activeElement;
                 // `!== false`: until the keyboard's state has been reported,
                 // refuse as before.
-                if (held && held.matches && held.matches(EDITING_HOST) &&
+                if (held && held.matches && (held.matches(EDITING_HOST) || textBox(held)) &&
                     window.__vscodroidImeVisible !== false &&
                     inMenu(this) && window.matchMedia(COARSE).matches) {
                     return;
                 }
                 return focus.apply(this, arguments);
             };
+
+            // A tap on selected text puts the caret there. See the KDoc.
+            window.addEventListener('mousedown', function(e) {
+                var target = e.target;
+                if (!textBox(target) || target !== document.activeElement || target.readOnly || target.matches(EDITING_HOST)) return;
+                if (!e.sourceCapabilities || !e.sourceCapabilities.firesTouchEvents) return;
+                if (target.selectionStart !== target.selectionEnd) {
+                    target.setSelectionRange(target.selectionStart, target.selectionStart);
+                }
+            }, true);
 
             // A tap on a menubar item is not also a tap on the menubar button.
             //
@@ -2819,6 +2862,69 @@ internal fun MainActivity.liftLeaveCurtain() {
 }
 
 /**
+ * Takes a `.txt` or `.html` file dragged in from another app, such as Files beside
+ * the editor in split screen, for the file it is.
+ *
+ * Until the drop, Chromium on Android tells of a drag of `text/plain` or
+ * `text/html` that it carries text, whether that is a piece of text or a file, and
+ * only the drop itself says `Files`. The workbench goes by what a drag says as it
+ * comes in: the editor took the file for text, of which the drop had none, the
+ * Explorer refused it, and nothing was said. An image, a `.css`, a `.js` or a
+ * `.json` file says `Files` from the start and was taken. Measured on an API 35
+ * emulator with WebView 149.
+ *
+ * So a drop that turns out to hold files is told again from the start, over what
+ * is there, with its own data: a copy of it made here has no handle of the file,
+ * and the workbench reads the file by that. The drag is accepted everywhere on
+ * its way, or the drop would never come where nothing takes text, as in the empty
+ * editor area; not over a text control, which takes a piece of text only from a
+ * drag nobody accepted. A drag that starts in the page is the workbench's own.
+ *
+ * A file dropped on the editor is saved to where it came from. The WebView keeps
+ * the permission for that until something else is dragged in, for a file of any
+ * type; from then on a save fails with the workbench's notice.
+ */
+internal fun MainActivity.injectFileDrop() {
+    webView?.evaluateJavascript(
+        """
+        (function() {
+            if (window.__vscodroidFileDrop) return;
+            window.__vscodroidFileDrop = true;
+            var ours = false;
+            var saidFiles = false;
+            window.addEventListener('dragstart', function() { ours = true; }, true);
+            // A list can take the dragged row down, and its dragend with it: the next touch ends the drag too.
+            ['dragend', 'pointerdown'].forEach(function(type) {
+                window.addEventListener(type, function() { ours = false; }, true);
+            });
+            window.addEventListener('dragover', function(e) {
+                if (!e.isTrusted || ours) return;
+                saidFiles = e.dataTransfer.types.indexOf('Files') >= 0;
+                if (!saidFiles && !e.target.closest('input, textarea')) e.preventDefault();
+            }, true);
+            window.addEventListener('drop', function(e) {
+                if (!e.isTrusted || ours || saidFiles || !e.dataTransfer.files.length) return;
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                function tell(type, target) {
+                    target.dispatchEvent(new DragEvent(type, {
+                        bubbles: true, cancelable: true, composed: true, dataTransfer: e.dataTransfer,
+                        clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY
+                    }));
+                }
+                tell('dragleave', e.target);
+                // Looked up each time: the editor puts its drop overlay there as the files come in.
+                ['dragenter', 'dragover', 'drop'].forEach(function(type) {
+                    tell(type, document.elementFromPoint(e.clientX, e.clientY));
+                });
+            }, true);
+        })();
+        """.trimIndent(),
+        null
+    )
+}
+
+/**
  * Injects CSS to enlarge touch targets when the pointer is a fingertip.
  * Targets WCAG 2.5.5 minimum 44×44px for primary actions, 36px for list items.
  *
@@ -3087,6 +3193,35 @@ internal fun MainActivity.injectTouchTargetCSS() {
                 // diagnostics and docs scroll below it.
                 '@media (max-height: 500px) and (max-width: 960px) {',
                 '  .monaco-resizable-hover:has(> .monaco-hover .colorpicker-widget), .monaco-hover:has(.colorpicker-widget), .monaco-hover:has(.colorpicker-widget) > .monaco-scrollable-element, .monaco-hover:has(.colorpicker-widget) .monaco-hover-content { max-height: min(220px, max(144px, 55vh)) !important; }',
+                '}',
+                // The page of an extension, whose classes the pages of an MCP server and
+                // of an agent plugin are built from too, keeps its header while its text
+                // scrolls below. Sized for a desktop, the header took 160 of the 258px
+                // such a page has on a phone in landscape and left the text 61, and in
+                // portrait beside the side bar its 128px icon pushed the name and the
+                // buttons out of the page. Below it takes 66 to 71px in landscape: the
+                // buttons beside the name, and the description on one line.
+                //
+                // Where the header is still more than half of the page, as with a long
+                // status in it, the workbench marks the page `scrolls` and scrolls the
+                // header away, but only for the wheel. The first rule lets a finger do it,
+                // from anywhere but the buttons and the text, which is a webview.
+                '.extension-editor.scrolls { overflow-y: auto !important; }',
+                '@media (max-width: 533px), (max-height: 500px) and (max-width: 960px) {',
+                '  .extension-editor > .header { padding: 8px 0 6px 12px !important; }',
+                '  .extension-editor > .header > .icon-container .icon { width: 40px !important; height: 40px !important; margin-right: 0 !important; }',
+                '  .extension-editor > .header > .icon-container .codicon { font-size: 40px !important; padding-right: 0 !important; }',
+                '  .extension-editor > .header > .icon-container .extension-icon-badge { top: 22px !important; width: 18px !important; height: 18px !important; line-height: 18px !important; }',
+                '  .extension-editor > .header > .icon-container .extension-icon-badge .codicon { font-size: 12px !important; }',
+                '  .extension-editor > .header > .details > .title > .name { flex: 0 1 auto !important; font-size: 18px !important; line-height: 24px !important; white-space: normal !important; }',
+                '}',
+                '@media (max-height: 500px) and (max-width: 960px) {',
+                '  .extension-editor > .header > .details { display: flex !important; flex-wrap: wrap !important; align-items: center !important; gap: 4px 12px !important; }',
+                '  .extension-editor > .header > .details > * { margin-top: 0 !important; padding-top: 0 !important; }',
+                // `inherit` upstream, for the block its parent no longer is: the status goes below the buttons.
+                '  .extension-editor > .header > .details > .actions-status-container.list-layout { display: block !important; }',
+                '  .extension-editor > .header > .details > :not(.title, .actions-status-container) { order: 1 !important; }',
+                '  .extension-editor > .header > .details > .description { flex: 1 1 120px !important; white-space: nowrap !important; overflow: hidden !important; text-overflow: ellipsis !important; }',
                 '}'
             ].join('\n');
             document.head.appendChild(s);
