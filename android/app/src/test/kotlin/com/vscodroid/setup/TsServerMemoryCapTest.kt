@@ -82,7 +82,7 @@ class TsServerMemoryCapTest {
     }
 
     @Test
-    fun `tsServerMemoryCeilingMb caps RAM up to 4 GB proportionally and leaves larger devices uncapped`() {
+    fun `the limit is an eighth of the RAM up to 4 GB, a third of it up to 9, and upstream's above that`() {
         assertEquals(256, tsServerMemoryCeilingMb(totalRamMb = 0L, isLowRam = true))
         assertEquals(256, tsServerMemoryCeilingMb(totalRamMb = 8192L, isLowRam = true))
         assertNull(tsServerMemoryCeilingMb(totalRamMb = 0L, isLowRam = false))
@@ -92,16 +92,21 @@ class TsServerMemoryCapTest {
         assertEquals(371, tsServerMemoryCeilingMb(totalRamMb = 2968L, isLowRam = false))
         assertEquals(384, tsServerMemoryCeilingMb(totalRamMb = 3072L, isLowRam = false))
         assertEquals(512, tsServerMemoryCeilingMb(totalRamMb = 4096L, isLowRam = false))
-        assertNull(tsServerMemoryCeilingMb(totalRamMb = 4097L, isLowRam = false))
-        assertNull(tsServerMemoryCeilingMb(totalRamMb = 8192L, isLowRam = false))
+        assertEquals(1365, tsServerMemoryCeilingMb(totalRamMb = 4097L, isLowRam = false))
+        // What the emulators report that have the memory of a 6 GB phone and of an 8 GB one.
+        assertEquals(1828, tsServerMemoryCeilingMb(totalRamMb = 5485L, isLowRam = false))
+        assertEquals(2450, tsServerMemoryCeilingMb(totalRamMb = 7351L, isLowRam = false))
+        assertEquals(3071, tsServerMemoryCeilingMb(totalRamMb = 9215L, isLowRam = false))
+        assertNull(tsServerMemoryCeilingMb(totalRamMb = 9216L, isLowRam = false))
+        assertNull(tsServerMemoryCeilingMb(totalRamMb = 11072L, isLowRam = false))
     }
 
     @Test
-    fun `the limit goes to the server on a small device, and into no settings file`() {
+    fun `the limit goes to the server, and into no settings file`() {
         // The workbench reads settings.json on top of the user's own settings, so there it beat the limit a
         // person set in the Settings editor. The server gives it to the page as a default.
         val settingsFile = File(Environment.getMachineSettingsPath(context))
-        for ((ramMb, limit) in listOf(3072L to "384", 8192L to "")) {
+        for ((ramMb, limit) in listOf(3072L to "384", 6144L to "2048", 12288L to "")) {
             stubRam(ramMb, isLowRam = false)
             settingsFile.delete()
 
@@ -144,6 +149,8 @@ class TsServerMemoryCapTest {
         )) {
             assertTrue(setting in refreshed(setting, limitMb = 371), "lost: $setting")
         }
+        // The app never wrote a limit above 512 MB there.
+        assertTrue(""""$LIMIT": 1828""" in refreshed(""""$LIMIT": 1828""", limitMb = 1828))
         assertTrue(""""$LIMIT": 512""" in refreshed(""""$LIMIT": 512""", limitMb = null))
         assertTrue(""""$LIMIT": 1024""" in refreshed(""""$LIMIT": 1024""", limitMb = null, setUp = false))
     }

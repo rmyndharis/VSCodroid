@@ -233,7 +233,7 @@ owning extension is what frees a slot.
 - worker_threads have access to most Node.js APIs, and `bootstrap-fork` installs `process.send` over `parentPort`, so the hosted module still sees the IPC channel it was written against
 - The same file serves both shapes: in a real fork `isMainThread` is true and none of the bridge runs
 
-**Trade-off**: An Extension Host crash can take the server process with it, and a worker cannot be handed a socket over IPC, so `_canSendSocket` is forced off and the host connects back over a named pipe that the server bridges. The pipe path was never written to survive a reconnection, and on this platform it is the only path, so 0004 carries that half too: the host redoes the handshake on a fresh client socket instead of terminating with the old one, and extensions survive a dropped WebSocket. Mitigation for the rest: the watchdog in `ProcessManager` restarts the server, and readiness is re-probed before the WebView is navigated.
+**Trade-off**: An Extension Host crash can take the server process with it, and a worker cannot be handed a socket over IPC, so `_canSendSocket` is forced off and the host connects back over a named pipe that the server bridges. The pipe path was never written to survive a reconnection, and on this platform it is the only path, so 0004 carries that half too: the host redoes the handshake on a fresh client socket instead of terminating with the old one, and extensions survive a dropped WebSocket. Nor does a process the host forked see its parent go when the host ends, as its parent is the server: `assets/platform-fix.js` ends those with it. Mitigation for the rest: the watchdog in `ProcessManager` restarts the server, and readiness is re-probed before the WebView is navigated.
 
 **Implementation note**: `patches/0004` is the change itself, and what it does to the socket and the reconnection path is described in [Technical Spec §6.1 The Patch Set](./04-TECHNICAL_SPEC.md#61-the-patch-set) alongside `patches/0003`, which does the same for the Pty Host.
 
@@ -557,7 +557,7 @@ managers. Work that has to survive either belongs in a folder opened through the
 | Kotlin shell | Try-catch with user-facing error dialogs. Crash reporting. |
 | WebView | onRenderProcessGone → recreate WebView, reload server URL. Bounded: past three crashes in sixty seconds the view is still rebuilt but the editor is not reloaded, and a page offers the reload instead |
 | Node.js server | Process death → Kotlin detects via pid monitor → auto-restart |
-| Extension Host | worker_thread crash → restart thread, reload extensions |
+| Extension Host | worker_thread crash → end the language servers it forked, restart thread, reload extensions |
 | Terminal | bash exit or PTY failure → the tab reports it; one session per bash, so a failed one leaves the others running |
 | File operations | Node.js fs errors → propagate to VS Code UI as notifications |
 

@@ -1234,7 +1234,7 @@ async function exitingBootstrapPreservesReplacementNote() {
     assert.strictEqual(evalCopilotDefault(pageWithoutPack), true,
         'removing extensions/copilot must restore chat.disableAIFeatures default to true');
 
-    // The TypeScript server's memory limit on a device with little RAM. A default, so
+    // The TypeScript server's memory limit, where the app has one for the RAM. A default, so
     // that a limit the person sets wins; without one the extension reads the default of
     // its old name, and the Settings editor shows that of the new one.
     const tsServerLimits = ['js/ts.tsserver.maxMemory', 'typescript.tsserver.maxTsServerMemory'];

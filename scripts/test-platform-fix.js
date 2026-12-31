@@ -2919,5 +2919,66 @@ console.log(JSON.stringify(out));
     checked += 5;
 }
 
+// The extension host and the terminal host are threads of the editor server. A process one of them forked does
+// not see its parent go when the host ends, and learns it only from its channel, which the first child here does
+// not read, being busy, and the second ignores. Both end with their host, whichever way it ended, and one that
+// ended before is not signalled. A process started without a channel, a git command say, is left to finish, and
+// one that was detached, which asks to outlive its host, goes on.
+{
+    const HOST_FIX = put(path.join(tmp, 'host-end/platform-fix.js'), fs.readFileSync(FIX));
+    const child = (name, code) => put(path.join(tmp, `host-end/${name}.js`), `process.send('up', () => { ${code} });\n`);
+    const forked = [child('busy', 'for (;;);'), child('deaf', "process.on('disconnect', () => {}); setInterval(() => {}, 1000);"), child('over', 'process.disconnect();'), child('apart', "process.on('disconnect', () => {}); setInterval(() => {}, 1000);")];
+    const HOST = put(path.join(tmp, 'host-end/host.js'), `
+const cp = require('child_process');
+const { parentPort } = require('worker_threads');
+const pids = { plain: cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }).pid };
+let waiting = 4;
+for (const file of ${JSON.stringify(forked)}) {
+    const name = require('path').basename(file, '.js');
+    const started = cp.fork(file, { stdio: 'ignore', detached: name === 'apart' });
+    pids[name] = started.pid;
+    started.once(name === 'over' ? 'exit' : 'message', () => { if (--waiting === 0) parentPort.postMessage(pids); });
+}
+// One that cannot start has a channel and no pid, and a signal to pid 0 goes to the server itself.
+cp.fork(${JSON.stringify(forked[0])}, { stdio: 'ignore', execPath: ${JSON.stringify(path.join(tmp, 'no-such-node'))} }).on('error', () => {});
+parentPort.on('message', (how) => {
+    if (how === 'exit') process.exit();
+    for (const kept = []; ;) kept.push({ a: Math.random(), b: [1, 2, 3] });
+});
+`);
+    const SERVER = `
+const { Worker } = require('worker_threads');
+const kill = process.kill;
+const how = process.argv[2];
+const signalled = [];
+process.kill = function (pid) { signalled.push(pid); return kill.apply(process, arguments); };
+const host = new Worker(${JSON.stringify(HOST)}, { execArgv: ['--require', ${JSON.stringify(FAKE_ANDROID)}, '--require', ${JSON.stringify(HOST_FIX)}], resourceLimits: { maxOldGenerationSizeMb: 32 } });
+let pids, error = null;
+host.on('error', (e) => { error = e.code; });
+host.on('message', (m) => { pids = m; if (how === 'terminate') host.terminate(); else host.postMessage(how); });
+host.on('exit', () => setTimeout(() => {
+    const runs = (pid) => /^[^Z]/.test(require('child_process').spawnSync('ps', ['-o', 'stat=', '-p', String(pid)]).stdout.toString().trim());
+    const names = Object.keys(pids);
+    console.log(JSON.stringify({ error, running: names.filter((n) => runs(pids[n])).sort(), signalled: signalled.map((pid) => names.find((n) => pids[n] === pid)).sort() }));
+    for (const n of names) { try { kill.call(process, pids[n], 'SIGKILL'); } catch (e) { /* it had ended */ } }
+    process.exit(0);
+}, 400));
+`;
+    const run = (file, how) => JSON.parse(execFileSync(
+        process.execPath,
+        ['--require', FAKE_ANDROID, '--require', HOST_FIX, put(path.join(tmp, 'host-end', file), SERVER), how],
+        { env: childEnv({ home: OFF_HOME }), encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] },
+    ).trim().split('\n').pop());
+    for (const [how, error] of [['memory', 'ERR_WORKER_OUT_OF_MEMORY'], ['terminate', null], ['exit', null]]) {
+        assert.deepStrictEqual(run('vscode-reh/out/server-main.js', how), { error, running: ['apart', 'plain'], signalled: ['busy', 'deaf'] },
+            `what a host had forked, after it ended by ${how}`);
+        checked++;
+    }
+    // Any other program keeps what its workers forked, as Node leaves it.
+    assert.deepStrictEqual(run('other-main.js', 'terminate'), { error: null, running: ['apart', 'busy', 'deaf', 'plain'], signalled: [] },
+        'a program that is no editor server had a process of a worker ended');
+    checked++;
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`ok -- ${checked} invocations checked, the override engaged for ${cases.filter((c) => c[4] === 'linux').length}`);

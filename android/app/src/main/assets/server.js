@@ -710,8 +710,8 @@ if (!fs.existsSync(rehEntryPoint)) {
     // gave for the key is left alone by the membership test below. The test script
     // checks this against the extension's own package.json so the two cannot drift.
     //
-    // Beside it, on a device with little memory, the limit for the TypeScript server,
-    // whose upstream default is 3 GB on any device. The extension takes the default of
+    // Beside it, where the app has one for the device's memory, the limit for the TypeScript
+    // server, whose upstream default is 3 GB on any device. The extension takes the default of
     // the old name when neither is set; the new one is what the Settings editor shows.
     try {
         const wanted = { 'workbench.secondarySideBar.defaultVisibility': 'hidden' };
