@@ -1871,6 +1871,7 @@ How much memory VSCodroid uses depends mostly on what you open: each terminal an
 - Close browser tabs and other apps to free RAM.
 - Limit concurrent terminals to 1-2.
 - Language servers are the biggest memory consumers. Nothing sheds them automatically, because their extensions restart them; disable the extensions you are not using. **VSCodroid: Show Process Tree** marks the idle ones.
+- The TypeScript service may use a third of the RAM, up to 3 GB, or an eighth on devices with 4 GB or less. A project that needs more shows a notice, and **Configure Memory Limit** in it raises the limit. With a limit near what is free, Android can close VSCodroid.
 
 ### os.cpus() Returns Empty
 

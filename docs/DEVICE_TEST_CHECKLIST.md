@@ -217,6 +217,7 @@ fresh.
 | ST-3 | OOM recovery | Force WebView OOM (open huge file + extensions) | onRenderProcessGone fires, WebView recreated | | |
 | ST-4 | Storage nearly full | Fill device storage to under 100 MB free, as Settings reports it | Warning toast shown, app still functional | | |
 | ST-5 | Bug report after a renderer death | After ST-3, or on a debug build after crashing the renderer from DevTools (`Page.crash`), run **VSCodroid: Copy Bug Report** once the editor is back; delete one line, wait for the notification to go, then tap **Copy Bug Report** in the status bar and paste somewhere; close the report | An untitled editor opens with the report. Renderer Deaths has a line for the death, saying crashed or killed by the system, and Recent Exits lists the app's recent process exits or says none are recorded. The paste is the editor's text without the deleted line. The status bar entry goes with the report | | |
+| ST-6 | A TypeScript project larger than its limit | On a phone with 6 or 8 GB of RAM and a few apps open, open a TypeScript project of a few thousand large files, then one of its files. Wait for the notice, switch to a browser for two minutes, and come back. Tap **Configure Memory Limit** in the notice and enter a larger number | The notice says that the JS/TS language service ran out of memory, with a limit of about a third of the RAM. The editor is as it was left. The setting shows that limit, and with the larger number the service starts again | | |
 
 ## 9. Performance Benchmarks
 
@@ -383,13 +384,13 @@ first launch of a build that has this line, so the row to run instead is TC-8.
 | Editor Operations | 31 | | | |
 | Extensions | 9 | | | |
 | Background/Foreground | 11 | | | |
-| Low Memory & Stress | 5 | | | |
+| Low Memory & Stress | 6 | | | |
 | Performance | 11 | | | |
 | Toolchains | 15 | | | |
 | Terminal & Tools | 20 | | | |
 | SAF & Files | 33 | | | |
 | Display Language | 6 | | | |
-| **Total** | **236** | | | |
+| **Total** | **237** | | | |
 
 **Overall Result**: [ ] PASS / [ ] FAIL
 

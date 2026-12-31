@@ -219,10 +219,10 @@ These plans cover risks that did not yet have dedicated sections above.
 >    hold.
 > 2. **It does not reach the largest V8 heap on the device.** `typescript-language-features`
 >    passes `tsserver.maxMemory` as tsserver's own `--max-old-space-size`, defaulting to
->    3072 MB with no reference to device RAM, for each of up to two processes. On a device with
->    at most 4 GB of RAM the app makes an eighth of the RAM, 256 to 512 MB, the default of that
->    setting (`tsServerMemoryCeilingMb`, given to the page by `server.js`); a value set in the
->    settings still wins, and a larger device keeps 3072 MB.
+>    3072 MB with no reference to device RAM, for each of up to two processes. The app makes an
+>    eighth of the RAM, 256 to 512 MB, the default of that setting on a device with at most 4 GB,
+>    and a third of it on a larger one (`tsServerMemoryCeilingMb`, given to the page by
+>    `server.js`); from 9 GB on upstream's 3072 MB stands. A value set in the settings still wins.
 > 3. **It caps the V8 heap, not process RSS.** Native memory, ICU data, loaded addons and the
 >    Chromium renderer all sit outside it, and what ends the process is Android's low-memory
 >    killer, which does not read flags.

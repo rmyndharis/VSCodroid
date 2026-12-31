@@ -780,10 +780,11 @@ internal fun settingsWithLayoutDefaults(content: String, compactScreen: Boolean)
  *
  * A limit of the person's stays, so the app's is told by its value. It is [limitMb], this device's, or a few MB
  * beside it, since the RAM the kernel reports moves a little with a firmware update; in settings [restored] from
- * another phone it is any [tsServerMemoryCeilingMb] answers.
+ * another phone it is any from 256 to 512. The app wrote none above that, as it had none for a device with more
+ * than 4 GB of RAM then.
  */
 internal fun withoutWrittenTsServerLimit(content: String, limitMb: Int?, restored: Boolean): String? {
-    val written = if (restored) 256..512 else (limitMb ?: return null).let { it - 8..it + 8 }
+    val written = if (restored) 256..512 else (limitMb?.takeIf { it <= 512 } ?: return null).let { it - 8..it + 8 }
     return withoutRootPairs(content, written.map { "typescript.tsserver.maxTsServerMemory" to it.toString() })
 }
 

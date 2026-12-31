@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An editor server kept from an earlier run that stops answering is replaced without a second wait.
 - An app update keeps a linked `~/.ssh` or extensions folder instead of putting an empty folder in its place.
 - On devices with 4 GB of RAM or less, the TypeScript memory limit set in Settings is used instead of the app's own.
+- On devices with more than 4 GB and less than 9 GB of RAM, the TypeScript server is limited to a third of the RAM instead of 3 GB, so a very large project no longer makes Android close the editor.
+- When extensions run out of memory and are restarted, the language servers they had started end with them instead of staying in memory beside the new ones.
 - Leaving the first-run download screen no longer makes Google Play refuse the toolchains still to come.
 - A toolchain download Google Play holds for Wi-Fi now asks whether to use mobile data.
 - A toolchain download Google Play has dropped ends as failed instead of waiting without end.
