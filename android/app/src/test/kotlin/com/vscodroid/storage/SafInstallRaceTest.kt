@@ -2,6 +2,7 @@ package com.vscodroid.storage
 
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -9,303 +10,328 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
- * A device copy an open puts in place of the mirror's, meeting a save made into that file after
- * the open judged it.
+ * A device copy an open puts in place of the mirror's, or on a free name, meeting a save made there in the same
+ * moment.
  *
- * The open looked at the file, judged it replaceable, and renamed the fetched copy over it. A
- * rename replaces whatever stands at its destination, so an editor's save into the file in
- * between went with it, with no copy of it anywhere. The file is now held open while the copy
- * goes in, and a save found in it afterwards is kept beside the file as a `.local-` copy, with
- * the notice every kept copy gets. No process is started for it, and a free name is still looked
- * at and then renamed onto.
+ * The open looked at the name, judged what stood there, and renamed the fetched copy onto it. A rename replaces
+ * whatever stands at its destination, so a save renamed over the file in between went with it, and so did a file made
+ * at the name of a new document, with no copy of either anywhere. A save written into the old file was found once the
+ * copy was in, and lost where it came after that look. Nothing is replaced now: the old copy is taken from its name
+ * first, the fetched one goes in only while the name is free, and the old one is let go only when it is unchanged and
+ * nothing has it open to write into it.
  */
 class SafInstallRaceTest : SafInitialSyncTestBase() {
 
     private val keptNotices = mutableListOf<List<String>>()
 
-    /** The files whose save, caught as the device's copy went in, could not be kept whole, by name. */
-    private val incompleteNotices = mutableListOf<String>()
-
     private fun deviceHolds(name: String, contents: String, modified: Long = DEVICE_TIME) {
         deviceTree(mapOf("root" to listOf(Child(name, contents = contents, modified = modified))))
     }
 
-    /** An engine that counts the move helper processes it would start, which none of these cases may. */
-    private fun engineCountingHelpers(count: () -> Unit = {}): SafSyncEngine =
-        SafSyncEngine(context).also { engine ->
-            engine.onWriteBackFailed = { lost += it.name }
-            engine.onLocalCopiesPreserved = { files -> keptNotices += files.map { it.name } }
-            engine.onDocumentsNotCopied = { count, _ -> notCopied += count }
-            engine.onHeldSaveIncomplete = { incompleteNotices += it.name }
-            engine.exclusiveMove = { directory, _, from, to ->
-                count()
-                val target = File(directory, to)
-                if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                    ExclusiveMove.Outcome.TAKEN
-                } else {
-                    Files.move(File(directory, from).toPath(), target.toPath())
-                    ExclusiveMove.Outcome.MOVED
-                }
-            }
-        }
+    /** The mirror holds the first version of `notes.md` as an open recorded it, and the device a newer one. */
+    private fun newerOnTheDevice() {
+        deviceHolds("notes.md", "first")
+        sync()
+        deviceHolds("notes.md", "newer on the device", modified = DEVICE_TIME + 60_000)
+    }
 
-    private fun open(engine: SafSyncEngine) = runBlocking { engine.initialSync(named("tree"), mirror) { _, _ -> } }
+    private fun open(prepare: SafSyncEngine.() -> Unit = {}) = runBlocking {
+        SafSyncEngine(context).apply {
+            onWriteBackFailed = { lost += it.name }
+            onLocalCopiesPreserved = { files -> keptNotices += files.map { it.name } }
+            onDocumentsNotCopied = { count, _ -> notCopied += count }
+            prepare()
+        }.initialSync(named("tree"), mirror) { _, _ -> }
+    }
+
+    /** What the app's library does for a move to `notes.md` out of the staging directory: [answer]; other moves as ever. */
+    private fun SafSyncEngine.onPlacing(answer: (File) -> ExclusiveMove.Outcome) {
+        exclusiveMove = { from, to ->
+            if (from.directory != to.directory && to.name == "notes.md") answer(File(to.directory, to.name))
+            else ExclusiveMove.Outcome.UNAVAILABLE
+        }
+    }
 
     private fun leftovers() = mirror.list()!!.filter { it.endsWith(SafSyncEngine.PARTIAL_SUFFIX) }
 
     private fun keptCopies() = mirror.list()!!.filter { it.startsWith("notes.md" + SafSyncEngine.LOCAL_COPY_SUFFIX) }
 
-    /**
-     * The editor saves into the file itself, which is how it saves, between the open's judgement
-     * of the file and the rename that puts the device's copy in its place.
-     */
-    @Test
-    fun `a save written into the file as the newer device copy replaces it is kept beside it`() {
-        deviceHolds("notes.md", "first")
-        sync()
-        deviceHolds("notes.md", "newer on the device", modified = DEVICE_TIME + 60_000)
-        var saved = false
-        val engine = engineCountingHelpers()
-        engine.replaceName = { dest, rename ->
-            if (dest.name == "notes.md" && !saved) {
-                saved = true
-                dest.writeText("saved while the folder opened")
-            }
-            rename()
-        }
-
-        open(engine)
-
-        assertTrue(saved, "the copy was not renamed into place through the seam")
+    /** The save is beside the file, told of once and sent, and the device's copy has the name. */
+    private fun assertKeptBeside(save: String) {
         assertEquals("newer on the device", mirrorFile("notes.md").readText())
         assertEquals(1, keptCopies().size, "the save was not kept beside the file: ${mirror.list()!!.toList()}")
-        assertEquals("saved while the folder opened", mirrorFile(keptCopies().single()).readText())
+        assertEquals(save, mirrorFile(keptCopies().single()).readText())
         assertEquals(listOf(keptCopies()), keptNotices, "the kept save was not announced once")
         assertTrue(created.any { it.second == keptCopies().single() }, "the kept save did not go to the device folder")
-        assertEquals(emptyList<String>(), incompleteNotices, "a save kept whole was said to be incomplete")
         assertEquals(emptyList<String>(), leftovers())
     }
 
-    /** The row the record gives `notes.md`, with whether it carries a digest. */
-    private fun notesRowHasDigest() = record.readLines().drop(1).single { it.startsWith("notes.md\t") }
-        .let { SafSyncEngine.splitRecordLine(it).second != null }
-
-    /**
-     * Once the device's copy has been renamed over the name, the save lives only in the replaced file, held open. A
-     * write into its `.local-` copy that failed, a full disk or an I/O error, threw out of the install: the held file
-     * was closed and freed, nothing said the copy beside the file was a part of the save, and the open counted the
-     * file as not copied though the editor's copy now held the device's version.
-     */
+    /** An editor saves into the file itself. */
     @Test
-    fun `a save whose kept copy cannot be written in full is kept as far as it got and said to be incomplete`() {
-        deviceHolds("notes.md", "first")
-        sync()
-        deviceHolds("notes.md", "newer on the device", modified = DEVICE_TIME + 60_000)
-        var saved = false
-        val engine = engineCountingHelpers()
-        engine.replaceName = { dest, rename ->
-            if (dest.name == "notes.md" && !saved) {
-                saved = true
+    fun `a save written into the file as the newer device copy replaces it is kept beside it`() {
+        newerOnTheDevice()
+
+        open {
+            takeOldCopy = { dest, take ->
                 dest.writeText("saved while the folder opened")
+                take()
             }
-            rename()
         }
-        // The first copy of the save is written; the disk fills before the second confirms it.
-        engine.heldSaveSettle = { throw IOException("No space left on device") }
 
-        open(engine)
-
-        assertTrue(saved, "the copy was not renamed into place through the seam")
-        assertEquals("newer on the device", mirrorFile("notes.md").readText())
-        assertEquals(1, keptCopies().size, "what was written of the save was not kept: ${mirror.list()!!.toList()}")
-        assertEquals("saved while the folder opened", mirrorFile(keptCopies().single()).readText())
-        assertEquals(listOf(keptCopies()), keptNotices, "the kept copy was not announced")
-        assertEquals(listOf("notes.md"), incompleteNotices, "nothing said the kept copy may be incomplete")
-        assertEquals(0, notCopied, "the device's copy, which went in, was counted as not copied")
-        assertTrue(notesRowHasDigest(), "the device's copy the editor now holds was not recorded")
-        assertEquals(emptyList<String>(), leftovers())
+        assertKeptBeside("saved while the folder opened")
     }
 
-    /** Where not even the kept copy can be made, nothing of the save is kept, and that is said. */
+    /** Many tools save by writing a new file and renaming it over the name. */
     @Test
-    fun `a save whose kept copy cannot be made is said to be lost and the device's copy stays in place`() {
-        deviceHolds("notes.md", "first")
-        sync()
-        deviceHolds("notes.md", "newer on the device", modified = DEVICE_TIME + 60_000)
-        var saved = false
-        val engine = engineCountingHelpers()
-        engine.replaceName = { dest, rename ->
-            if (dest.name == "notes.md" && !saved) {
-                saved = true
-                dest.writeText("saved while the folder opened")
+    fun `a save renamed over the file as the newer device copy replaces it is kept beside it`() {
+        newerOnTheDevice()
+
+        open {
+            takeOldCopy = { dest, take ->
+                File(dest.parentFile, "notes.md.tmp").apply { writeText("saved while the folder opened") }.renameTo(dest)
+                take()
             }
-            rename()
         }
-        engine.createKeptSave = { _, _ -> throw IOException("No space left on device") }
 
-        open(engine)
-
-        assertTrue(saved, "the copy was not renamed into place through the seam")
-        assertEquals("newer on the device", mirrorFile("notes.md").readText())
-        assertEquals(emptyList<String>(), keptCopies())
-        assertTrue(keptNotices.isEmpty(), "a kept copy that was never made was announced")
-        assertEquals(listOf("notes.md"), incompleteNotices, "nothing said the save could not be kept")
-        assertEquals(0, notCopied, "the device's copy, which went in, was counted as not copied")
-        assertTrue(notesRowHasDigest(), "the device's copy the editor now holds was not recorded")
-        assertEquals(emptyList<String>(), leftovers())
-    }
-
-    /** A file nobody touched is replaced with nothing kept and nothing said. */
-    @Test
-    fun `a file nobody saved into is replaced with nothing kept beside it`() {
-        deviceHolds("notes.md", "first")
-        sync()
-        deviceHolds("notes.md", "newer on the device", modified = DEVICE_TIME + 60_000)
-        val engine = engineCountingHelpers()
-
-        open(engine)
-
-        assertEquals("newer on the device", mirrorFile("notes.md").readText())
-        assertEquals(emptyList<String>(), keptCopies())
-        assertTrue(keptNotices.isEmpty())
-    }
-
-    /**
-     * What putting copies in place costs in processes: none, for a first open, whose files all land
-     * on free names, and for an update, whose newer device copies replace the mirror's. A helper
-     * process per replaced file, at about 65 ms each on an emulator, made a reopen with 200 changed
-     * files take 30 s.
-     */
-    @Test
-    fun `an open starts no process to put copies in place, on free names or over the mirror's`() {
-        deviceTree(mapOf("root" to listOf(Child("a.md", contents = "a"), Child("b.md", contents = "b"), Child("c.md", contents = "c"))))
-        var asked = 0
-        val engine = engineCountingHelpers { asked++ }
-
-        open(engine)
-        assertEquals(listOf("a", "b", "c"), listOf("a.md", "b.md", "c.md").map { mirrorFile(it).readText() })
-        assertEquals(0, asked, "a first open started a process to put copies on free names")
-
-        deviceTree(mapOf("root" to listOf(
-            Child("a.md", contents = "a, newer", modified = DEVICE_TIME + 60_000),
-            Child("b.md", contents = "b, newer", modified = DEVICE_TIME + 60_000),
-            Child("c.md", contents = "c"),
-        )))
-        open(engine)
-
-        assertEquals("a, newer", mirrorFile("a.md").readText())
-        assertEquals("b, newer", mirrorFile("b.md").readText())
-        assertEquals(0, asked, "replacing two changed files started a process")
-        assertEquals(emptyList<String>(), leftovers())
-    }
-
-    /** Where no helper can say, the copy goes in as it always did, and nothing is left beside it. */
-    @Test
-    fun `without the helper the newer device copy still replaces the mirror's and leaves nothing behind`() {
-        deviceHolds("notes.md", "first")
-        sync()
-        deviceHolds("notes.md", "newer on the device", modified = DEVICE_TIME + 60_000)
-
-        sync()
-
-        assertEquals("newer on the device", mirrorFile("notes.md").readText())
-        assertEquals(emptyList<String>(), leftovers())
+        assertKeptBeside("saved while the folder opened")
     }
 
     /**
      * The editor saves by cutting the file and writing it again, and had written part of the save when the device's
-     * copy went in; the rest lands in the file the copy replaced. The save was kept as the first look at it found
-     * it, half a file, and the editor, reloading, showed the device's copy: the rest of the save was nowhere.
+     * copy went in; the rest lands in the file the copy replaced.
      */
     @Test
     fun `a save still being written as the newer device copy replaces it is kept whole`() {
-        deviceHolds("notes.md", "first")
-        sync()
-        deviceHolds("notes.md", "newer on the device", modified = DEVICE_TIME + 60_000)
-        val save = "the first half of a save, and then the second half of it"
-        val half = save.length / 2
-        var writer: FileOutputStream? = null
-        val engine = engineCountingHelpers()
-        engine.replaceName = { dest, rename ->
-            if (dest.name == "notes.md" && writer == null) writer = FileOutputStream(dest).apply { write(save.take(half).toByteArray()) }
-            rename()
-        }
-        engine.heldSaveSettle = {
-            writer?.run {
-                write(save.drop(half).toByteArray())
-                close()
-            }
-            writer = null
-        }
+        newerOnTheDevice()
+        lateinit var writer: FileOutputStream
 
-        try {
-            open(engine)
-        } finally {
-            writer?.close()
+        open {
+            takeOldCopy = { dest, take ->
+                writer = FileOutputStream(dest).apply { write("the first half of a save, ".toByteArray()) }
+                take()
+            }
         }
+        writer.use { it.write("and then the second half of it".toByteArray()) }
 
         assertEquals("newer on the device", mirrorFile("notes.md").readText())
-        assertEquals(1, keptCopies().size, "the save was not kept beside the file: ${mirror.list()!!.toList()}")
-        assertEquals(save, mirrorFile(keptCopies().single()).readText(), "the kept save holds only what was written before it was copied")
+        assertEquals(
+            "the first half of a save, and then the second half of it", mirrorFile(keptCopies().single()).readText(),
+            "the kept save holds only what was written before it was looked at",
+        )
     }
 
-    /** A save that ends shorter than what the first look found leaves no tail of the longer state behind. */
+    /**
+     * A program has the file open and has written nothing yet, so its bytes are those the open judged. What it
+     * writes later went into a file nobody could find any more.
+     */
     @Test
-    fun `a save that shrinks while it is kept leaves no tail behind`() {
-        deviceHolds("notes.md", "first")
-        sync()
-        deviceHolds("notes.md", "newer on the device", modified = DEVICE_TIME + 60_000)
+    fun `a file a program has open to write into is kept when the newer device copy replaces it`() {
+        newerOnTheDevice()
         var writer: FileOutputStream? = null
-        val engine = engineCountingHelpers()
-        engine.replaceName = { dest, rename ->
-            if (dest.name == "notes.md" && writer == null) writer = FileOutputStream(dest).apply { write("a longer state of the save".toByteArray()) }
-            rename()
-        }
-        engine.heldSaveSettle = {
-            writer?.run {
-                channel.truncate(0)
-                channel.position(0)
-                write("the end".toByteArray())
-                close()
+
+        open {
+            takeOldCopy = { dest, take ->
+                writer = FileOutputStream(dest, true)
+                take()
             }
-            writer = null
+            openForWriting = { writer != null }
         }
+        checkNotNull(writer).use { it.write(", and a line added later".toByteArray()) }
 
-        try {
-            open(engine)
-        } finally {
-            writer?.close()
-        }
-
-        assertEquals("the end", mirrorFile(keptCopies().single()).readText())
+        assertKeptBeside("first, and a line added later")
     }
 
-    /** A writer that never stops is not waited for without end: what it holds at the last look is kept. */
+    /**
+     * Between the old copy leaving the name and the device's arriving, the name is free. What is made there then may
+     * only add to what the file held, as an append does, so the old copy is kept beside it.
+     */
     @Test
-    fun `a save that keeps changing is kept as the last look found it, within a bound`() {
-        deviceHolds("notes.md", "first")
+    fun `a save made under the name once the old copy has left it stays there and the old copy is kept`() {
+        newerOnTheDevice()
+
+        open {
+            onPlacing { name ->
+                name.writeText("saved while the folder opened")
+                ExclusiveMove.Outcome.TAKEN
+            }
+        }
+
+        assertEquals("saved while the folder opened", mirrorFile("notes.md").readText(), "the save was replaced")
+        assertEquals(1, notCopied, "nothing said that the device's version was not copied in")
+        assertEquals("first", mirrorFile(keptCopies().single()).readText(), "what the save may only add to is gone")
+        assertEquals(emptyList<String>(), leftovers())
+        open()
+        assertEquals("saved while the folder opened", mirrorFile("notes.md").readText(), "the next open replaced the save")
+        assertTrue(
+            mirror.list()!!.any { it != "notes.md" && mirrorFile(it).readText() == "newer on the device" },
+            "the next open left the device's version out: ${mirror.list()!!.toList()}",
+        )
+    }
+
+    /** Whether a program has the old copy open is asked before it is read, so one that writes and closes between is read. */
+    @Test
+    fun `a save made into the old copy as it is looked at is kept`() {
+        newerOnTheDevice()
+
+        open {
+            openForWriting = {
+                File(it.directory, it.name).writeText("saved as it was looked at")
+                false
+            }
+        }
+
+        assertKeptBeside("saved as it was looked at")
+    }
+
+    @Test
+    fun `nothing is taken from its name where the take cannot be written down`() {
+        newerOnTheDevice()
+        File(filesDir, SafSyncEngine.TAKEN_COPIES_DIR).writeText("")
+        var taken = false
+
+        open {
+            takeOldCopy = { _, take ->
+                taken = true
+                take()
+            }
+        }
+
+        assertFalse(taken, "the copy left its name with nothing to tell the next process")
+        assertEquals("first", mirrorFile("notes.md").readText())
+        assertEquals(1, notCopied)
+    }
+
+    /** The move is read as the open's own take, so nothing tells of it, and the file comes back with what the device holds. */
+    @Test
+    fun `the notes of what opens took are kept while they cannot be read`() {
+        val notes = SafSyncEngine(context).takenCopies(mirror).apply {
+            parentFile!!.mkdirs()
+            writeText("removed\tnotes.md\t\n")
+        }
+        notes.setReadable(false)
+        assertFalse(notes.canRead(), "precondition: the notes can be read")
+
+        SafSyncEngine(context).settleTakenCopies(mirror)
+
+        assertTrue(notes.exists(), "the notes were dropped unread")
+    }
+
+    @Test
+    fun `a file a program moves away in the instant before it is taken comes back at the next open`() {
+        newerOnTheDevice()
+
+        open {
+            takeOldCopy = { dest, take ->
+                check(dest.renameTo(File(dest.parentFile, "moved.md")))
+                take()
+            }
+        }
+
+        assertEquals("first", mirrorFile("moved.md").readText(), "what the file held is gone")
+        assertEquals(1, notCopied)
+        open()
+        assertEquals("newer on the device", mirrorFile("notes.md").readText(), "the file did not come back")
+    }
+
+    /** A program makes a file at the name of a document the folder is bringing in for the first time. */
+    @Test
+    fun `a file made at the name of a new document as its copy goes in is kept`() {
+        deviceHolds("notes.md", "from the device")
+
+        open {
+            onPlacing { name ->
+                name.writeText("made while the folder opened")
+                ExclusiveMove.Outcome.TAKEN
+            }
+        }
+
+        assertEquals("made while the folder opened", mirrorFile("notes.md").readText(), "the program's file was replaced")
+        assertEquals(1, notCopied, "nothing said that the device's document was not copied in")
+        assertEquals(emptyList<String>(), leftovers())
+    }
+
+    /**
+     * A delivered save is fetched again at the next open, the same bytes under a newer time. Replaced, the file a
+     * program held open was kept as a copy of what the name already held, and the program wrote on into that one.
+     */
+    @Test
+    fun `a file a program holds open is left where it is when the device's copy holds the same bytes`() {
+        deviceHolds("notes.md", "same")
         sync()
-        deviceHolds("notes.md", "newer on the device", modified = DEVICE_TIME + 60_000)
-        var writer: FileOutputStream? = null
-        val engine = engineCountingHelpers()
-        engine.replaceName = { dest, rename ->
-            if (dest.name == "notes.md" && writer == null) writer = FileOutputStream(dest).apply { write("start".toByteArray()) }
-            rename()
-        }
-        engine.heldSaveSettle = { writer?.write('.'.code) }
+        deviceHolds("notes.md", "same", modified = DEVICE_TIME + 60_000)
+        val before = identityOf("notes.md")
 
-        val started = System.nanoTime()
-        try {
-            open(engine)
-        } finally {
-            writer?.close()
-        }
-        val tookMs = (System.nanoTime() - started) / 1_000_000
+        open { openForWriting = { true } }
 
-        assertTrue(tookMs < 10_000, "the open waited ${tookMs}ms for a writer that never stops")
-        assertTrue(mirrorFile(keptCopies().single()).readText().startsWith("start."), "the kept copy lost what was written")
+        assertEquals(before, identityOf("notes.md"), "the file was replaced by one with the same bytes")
+        assertEquals(DEVICE_TIME + 60_000, mirrorFile("notes.md").lastModified(), "the next open would fetch it again")
+        assertEquals(emptyList<String>(), keptCopies())
+        assertTrue(keptNotices.isEmpty())
+        assertEquals(0, notCopied)
+    }
+
+    /** A link at the name is replaced as a file is, and a program can rename a finished file over it in that moment. */
+    @Test
+    fun `a save renamed over a link as the device copy takes its place is kept`() {
+        deviceHolds("notes.md", "from the device")
+        sync()
+        assertTrue(mirrorFile("notes.md").delete())
+        Files.createSymbolicLink(mirrorFile("notes.md").toPath(), File("nowhere").toPath())
+
+        open {
+            takeOldCopy = { dest, take ->
+                File(dest.parentFile, "notes.md.tmp").apply { writeText("saved meanwhile") }.renameTo(dest)
+                take()
+            }
+        }
+
+        assertEquals("from the device", mirrorFile("notes.md").readText())
+        assertEquals(1, keptCopies().size, "the save renamed over the link is in no file: ${mirror.list()!!.toList()}")
+        assertEquals("saved meanwhile", mirrorFile(keptCopies().single()).readText())
+    }
+
+    private fun identityOf(name: String) =
+        Files.readAttributes(mirrorFile(name).toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS).fileKey()
+
+    @Test
+    fun `a file nobody saved into is replaced with nothing kept beside it`() {
+        newerOnTheDevice()
+
+        open()
+
+        assertEquals("newer on the device", mirrorFile("notes.md").readText())
+        assertEquals(emptyList<String>(), keptCopies())
+        assertTrue(keptNotices.isEmpty())
+        assertEquals(emptyList<String>(), leftovers())
+    }
+
+    /** The old copy is back under its name, still as its row in the record names it, so the next open replaces it. */
+    @Test
+    fun `a device copy that cannot be put in place leaves the old one where it was`() {
+        newerOnTheDevice()
+
+        open { onPlacing { throw IOException("the move failed") } }
+
+        assertEquals("first", mirrorFile("notes.md").readText())
+        assertEquals(1, notCopied)
+        assertEquals(emptyList<String>(), leftovers())
+        open()
+        assertEquals("newer on the device", mirrorFile("notes.md").readText())
+        assertEquals(emptyList<String>(), keptCopies(), "the old copy was taken for the person's work")
+        assertTrue(keptNotices.isEmpty())
+    }
+
+    /** What cannot be looked at shows no save, and no absence of one. */
+    @Test
+    fun `an old copy that cannot be looked at once the device's is in place is kept`() {
+        newerOnTheDevice()
+
+        open { openForWriting = { throw IOException("the look failed") } }
+
+        assertKeptBeside("first")
     }
 
     /**
@@ -317,13 +343,11 @@ class SafInstallRaceTest : SafInitialSyncTestBase() {
      */
     @Test
     fun `replacing a copy reads the old one in full exactly as often as its checks need`() {
-        deviceHolds("notes.md", "first")
-        sync()
-        deviceHolds("notes.md", "newer on the device", modified = DEVICE_TIME + 60_000)
+        newerOnTheDevice()
         var reads = 0
         afterReading("first") { reads++ }
 
-        open(engineCountingHelpers())
+        open()
 
         assertEquals("newer on the device", mirrorFile("notes.md").readText())
         assertEquals(
@@ -336,9 +360,8 @@ class SafInstallRaceTest : SafInitialSyncTestBase() {
     private companion object {
         /**
          * The look before the fetch, the look once it has landed, two by the check of the old copy against its row
-         * ([SafSyncEngine] `setAsideDivergedMirror`), the look after that check, and the look at the replaced file
-         * once the copy is in place. The open descriptor is no longer read through once more before the rename: the
-         * look a moment before had read it, and its attributes and length say it is the same file, unchanged.
+         * ([SafSyncEngine] `setAsideDivergedMirror`), the look after that check, and the look at the old copy once the
+         * fetched one is in place.
          */
         const val EXPECTED_OLD_COPY_READS = 6
     }

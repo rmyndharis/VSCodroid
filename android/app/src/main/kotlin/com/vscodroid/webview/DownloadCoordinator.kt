@@ -3,15 +3,21 @@ package com.vscodroid.webview
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import com.vscodroid.storage.SafStorageManager
+import com.vscodroid.storage.SafSyncEngine
 import com.vscodroid.util.Logger
 import com.vscodroid.util.StorageManager
 import com.vscodroid.util.roomShortfall
 import java.io.File
 import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.nio.channels.Channels
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -138,6 +144,112 @@ internal const val STAGE_FLOOR_BYTES = StorageManager.LOW_STORAGE_BYTES
 /** The size of each read when a staged download is copied into its document. */
 private const val COPY_BUFFER_BYTES = 64 * 1024
 
+/** Between a document's name and the time its previous contents were copied, as `.local-` is for a mirror copy. */
+private const val PREVIOUS_SUFFIX = ".previous-"
+
+/** A copy still being made: the document it comes from has not been opened for writing. */
+private const val COPYING_SUFFIX = ".vscodroid-copying"
+
+/** A copy made, and not yet told of: the document it came from may be partly written. */
+private const val PENDING_SUFFIX = ".vscodroid-pending"
+
+/** Copies a replacement running in this process is using, which a screen made again must not take for leftovers. */
+private val keptInUse: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+/**
+ * [source] with a read of no bytes waited out as [SafSyncEngine.Companion.StreamReader] does, where a buffer over
+ * it would take it for the end and a copy loop would repeat it forever.
+ */
+private class WaitingStream(private val source: InputStream) : InputStream() {
+    private val reader = SafSyncEngine.Companion.StreamReader()
+
+    override fun read(): Int {
+        val one = ByteArray(1)
+        return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xff
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int = reader.read(source, b, off, len)
+
+    override fun close() = source.close()
+}
+
+/** A replacement failed and the document could not be put back; [kept] holds what it held before. */
+private class LeftIncomplete(val kept: File, cause: Exception) : IOException(cause)
+
+/** `<name>.previous-<time>`, cut at a character so that it still fits a file name with a suffix after it. */
+private fun keptName(name: String, time: Long): String {
+    val suffix = "$PREVIOUS_SUFFIX$time"
+    var stem = name.replace('/', '_').replace('\u0000', '_')
+    while ((stem + suffix + COPYING_SUFFIX).toByteArray().size > SafStorageManager.MAX_NAME_BYTES) {
+        stem = stem.substring(0, stem.offsetByCodePoints(stem.length, -1))
+    }
+    return stem + suffix
+}
+
+/** Gives a copy its final name, which records that it has been told of, and answers where it now is. */
+private fun keep(pending: File): File {
+    val kept = File(pending.path.removeSuffix(PENDING_SUFFIX))
+    return if (pending.renameTo(kept)) kept else pending
+}
+
+/**
+ * Fills [buffer] from [stream] and answers how many bytes there are, fewer than it holds only at the
+ * end. The comparisons below read in blocks because a file stream at its end asks the system again on
+ * every read.
+ */
+private fun readBlock(stream: InputStream, buffer: ByteArray): Int {
+    var total = 0
+    while (total < buffer.size) {
+        val read = stream.read(buffer, total, buffer.size - total)
+        if (read < 0) break
+        total += read
+    }
+    return total
+}
+
+internal fun sameBytes(one: InputStream, other: InputStream, block: Int = COPY_BUFFER_BYTES): Boolean {
+    val a = ByteArray(block)
+    val b = ByteArray(block)
+    while (true) {
+        val count = readBlock(one, a)
+        if (readBlock(other, b) != count) return false
+        for (i in 0 until count) if (a[i] != b[i]) return false
+        if (count < block) return true
+    }
+}
+
+/**
+ * Whether [current] is what a replacement that stopped part way leaves: [download] as far as it got, followed by
+ * nothing or by the rest of [previous]. Anything else was written by someone else.
+ */
+internal fun isUnfinished(
+    current: InputStream,
+    download: InputStream,
+    previous: InputStream,
+    block: Int = COPY_BUFFER_BYTES,
+): Boolean {
+    val here = ByteArray(block)
+    val new = ByteArray(block)
+    val old = ByteArray(block)
+    var fromDownload = true
+    while (true) {
+        val count = readBlock(current, here)
+        val newCount = if (fromDownload) readBlock(download, new) else 0
+        val oldCount = readBlock(previous, old)
+        var i = 0
+        if (fromDownload) {
+            while (i < count && i < newCount && here[i] == new[i]) i++
+            if (i < count) fromDownload = false
+        }
+        while (!fromDownload && i < count) {
+            if (i >= oldCount || here[i] != old[i]) return false
+            i++
+        }
+        // Past the download, the document must end where what it held before ends.
+        if (count < block) return fromDownload || oldCount <= count
+    }
+}
+
 /**
  * Makes [document] hold exactly the [written] bytes by cutting whatever lies beyond them, or
  * throws so that the download is reported as not saved.
@@ -204,6 +316,19 @@ interface DownloadHost {
      * when it will not open. A provider that does not accept [mode] throws.
      */
     fun openDestination(destination: Uri, mode: String): OpenDocument?
+
+    /**
+     * Opens the document the user chose for reading from its first byte, so that what it holds is kept in app
+     * storage while a download replaces it, or answers null when it will not open for reading.
+     */
+    fun readDestination(destination: Uri): InputStream? = null
+
+    /**
+     * Tells the user that [fileName] may be incomplete, because a download being saved over it failed or the app
+     * stopped, and that what it held before is in [kept].
+     */
+    fun reportIncomplete(fileName: String, kept: File) =
+        report(DownloadOutcome.FAILED, fileName, "what it held before is kept in app storage")
 
     /** Removes a document this download created and did not fill. */
     fun discardDestination(destination: Uri)
@@ -321,8 +446,10 @@ internal const val UNREADABLE_NOTICE_MS = 30_000L
  * has arrived, and is cut to the download's length, because the platform's
  * providers open mode "w" without truncating and a shorter download would
  * otherwise keep the old file's tail. The copy starts only when the
- * destination's file system reports room for it; a copy that fails after it
- * started leaves the document partly written, and says so.
+ * destination's file system reports room for it, and what the document held is
+ * kept in app storage until the copy is in place. A copy that fails puts that
+ * back; where that fails too, or the app stops first, the user is told where it
+ * is. A document that will not open for reading is replaced without it.
  *
  * One at a time is a rule about the picker, not a simplification. Downloading a
  * multi-select starts one download per file at once, and only one picker can be
@@ -391,6 +518,11 @@ class DownloadCoordinator(
      * temporary directory.
      */
     private val stagingDir: () -> File? = { null },
+    /**
+     * Where the previous contents of a document being replaced are kept, in app storage that nothing clears.
+     * Null keeps nothing.
+     */
+    private val keptDir: () -> File? = { null },
     /** The free space on the staging volume, or null if unknown, checked before each piece. */
     private val stagingRoom: () -> Long? = { null },
     /** A monotonic clock in milliseconds, which spaces out the notices of refused downloads. */
@@ -552,15 +684,14 @@ class DownloadCoordinator(
      * Holds the bytes of a download saved over a document the user already had in app storage
      * until the last of them has arrived, and only then opens the document and fills it. A
      * download that ends before that leaves the document exactly as it was, and so does one its
-     * destination has no room for ([checkRoom]). A copy that fails once it has started leaves
-     * the document partly written and is reported as failed: a document URI offers no atomic
-     * replace, and the user confirmed "Overwrite".
+     * destination has no room for ([checkRoom]). A document URI offers no atomic replace, so
+     * what the document held is kept in app storage until the copy is in place ([replace]).
      *
      * The stage file is unlinked as soon as it is open, so its bytes live as long as this
      * descriptor and no longer: a download that fails, and a process that dies during one, leave
      * nothing behind in app storage.
      */
-    private inner class StagedSink(private val destination: Uri) : Sink() {
+    private inner class StagedSink(private val destination: Uri, private val name: String) : Sink() {
         private val stage: RandomAccessFile
 
         init {
@@ -573,33 +704,14 @@ class DownloadCoordinator(
         }
 
         override fun write(bytes: ByteArray) {
-            val room = stagingRoom()
-            if (room != null && room - bytes.size < STAGE_FLOOR_BYTES) {
-                throw IOException("app storage has $room bytes free, and staging stops at $STAGE_FLOOR_BYTES")
-            }
+            requireRoom(bytes.size)
             stage.write(bytes)
             written += bytes.size
         }
 
         override fun finish() {
             try {
-                checkRoom(destination, written)
-                val document = openForWriting(destination)
-                    ?: throw IOException("the chosen document could not be opened")
-                document.stream.use { out ->
-                    stage.seek(0)
-                    val buffer = ByteArray(COPY_BUFFER_BYTES)
-                    var left = written
-                    while (left > 0) {
-                        val read = stage.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
-                        if (read < 0) throw IOException("the stage ended $left bytes early")
-                        out.write(buffer, 0, read)
-                        left -= read
-                    }
-                    out.flush()
-                    settle(document, written)
-                    document.sync()
-                }
+                replace(destination, name, stage, written)
             } finally {
                 stage.close()
             }
@@ -607,6 +719,154 @@ class DownloadCoordinator(
 
         override fun abandon() = stage.close()
     }
+
+    /** Throws when [bytes] more in app storage would leave less than [STAGE_FLOOR_BYTES] free there. */
+    private fun requireRoom(bytes: Int) {
+        val room = stagingRoom()
+        if (room != null && room - bytes < STAGE_FLOOR_BYTES) {
+            throw IOException("app storage has $room bytes free, and staging stops at $STAGE_FLOOR_BYTES")
+        }
+    }
+
+    /**
+     * Replaces what [destination] holds with the first [length] bytes of [download], keeping a copy of what it
+     * held until those are in place. A replacement that fails puts the copy back, and where it cannot throws
+     * [LeftIncomplete] with it. An app that stops in between leaves the copy for [tellInterrupted].
+     */
+    private fun replace(destination: Uri, name: String, download: RandomAccessFile, length: Long) {
+        val previous = keepContents(destination, name)
+        var opened = false
+        var whole = false
+        try {
+            // After the copy, which takes its room from the destination's own storage where that is internal.
+            checkRoom(destination, length)
+            val document = openForWriting(destination) ?: throw IOException("the chosen document could not be opened")
+            opened = true
+            fill(document, download, length)
+            whole = true
+        } catch (e: Exception) {
+            if (previous != null) {
+                whole = putBack(destination, download, previous, opened)
+                if (!whole) throw LeftIncomplete(keep(previous), e)
+            }
+            throw e
+        } finally {
+            if (previous != null) {
+                // Deleted before it is let go of, which is the order tellInterrupted relies on.
+                if (whole) previous.delete()
+                keptInUse -= previous.path.removeSuffix(PENDING_SUFFIX)
+            }
+        }
+    }
+
+    /** Fills [document] with the first [length] bytes of [source], cut to that length and synced, and closes it. */
+    private fun fill(document: OpenDocument, source: RandomAccessFile, length: Long) {
+        document.stream.use { out ->
+            source.seek(0)
+            val buffer = ByteArray(COPY_BUFFER_BYTES)
+            var left = length
+            while (left > 0) {
+                val read = source.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+                if (read < 0) throw IOException("the copy ended $left bytes early")
+                out.write(buffer, 0, read)
+                left -= read
+            }
+            out.flush()
+            settle(document, length)
+            document.sync()
+        }
+    }
+
+    /**
+     * Copies what [destination] holds into [keptDir] before anything opens it for writing, since an open with
+     * "wt" empties it, and answers the copy under its pending name. Null when there is nothing to keep: no
+     * directory for it, a document that will not open for reading, or an empty one. Throws, with the document
+     * untouched, when it cannot be read to its end or app storage has no room for it.
+     */
+    private fun keepContents(destination: Uri, name: String): File? {
+        val dir = keptDir() ?: return null
+        val source = try {
+            readContents(destination)
+        } catch (e: Exception) {
+            // The class and not the exception, for the reason [measure] gives.
+            Logger.w(tag, "The chosen document will not open for reading: ${e.javaClass.simpleName}")
+            null
+        } ?: return null
+        return source.use { input ->
+            if (!dir.isDirectory) {
+                if (!dir.mkdirs()) throw IOException("no directory for the previous contents")
+                dir.parentFile?.let { SecretStorageKey.fsyncDirectory(it) }
+            }
+            val kept = File(dir, keptName(name, System.currentTimeMillis()))
+            val copying = File(kept.path + COPYING_SUFFIX)
+            val pending = File(kept.path + PENDING_SUFFIX)
+            keptInUse += kept.path
+            var made = false
+            try {
+                FileOutputStream(copying).use { out ->
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        requireRoom(read)
+                        out.write(buffer, 0, read)
+                    }
+                    out.fd.sync()
+                }
+                if (copying.length() > 0L) {
+                    if (!copying.renameTo(pending)) throw IOException("the copy of the chosen document could not be renamed")
+                    // The document may be opened for writing only once the rename that says so is on storage.
+                    SecretStorageKey.fsyncDirectory(dir)
+                    made = true
+                }
+                pending.takeIf { made }
+            } finally {
+                if (!made) {
+                    copying.delete()
+                    pending.delete()
+                    keptInUse -= kept.path
+                }
+            }
+        }
+    }
+
+    /**
+     * Puts [previous] back into [destination] and says whether the copy of it can go. A document that was never
+     * opened for writing and still holds it is left alone. One that was opened is written again even where it reads
+     * unchanged, since a provider can commit what it was sent after the stream is closed, and where it is not a
+     * regular file that write back cannot be confirmed, so the answer is no. One that holds what someone else wrote
+     * while [download] was copied in is left alone.
+     */
+    private fun putBack(destination: Uri, download: RandomAccessFile, previous: File, opened: Boolean): Boolean =
+        try {
+            val untouched = !opened && readBack(destination) { current ->
+                previous.inputStream().buffered().use { sameBytes(current, it) }
+            }
+            if (untouched) {
+                true
+            } else if (!readBack(destination) { current ->
+                    download.seek(0)
+                    val new = Channels.newInputStream(download.channel).buffered()
+                    previous.inputStream().buffered().use { isUnfinished(current, new, it) }
+                }
+            ) {
+                false
+            } else {
+                val document = openForWriting(destination) ?: throw IOException("the chosen document could not be opened")
+                RandomAccessFile(previous, "r").use { fill(document, it, it.length()) }
+                document.length != null
+            }
+        } catch (e: Exception) {
+            Logger.w(tag, "Could not put the chosen document back: ${e.javaClass.simpleName}")
+            false
+        }
+
+    /** What [destination] reads as from its first byte, or null when it does not open. */
+    private fun readContents(destination: Uri): InputStream? = host.readDestination(destination)?.let(::WaitingStream)
+
+    /** Whether [check] holds for what [destination] reads as now; false when it will not open for reading. */
+    private fun readBack(destination: Uri, check: (InputStream) -> Boolean): Boolean =
+        readContents(destination)?.buffered()?.use(check) ?: false
 
     /**
      * [DownloadHost.measureDestination], or null when the provider threw: a document
@@ -661,6 +921,22 @@ class DownloadCoordinator(
             Logger.d(tag, "Opening the chosen document with wt failed (${e.javaClass.simpleName}); trying once more with w")
             host.openDestination(destination, "w")
         }
+
+    /**
+     * Tells of each replacement the app did not live to finish, and removes the copies made for those that never
+     * opened their document. Called once a screen is there to say it on.
+     */
+    fun tellInterrupted() {
+        providerWork.execute {
+            keptDir()?.listFiles()?.forEach { file ->
+                val kept = file.path.removeSuffix(COPYING_SUFFIX).removeSuffix(PENDING_SUFFIX)
+                // In use is asked before the file: a replacement deletes its copy before it lets go of it.
+                if (kept == file.path || kept in keptInUse || !file.exists()) return@forEach
+                if (file.path.endsWith(COPYING_SUFFIX)) file.delete()
+                else host.reportIncomplete(File(kept).name.substringBeforeLast(PREVIOUS_SUFFIX), keep(file))
+            }
+        }
+    }
 
     /**
      * The page is about to download [url] under [fileName], which is the
@@ -865,7 +1141,7 @@ class DownloadCoordinator(
             val sink = if (!open) null else try {
                 // "w", as a new name was always opened: an empty document has nothing for
                 // a "t" to drop, and a provider that refuses "wt" must not cost it its save.
-                if (owned) host.openDestination(destination, "w")?.let { DirectSink(it) } else StagedSink(destination)
+                if (owned) host.openDestination(destination, "w")?.let { DirectSink(it) } else StagedSink(destination, chosenName ?: request.fileName)
             } catch (e: Exception) {
                 // Everything the provider can throw, not only IOException.
                 // Opening the document is a binder call into another app, and
@@ -1079,10 +1355,11 @@ class DownloadCoordinator(
             request.sink = null
             if (failure != null) {
                 Logger.w(tag, "Closing the chosen document failed: ${failure.javaClass.simpleName}")
-                if (pending === request) fail(request, "the file could not be finished")
+                val kept = (failure as? LeftIncomplete)?.kept
+                if (pending === request) fail(request, "the file could not be finished", kept)
                 else {
                     closeAndDiscard(request)
-                    if (replacing) host.report(DownloadOutcome.FAILED, request.chosenName ?: request.fileName, "the file could not be finished")
+                    if (replacing) reportFailed(request, "the file could not be finished", kept)
                 }
                 return
             }
@@ -1145,16 +1422,22 @@ class DownloadCoordinator(
         closeAndDiscard(request)
     }
 
-    private fun fail(request: Pending, detail: String) {
+    private fun fail(request: Pending, detail: String, kept: File? = null) {
         pending = null
         closeAndDiscard(request)
-        host.report(DownloadOutcome.FAILED, request.chosenName ?: request.fileName, detail)
+        reportFailed(request, detail, kept)
         // Whether or not the page ever got as far as reading this one. A hold
         // already given up is told again here and answers nothing; a download
         // that failed before anyone asked for its bytes, which is every failure
         // up to and including the document not opening, is holding them still.
         host.releaseBytes(request.url)
         startNextIfIdle()
+    }
+
+    /** A download that failed, said with where the previous contents are when the document could not be put back. */
+    private fun reportFailed(request: Pending, detail: String, kept: File?) {
+        val name = request.chosenName ?: request.fileName
+        if (kept == null) host.report(DownloadOutcome.FAILED, name, detail) else host.reportIncomplete(name, kept)
     }
 
     /**

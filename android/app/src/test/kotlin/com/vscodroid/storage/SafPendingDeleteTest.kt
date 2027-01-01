@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.EnumSource
 import java.io.File
 import java.io.IOException
@@ -171,7 +172,8 @@ open class SafPendingDeleteTest {
 
     /** What the journal, the record and the marks hold now, which [putBack] leaves as a death at this moment would. */
     private fun appFiles(): Map<File, ByteArray?> =
-        (listOf(first.deleteJournal(), File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX)) + markDir.listFiles().orEmpty())
+        (listOf(first.deleteJournal(), File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX), first.takenCopies(mirror)) +
+            markDir.listFiles().orEmpty())
             .associateWith { file -> file.takeIf { it.isFile }?.readBytes() }
 
     private fun putBack(files: Map<File, ByteArray?>) {
@@ -183,13 +185,16 @@ open class SafPendingDeleteTest {
     fun `files deleted while a folder opened, their events lost, are deleted on the device after the process died during that open`() {
         device.addFile("a.txt", "A")
         device.addFile("b.txt", "B")
+        device.addFile("c.txt", "C")
         runBlocking { first.initialSync(device.treeUri, mirror) { _, _ -> } }
+        // Changed on the device since: the open takes the old copy from its name itself, to put the new one there.
+        device.editElsewhere("c.txt", "C as another app wrote it")
         // New on the device and new in the editor since: the open fetches the one, into a folder it makes, and sends the
         // other, and its record takes neither row before the process dies.
         device.addFile("new.txt", "N")
         device.addFile("made/n.txt", "M")
         File(mirror, "up.txt").writeText("U")
-        val removed = listOf("b.txt", "new.txt", "made/n.txt", "up.txt")
+        val removed = listOf("b.txt", "c.txt", "new.txt", "made/n.txt", "up.txt")
         var deleted = false
         diedOpening(install = { stop ->
             first.beforeOpenRecord = {
@@ -229,6 +234,35 @@ open class SafPendingDeleteTest {
         assertEquals("A", device.text("a.txt"))
         assertEquals(emptySet<String>(), pending())
         noNotices()
+    }
+
+    /**
+     * The take of the copy being replaced is the open's own move. Heard as the person's removal, with a folder at the name
+     * by the time what the open recorded is sent, it was told of as a file kept in the device folder, which nobody removed.
+     */
+    @Test
+    fun `a folder made at a file's name as the device's newer copy replaces it is not told of as the file's removal`() {
+        device.addFile("x.txt", "first")
+        runBlocking { first.initialSync(device.treeUri, mirror) { _, _ -> } }
+        device.editElsewhere("x.txt", "edited elsewhere")
+        val file = File(mirror, "x.txt")
+        first.takeOldCopy = { dest, take ->
+            take()
+            if (dest == file) {
+                // As the kernel tells the open's recording of the take, and of the folder made at the name after it.
+                fire(FileObserver.MOVED_FROM, "x.txt")
+                assertTrue(file.mkdir())
+                fire(FileObserver.CREATE or SafSyncEngine.IN_ISDIR, "x.txt")
+            }
+        }
+
+        watching(holding = false)
+        first.stopWatching()
+
+        assertTrue(file.isDirectory, "precondition: no folder was made at the name as the copy was replaced")
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
+        assertEquals("edited elsewhere", device.text("x.txt"))
+        assertEquals(emptyList<String>(), kept + refused, "the take was told of as a removal the device would not have")
     }
 
     @Test
@@ -361,6 +395,24 @@ open class SafPendingDeleteTest {
         assertFalse(File(mirror, "deep/er/x.txt").exists(), "the next open copied the deleted file back")
         assertEquals("Y", device.text("deep/er/y.txt"))
         assertEquals(emptySet<String>(), pending())
+    }
+
+    /** A folder past the cap is not watched as its folder opens either, so a deletion there waits for the next open. */
+    @Test
+    fun `a file deleted past the watch cap while its folder opens is deleted on the device at the next open`() {
+        pastTheCap()
+        val deep = device.find("deep/er")!!.id
+        var deleted = false
+        device.onListed = { parent -> if (parent == deep && File(mirror, "deep/er/x.txt").delete()) deleted = true }
+        nextOpen()
+        device.onListed = null
+        assertTrue(deleted, "precondition: the file was deleted while the folder opened")
+
+        nextOpen()
+
+        assertFalse(device.exists("deep/er/x.txt"), "the file deleted as the folder opened was left on the device")
+        assertFalse(File(mirror, "deep/er/x.txt").exists(), "the next open copied the deleted file back")
+        assertEquals("Y", device.text("deep/er/y.txt"))
     }
 
     @Test
@@ -954,11 +1006,12 @@ open class SafPendingDeleteTest {
         assertTrue(File(mirror, "x.txt").setLastModified(1_600_000_000_000L))
         device.editElsewhere("x.txt", "edited elsewhere")
         var journalAtDeath: ByteArray? = null
-        first.exclusiveMove = { directory, _, from, to ->
-            Files.move(File(directory, from).toPath(), File(directory, to).toPath())
+        first.exclusiveMove = { from, to ->
+            val (left, taken) = listOf(from, to).map { File(it.directory, it.name) }
+            Files.move(left.toPath(), taken.toPath())
             // The kernel reports the move at once, and the process dies before the device's version is in place.
-            fire(FileObserver.MOVED_FROM, File(directory, from).toRelativeString(mirror))
-            fire(FileObserver.MOVED_TO, File(directory, to).toRelativeString(mirror))
+            fire(FileObserver.MOVED_FROM, left.toRelativeString(mirror))
+            fire(FileObserver.MOVED_TO, taken.toRelativeString(mirror))
             journalAtDeath = first.deleteJournal().takeIf { it.isFile }?.readBytes() ?: ByteArray(0)
             throw ProcessDeath()
         }
@@ -976,6 +1029,99 @@ open class SafPendingDeleteTest {
         assertEquals("edited elsewhere", File(mirror, "x.txt").readText(), "the device's version was not fetched")
         assertEquals(emptySet<String>(), pending())
         noNotices()
+    }
+
+    /**
+     * The open takes a file's old copy from its name before it puts the device's newer version there, and deletes the
+     * old copy last. A process that dies in between leaves the name free or taken, and the old copy beside it: the next
+     * open neither takes the free name for a removal, which would delete the document, nor leaves the old copy there.
+     * One a program wrote into meanwhile is work, and is kept.
+     */
+    @ParameterizedTest
+    @CsvSource("false,false", "false,true", "true,false", "true,true")
+    fun `an open that died as it replaced a file deletes nothing at the next open and keeps a save`(placed: Boolean, saved: Boolean) {
+        device.addFile("a.txt", "A")
+        device.addFile("x.txt", "X")
+        watching(holding = false)
+        first.pauseWatching()
+        device.editElsewhere("x.txt", "edited elsewhere")
+        val file = File(mirror, "x.txt")
+        diedOpening(install = { stop ->
+            first.takeOldCopy = { _, take ->
+                take()
+                if (saved) mirror.listFiles()!!.single { SafSyncEngine.isRemovalCaptureName(it.name) }.writeText("saved")
+                if (!placed) stop()
+            }
+            // Asked once the device's version is in place.
+            first.openForWriting = {
+                stop()
+                false
+            }
+        })
+        assertEquals(placed, file.exists(), "precondition: the death did not come where it was meant to")
+
+        nextOpen()
+
+        assertTrue(device.deleteCalls.isEmpty(), "what the open took from its name for itself was taken for a removal")
+        // Put back under its name, a save in the old copy is newer than the device's version and is sent over it, which
+        // is then the one kept beside; with the device's version already in place, the save is the one beside.
+        val (named, other) = if (saved && !placed) "saved" to "edited elsewhere" else "edited elsewhere" to "saved"
+        assertEquals(named, file.readText())
+        assertEquals(named, device.text("x.txt"))
+        val beside = mirror.list()!!.toSet() - setOf("a.txt", "x.txt")
+        if (saved) {
+            assertEquals(other, File(mirror, beside.single()).readText(), "one of the two versions is gone")
+            assertEquals(other, device.text(beside.single()), "it did not go to the device folder")
+        } else {
+            assertEquals(emptySet<String>(), beside, "the old copy stayed in the folder")
+        }
+        assertEquals(emptySet<String>(), pending())
+    }
+
+    /** The process dies as the open has taken a file's old copy from its name, before the device's is put there. */
+    private fun diedReplacing(then: () -> Unit = {}) {
+        device.addFile("a.txt", "A")
+        device.addFile("x.txt", "X")
+        watching(holding = false)
+        first.pauseWatching()
+        device.editElsewhere("x.txt", "edited elsewhere")
+        diedOpening(install = { stop ->
+            first.takeOldCopy = { _, take ->
+                take()
+                then()
+                stop()
+            }
+        })
+        assertFalse(File(mirror, "x.txt").exists(), "precondition: the death did not leave the name free")
+    }
+
+    @Test
+    fun `the old copy of a file being replaced when the process died goes back though the next open cannot read the device's`() {
+        diedReplacing()
+        device.onRead = { if (it == device.find("x.txt")!!.id) throw IOException("the provider cannot read it") }
+
+        nextOpen()
+
+        assertEquals(listOf("a.txt", "x.txt"), mirror.list()!!.sorted(), "the old copy stayed in the folder under a name that is never sent")
+        assertEquals("X", File(mirror, "x.txt").readText())
+        assertEquals("edited elsewhere", device.text("x.txt"))
+        assertTrue(device.deleteCalls.isEmpty(), "a delete was sent: ${device.deleteCalls}")
+    }
+
+    @Test
+    fun `a file being replaced when the process died is not deleted though the mark lost the line of its take`() {
+        diedReplacing {
+            markDir.listFiles()!!.forEach { mark ->
+                mark.writeText(mark.readLines().filterNot { it.startsWith("D\t") }.joinToString("") { "$it\n" })
+            }
+        }
+        // Another app puts the file back as it was, which is what the record names.
+        device.editElsewhere("x.txt", "X")
+
+        nextOpen()
+
+        assertTrue(device.deleteCalls.isEmpty(), "the file the app took from its name itself was deleted: ${device.deleteCalls}")
+        assertEquals("X", device.text("x.txt"))
     }
 
     @Test

@@ -33,6 +33,7 @@ import android.widget.Toast
 import com.vscodroid.util.AppNotices
 import com.vscodroid.util.BlockingNoticeHost
 import java.io.File
+import java.io.InputStream
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -740,6 +741,16 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             )
         }
 
+        override fun readDestination(destination: Uri): InputStream? = contentResolver.openInputStream(destination)
+
+        override fun reportIncomplete(fileName: String, kept: File) {
+            // The path the terminal and the editor's file picker take, under the home they know.
+            val shown = "~/" + kept.relativeTo(File(Environment.getHomeDir(this@MainActivity))).path
+            val message = getString(R.string.download_incomplete, fileName, shown)
+            // Android 10 and 11 would show this as a toast, over the starting screen when it comes at launch.
+            runOnUiThread { AppNotices.showNotice(this@MainActivity, message, Toast.LENGTH_LONG, asDialog = true) }
+        }
+
         /**
          * Deletes a document a failed download created, or an empty one the user chose to overwrite:
          * the two cannot be told apart, and the coordinator asks only for a document it measured empty.
@@ -852,6 +863,8 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         stagingDir = { cacheDir },
         // The app's files and cache share a filesystem.
         stagingRoom = { StorageManager.getAvailableStorage(this@MainActivity) },
+        // Under home, which nothing clears, and where a terminal finds it.
+        keptDir = { File(Environment.getHomeDir(this@MainActivity), "recovered-downloads") },
     )
 
     private val serviceConnection = object : ServiceConnection {
@@ -1050,15 +1063,6 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
             }
         }
 
-        // A save caught as an open put the device's newer copy in its place, which could not be kept whole. Its own
-        // sentence: the kept-copy notice below says a copy was kept, which is not all of what happened, or not true.
-        safManager.onHeldSaveIncomplete { file ->
-            val message = appContext.getString(R.string.saf_held_save_incomplete, file.name)
-            toMainThread.post {
-                AppNotices.showNotice(appContext, message, Toast.LENGTH_LONG, screen.get())
-            }
-        }
-
         // The other direction: documents the device holds that did not reach the editor.
         // Its own wording, because "the only copy is inside VSCodroid" is the opposite of
         // true for these, and would send the user looking for a file that is safe.
@@ -1165,6 +1169,8 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
         // show before it has started: with its once key it is held, unspent, and shown at onStart.
         checkStorageHealth()
         checkWebViewVersion()
+        // A replacement a download was making when the app stopped is told of now.
+        downloads.tellInterrupted()
         // Reading it here, and not only in onNewIntent, serves a callback that
         // starts this screen with nothing of it left to restore. A screen restored
         // after the app was killed while the browser had it gets the callback in

@@ -109,9 +109,9 @@ class SafMirrorNormalizationSafetyTest {
         val source = File(mirror, "a:b.txt").apply { writeText("local copy") }
         val destination = File(mirror, "a_b.txt")
         val usedExclusiveMove = AtomicBoolean(false)
-        engine.exclusiveMove = { directory, _, _, to ->
+        engine.exclusiveMove = { _, to ->
             usedExclusiveMove.set(true)
-            File(directory, to).writeText("concurrent file")
+            File(to.directory, to.name).writeText("concurrent file")
             ExclusiveMove.Outcome.TAKEN
         }
 
@@ -137,7 +137,7 @@ class SafMirrorNormalizationSafetyTest {
             }
         }
         source.writeText("local copy")
-        engine.exclusiveMove = { _, _, _, _ -> ExclusiveMove.Outcome.UNAVAILABLE }
+        engine.exclusiveMove = { _, _ -> ExclusiveMove.Outcome.UNAVAILABLE }
 
         val result = invokeMirrorNamedAsStored(source, "a_b.txt")
 
@@ -180,9 +180,9 @@ class SafMirrorNormalizationSafetyTest {
         assertFalse(destination.absolutePath in engine.partlyWrittenUploads(), "setup: unwritten mark not loaded")
 
         val usedExclusiveMove = AtomicBoolean(false)
-        engine.exclusiveMove = { directory, _, _, to ->
+        engine.exclusiveMove = { _, to ->
             usedExclusiveMove.set(true)
-            File(directory, to).writeText("concurrent file")
+            File(to.directory, to.name).writeText("concurrent file")
             ExclusiveMove.Outcome.TAKEN
         }
 

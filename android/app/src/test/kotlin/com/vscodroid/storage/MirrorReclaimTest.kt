@@ -324,11 +324,17 @@ class MirrorReclaimTest {
 
     private fun notePendingDelete(file: File) = SafSyncEngine(context).noteDeletePending(file, isDirectory = false, key = null)
 
-    /** The copies a watch left a mark of ([SafSyncEngine.markWatch]), which the next open of each reads. */
-    private fun watchMarks(): Set<String> =
-        File(filesDir, SafSyncEngine.WATCH_MARK_DIR).list().orEmpty().mapTo(HashSet()) { it.substringBefore('.') }
+    /**
+     * The copies a watch left a mark of ([SafSyncEngine.markWatch]), or an open a note of what it took from its name
+     * ([noteTaken]), which the next open of each reads.
+     */
+    private fun watchMarks(): Set<String> = listOf(SafSyncEngine.WATCH_MARK_DIR, SafSyncEngine.TAKEN_COPIES_DIR)
+        .flatMapTo(HashSet()) { dir -> File(filesDir, dir).list().orEmpty().map { it.substringBefore('.') } }
 
-    private fun markWatched(copy: File) = assertNotNull(SafSyncEngine(context).markWatch(copy, emptyMap(), emptyList()))
+    private fun markWatched(copy: File) {
+        assertNotNull(SafSyncEngine(context).markWatch(copy, emptyMap(), emptyList()))
+        SafSyncEngine(context).noteTaken(copy, File(copy, "taken"), File(copy, "file"), null)
+    }
 
     /**
      * A removal the person made in the copy and the device never had goes with the copy. A grant of the same folder

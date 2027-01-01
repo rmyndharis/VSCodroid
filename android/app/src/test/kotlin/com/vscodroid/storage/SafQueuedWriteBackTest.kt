@@ -1173,6 +1173,41 @@ class SafQueuedWriteBackTest {
     }
 
     /**
+     * A folder a program moves out of the copy while its folder opens is removed on the device once the watcher
+     * has started and nothing has claimed it as the other half of a rename.
+     */
+    @Test
+    fun `a folder moved out of the copy while its folder opens is removed on the device`() {
+        mockkStatic(SystemClock::class)
+        every { SystemClock.elapsedRealtime() } answers { System.nanoTime() / 1_000_000 }
+        onDevice("a.txt", "alpha")
+        onDevice("d")
+        onDevice("d/x.txt", "x-ray")
+        runBlocking { engine.initialSync(treeUri, mirror) { _, _ -> } }
+        val watches = OpenWatches().also { it.install() }
+        var moved = false
+
+        openRecording { done, total ->
+            if (done == total && !moved) {
+                moved = true
+                assertTrue(File(mirror, "d").renameTo(File(filesDir, "elsewhere")))
+                watches.fire(FileObserver.MOVED_FROM or isDirFlag, "d")
+            }
+        }
+        assertTrue(moved, "precondition: the folder was moved out while the open ran")
+
+        engine.startWatching(mirror, treeUri)
+        waitFor { "d" !in device }
+        // Asked before the stop, which sends whatever is still held.
+        val sentWhileWatched = "d" !in device
+        engine.stopWatching()
+
+        assertTrue(sentWhileWatched, "the folder moved out stayed on the device")
+        assertEquals(setOf("a.txt"), device.keys)
+        assertEquals(emptyList<String>(), lost + refused)
+    }
+
+    /**
      * A file made while its folder opens is sent once the folder is open, also over a record the open
      * could not read. The open leaves such a file to the watcher: it writes no row for it and does not
      * say the file stayed in the app, which the watcher then disproves by sending it.

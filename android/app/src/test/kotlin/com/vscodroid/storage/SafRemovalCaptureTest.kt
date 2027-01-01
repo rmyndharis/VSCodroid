@@ -1,11 +1,13 @@
 package com.vscodroid.storage
 
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * A copy of a document the device deleted is renamed out of the way before its bytes are proved and removed.
@@ -70,6 +72,56 @@ class SafRemovalCaptureTest : SafInitialSyncTestBase() {
         assertNeverSent(held)
         assertEquals(listOf("keep.txt"), mirror.list()?.sorted(), "the copy of the deleted document was not removed")
         assertEquals(emptyList<Pair<String, String>>(), created)
+    }
+
+    /**
+     * A program has the file open and has written nothing into it yet, so its bytes are the recorded ones. The copy
+     * went with the document, and what the program wrote after went into a file nobody could find any more.
+     */
+    @Test
+    fun `a copy a program has open to write into is kept when the device deletes its document`() {
+        deviceTree(mapOf("root" to listOf(Child("keep.txt", contents = "k"), Child("notes.txt", contents = "first draft"))))
+        sync()
+        deviceTree(mapOf("root" to listOf(Child("keep.txt", contents = "k"))))
+
+        val announced = mutableListOf<String>()
+        FileOutputStream(mirrorFile("notes.txt"), true).use { writer ->
+            runBlocking {
+                val engine = SafSyncEngine(context)
+                engine.onLocalCopiesPreserved = { copies -> announced += copies.map { it.name } }
+                engine.openForWriting = { true }
+                engine.initialSync(named("tree"), mirror) { _, _ -> }
+            }
+            writer.write(", and a line added later".toByteArray())
+        }
+
+        val kept = mirror.list()!!.single { it != "keep.txt" }
+        assertTrue(kept.startsWith("notes.txt" + SafSyncEngine.LOCAL_COPY_SUFFIX), "the copy was kept as $kept")
+        assertEquals("first draft, and a line added later", mirrorFile(kept).readText())
+        assertEquals(listOf(kept), announced, "nothing said where the copy was kept")
+        sync()
+        assertEquals(listOf(kept), created.map { it.second }, "the copy did not go to the device folder at the next open")
+    }
+
+    /** Whether a program has it open is asked before it is read, so one that writes and closes between is read. */
+    @Test
+    fun `a save made into a removal's copy as it is looked at is kept`() {
+        deviceTree(mapOf("root" to listOf(Child("keep.txt", contents = "k"), Child("notes.txt", contents = "first draft"))))
+        sync()
+        deviceTree(mapOf("root" to listOf(Child("keep.txt", contents = "k"))))
+
+        runBlocking {
+            val engine = SafSyncEngine(context)
+            engine.openForWriting = {
+                File(it.directory, it.name).writeText("saved as it was looked at")
+                false
+            }
+            engine.initialSync(named("tree"), mirror) { _, _ -> }
+        }
+
+        val kept = mirror.list()!!.single { it != "keep.txt" }
+        assertTrue(kept.startsWith("notes.txt" + SafSyncEngine.LOCAL_COPY_SUFFIX), "the copy was kept as $kept")
+        assertEquals("saved as it was looked at", mirrorFile(kept).readText())
     }
 
     @Test

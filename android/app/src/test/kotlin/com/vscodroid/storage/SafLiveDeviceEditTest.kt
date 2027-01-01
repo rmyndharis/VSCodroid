@@ -882,18 +882,22 @@ class SafLiveDeviceEditTest {
      * the record then vouched for an edit the device never received, as if the mirror could
      * be reclaimed, and the read at the next save stopped at the edit's shorter length, so
      * it missed the copy the open had fetched and kept a duplicate of it. The editor's save
-     * is simulated in the digest the fetch takes right then, the one step in between.
+     * is simulated right behind the move that puts the fetched copy at its name.
      */
     @Test
     fun `a fetched copy is recorded as it landed when an editor saves at once`() {
         val file = File(mirror, "notes.txt")
         var editorSaved = false
-        duringDigests(onDigest = {
-            if (!editorSaved && file.isFile) {
+        engine.exclusiveMove = { from, to ->
+            if (!editorSaved && to.name == file.name) {
                 editorSaved = true
+                Files.move(File(from.directory, from.name).toPath(), File(to.directory, to.name).toPath())
                 file.writeText("x")
+                ExclusiveMove.Outcome.MOVED
+            } else {
+                ExclusiveMove.Outcome.UNAVAILABLE
             }
-        })
+        }
         open()
         assertEquals(true, editorSaved, "the simulated save never ran")
         assertEquals(

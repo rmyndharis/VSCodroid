@@ -91,6 +91,42 @@ class SafCutOffRemovalCopyTest : SafInitialSyncTestBase() {
         assertFalse(capture.exists(), "the copy of a deleted document stayed in the mirror")
     }
 
+    /** A program that had the file open survives the app's process and writes on into the copy. */
+    @Test
+    fun `a copy of a deleted document that a program holds open is kept`() {
+        firstOpen(Child("notes.txt", contents = "first draft"))
+        val capture = cutOff("notes.txt", newName())
+        deviceKeepsOnly()
+
+        runBlocking {
+            val engine = SafSyncEngine(context)
+            engine.openForWriting = { true }
+            engine.initialSync(named("tree"), mirror) { _, _ -> }
+        }
+
+        assertFalse(capture.exists())
+        assertEquals("first draft", File(mirror, keptCopies().single()).readText(), "the copy a program writes into was removed")
+    }
+
+    /** Whether a program has it open is asked before it is read, so one that writes and closes between is read. */
+    @Test
+    fun `a save made into a cut off removal's copy as it is looked at is kept`() {
+        firstOpen(Child("notes.txt", contents = "first draft"))
+        cutOff("notes.txt", newName())
+        deviceKeepsOnly()
+
+        runBlocking {
+            val engine = SafSyncEngine(context)
+            engine.openForWriting = {
+                File(it.directory, it.name).writeText("FIRST DRAFT")
+                false
+            }
+            engine.initialSync(named("tree"), mirror) { _, _ -> }
+        }
+
+        assertEquals("FIRST DRAFT", File(mirror, keptCopies().single()).readText(), "the save went with the copy")
+    }
+
     @Test
     fun `a copy below a folder is looked for in its own directory`() {
         deviceTree(mapOf(
@@ -251,7 +287,7 @@ class SafCutOffRemovalCopyTest : SafInitialSyncTestBase() {
         }
         runBlocking {
             val engine = SafSyncEngine(context)
-            engine.exclusiveMove = { _, _, _, _ -> throw IOException("the move failed") }
+            engine.exclusiveMove = { _, _ -> throw IOException("the move failed") }
             engine.initialSync(named("tree"), mirror) { _, _ -> }
         }
         assertTrue(edited, "the edit never landed while the removal held the copy")
@@ -293,7 +329,7 @@ class SafCutOffRemovalCopyTest : SafInitialSyncTestBase() {
         }
         runBlocking {
             val engine = SafSyncEngine(context)
-            engine.exclusiveMove = { _, _, _, _ -> throw IOException("the move failed") }
+            engine.exclusiveMove = { _, _ -> throw IOException("the move failed") }
             engine.initialSync(named("tree"), mirror) { _, _ -> }
         }
         assertTrue(edited, "the edit never landed while the removal held the copy")
