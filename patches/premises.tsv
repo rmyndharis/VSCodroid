@@ -26,3 +26,5 @@ src/vs	2	0066	showSaveFilePicker(
 # 0066 reads a local plugin folder among the server's files where the browser side reads one. A read that a later
 # VS Code adds would go to the browser's files again.
 src/vs/workbench/contrib/chat/browser	5	0066	localRepositoryUri
+# Upstream descriptions that name a Microsoft online service. 0067 rewrites the ones shown here that are untrue; a new one needs a look.
+src/vs	10	0067	Microsoft online service
