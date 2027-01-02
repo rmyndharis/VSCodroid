@@ -39,29 +39,29 @@
 TERMUX_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TERMUX_SCRIPTS_DIR="$(dirname "$TERMUX_LIB_DIR")"
 
-# The mirror the whole family uses. packages.termux.dev was the default in some
-# of these scripts and is frequently down, and the inconsistency was worse than
-# either choice alone: they share one Packages index with a 60-minute freshness
-# window and one work directory, so whichever ran first left an index behind
-# that the others reused. Filenames and digests resolved from one host, .deb
-# files fetched from another. The digest check makes that loud rather than
-# dangerous, but a build failing because two mirrors sit at different sync
-# points is a confusing way to spend an afternoon.
+# The mirror the whole family uses: Termux's own CDN. They share one Packages
+# index with a 60-minute freshness window and one work directory, so whichever
+# ran first left an index behind that the others reused. Filenames and digests
+# resolved from one host, .deb files fetched from another. The digest check
+# makes that loud rather than dangerous, but a build failing because two mirrors
+# sit at different sync points is a confusing way to spend an afternoon.
 #
 # Choosing a mirror is an availability decision with no security content:
 # verify-termux-index.sh anchors the index to Termux's own signature, so a
-# mirror cannot pick both the payload and the digest it is measured by.
-TERMUX_REPO="${TERMUX_MIRROR:-https://mirror.mwt.me/termux/main}"
+# mirror cannot pick both the payload and the digest it is measured by. A mirror
+# that stops syncing still fails the build: the third-party mirror.mwt.me, the
+# default before, served an index signed on 2026-11-29 into 2027.
+TERMUX_REPO="${TERMUX_MIRROR:-https://packages-cf.termux.dev/apt/termux-main}"
 PACKAGES_URL="$TERMUX_REPO/dists/stable/main/binary-aarch64/Packages"
 
 # Where a .deb is fetched from when the mirror cannot serve it. A mirror can
-# publish an index before the files it names: on 2026-10-09 mirror.mwt.me served
-# an index from 10:15 UTC naming openssh_10.6p1-1 for more than four hours while
-# its pool held only openssh_10.6p1, and a CI build that missed the asset cache
-# stopped on the 404. Termux's own host had the file. Only the bytes move: the
-# index and its digests still come from TERMUX_REPO, so this host cannot change
-# what termux_verify_deb accepts.
-TERMUX_FALLBACK_REPO="https://packages-cf.termux.dev/apt/termux-main"
+# publish an index before the files it names: on 2026-10-09 a mirror served an
+# index naming openssh_10.6p1-1 for more than four hours while its pool held
+# only openssh_10.6p1, and a CI build that missed the asset cache stopped on the
+# 404. Termux's own host had the file. Only the bytes move: the index and its
+# digests still come from TERMUX_REPO, so this host cannot change what
+# termux_verify_deb accepts.
+TERMUX_FALLBACK_REPO="https://packages.termux.dev/apt/termux-main"
 
 # Set by termux_resolve_packages, read by the lookups under it.
 TERMUX_RECORD_FILE=""
