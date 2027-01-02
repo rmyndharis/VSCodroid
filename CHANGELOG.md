@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Save As** on a settings file, or on a file opened with **Show Local**, now saves among the app's files instead of doing nothing.
 - The save dialog no longer offers **Show Local**, which did nothing there.
 - **Install Plugin from Source** now installs from a folder among the app's files instead of refusing it.
+- A file opened with **Show Local** now opens again after the app restarts.
 - A download that fails while it is saved over an existing file now puts that file's previous contents back; when it cannot, or the app stopped first, they are kept in `~/recovered-downloads` and a notice says so.
 - A save cut short while its file was still empty keeps the device's text in a copy beside it.
 - A folder or file already gone from the device is no longer reported as refused or kept.
