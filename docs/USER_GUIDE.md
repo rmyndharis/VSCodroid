@@ -277,13 +277,20 @@ nothing about the folder, so it asks again the next time.
   once you trust those. A folder that holds `~/projects/`, such as the app's files folder, which a
   link or a workspace can lead to, opens everything in `~/projects/` too, so it asks about the same
   folders and files, and a link to it does as well. Trusting it is remembered for that folder only.
-- The files are the ones the linter, the formatter, Tailwind CSS and Python load from a folder:
-  `eslint.config.*`, `.eslintrc*`, `prettier.config.*`, `.prettierrc*`, `tailwind.config.*`,
-  `postcss.config.*`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `pytest.ini`, `.env`, and
-  `settings.json`, `tasks.json` and `launch.json` in a `.vscode` folder. They are asked about as one
-  item and trusted as they are now, so changing one asks again the next time the editor loads.
+- The files are the ones the linter, the formatter, Tailwind CSS, Git and Python load from a folder:
+  `eslint.config.*`, `.eslintrc*`, `prettier.config.*`, `.prettierrc*`, `package.yaml`,
+  `tailwind.config.*`, `postcss.config.*`, `.pnp.js`, `.pnp.cjs`, `pyproject.toml`, `setup.cfg`,
+  `tox.ini`, `pytest.ini`, `.env`, a `.git` that is a file, and `settings.json`, `tasks.json` and
+  `launch.json` in a `.vscode` folder. A `package.json` is one of them when it configures ESLint or
+  Prettier, and a stylesheet when Tailwind CSS works from it. They are asked about as one item and
+  trusted as they are now, so changing one asks again the next time the editor loads.
   `.editorconfig` and `.vscode/extensions.json` hold no code and are not asked about. The files
   inside the folders of `~/projects/` belong to those folders.
+- The linter, the formatter and Python also use such a file, and installed packages (a `node_modules`
+  folder), from the folders above the one you open. The question names each one there that you have
+  not trusted, by its path. **Trust and open** trusts that file as it is now, or that `node_modules`
+  folder, and nothing else beside it. One that arrives above a folder that is open, such as a file
+  your browser downloads, makes the editor reload and ask when you come back to it.
 - A link inside a folder asks too when it leads out of the folder to a place you have not trusted,
   because the editor opens what is behind the link as part of the folder: a link to a folder, or a
   link named like one of the files above. The question names the link by its path in the folder
@@ -320,13 +327,20 @@ nothing about the folder, so it asks again the next time.
   the folders to forget and tap **Forget**. A device folder is listed by its own name while
   VSCodroid still has access to it, and otherwise by the name of its copy. The configuration files
   of `~/projects/` are listed as **~/projects (configuration files)** over their names, a folder
-  you accepted with its links not checked as its name followed by **(links not checked)**, and the
-  place a link led to that you trusted as that place. A folder that is open stays open, and it asks
+  you accepted with its links not checked as its name followed by **(links not checked)**, the
+  place a link led to that you trusted as that place, and a file or a `node_modules` folder that you
+  trusted on its own by its name and path. A folder that is open stays open, and it asks
   again the next time it is opened; so do the folders inside it, unless they were trusted on their
   own. A folder inside a listed one is not listed itself, because the outer folder's trust covers
   it; it is listed once that folder is forgotten. `~/projects/` itself is not listed: it is trusted
   as itself, and asks only about the folders, files and links in it.
-- It does not ask when you open a single file.
+- A file you open on its own, a README for one, asks when something you have not trusted would run
+  for it: one of the files above or a `node_modules` folder, in its folder or a folder above it, and,
+  with no folder open, the Git repository or the Python project it is in. **Trust and open** trusts
+  what the question names. **Open without extensions**, Back or a tap outside the question trusts
+  nothing: you can read, edit and save the file, no extension sees it, and it asks again when you
+  close it and open it again. A notebook needs its extension, so it does not open until you trust
+  what is around it; **Try Again** in its place asks again.
 
 ### Tabs
 
@@ -734,7 +748,13 @@ that has not answered after ten minutes is no longer waited for, and
 **Stop waiting** ends the wait sooner; either way it may still be running in
 Termux. VSCodroid keeps neither the command nor its output once the app
 closes, and the screen opens empty every time: an extension can open it and
-cannot fill it in or run anything.
+cannot fill it in.
+
+Android gives Termux's permission to VSCodroid as a whole, not to this screen. Once
+you have granted it and set `allow-external-apps`, an extension, or a script you run in the
+terminal, can send Termux a command of its own without this screen. If you use extensions
+or scripts you do not trust, set `allow-external-apps` back to `false` in Termux when you
+are done, or take the permission away in Android's settings.
 
 The directory has to be one Termux can reach, which VSCodroid's own projects
 folder is not. A folder on shared storage is reachable from both apps once
@@ -1322,6 +1342,8 @@ on-demand asset packs; sideloaded installs download them over HTTPS from this ap
 version's GitHub Release when the asset is available, falling back to the
 [latest release](https://github.com/rmyndharis/VSCodroid/releases/latest).
 Either way they land in the app's own storage and survive app updates.
+GitHub Copilot Chat is made for one version of the editor: an update that brings another
+turns it off and says so, and you install it again from the Toolchains screen.
 
 ### Installing After Setup
 
@@ -1567,15 +1589,28 @@ In a file:
   code, because the editor draws its own selection rather than the system's:
   the handles above are the editor's, and Cut, Copy and Paste are in its menu.
 
+In a text box, such as the one that renames a file, the search box or Quick Open:
+
+- Tap where you want the caret, also while the whole name is selected.
+- Press and hold for Cut, Copy, Paste and Select All.
+
 In the file tree:
 
 - Press and hold a file for about a second, then lift: Cut, Copy, Rename, Delete
   and more.
+- **Download** in that menu saves a copy of a file through Android's save
+  dialog. A folder is not offered: pack it in the terminal first
+  (`tar czf name.tar.gz folder`), then download the archive.
 - **Paste appears when you hold the destination**: a folder, or the empty space
   under the last file for the project root. Holding another file shows no Paste,
   which is how VS Code behaves on a desktop as well.
 - So moving a file is: hold it, tap Cut, hold the folder you want it in, tap
   Paste.
+- A file can be dragged in from another app, such as Files beside VSCodroid in
+  split screen. Drop it on a folder to copy it there, or on the editor to open
+  it. What you change in a file dropped on the editor is saved where it came
+  from, but only until something else is dragged in: then a save fails with a
+  notice, and **Save As** in it keeps your changes.
 
 In the status bar:
 
@@ -1839,6 +1874,7 @@ How much memory VSCodroid uses depends mostly on what you open: each terminal an
 - Close browser tabs and other apps to free RAM.
 - Limit concurrent terminals to 1-2.
 - Language servers are the biggest memory consumers. Nothing sheds them automatically, because their extensions restart them; disable the extensions you are not using. **VSCodroid: Show Process Tree** marks the idle ones.
+- The TypeScript service may use a third of the RAM, up to 3 GB, or an eighth on devices with 4 GB or less. A project that needs more shows a notice, and **Configure Memory Limit** in it raises the limit. With a limit near what is free, Android can close VSCodroid.
 
 ### os.cpus() Returns Empty
 
@@ -1974,15 +2010,15 @@ VS Code's web client runs as a single window. You cannot open multiple VS Code w
 
 ### A Program Changes a Device Folder While It Opens
 
-While a device folder is opening, VSCodroid shows a progress dialog and records what a program that was already running, such as a terminal command, changes in the folder's copy, then sends it once the folder is open: a file or folder it deletes is deleted on the device too, also one it renamed first, through the same checks as a delete in the editor, a file it saves is sent, and a folder it renames is renamed on the device, with what was saved in it. The folder already open is recorded the same way while you open another one: if that other folder does not open, what a program changed in the folder already open in the meantime is sent once VSCodroid watches it again, and if it does open, those changes are ones made while the folder was closed, as described below. Some changes are not carried through then. A change inside a folder that appeared on the device since the folder was last opened is not seen: a file saved there reaches the device at its next save or the next open, and a file deleted there comes back at the next open. A file deleted during that time stays on the device, with a notice, when VSCodroid has never read the whole of that file: each open reads up to about 64 MB of the files it kept from before, so in a large folder this can take a few opens. A folder it moves out of the folder stays on the device and comes back at the next open. If sending these changes fails partway, a notice says so, and for the folder already open it says they were made while another folder was opening: a file saved then reaches the device at its next save, a file deleted then may come back at the next open, and a folder renamed then keeps its old name on the device. Closing the folder, opening another, or closing VSCodroid itself (for example by swiping it away from the recent apps) before they are all sent, or before the folder has finished opening, leaves what was not sent as a change made while the folder was closed, without a notice: a file saved then reaches the device at the next open, and a file deleted then is deleted on the device at the next open, through the same checks. Nothing is lost. Start such commands after the dialog has closed.
+While a device folder is opening, VSCodroid shows a progress dialog and records what a program that was already running, such as a terminal command, changes in the folder's copy, then sends it once the folder is open: a file or folder it deletes or moves out of the folder is deleted on the device too, also one it renamed first, through the same checks as a delete in the editor, a file it saves is sent, and a folder it renames is renamed on the device, with what was saved in it. The folder already open is recorded the same way while you open another one: if that other folder does not open, what a program changed in the folder already open in the meantime is sent once VSCodroid watches it again, and if it does open, those changes are ones made while the folder was closed, as described below. In a folder with more than about 2,000 subfolders, what a program changes in the subfolders furthest down while it opens, deletions included, reaches the device at the next open. A file deleted while the folder opens stays on the device, with a notice, when VSCodroid has never read the whole of that file: each open reads up to about 64 MB of the files it kept from before, so in a large folder this can take a few opens. If sending these changes fails partway, a notice says so, and for the folder already open it says they were made while another folder was opening: a file saved then reaches the device at its next save, a file deleted then may come back at the next open, and a folder renamed then keeps its old name on the device. Closing the folder, opening another, or closing VSCodroid itself (for example by swiping it away from the recent apps) before they are all sent, or before the folder has finished opening, leaves what was not sent as a change made while the folder was closed, without a notice: a file saved then reaches the device at the next open, and a file deleted then is deleted on the device at the next open, through the same checks. Nothing is lost. Start such commands after the dialog has closed.
 
 ### A Program Writes a File While Its Folder Opens
 
-When opening a device folder brings in a newer copy of a file you already have and a program saves into that file in the same moment, the save is kept beside it as `<name>.local-<time>`, in the editor and in the device folder, and a notice says so. If the storage is full, as much of the save as could be copied is kept under that name and a notice says the save could not be kept whole. Three cases are not covered, each within a fraction of a second of the newer copy going in: a save into the old file made just after VSCodroid has looked at it for the last time, a save made by renaming a finished file over the name, and a file a program creates at the name of one the folder is bringing in for the first time. In those, what the program wrote goes. Let such programs finish before you open the folder.
+When opening a device folder brings in a newer copy of a file you already have and a program saves that file in the same moment, both are kept. Usually the save is beside the file as `<name>.local-<time>`, in the editor and in the device folder, and a notice says so; a program that still has the file open goes on writing into that one. For a very short moment while the copy goes in, no file is at the name. A save that arrives then keeps the name, and so does a file a program makes at the name of one the folder is bringing in for the first time: a notice says that a file was not copied, and the next open keeps both, which of them under the name depending on their times.
 
 ### Saving a Download Over an Existing File
 
-A download saved over a file that already exists is copied in two steps, and Android offers no way to replace a document in one. If the storage fails in the middle of the second step, for example a memory card is removed or a cloud drive reports an error, that file can be left partly overwritten. A copy that runs out of room is reported as failed. Download to a new name when the destination is removable or on a cloud drive.
+A download saved over a file that already exists is copied in two steps, and Android offers no way to replace a document in one: the download is first held whole in the app's storage, then written into the file. Before that write, VSCodroid also keeps a copy of what the file held. Both need room in the app's storage, on top of the 100 MB it leaves free; without it, the download fails and the file is left as it was. A destination without room for the download fails the same way. If the write fails, what the file held is put back. That is not always possible or certain: the storage may be full, a memory card may have been removed, a cloud drive may not confirm the write, another app may have changed the file meanwhile, or VSCodroid may have been closed in the middle. Then what the file held stays in `~/recovered-downloads`, and a notice says so, at the latest when the editor next opens. A file that will not open for reading is replaced without that copy, so a failure there can leave it partly overwritten. A cloud drive can also accept the download and fail to upload it later, which VSCodroid is not told of, so download to a new name there.
 
 ### Storage
 
@@ -1997,7 +2033,8 @@ Core installation extracts approximately 353 MB to internal storage. With Ruby a
 If the app shows a blank screen after opening:
 
 1. Wait 10-15 seconds: the Node.js server may still be starting.
-2. If it persists, force-close the app and reopen it.
+2. If it persists, force-close the app and reopen it. As it opens, the app checks the
+   files the editor cannot start without and puts back one that is damaged.
 3. If the issue continues, clearing app data forces a fresh extraction. **Read the
    warning below before you do it.**
 

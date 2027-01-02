@@ -1,11 +1,5 @@
 package com.vscodroid.storage
 
-import android.content.SharedPreferences
-import android.net.Uri
-import com.vscodroid.R
-import com.vscodroid.forcedRemovalMessageRes
-import io.mockk.every
-import io.mockk.mockk
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -142,34 +136,6 @@ class SafReceiptJournalAndConfirmTest : SafInitialSyncTestBase() {
     }
 
     @Test
-    fun `SafStorageManager holdsOnlyVouchedCopies and forcedRemovalMessageRes distinguish clean vs unvouched mirrors`() {
-        val prefs = mockk<SharedPreferences>(relaxed = true)
-        every { prefs.getString(any(), any()) } returns "[]"
-        every { context.applicationContext } returns context
-        every { context.getSharedPreferences(any(), any()) } returns prefs
-
-        val manager = SafStorageManager(context)
-        val tree = mockk<Uri>(relaxed = true)
-        every { tree.toString() } returns "content://tree/primary%3AProject"
-        val mirrorDir = manager.getMirrorDir(tree).apply { mkdirs() }
-        val file = File(mirrorDir, "main.kt").apply { writeText("fun main() {}") }
-        val mirrorRecord = File(mirrorDir.path + SafSyncEngine.SYNCED_RECORD_SUFFIX)
-        mirrorRecord.writeText(SafSyncEngine.RECORD_HEADER + "\n")
-        val receipts = File(mirrorDir.path + RECEIPTS_RECORD_SUFFIX)
-        val identity = SafSyncEngine(context).identityLine("main.kt", file)
-        val base = recordBaseToken(mirrorRecord)!!
-        receipts.writeText("$RECEIPTS_BASE_PREFIX$base\n" + SafSyncEngine.recordLine(identity, sha256("fun main() {}")) + "\n")
-
-        assertTrue(manager.holdsOnlyVouchedCopies(mirrorDir.name))
-        assertEquals(R.string.saf_mirror_clean_copy, forcedRemovalMessageRes(manager.holdsOnlyVouchedCopies(mirrorDir.name)))
-
-        File(mirrorDir, "unsent.txt").writeText("local only")
-        assertFalse(manager.holdsOnlyVouchedCopies(mirrorDir.name))
-        assertEquals(R.string.saf_mirror_not_a_copy, forcedRemovalMessageRes(manager.holdsOnlyVouchedCopies(mirrorDir.name)))
-        assertFalse(manager.holdsOnlyVouchedCopies("not-a-hash"))
-    }
-
-    @Test
     fun `stale receipts surviving a crash after synced rename are ignored and replaced on next append`() {
         deviceTree(mapOf("root" to listOf(Child("notes.txt", contents = "v1"))))
         val engine = sync()
@@ -299,6 +265,32 @@ class SafReceiptJournalAndConfirmTest : SafInitialSyncTestBase() {
             receiptsFile.setReadable(true, true)
         }
         assertTrue(existingBytes.contentEquals(receiptsFile.readBytes()), "unreadable .receipts was overwritten")
+    }
+
+    /** A reboot can give the disk another number, which is no part of what tells one record from the next. */
+    @Test
+    fun `receipts stand after the disk got another number, also those of a build that wrote it down`() {
+        deviceTree(mapOf("root" to listOf(Child("notes.txt", contents = "v1"))))
+        val engine = sync()
+        val notes = mirrorFile("notes.txt").apply {
+            writeText("v2")
+            assertTrue(setLastModified(DEVICE_TIME + 60_000))
+        }
+        engine.recordDeliveredCopyImpl(notes, mirror, notes.lastModified(), notes.length(), sha256("v2"))
+        val written = receiptsFile.readText()
+        assertFalse("dev=" in written, "the disk's number is written down: ${written.lines().first()}")
+
+        val inode = Files.getAttribute(record.toPath(), "unix:ino")
+        receiptsFile.writeText(
+            written.replaceFirst(Regex("#base .*"), "$RECEIPTS_BASE_PREFIX(dev=1,ino=$inode)|${record.length()}"),
+        )
+
+        val row = SafSyncEngine.recordLine(engine.identityLine("notes.txt", notes), sha256("v2"))
+        assertTrue(row in engine.readSyncedRecord(record)!!, "the receipts of an earlier boot were dropped")
+
+        val next = mirrorFile("next.txt").apply { writeText("n") }
+        engine.recordDeliveredCopyImpl(next, mirror, next.lastModified(), next.length(), sha256("n"))
+        assertTrue(row in engine.readSyncedRecord(record)!!, "the next receipt dropped those of an earlier boot")
     }
 
     @Test

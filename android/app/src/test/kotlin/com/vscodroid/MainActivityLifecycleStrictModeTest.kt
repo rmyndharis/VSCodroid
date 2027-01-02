@@ -6,6 +6,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.lifecycle.LifecycleCoroutineScope
 import androidx.lifecycle.lifecycleScope
+import com.vscodroid.service.NodeService
 import com.vscodroid.util.Logger
 import com.vscodroid.webview.VSCodroidWebViewClient
 import io.mockk.Runs
@@ -21,12 +22,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -35,6 +40,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.system.measureTimeMillis
 
 class MainActivityLifecycleStrictModeTest {
 
@@ -75,64 +81,131 @@ class MainActivityLifecycleStrictModeTest {
         unmockkAll()
     }
 
-    @Test
-    fun `stopBackupSettleWaitMs returns zero unless an editor keystroke occurred within settle window`() {
-        assertEquals(0L, MainActivity.stopBackupSettleWaitMs(null))
-        assertEquals(0L, MainActivity.stopBackupSettleWaitMs(-1.0))
-        assertEquals(0L, MainActivity.stopBackupSettleWaitMs(-0.01))
-        assertEquals(0L, MainActivity.stopBackupSettleWaitMs(MainActivity.STOP_BACKUP_SETTLE_MS.toDouble()))
-        assertEquals(0L, MainActivity.stopBackupSettleWaitMs(MainActivity.STOP_BACKUP_SETTLE_MS + 500.0))
+    /** What the patched editor calls the question. A page without that name answers nothing, which a load goes on after. */
+    private val question = Regex("""defineProperty\(mainWindow, '(\w+)'""")
+        .find(File("../../patches/0065-back-up-edits-when-the-app-asks.patch").readText())!!.groupValues[1]
 
-        assertEquals(MainActivity.STOP_BACKUP_SETTLE_MS, MainActivity.stopBackupSettleWaitMs(0.0))
-        assertEquals(1_000L, MainActivity.stopBackupSettleWaitMs(500.0))
-        assertEquals(1L, MainActivity.stopBackupSettleWaitMs(MainActivity.STOP_BACKUP_SETTLE_MS - 1.0))
-        assertEquals(1L, MainActivity.stopBackupSettleWaitMs(MainActivity.STOP_BACKUP_SETTLE_MS - 0.1))
+    private var questions = 0
+
+    /** The page answers whether an edit has no backup yet with each of [answers] in turn, then with the last, once it is free. */
+    private fun pageAnswers(vararg answers: String, busyMs: Long = 0) {
+        val left = ArrayDeque(answers.asList())
+        val freeAt = System.nanoTime() + busyMs * 1_000_000
+        questions = 0
+        every { webView.evaluateJavascript(any(), any()) } answers {
+            assertTrue(firstArg<String>().endsWith("window.$question()"), firstArg<String>())
+            questions++
+            val callback = secondArg<ValueCallback<String>>()
+            val busyForMs = (freeAt - System.nanoTime()) / 1_000_000
+            if (busyForMs > 0) {
+                scope.launch(Dispatchers.IO) { delay(busyForMs); callback.onReceiveValue(left.first()) }
+            } else {
+                callback.onReceiveValue(if (left.size > 1) left.removeFirst() else left.first())
+            }
+        }
     }
 
     @Test
-    fun `finishAfterServerStopped finishes immediately when workbench is not loaded or clean`() {
-        every { activity["finishAfterServerStopped"]() } answers { callOriginal() }
-        coEvery { activity["editorKeystrokeAgeMs"](any<WebView>()) } coAnswers { callOriginal() }
-        val finish = MainActivity::class.java.getDeclaredMethod("finishAfterServerStopped").apply { isAccessible = true }
+    fun `an edit is waited for until it has its backup, and one that never gets it for only so long`() = runBlocking {
+        pageAnswers("true", "true", "false")
+        activity.awaitEditBackups()
+        assertEquals(3, questions)
+
+        pageAnswers("true")
+        val tookMs = measureTimeMillis { activity.awaitEditBackups(maxMs = 700L) }
+        assertTrue(tookMs in 700L..5_000L, "an edit with no backup held the page for $tookMs ms")
+    }
+
+    /** The workbench still refuses to leave a page that holds one, but nothing refuses a stop. */
+    @Test
+    fun `a page that gives no answer holds up only a stop`() = runBlocking {
+        setField("workbenchLoaded", true)
+        pageAnswers("null", "null", "false")
+        activity.awaitEditBackups()
+        assertEquals(1, questions, "a page with nothing to say was waited for")
+
+        activity.awaitEditBackups(atStop = true)
+        assertEquals(3, questions, "a page that has not said that it is clean was taken for clean")
 
         setField("workbenchLoaded", false)
-        finish.invoke(activity)
-        verify(exactly = 1) { activity.finishAndRemoveTask() }
-        verify(exactly = 0) { webView.evaluateJavascript(any(), any()) }
+        pageAnswers("null")
+        activity.awaitEditBackups(atStop = true)
+        assertEquals(1, questions, "a page that is no editor was waited for")
+    }
 
-        setField("workbenchLoaded", true)
-        every { webView.evaluateJavascript(any(), any()) } answers {
-            secondArg<ValueCallback<String>>().onReceiveValue("-1")
-        }
+    private fun stopServer(): Pair<Long, Boolean> {
+        every { activity["finishAfterServerStopped"]() } answers { callOriginal() }
+        val finished = CountDownLatch(1)
+        every { activity.finishAndRemoveTask() } answers { finished.countDown() }
         val startedNs = System.nanoTime()
-        finish.invoke(activity)
-        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
-
-        verify(exactly = 2) { activity.finishAndRemoveTask() }
-        verify(exactly = 1) { webView.evaluateJavascript(any(), any()) }
-        assertTrue(elapsedMs < 500L, "clean editor notification stop waited ${elapsedMs}ms")
+        MainActivity::class.java.getDeclaredMethod("finishAfterServerStopped").apply { isAccessible = true }.invoke(activity)
+        val closed = finished.await(5, TimeUnit.SECONDS)
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs) to closed
     }
 
     @Test
-    fun `finishAfterServerStopped waits for recent keystroke backup flush before finishing`() {
-        every { activity["finishAfterServerStopped"]() } answers { callOriginal() }
-        coEvery { activity["editorKeystrokeAgeMs"](any<WebView>()) } coAnswers { callOriginal() }
-        val finish = MainActivity::class.java.getDeclaredMethod("finishAfterServerStopped").apply { isAccessible = true }
-        val finished = CountDownLatch(1)
-        every { activity.finishAndRemoveTask() } answers {
-            finished.countDown()
+    fun `a stop closes the app at once when there is no editor, or no edit without its backup`() {
+        for ((loaded, answer) in listOf(false to "null", true to "false")) {
+            setField("workbenchLoaded", loaded)
+            pageAnswers(answer)
+            val (tookMs, closed) = stopServer()
+            assertTrue(closed)
+            assertTrue(tookMs < 500L, "a page with no edit to lose held the stop for $tookMs ms")
         }
+    }
+
+    @Test
+    fun `a stop closes the app only once the last edit has its backup, also when the page is busy at first`() {
         setField("workbenchLoaded", true)
-        every { webView.evaluateJavascript(any(), any()) } answers {
-            secondArg<ValueCallback<String>>().onReceiveValue("1250")
-        }
+        pageAnswers("true", "true", "false")
+        assertTrue(stopServer().second, "activity did not finish after the edit's backup")
+        assertEquals(3, questions, "the app closed before the edit had its backup")
 
-        val startedNs = System.nanoTime()
-        finish.invoke(activity)
+        pageAnswers("true", "false", busyMs = 1_200)
+        val (tookMs, closed) = stopServer()
+        assertTrue(closed)
+        assertTrue(tookMs >= 1_200L, "the app closed after $tookMs ms, before the busy page had said what it still holds")
+    }
 
-        assertTrue(finished.await(3, TimeUnit.SECONDS), "activity did not finish after settle delay")
-        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
-        assertTrue(elapsedMs >= 200L, "recent keystroke finished too early (${elapsedMs}ms)")
+    /** What the screen gives the service to wait for before it ends the server. */
+    private fun awaitsBackups(): suspend () -> Unit {
+        val service = mockk<NodeService>(relaxed = true)
+        every { service.lastStartupNotice() } returns null
+        every { service.isServerReady() } returns false
+        var given: (suspend () -> Unit)? = null
+        every { service.awaitEditBackups = any() } answers { given = firstArg() }
+        setField("nodeService", service)
+        every { activity["setupServiceCallbacks"]() } answers { callOriginal() }
+        MainActivity::class.java.getDeclaredMethod("setupServiceCallbacks").apply { isAccessible = true }.invoke(activity)
+        return given!!
+    }
+
+    @Test
+    fun `a server that is to end waits for the last edit's backup, also of a page that cannot say yet`() = runBlocking {
+        setField("workbenchLoaded", true)
+        pageAnswers("null", "true", "false")
+        awaitsBackups()()
+        assertEquals(3, questions, "the server ends before the edit has its backup")
+    }
+
+    @Test
+    fun `a screen destroyed during that wait holds the server up no longer`() = runBlocking {
+        pageAnswers("true")
+        val awaitBackups = awaitsBackups()
+        val waiting = launch(Dispatchers.IO) { awaitBackups() }
+        delay(200)
+        assertTrue(waiting.isActive)
+        scope.cancel()
+        assertNotNull(withTimeoutOrNull(2_000L) { waiting.join() }, "the server waits for a page that has gone")
+    }
+
+    /** Read from the source, since the framework's own part of it does not run here. */
+    @Test
+    fun `a screen that is left has the page back up its edits, as closing the app from the recent apps asks nothing`() {
+        val left = SourceScan.withoutComments(
+            SourceScan.body(SourceScan.readAll(SourceScan.MAIN_ACTIVITY_FILES), "override fun onPause()"),
+        )
+        assertTrue("lifecycleScope.launch { awaitEditBackups() }" in left, left)
     }
 
     @Test
@@ -186,13 +259,12 @@ class MainActivityLifecycleStrictModeTest {
             )
         }
 
-        val initBridgeBody = SourceScan.body(mainSource, "private fun initBridge(")
-        val onPageLoaded = initBridgeBody.substring(initBridgeBody.indexOf("onPageLoaded ="))
+        val followPage = SourceScan.body(mainSource, "private fun followPage(")
         assertTrue(
-            onPageLoaded.contains("withContext(Dispatchers.IO)") &&
-                onPageLoaded.contains("validatedFolderFromUrl(url)") &&
-                onPageLoaded.contains("prepareWorkspaceOnIo("),
-            "onPageLoaded must validate and prepare folder targets on Dispatchers.IO",
+            followPage.contains("withContext(Dispatchers.IO)") &&
+                followPage.contains("validatedFolderFromUrl(url)") &&
+                followPage.contains("prepareWorkspaceOnIo("),
+            "followPage must validate and prepare folder targets on Dispatchers.IO",
         )
 
         val watchText = SourceScan.read("src/main/kotlin/com/vscodroid/util/MainThreadWatch.kt")

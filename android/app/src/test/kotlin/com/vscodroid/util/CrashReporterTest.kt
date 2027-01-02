@@ -866,9 +866,9 @@ class CrashReporterTest {
         }
 
         /**
-         * The default handler is JVM-wide and this suite runs in a single JVM
-         * with no forking, so one left installed here would still be there for
-         * every class that runs afterwards.
+         * The default handler is JVM-wide and the classes share a JVM, so one
+         * left installed here would still be there for every class that runs
+         * in it afterwards.
          */
         @AfterEach
         fun restoreDefaultHandler() {

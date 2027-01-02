@@ -1,8 +1,12 @@
 package com.vscodroid.storage
 
+import android.net.Uri
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertTrue
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.LockSupport
 
 /**
  * Shared polling and watcher-settling helpers for SAF sync tests.
@@ -49,8 +53,53 @@ internal fun SafSyncEngine.dispatched() {
 }
 
 /**
+ * The process this engine stands for ends: what it was told is handled, a comparison it had begun is over, and none begins any
+ * more. One that went on finished lines of the journal while the next process carried them to another name.
+ */
+internal fun SafSyncEngine.ends() {
+    do {
+        // As where a comparison is asked for already: the worker asks for none then. One on its way takes it back as it begins.
+        session.overflowPending.set(true)
+        dispatched()
+    } while (!session.overflowPending.get())
+}
+
+/**
+ * [engine] opens [mirror] as the next process does. The engine that stands for the process before can be at a last job still,
+ * which a process that ended is not: an open refused for that, which has touched nothing, is tried again.
+ */
+internal fun opensNext(engine: SafSyncEngine, treeUri: Uri, mirror: File, recordChanges: Boolean = true) = assertTrue(
+    awaitTrue {
+        try {
+            runBlocking { engine.initialSync(treeUri, mirror, recordChanges) { _, _ -> } }
+            true
+        } catch (_: FolderBusyException) {
+            false
+        }
+    },
+    "the folder was never free to open",
+)
+
+/**
+ * Waits until [engine] has compared the mirror with the device for each name its jobs left open, and has sent what that
+ * told: a rename the device was not ready for is sent by the comparison, once nothing else is on its way.
+ */
+internal fun compared(engine: SafSyncEngine) = repeat(2) {
+    assertTrue(
+        awaitTrue {
+            // It begins as the worker finds nothing to send, and the worker looks again once it is woken.
+            LockSupport.unpark(engine.session.worker)
+            fun over() = engine.session.run { unsettled.isEmpty() && !comparing && !overflowPending.get() && underway().isEmpty() }
+            over() && engine.session.worker?.state == Thread.State.TIMED_WAITING && over()
+        },
+        "what the jobs left open was never compared",
+    )
+    engine.dispatched()
+}
+
+/**
  * Waits until [engine], watching since its open, has sent what that open recorded
- * and what it asked a rescan for.
+ * and what it asked a rescan for, and what either left to a comparison.
  */
 internal fun settle(
     engine: SafSyncEngine,
@@ -64,4 +113,5 @@ internal fun settle(
     )
     engine.dispatched()
     assertTrue(awaitTrue { engine.session.underway().isEmpty() }, unsentMessage)
+    compared(engine)
 }

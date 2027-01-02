@@ -7,14 +7,13 @@ release.yml does not build the Code - OSS server. It downloads the `server-<vers
 release that build-vscode-oss.yml published, and what it checks on the way in compares only
 the pin, `patches/` and `branding/product.json` with that tree. A change to
 build-vscode-oss.sh or to patch-js-debug-env.py alone passes every one of those checks, and
-the tag ships the tree the old script built. A change to a patch is refused, but only at the
-tag, after it was pushed.
+the release ships the tree the old script built.
 
 This asks first: does any file that decides the server tree differ between this commit and the
 commit the `server-<version>` tag points at? Each publish moves that tag to the commit it
 built (build-vscode-oss.yml, "Point the tag at the commit that was built"), so the tag names
 the source of the asset that will be downloaded. release.yml runs this before anything is
-built, on a tag and on a dispatched run alike.
+built.
 
 The files are the ones codeoss-build.yml hashes into the key of its tarball cache, read from
 that file rather than listed here, so the cache and this check cannot disagree about what

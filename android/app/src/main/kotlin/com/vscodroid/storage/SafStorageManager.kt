@@ -343,15 +343,6 @@ class SafStorageManager(context: Context) {
         syncEngine.onOpenChangesUnsent = announce
     }
 
-    /**
-     * Told when a save caught as an open put the device's newer copy in place could not be kept whole; see
-     * [SafSyncEngine.onHeldSaveIncomplete]. Unthrottled, like [onUploadIncomplete]: each names its own file, and
-     * one collapsed into another's burst is a save nobody is told about.
-     */
-    fun onHeldSaveIncomplete(announce: (File) -> Unit) {
-        syncEngine.onHeldSaveIncomplete = announce
-    }
-
     private val lastFailureAnnouncedAt = AtomicLong(NEVER_ANNOUNCED)
     private val lastKeptAnnouncedAt = AtomicLong(NEVER_ANNOUNCED)
 
@@ -420,6 +411,37 @@ class SafStorageManager(context: Context) {
     }
 
     // -- Permission Management --
+
+    /**
+     * Keeps access to a file picked on its own (Open File > Show Local), whose tab is restored
+     * after a restart and cannot be read again without it.
+     *
+     * Only the newest [MAX_FILE_GRANTS] are kept: Android caps an app's persisted grants (128
+     * on Android 10, 512 from 11) and drops the oldest first, which could be a device folder's.
+     */
+    fun keepFileAccess(uri: Uri) {
+        val resolver = context.contentResolver
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            resolver.takePersistableUriPermission(uri, flags)
+        } catch (e: SecurityException) {
+            // No URI or throwable in the line: both name the user's file.
+            Logger.w(tag, "A picked file gave no lasting access")
+            return
+        }
+        resolver.persistedUriPermissions
+            .filterNot { DocumentsContract.isTreeUri(it.uri) }
+            .sortedByDescending { it.persistedTime }
+            .drop(MAX_FILE_GRANTS)
+            .forEach { old ->
+                try {
+                    resolver.releasePersistableUriPermission(old.uri, flags)
+                } catch (e: SecurityException) {
+                    // Already dropped by the system.
+                }
+            }
+    }
 
     /**
      * Takes a persistable URI permission for the given tree URI.
@@ -960,17 +982,6 @@ class SafStorageManager(context: Context) {
     }
 
     /**
-     * Whether every file under the mirror for [hash] matches a vouched entry in its synced record.
-     * Walks the directory and reads the record, so this must not run on the main thread.
-     */
-    fun holdsOnlyVouchedCopies(hash: String): Boolean {
-        val root = File(com.vscodroid.util.Environment.getSafMirrorsDir(context))
-        val dir = File(root, hash)
-        if (!isMirrorDirectoryName(hash) || !dir.isDirectory) return false
-        return syncEngine.holdsOnlyVouchedCopies(dir)
-    }
-
-    /**
      * Sets aside a local copy after explicit consent to delete potentially unique files.
      *
      * [force] records that consent. A snapshot cannot make an unconfirmed removal safe:
@@ -1436,6 +1447,7 @@ class SafStorageManager(context: Context) {
         private const val PREFS_NAME = "vscodroid_saf"
         private const val KEY_RECENT_FOLDERS = "recent_folders"
         private const val MAX_RECENT = 10
+        internal const val MAX_FILE_GRANTS = 64
 
         // A later take must follow the complete old release or mirror set-aside.
         private val grantLifecycleLock = Any()

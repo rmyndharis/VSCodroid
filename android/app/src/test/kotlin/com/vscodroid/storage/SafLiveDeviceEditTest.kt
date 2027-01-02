@@ -882,18 +882,22 @@ class SafLiveDeviceEditTest {
      * the record then vouched for an edit the device never received, as if the mirror could
      * be reclaimed, and the read at the next save stopped at the edit's shorter length, so
      * it missed the copy the open had fetched and kept a duplicate of it. The editor's save
-     * is simulated in the digest the fetch takes right then, the one step in between.
+     * is simulated right behind the move that puts the fetched copy at its name.
      */
     @Test
     fun `a fetched copy is recorded as it landed when an editor saves at once`() {
         val file = File(mirror, "notes.txt")
         var editorSaved = false
-        duringDigests(onDigest = {
-            if (!editorSaved && file.isFile) {
+        engine.exclusiveMove = { from, to ->
+            if (!editorSaved && to.name == file.name) {
                 editorSaved = true
+                Files.move(File(from.directory, from.name).toPath(), File(to.directory, to.name).toPath())
                 file.writeText("x")
+                ExclusiveMove.Outcome.MOVED
+            } else {
+                ExclusiveMove.Outcome.UNAVAILABLE
             }
-        })
+        }
         open()
         assertEquals(true, editorSaved, "the simulated save never ran")
         assertEquals(
@@ -2017,6 +2021,29 @@ class SafLiveDeviceEditTest {
             listOf(true), keptAsChanged,
             "the notice told the user the editor never had the file they had just deleted in it",
         )
+    }
+
+    /**
+     * A file deleted in the editor that another app deleted too, before the delete read the document or right after.
+     * There is nothing left to keep, and no document that refused to go, and the notice said one of the two.
+     */
+    @ParameterizedTest(name = "before the delete read it: {0}")
+    @ValueSource(booleans = [true, false])
+    fun `a delete of a document another app deleted too says nothing`(beforeTheRead: Boolean) {
+        open()
+        fun deletedElsewhere() {
+            deviceHasDocument = false
+            gone += uris.getValue(docId)
+        }
+        every { DocumentsContract.deleteDocument(any(), any()) } answers { deletedElsewhere(); false }
+        if (beforeTheRead) deletedElsewhere()
+        val file = File(mirror, "notes.txt").apply { delete() }
+
+        engine.handleMirrorEvent(FileObserver.DELETE, file, mirror, treeUri)
+        engine.runWriteBackLoop { false }
+
+        assertEquals(emptyList<File>(), kept, "the person was told the device kept a document it does not have")
+        assertEquals(emptyList<String>(), deleteNotices, "the person was told the device would not delete it")
     }
 
     /**

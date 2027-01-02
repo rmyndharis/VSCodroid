@@ -117,6 +117,13 @@ class ProcessManager internal constructor(
     private var endedWhenSilent: Process? = null
 
     /**
+     * How long the server that was last ended for its silence, or lost, had not answered: time its process
+     * lived and served nobody, which its uptime must not be credited with. See `NodeService.handleServerCrash`.
+     */
+    @Volatile
+    internal var silentForMs = 0L
+
+    /**
      * The epoch [healthWatchThread] was started for, guarded by [readinessLock]: [probeReadiness] can
      * publish readiness more than once for one run, and one watch is enough.
      */
@@ -2355,11 +2362,8 @@ class ProcessManager internal constructor(
      * tsserver's own `--max-old-space-size` from `typescript.tsserver.maxTsServerMemory`,
      * whose upstream default is 3072 with no reference to device RAM, and
      * tsserver is forked by the Extension Host so nothing here is on its path.
-     * On devices with RAM <= 4 GB (or `isLowRamDevice == true`), setup derives a
-     * proportional cap via [tsServerMemoryCeilingMb] (`256` on low-RAM devices,
-     * `clamp(totalRamMb / 8, 256, 512)` on <= 4096 MB) and writes it into
-     * `Machine/settings.json` unless the user has already configured that key;
-     * devices above 4 GB retain upstream's 3072 default.
+     * [tsServerMemoryCeilingMb] derives a limit from the RAM instead, and `server.js`
+     * makes it the default of that setting, which a value of the user's still overrides.
      */
     private fun heapCeilingForDevice(): Int = try {
         val am = context.getSystemService(ActivityManager::class.java)
@@ -2758,6 +2762,8 @@ class ProcessManager internal constructor(
                 readinessEpoch.get()
             }
             Logger.w(tag, "Adopted editor is gone or stopped answering; treating it as lost")
+            // One that lives is still the recorded one, and the start that follows would wait its silence out again.
+            reapRecordedEditorServer("it stopped answering", editorNote)
             synchronized(readinessLock) {
                 if (!isShuttingDown && readinessEpoch.get() == exitEpoch) {
                     onServerCrashed?.invoke(ADOPTED_SERVER_LOST)
@@ -2818,12 +2824,14 @@ class ProcessManager internal constructor(
     ): Thread = thread(name = name, isDaemon = true) {
         var misses = 0
         var silentSince = 0L
+        var answeredAt = nanoClock()
         try {
             while (owned()) {
                 Thread.sleep(watchIntervalMs)
                 if (!owned()) return@thread
                 if (answering()) {
                     misses = 0
+                    answeredAt = nanoClock()
                     continue
                 }
                 misses++
@@ -2835,6 +2843,7 @@ class ProcessManager internal constructor(
                     }
                     continue
                 }
+                silentForMs = TimeUnit.NANOSECONDS.toMillis(nanoClock() - answeredAt)
                 lost()
                 return@thread
             }
@@ -3301,20 +3310,33 @@ internal fun heapCeilingMb(totalRamMb: Long, isLowRam: Boolean, requestedMb: Int
 }
 
 /**
- * Proportional `typescript.tsserver.maxTsServerMemory` ceiling (in MB) for devices
- * with at most 4 GB of RAM, or `null` when upstream's default (3072 MB) should stand.
+ * The default of `typescript.tsserver.maxTsServerMemory` (in MB) on a device with this
+ * much RAM, or `null` where upstream's own, 3072, should stand: an eighth of the RAM up
+ * to 4 GB, and a third above it.
  *
- * `typescript-language-features` spawns up to two `tsserver.js` processes (semantic
- * and syntax) passing `--max-old-space-size=<maxTsServerMemory>`. Keeping each
- * capped at `clamp(T / 8, 256, 512)` on <= 4096 MB devices (and `256` when
- * `isLowRam` is true) prevents two 3072 MB V8 heaps from triggering Android's LMK
- * alongside the editor server isolates.
+ * `typescript-language-features` runs up to two `tsserver.js` processes with it as their
+ * `--max-old-space-size`. The low-memory killer does not know them, only the app: a
+ * tsserver that fills the RAM costs the person every other app, the keyboard and the
+ * launcher, and then the editor. One that reaches its own limit is started again, and
+ * the extension says so, with a button for the setting.
+ *
+ * Measured on API 36 emulators with part of the RAM filled, as other apps do, and a
+ * project that fills any limit. At 3072 the app was killed on the one that reports 5485
+ * MB. On the one that reports 7351 its page was, behind a browser, until it was no longer
+ * reopened. At a third neither was, in front or behind the browser, also with a project
+ * that stays just below the limit. The second still holds the 5,000 files of VS Code's
+ * editor and platform, which need about 2400: a quarter would not. The one that reports
+ * 11072 lost nothing at 3072, in front.
+ *
+ * With the editor open, the one that reports 3625 has about 1 GB left, so a third is too
+ * much there. An eighth holds an ordinary project: React with MUI, Next.js, and NestJS
+ * with the AWS SDK each worked with 453. Nothing between 3625 and 5485 was measured.
  */
 internal fun tsServerMemoryCeilingMb(totalRamMb: Long, isLowRam: Boolean): Int? {
     if (isLowRam) return HEAP_CEILING_MIN_MB
     if (totalRamMb <= 0) return null
     if (totalRamMb <= 4096L) return (totalRamMb / 8L).coerceIn(256L, 512L).toInt()
-    return null
+    return (totalRamMb / 3L).takeIf { it < 3072L }?.toInt()
 }
 
 /** Reads device RAM via [ActivityManager] and returns [tsServerMemoryCeilingMb], or `null` if unreadable. */

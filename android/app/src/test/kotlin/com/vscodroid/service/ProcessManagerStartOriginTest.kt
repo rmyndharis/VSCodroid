@@ -1,6 +1,7 @@
 package com.vscodroid.service
 
 import android.content.Context
+import com.vscodroid.util.EditorPortLock
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.util.PortFinder
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.net.InetAddress
@@ -34,6 +36,7 @@ import java.util.concurrent.TimeUnit
  * right before `ProcessBuilder.start()`, and releases a newly bound away origin on
  * spawn failure.
  */
+@ExtendWith(EditorPortLock::class)
 class ProcessManagerStartOriginTest {
 
     @TempDir

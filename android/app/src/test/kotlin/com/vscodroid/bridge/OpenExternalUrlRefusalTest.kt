@@ -136,7 +136,7 @@ class OpenExternalUrlRefusalTest {
     }
 
     /**
-     * [AuthTabWindow] is an object, this suite runs in one JVM, and the cases here
+     * [AuthTabWindow] is an object, the classes share a JVM, and the cases here
      * write to it through the real bridge. Handing the ids back means whatever
      * runs next reads what it would have read had this class not existed; mockk's
      * own cleanup covers mocks, not state a test wrote through a real API.

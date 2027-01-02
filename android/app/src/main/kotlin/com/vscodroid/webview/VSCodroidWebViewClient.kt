@@ -52,8 +52,6 @@ import java.net.URLDecoder
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Paths
-import java.util.Collections
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -1203,15 +1201,6 @@ class VSCodroidWebViewClient(
     // Kotlin class with a primary constructor.
 
     private val tag = "WebViewClient"
-    private val observedStaticPrefixes = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
-
-    internal fun observedStaticPrefixes(): Set<String> = observedStaticPrefixes.toSet()
-
-    internal fun recordStaticPrefix(prefix: String) {
-        if (isValidServerPathPrefix(prefix) && observedStaticPrefixes.size < MAX_TRACKED_PREFIXES) {
-            observedStaticPrefixes.add(prefix)
-        }
-    }
 
     data class AuthPage(val view: WebView, val generation: Long, val origin: String)
     private var authPage: AuthPage? = null
@@ -1352,12 +1341,10 @@ class VSCodroidWebViewClient(
         // chooses to offer, and the request is what reaches the network. A frame under the static
         // path is the extension host's and loads.
         if (!request.isForMainFrame && localhost) {
-            val encodedPath = url.encodedPath
-            if (!isStaticPath(encodedPath)) {
+            if (!isStaticPath(url.encodedPath)) {
                 Logger.d(tag, "Refused to load a server path outside the static route in a frame")
                 return true
             }
-            staticPathPrefix(encodedPath)?.takeIf { '-' in it }?.let(::recordStaticPrefix)
         }
         if (localhost || (!request.isForMainFrame && isCdnRedirect(url))) {
             return false
@@ -1533,14 +1520,8 @@ class VSCodroidWebViewClient(
             // navigate to `/vscode-remote-resource?path=<workspace file>`; what stopped that was only the
             // cookie's SameSite=Lax, which holds for a navigation another site started and for nothing else.
             // Not logged with the path, which is the page's to choose.
-            if (!request.isForMainFrame) {
-                val encodedPath = request.url.encodedPath
-                if (isStaticPath(encodedPath)) {
-                    val fetchSite = headerValue(headers, "Sec-Fetch-Site")
-                    if (fetchSite == null || fetchSite.equals("same-origin", ignoreCase = true)) {
-                        staticPathPrefix(encodedPath)?.takeIf { '-' in it }?.let(::recordStaticPrefix)
-                    }
-                } else if (isPrefixedRootPath(encodedPath)) {
+            if (!request.isForMainFrame && !isStaticPath(request.url.encodedPath)) {
+                if (isPrefixedRootPath(request.url.encodedPath)) {
                     // Node's root handler answers `/<quality>-<commit>/` with a `Set-Cookie`
                     // lacking `Path`, which would plant a shadowing path-scoped `vscode-tkn`
                     // cookie if a subresource fetch reached it.
@@ -1595,7 +1576,6 @@ class VSCodroidWebViewClient(
             request, port, tokenWhileBound(port, connectionToken), rules.roots,
             rules.sensitive, openFolder, workspaceMembers = workspaceMembers,
             staticResourceRoots = rules.staticRoots,
-            onStaticSuccess = ::recordStaticPrefix,
         )
     }
 
@@ -1969,26 +1949,10 @@ class VSCodroidWebViewClient(
         /** The tokens the server keeps from its token file, which is what it writes itself. */
         private val CONNECTION_TOKEN_SHAPE = Regex("[0-9A-Za-z_-]+")
 
-        private const val MAX_TRACKED_PREFIXES = 16
         private val SERVER_PATH_PREFIX_SHAPE = Regex("[A-Za-z0-9._-]{1,80}")
 
         internal fun isValidServerPathPrefix(prefix: String): Boolean =
             prefix.isNotEmpty() && prefix != "." && prefix != ".." && SERVER_PATH_PREFIX_SHAPE.matches(prefix)
-
-        internal fun staticPathPrefix(encodedPath: String?): String? {
-            if (!isStaticPath(encodedPath)) return null
-            val prefix = encodedPath?.removePrefix("/")?.substringBefore('/') ?: return null
-            return prefix.takeIf(::isValidServerPathPrefix)
-        }
-
-        internal fun cdnPathPrefix(path: String?): String? {
-            val segments = path?.removePrefix("/")?.split("/", limit = 3) ?: return null
-            if (segments.size < 2) return null
-            val quality = segments[0]
-            val commit = segments[1]
-            if (quality.isEmpty() || commit.isEmpty()) return null
-            return "$quality-$commit".takeIf(::isValidServerPathPrefix)
-        }
 
         /**
          * Cookie value that expires any path-scoped `vscode-tkn` cookie at [path], preventing a
@@ -2514,7 +2478,6 @@ class VSCodroidWebViewClient(
             tokenWaitMs: Long = TOKEN_WAIT_MS,
             workspaceMembers: () -> List<String>? = { null },
             staticResourceRoots: List<String> = resourceRoots,
-            onStaticSuccess: ((String) -> Unit)? = null,
         ): WebResourceResponse? {
             val uri = request.url
             val host = uri.host ?: return null
@@ -2675,14 +2638,8 @@ class VSCodroidWebViewClient(
             // readiness: the connection is refused. The asset is lost
             // either way, so 404 costs nothing that null did not, and null would
             // send the page out to the real CDN for it.
-            return proxyToLocalhost(
-                withToken(localUrl, token),
-                method,
-                "$host${uri.path}",
-                onSuccess = onStaticSuccess?.let { record ->
-                    { cdnPathPrefix(path)?.let(record) }
-                },
-            ) ?: notFound("the local server did not answer")
+            return proxyToLocalhost(withToken(localUrl, token), method, "$host${uri.path}")
+                ?: notFound("the local server did not answer")
         }
 
         /**
@@ -3117,7 +3074,6 @@ class VSCodroidWebViewClient(
             url: String,
             method: String,
             logTag: String,
-            onSuccess: (() -> Unit)? = null,
         ): WebResourceResponse? {
             val normalizedMethod = method.uppercase()
             if (normalizedMethod != "GET" && normalizedMethod != "HEAD") {
@@ -3138,7 +3094,6 @@ class VSCodroidWebViewClient(
                 conn.requestMethod = normalizedMethod
 
                 val responseCode = conn.responseCode
-                if (responseCode in 200..299) onSuccess?.invoke()
                 val contentType = conn.contentType ?: guessMimeType(url)
 
                 // `url` has been through withToken() when it names our own server.

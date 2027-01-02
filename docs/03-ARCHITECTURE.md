@@ -233,7 +233,7 @@ owning extension is what frees a slot.
 - worker_threads have access to most Node.js APIs, and `bootstrap-fork` installs `process.send` over `parentPort`, so the hosted module still sees the IPC channel it was written against
 - The same file serves both shapes: in a real fork `isMainThread` is true and none of the bridge runs
 
-**Trade-off**: An Extension Host crash can take the server process with it, and a worker cannot be handed a socket over IPC, so `_canSendSocket` is forced off and the host connects back over a named pipe that the server bridges. The pipe path was never written to survive a reconnection, and on this platform it is the only path, so 0004 carries that half too: the host redoes the handshake on a fresh client socket instead of terminating with the old one, and extensions survive a dropped WebSocket. Mitigation for the rest: the watchdog in `ProcessManager` restarts the server, and readiness is re-probed before the WebView is navigated.
+**Trade-off**: An Extension Host crash can take the server process with it, and a worker cannot be handed a socket over IPC, so `_canSendSocket` is forced off and the host connects back over a named pipe that the server bridges. The pipe path was never written to survive a reconnection, and on this platform it is the only path, so 0004 carries that half too: the host redoes the handshake on a fresh client socket instead of terminating with the old one, and extensions survive a dropped WebSocket. Nor does a process the host forked see its parent go when the host ends, as its parent is the server: `assets/platform-fix.js` ends those with it. Mitigation for the rest: the watchdog in `ProcessManager` restarts the server, and readiness is re-probed before the WebView is navigated.
 
 **Implementation note**: `patches/0004` is the change itself, and what it does to the socket and the reconnection path is described in [Technical Spec §6.1 The Patch Set](./04-TECHNICAL_SPEC.md#61-the-patch-set) alongside `patches/0003`, which does the same for the Pty Host.
 
@@ -322,8 +322,8 @@ owning extension is what frees a slot.
 **Rationale**:
 - On-demand packs keep the base module clear of the toolchains entirely. The constraint it is
   measured against is Play's 500 MB compressed cap on the base module, checked by
-  `scripts/check-bundle-size.py`; the last measurement, on the v1.11.0 AAB, was 199.6 MiB
-  compressed (659.3 MiB raw), and it moves with every VS Code bump, so re-measure from the
+  `scripts/check-bundle-size.py`; the last measurement, on the v1.14.2 AAB, was 147.4 MiB
+  compressed (428.8 MiB raw), and it moves with every VS Code bump, so re-measure from the
   AAB rather than quoting a figure
 - User selects needed languages during first-run, so only what they ask for is downloaded
 - `android/toolchain_ruby/build.gradle.kts`, `android/toolchain_java/build.gradle.kts`, `android/toolchain_cpp/build.gradle.kts`, `android/toolchain_codex/build.gradle.kts` and `android/toolchain_copilot/build.gradle.kts` each declare `dynamicDelivery { deliveryType.set("on-demand") }`, and `ToolchainRegistry.available` is the single list the picker and the manage screen read
@@ -469,7 +469,7 @@ flowchart TD
   D --> D9["libldmusl.so (musl loader)"]
   D --> D10["libexec-trampoline.so (starts a toolchain command)"]
   D --> D11["libclaude-launch.so, libseccomp-shim.so (start the Claude Code CLI)"]
-  D --> D12["libmove-noreplace.so (moves a device folder's kept copy to a free name)"]
+  D --> D12["libmove-noreplace.so (loaded by the app: moves a device folder's file to a free name, and asks who writes into one)"]
   B --> E["assets/"]
   E --> E1["vscode-reh/ (Code - OSS server, and the web client it serves)"]
   E --> E2["usr/lib/ (libpython3.x.so, ICU, OpenSSL, libc++_shared.so and the rest of Node's dependencies)"]
@@ -557,7 +557,7 @@ managers. Work that has to survive either belongs in a folder opened through the
 | Kotlin shell | Try-catch with user-facing error dialogs. Crash reporting. |
 | WebView | onRenderProcessGone → recreate WebView, reload server URL. Bounded: past three crashes in sixty seconds the view is still rebuilt but the editor is not reloaded, and a page offers the reload instead |
 | Node.js server | Process death → Kotlin detects via pid monitor → auto-restart |
-| Extension Host | worker_thread crash → restart thread, reload extensions |
+| Extension Host | worker_thread crash → end the language servers it forked, restart thread, reload extensions |
 | Terminal | bash exit or PTY failure → the tab reports it; one session per bash, so a failed one leaves the others running |
 | File operations | Node.js fs errors → propagate to VS Code UI as notifications |
 

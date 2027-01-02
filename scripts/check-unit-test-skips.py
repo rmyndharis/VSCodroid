@@ -7,7 +7,8 @@ import sys
 import xml.etree.ElementTree as ET
 
 
-MIN_TESTS = 100
+# Under the size of the suite, so that a filter left in the build is seen.
+MIN_TESTS = 7000
 
 PACK_SKIPS = {
     ("com.vscodroid.setup.ToolchainCppPackTest", name) for name in (

@@ -694,6 +694,23 @@ __vscodroid_pip_note() {
         )
     }
 
+    /** npm keeps a registry token in it, so the file that takes the old one's place has to outlast a power cut. */
+    @Test
+    fun `the npmrc is forced to the medium and gives up the NULs of an earlier power cut`() {
+        bundleNpm()
+        val token = "//registry.example/:_authToken=abc\n"
+        val npmrc = File(filesDir, "home/.npmrc").apply { writeText("script-shell=/old/bash\n" + token + String(CharArray(200))) }
+        val forced = textOfForcedFiles()
+
+        FirstRunSetup(context).createNpmWrappers()
+
+        assertEquals(
+            "script-shell=/data/app/~~hash==/com.vscodroid-hash==/lib/arm64/libbash.so\nos=android\n$token",
+            npmrc.readText(),
+        )
+        assertTrue(npmrc.readText() in forced, "the .npmrc was not forced")
+    }
+
     /**
      * Only the exact `os=android` line is the app's. npm reads a plain key given
      * twice as its last value, so an `os=` the user set is carried through below

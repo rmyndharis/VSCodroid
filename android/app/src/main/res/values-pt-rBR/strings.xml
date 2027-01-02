@@ -148,17 +148,21 @@
     <string name="workspace_trust_members">Ele também abre estas pastas, que ainda não foram consideradas confiáveis: %1$s</string>
     <string name="workspace_trust_inside">Ela contém estas pastas, que ainda não foram consideradas confiáveis e abrem com ela: %1$s</string>
     <string name="workspace_trust_files">Também executa estes arquivos de configuração de ~/projects, que ainda não foram considerados confiáveis: %1$s</string>
+    <string name="workspace_trust_above">Também pode executar estes arquivos e pacotes das pastas acima dela, que ainda não foram considerados confiáveis: %1$s</string>
     <string name="workspace_trust_links">Contém estes links, que levam a locais que ainda não foram considerados confiáveis: %1$s</string>
     <string name="workspace_trust_unchecked">Estas pastas são grandes demais ou não puderam ser lidas, então seus links não podem ser verificados: %1$s</string>
     <string name="workspace_trust_unreadable">Não é possível ler este arquivo de espaço de trabalho, então as pastas que ele abre não podem ser verificadas. Corrija o arquivo e abra-o novamente.</string>
     <string name="workspace_trust_title">Abrir a pasta %1$s?</string>
     <string name="workspace_trust_message">Abrir uma pasta pode executar código dos arquivos dentro dela, como a configuração do editor e do linter. Abra apenas pastas de fontes em que você confia.</string>
     <string name="workspace_trust_open">Confiar e abrir</string>
+    <string name="file_trust_title">Confiar nos arquivos em volta de %1$s?</string>
+    <string name="file_trust_message">Abrir este arquivo pode executar estes arquivos e pacotes da pasta dele e das pastas acima, que ainda não foram considerados confiáveis: %1$s\n\nConfie apenas no que vem de fontes em que você confia. Caso contrário, o arquivo é aberto sem extensões.</string>
+    <string name="file_trust_without_extensions">Abrir sem extensões</string>
     <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
          trusted arrived in `~/projects` while the editor had it open and a minute of tries could
          not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
          confirm before it closes, hold the page until the person acts. The tries go on. -->
-    <string name="projects_reload_waits">Uma pasta que ainda não foi considerada confiável chegou a ~/projects. O editor será recarregado para perguntar sobre ela assim que nada o impedir, como alterações não salvas. Para que a pergunta seja feita agora, salve suas alterações ou recarregue a janela.</string>
+    <string name="projects_reload_waits">Algo que ainda não foi considerado confiável chegou a ~/projects ou a uma pasta acima da que está aberta. O editor será recarregado para perguntar sobre isso assim que nada o impedir, como alterações não salvas. Para que a pergunta seja feita agora, salve suas alterações ou recarregue a janela.</string>
     <string name="tls_blocked_hostname">Acesso bloqueado a %1$s: o certificado é de outro nome de host.</string>
     <string name="tls_blocked_date">Acesso bloqueado a %1$s: certificado expirado ou ainda não válido.</string>
     <string name="tls_blocked_invalid">Acesso bloqueado a %1$s: falha ao validar o certificado.</string>
@@ -365,8 +369,6 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">Esta cópia local pode conter arquivos que nunca chegaram à pasta do dispositivo. Salve os arquivos necessários em outro lugar e pare de usar a cópia antes de continuar. A remoção não pode ser desfeita.</string>
-    <!-- Confirmation when every local file matches the device folder. -->
-    <string name="saf_mirror_clean_copy">Todos os arquivos desta cópia local correspondem aos da pasta do dispositivo. Removê-la libera espaço de armazenamento sem perder nenhum arquivo sincronizado.</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->
@@ -471,13 +473,6 @@
          folder did not open then: the notice of the failed switch has just called it
          unaffected, and sending these changes is what keeps that true. -->
     <string name="saf_switch_changes_unsent">%1$s: nem todas as alterações feitas enquanto outra pasta abria chegaram à pasta do dispositivo. Um arquivo salvo nesse momento é enviado quando você o salva novamente. Um arquivo excluído nesse momento pode voltar na próxima vez que a pasta for aberta, e uma pasta renomeada nesse momento mantém o nome antigo no dispositivo.</string>
-    <!-- A save made into a file just as a folder's open put the device's newer copy in its
-         place, which could not be copied out of the replaced file in full: a full disk, a quota
-         or an I/O error. The file now holds the device's version, and what was written of the
-         save, if anything, is the .local- copy beside it, which saf_local_copy_preserved names
-         too. One sentence for a copy cut short and for none at all: the person looks in the
-         same place either way. -->
-    <string name="saf_held_save_incomplete">%1$s: um salvamento feito enquanto a pasta abria não pôde ser mantido inteiro. O arquivo agora tem a versão da pasta do dispositivo. O que foi mantido do salvamento está ao lado, com .local- e um horário no nome.</string>
 
     <!-- The Toolchains toolbar's only icon-only control, and the app's only visible
          way back out of that screen. Without it a screen reader announces an
@@ -504,6 +499,11 @@
     <string name="toolchain_codex_description">Mecanismo do agente Codex para a extensão Codex e o comando codex</string>
     <string name="toolchain_copilot_description">Extensão GitHub Copilot Chat. Reinicie o servidor após instalar ou remover.</string>
     <string name="toolchain_copilot_restart_banner">Reinicie o servidor para aplicar as alterações do GitHub Copilot Chat.</string>
+    <!-- Said once on the splash screen, by the update that took GitHub Copilot Chat out of the app
+         or that needs another version of it than the one installed. The quoted words are the title
+         of the command in the bundled saf-bridge extension (package.nls*.json), as the palette
+         shows it in this language. -->
+    <string name="copilot_off_after_update">O GitHub Copilot Chat está desativado após esta atualização. Para usá-lo, execute \"VSCodroid: Gerenciar toolchains\" na Paleta de Comandos e instale-o ali.</string>
     <string name="toolchain_restart_server">Reiniciar servidor</string>
     <string name="toolchain_server_restarting">Reiniciando o servidor…</string>
 
@@ -771,7 +771,7 @@
     <string name="trackpad_action_right">Mover o cursor para a direita</string>
     <string name="trackpad_action_up">Mover o cursor para cima</string>
     <string name="trackpad_action_down">Mover o cursor para baixo</string>
-    <!-- Saving a file the editor downloaded. These three are the whole
+    <!-- Saving a file the editor downloaded. These are the whole
          user-visible outcome of the download feature, and they were written in
          Kotlin, so a values-xx/strings.xml could not reach any of them: the
          message is built into a local before it reaches the Toast, which is the
@@ -779,6 +779,7 @@
     <string name="download_saved">%1$s salvo</string>
     <string name="download_cancelled">Download cancelado</string>
     <string name="download_not_saved">Não foi possível salvar %1$s</string>
+    <string name="download_incomplete">%1$s pode estar incompleto. O conteúdo anterior está em %2$s</string>
     <string name="download_refused">Não foi possível salvar um download desta página</string>
 
     <!-- Stands in for a version the package manager would not report, the way

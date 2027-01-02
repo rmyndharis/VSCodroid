@@ -260,12 +260,16 @@ class WorkspaceMemoryTest {
             "rememberWorkspaceFolder must claim and update openWorkspaceFolder/openWorkspaceRoot before returning on !persist, and write KEY_LAST_FOLDER only afterwards"
         }
 
-        val initBridgeBody = withoutComments(body("initBridge"))
-        assertTrue(initBridgeBody.contains("if (rememberWorkspaceFolder(opened)) adoptWorkbenchFolder(opened)")) {
-            "onPageLoaded must persist the opened workspace folder once loading completes"
+        val loaded = withoutComments(body("initBridge")).substringAfter("onPageLoaded = { url ->")
+        assertTrue(loaded.trimStart().startsWith("followPage(url)")) {
+            "a page that finished loading is not followed, so nothing it has open is recorded"
         }
-        assertTrue(initBridgeBody.contains("rememberWorkspaceFolder(null)")) {
-            "onPageLoaded must persist the empty-window close once loading completes"
+        val followPageBody = withoutComments(body("followPage"))
+        assertTrue(followPageBody.contains("if (rememberWorkspaceFolder(opened)) adoptWorkbenchFolder(opened)")) {
+            "followPage must persist the opened workspace folder once loading completes"
+        }
+        assertTrue(followPageBody.contains("rememberWorkspaceFolder(null)")) {
+            "followPage must persist the empty-window close once loading completes"
         }
 
         val openSafBody = withoutComments(body("openSafFolder"))

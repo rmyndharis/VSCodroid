@@ -148,17 +148,21 @@
     <string name="workspace_trust_members">Er öffnet außerdem diese Ordner, denen Sie noch nicht vertraut haben: %1$s</string>
     <string name="workspace_trust_inside">Er enthält diese Ordner, denen Sie noch nicht vertraut haben und die mit ihm geöffnet werden: %1$s</string>
     <string name="workspace_trust_files">Er führt außerdem diese Konfigurationsdateien aus ~/projects aus, denen Sie noch nicht vertraut haben: %1$s</string>
+    <string name="workspace_trust_above">Er kann außerdem diese Dateien und Pakete aus den übergeordneten Ordnern ausführen, denen Sie noch nicht vertraut haben: %1$s</string>
     <string name="workspace_trust_links">Er enthält diese Links, die zu Orten führen, denen Sie noch nicht vertraut haben: %1$s</string>
     <string name="workspace_trust_unchecked">Diese Ordner sind zu groß oder konnten nicht gelesen werden, daher lassen sich ihre Links nicht prüfen: %1$s</string>
     <string name="workspace_trust_unreadable">Diese Arbeitsbereichsdatei kann nicht gelesen werden, daher lassen sich die Ordner, die sie öffnet, nicht prüfen. Korrigieren Sie die Datei und öffnen Sie sie erneut.</string>
     <string name="workspace_trust_title">Ordner %1$s öffnen?</string>
     <string name="workspace_trust_message">Beim Öffnen eines Ordners kann Code aus den darin enthaltenen Dateien ausgeführt werden, etwa die Konfiguration von Editor und Linter. Öffnen Sie nur Ordner aus vertrauenswürdigen Quellen.</string>
     <string name="workspace_trust_open">Vertrauen und öffnen</string>
+    <string name="file_trust_title">Den Dateien rund um %1$s vertrauen?</string>
+    <string name="file_trust_message">Beim Öffnen dieser Datei können diese Dateien und Pakete aus ihrem Ordner und den übergeordneten Ordnern ausgeführt werden, denen Sie noch nicht vertraut haben: %1$s\n\nVertrauen Sie nur dem, was aus vertrauenswürdigen Quellen stammt. Andernfalls wird die Datei ohne Erweiterungen geöffnet.</string>
+    <string name="file_trust_without_extensions">Ohne Erweiterungen öffnen</string>
     <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
          trusted arrived in `~/projects` while the editor had it open and a minute of tries could
          not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
          confirm before it closes, hold the page until the person acts. The tries go on. -->
-    <string name="projects_reload_waits">In ~/projects ist ein Ordner hinzugekommen, dem Sie noch nicht vertraut haben. Der Editor wird neu geladen, um danach zu fragen, sobald ihn nichts mehr daran hindert, etwa ungespeicherte Änderungen. Um sofort gefragt zu werden, speichern Sie Ihre Änderungen oder laden Sie das Fenster neu.</string>
+    <string name="projects_reload_waits">In ~/projects oder in einem Ordner über dem geöffneten ist etwas hinzugekommen, dem Sie noch nicht vertraut haben. Der Editor wird neu geladen, um danach zu fragen, sobald ihn nichts mehr daran hindert, etwa ungespeicherte Änderungen. Um sofort gefragt zu werden, speichern Sie Ihre Änderungen oder laden Sie das Fenster neu.</string>
     <string name="tls_blocked_hostname">Blockiert: Zertifikat von %1$s gilt für einen anderen Hostnamen.</string>
     <string name="tls_blocked_date">Blockiert: Zertifikat von %1$s abgelaufen oder noch nicht gültig.</string>
     <string name="tls_blocked_invalid">Blockiert: Zertifikat von %1$s konnte nicht geprüft werden.</string>
@@ -360,8 +364,6 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">Diese lokale Kopie kann Dateien enthalten, die den Geräteordner nie erreicht haben. Speichern Sie benötigte Dateien an einem anderen Ort und beenden Sie die Arbeit mit der Kopie, bevor Sie fortfahren. Das Entfernen kann nicht rückgängig gemacht werden.</string>
-    <!-- Confirmation when every local file matches the device folder. -->
-    <string name="saf_mirror_clean_copy">Alle Dateien in dieser lokalen Kopie stimmen mit dem Geräteordner überein. Durch das Entfernen wird Speicherplatz freigegeben, ohne dass synchronisierte Dateien verloren gehen.</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->
@@ -463,13 +465,6 @@
          folder did not open then: the notice of the failed switch has just called it
          unaffected, and sending these changes is what keeps that true. -->
     <string name="saf_switch_changes_unsent">%1$s: Nicht jede Änderung, die vorgenommen wurde, während ein anderer Ordner geöffnet wurde, hat den Geräteordner erreicht. Eine in dieser Zeit gespeicherte Datei wird gesendet, wenn Sie sie erneut speichern. Eine in dieser Zeit gelöschte Datei erscheint beim nächsten Öffnen möglicherweise wieder, und ein in dieser Zeit umbenannter Ordner behält auf dem Gerät seinen alten Namen.</string>
-    <!-- A save made into a file just as a folder's open put the device's newer copy in its
-         place, which could not be copied out of the replaced file in full: a full disk, a quota
-         or an I/O error. The file now holds the device's version, and what was written of the
-         save, if anything, is the .local- copy beside it, which saf_local_copy_preserved names
-         too. One sentence for a copy cut short and for none at all: the person looks in the
-         same place either way. -->
-    <string name="saf_held_save_incomplete">%1$s: Eine Speicherung während des Öffnens des Ordners konnte nicht vollständig behalten werden. Die Datei enthält jetzt die Version aus dem Geräteordner. Was von der Speicherung behalten wurde, liegt daneben, mit .local- und einer Uhrzeit im Namen.</string>
 
     <!-- The Toolchains toolbar's only icon-only control, and the app's only visible
          way back out of that screen. Without it a screen reader announces an
@@ -496,6 +491,11 @@
     <string name="toolchain_codex_description">Codex-Agent-Engine für die Codex-Erweiterung und den Befehl codex</string>
     <string name="toolchain_copilot_description">Erweiterung GitHub Copilot Chat. Starten Sie den Server nach dem Installieren oder Entfernen neu.</string>
     <string name="toolchain_copilot_restart_banner">Starten Sie den Server neu, um die Änderungen an GitHub Copilot Chat anzuwenden.</string>
+    <!-- Said once on the splash screen, by the update that took GitHub Copilot Chat out of the app
+         or that needs another version of it than the one installed. The quoted words are the title
+         of the command in the bundled saf-bridge extension (package.nls*.json), as the palette
+         shows it in this language. -->
+    <string name="copilot_off_after_update">GitHub Copilot Chat ist nach diesem Update ausgeschaltet. Um es zu verwenden, führen Sie \"VSCodroid: Toolchains verwalten\" über die Befehlspalette aus und installieren Sie es dort.</string>
     <string name="toolchain_restart_server">Server neu starten</string>
     <string name="toolchain_server_restarting">Server wird neu gestartet…</string>
 
@@ -759,7 +759,7 @@
     <string name="trackpad_action_right">Cursor nach rechts bewegen</string>
     <string name="trackpad_action_up">Cursor nach oben bewegen</string>
     <string name="trackpad_action_down">Cursor nach unten bewegen</string>
-    <!-- Saving a file the editor downloaded. These three are the whole
+    <!-- Saving a file the editor downloaded. These are the whole
          user-visible outcome of the download feature, and they were written in
          Kotlin, so a values-xx/strings.xml could not reach any of them: the
          message is built into a local before it reaches the Toast, which is the
@@ -767,6 +767,7 @@
     <string name="download_saved">%1$s gespeichert</string>
     <string name="download_cancelled">Download abgebrochen</string>
     <string name="download_not_saved">%1$s konnte nicht gespeichert werden</string>
+    <string name="download_incomplete">%1$s ist möglicherweise unvollständig. Der frühere Inhalt liegt in %2$s</string>
     <string name="download_refused">Download von dieser Seite konnte nicht gespeichert werden</string>
 
     <!-- Stands in for a version the package manager would not report, the way

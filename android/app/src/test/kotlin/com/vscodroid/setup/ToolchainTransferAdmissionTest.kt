@@ -153,9 +153,7 @@ class ToolchainTransferAdmissionTest {
         File(delivered, "$pack.json").writeText("""{"name":"ruby","installRoot":"usr/opt/ruby"}""")
         File(delivered, "usr/opt/ruby").mkdirs()
         File(delivered, "usr/opt/ruby/payload").writeText("payload")
-        ToolchainManager::class.java.getDeclaredMethod(
-            "installFromDirectory", String::class.java, File::class.java, java.lang.Boolean.TYPE,
-        ).apply { isAccessible = true }.invoke(installing, pack, delivered, false)
+        installing.installFromStaging(pack, delivered)
         assertTrue(installing.getInstalledToolchains().contains("ruby"))
         holdQueue(installing)
         installing.install("ruby")

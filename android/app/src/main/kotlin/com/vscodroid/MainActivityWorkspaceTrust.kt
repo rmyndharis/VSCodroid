@@ -9,12 +9,15 @@ import androidx.lifecycle.withStarted
 import com.vscodroid.util.AppNotices
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
+import com.vscodroid.webview.MAX_QUESTION_FOLDERS
+import com.vscodroid.webview.Opened
 import com.vscodroid.webview.QuestionAction
 import com.vscodroid.webview.WorkspaceGate
 import com.vscodroid.webview.WorkspaceQuestion
 import com.vscodroid.webview.questionAction
 import com.vscodroid.webview.questionFolderList
 import com.vscodroid.webview.questionName
+import com.vscodroid.webview.questionPathList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -90,9 +93,9 @@ internal fun MainActivity.showOwedWorkspaceQuestion(starting: Boolean = false) {
 /**
  * What the question about [question] says: why opening it can run code, and what opens with it that
  * nobody has trusted yet, named, since a yes covers it too: the folders (a workspace's members, or the
- * folders in the projects directory), the projects directory's configuration files, the links that lead
- * out of the folder, and the folders whose links could not all be checked. A workspace file that cannot
- * be read says that instead.
+ * folders in the projects directory), the projects directory's configuration files, what is run from the
+ * folders above, the links that lead out of the folder, and the folders whose links could not all be
+ * checked. A workspace file that cannot be read says that instead.
  */
 private fun MainActivity.workspaceQuestionMessage(question: WorkspaceQuestion): String {
     if (!question.readable) return getString(R.string.workspace_trust_unreadable)
@@ -102,7 +105,8 @@ private fun MainActivity.workspaceQuestionMessage(question: WorkspaceQuestion): 
         parts += getString(list, questionFolderList(question.members))
     }
     if (question.files.isNotEmpty()) parts += getString(R.string.workspace_trust_files, questionFolderList(question.files))
-    if (question.links.isNotEmpty()) parts += getString(R.string.workspace_trust_links, questionFolderList(question.links))
+    if (question.above.isNotEmpty()) parts += getString(R.string.workspace_trust_above, questionPathList(question.above))
+    if (question.links.isNotEmpty()) parts += getString(R.string.workspace_trust_links, questionPathList(question.links))
     if (question.unchecked.isNotEmpty()) parts += getString(R.string.workspace_trust_unchecked, questionFolderList(question.unchecked))
     return parts.joinToString("\n\n")
 }
@@ -159,6 +163,57 @@ internal fun MainActivity.askAboutDeviceFolder(copy: String, name: String, open:
 }
 
 /**
+ * Asks about the file at [path], which the page is about to open and which would bring what nobody trusted
+ * ([com.vscodroid.webview.WorkspaceTrust.untrustedAbove]): the question names it, a yes trusts what it
+ * named, and a no trusts nothing, so the page opens the file without the extensions. The page
+ * waits until it is told that the question is over ([tellPageAboutFile]), which it is after every answer and
+ * when there turns out to be nothing to ask about. A screen that is stopped asks once it starts again.
+ */
+internal fun MainActivity.askAboutFile(path: String) {
+    lifecycleScope.launch {
+        val asked = withContext(Dispatchers.IO) {
+            runCatching { workspaceTrust.untrustedAbove(path, alone = noFolderIsOpen()) }.getOrDefault(emptyList())
+        }.take(MAX_QUESTION_FOLDERS)
+        withStarted { if (asked.isEmpty()) tellPageAboutFile() else showFileQuestion(path, asked) }
+    }
+}
+
+/** Whether the page has no folder open, by the folders it published. Any thread. */
+internal fun MainActivity.noFolderIsOpen(): Boolean = workspaceResources.roots().isNullOrEmpty()
+
+/**
+ * The dialog of [askAboutFile]. One at a time: the page asks about one file after the other, so one still on
+ * screen is of a page that is gone, and goes without an answer. A yes looks again before the page is told,
+ * for what did not fit in one question or changed under it.
+ */
+private fun MainActivity.showFileQuestion(path: String, asked: List<Opened>) {
+    fileDialog?.setOnDismissListener(null)
+    fileDialog?.dismiss()
+    var trusted = false
+    val dialog = showWithReachableButtons(
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.file_trust_title, questionName(File(path).name, path)))
+            .setMessage(getString(R.string.file_trust_message, questionPathList(asked.map { it.name })))
+            .setPositiveButton(R.string.workspace_trust_open) { _, _ -> trusted = true }
+            .setNegativeButton(R.string.file_trust_without_extensions, null)
+    )
+    fileDialog = dialog
+    trackDialog(dialog) {
+        if (fileDialog === dialog) fileDialog = null
+        lifecycleScope.launch {
+            // Off the main thread: recording a folder follows its links, a read of the disk.
+            if (trusted) withContext(Dispatchers.IO) { asked.forEach { workspaceTrust.trustKey(it.key) } }
+            if (trusted) askAboutFile(path) else tellPageAboutFile()
+        }
+    }
+}
+
+/** Tells the page that the question about a file is over: it looks for itself what the answer was. */
+private fun MainActivity.tellPageAboutFile() {
+    webView?.evaluateJavascript("window.dispatchEvent(new Event('vscodroid-file-answered'))", null)
+}
+
+/**
  * Watches the projects directory for what arrives in it while this screen lives: a folder made or moved
  * there, a link put there, or a configuration file (the files `ProjectsConfigFiles` names), such as a
  * repository cloned in the terminal or a folder made in the Explorer. The page that is open does not go
@@ -198,13 +253,13 @@ internal fun MainActivity.watchProjectsDirectory() {
 }
 
 /**
- * Something arrived in the projects directory. Once arrivals settle ([PROJECTS_SETTLE_MS]: a clone or
+ * Something arrived in the projects directory, or above the open folder. Once arrivals settle ([PROJECTS_SETTLE_MS]: a clone or
  * `mkdir -p` makes several), the open page is reloaded if the gate would ask about it now
  * ([reloadIfOpenPageAsks]); an arrival while that check runs is checked after it.
  *
  * A reload can be refused: the editor vetoes leaving while it holds work it cannot yet recover, an edit
- * whose backup is not written yet (about a second after the last keystroke) or a save in flight. So the
- * reload waits while a key was pressed in an editor within [PROJECTS_IDLE_MS], and one refused all the
+ * whose backup is not written yet or a save in flight. So the reload waits while a key was pressed in an
+ * editor within [PROJECTS_IDLE_MS] or an edit has no backup yet ([editsLackBackup]), and one refused all the
  * same is marked so that the veto keeps the page with no dialog ([MainActivity.projectsReload]). While the
  * page would still ask it is checked again ([checkProjectsUntilSettled]), for as long as it would: a veto
  * that lasts, unsaved changes with hot exit off or `window.confirmBeforeClose` set to always, is the
@@ -265,7 +320,8 @@ internal suspend fun checkProjectsUntilSettled(
  * Reloads the page if it is the editor, not the gate's bare page, and the gate would ask about it now
  * ([WorkspaceGate.asksAbout], worked out off the main thread). `reload()`, as the return from a long
  * absence does: the gate sees that load as it sees every load. The reload is put off while a key was
- * pressed in an editor within [PROJECTS_IDLE_MS] ([editorTypedWithin]), and keeps the page, with no
+ * pressed in an editor within [PROJECTS_IDLE_MS] ([editorTypedWithin]) or an edit has no backup yet
+ * ([editsLackBackup]), and keeps the page, with no
  * dialog, when the editor vetoes leaving all the same. Answers whether the page still has to go: it was
  * reloaded, or it waits for the typing to pause.
  */
@@ -275,12 +331,12 @@ private suspend fun MainActivity.reloadIfOpenPageAsks(): Boolean {
     val rawQuery = page.substringBefore('#').substringAfter('?', "").ifEmpty { null }
     val target = WorkspaceGate.targetOf(rawQuery) ?: return false
     if (!withContext(Dispatchers.IO) { workspaceGate.asksAbout(page, target) } || webView?.url != page) return false
-    if (editorTypedWithin(PROJECTS_IDLE_MS)) {
-        Logger.i(tag, "A folder that is not trusted arrived in the projects directory; the reload waits for typing in an editor to pause")
+    if (editorTypedWithin(PROJECTS_IDLE_MS) || editsLackBackup() == true) {
+        Logger.i(tag, "Something that is not trusted would open with the page now; the reload waits for typing in an editor to pause")
         return webView?.url == page
     }
     if (webView?.url != page || !isWorkbenchUrl(page, serverPort)) return false
-    Logger.i(tag, "A folder that is not trusted arrived in the projects directory the editor has open; reloading, which asks")
+    Logger.i(tag, "Something that is not trusted would open with the page now; reloading, which asks")
     if (serverPort > 0) applyConnectionToken(serverPort)
     projectsReload.mark(SystemClock.elapsedRealtime())
     webView?.reload()
@@ -288,33 +344,75 @@ private suspend fun MainActivity.reloadIfOpenPageAsks(): Boolean {
 }
 
 /**
+ * Another app can put a configuration file in a folder above the open one, a browser's download for one,
+ * and the page that is open does not go through the gate again for it. The system does not report every
+ * such file to a watch of shared storage, so the folders above are looked at each time this window has the
+ * focus again, and what they hold that nobody trusted is asked about like an arrival in the projects
+ * directory ([projectsDirectoryChanged]). A download that ends while the editor has the focus waits for the
+ * next time.
+ */
+internal fun MainActivity.lookAboveOpenFolder() {
+    val page = webView?.url?.takeIf { isWorkbenchUrl(it, serverPort) && !workspaceGate.isHeldDocument(it) } ?: return
+    val target = WorkspaceGate.targetOf(page.substringBefore('#').substringAfter('?', "").ifEmpty { null }) ?: return
+    lifecycleScope.launch {
+        if (withContext(Dispatchers.IO) { workspaceGate.asksAboutAbove(target) }) projectsDirectoryChanged()
+    }
+}
+
+/** What [script] is in the page, or null where there is none or it gives no answer within [PAGE_ANSWER_TIMEOUT_MS]. */
+private suspend fun MainActivity.askPage(script: String): String? =
+    withTimeoutOrNull(PAGE_ANSWER_TIMEOUT_MS) {
+        suspendCancellableCoroutine { asked ->
+            val wv = webView ?: return@suspendCancellableCoroutine asked.resume(null)
+            wv.evaluateJavascript(script) { answer -> if (asked.isActive) asked.resume(answer) }
+        }
+    }
+
+/**
  * Whether a key was pressed in one of the page's editors within [ms], as the leave curtain notes it
  * (`window.__vscodroidEditorKeyAt`, [injectLeaveCurtain]). A page that noted none or gives no answer
- * within [EDITOR_TYPING_PROBE_TIMEOUT_MS] reads as not typing, and a veto still keeps it.
+ * reads as not typing, and a veto still keeps it.
  */
-private suspend fun MainActivity.editorTypedWithin(ms: Long): Boolean =
-    withTimeoutOrNull(EDITOR_TYPING_PROBE_TIMEOUT_MS) {
-        suspendCancellableCoroutine { asked ->
-            val wv = webView ?: return@suspendCancellableCoroutine asked.resume(false)
-            wv.evaluateJavascript(
-                "(function() { var at = window.__vscodroidEditorKeyAt; " +
-                    "return typeof at === 'number' ? performance.now() - at : -1; })()",
-            ) { answer ->
-                val since = answer?.toDoubleOrNull()
-                if (asked.isActive) asked.resume(since != null && since >= 0 && since < ms)
-            }
-        }
-    } ?: false
+private suspend fun MainActivity.editorTypedWithin(ms: Long): Boolean {
+    val since = askPage(
+        "(function() { var at = window.__vscodroidEditorKeyAt; " +
+            "return typeof at === 'number' ? performance.now() - at : -1; })()",
+    )?.toDoubleOrNull()
+    return since != null && since >= 0 && since < ms
+}
 
-internal suspend fun MainActivity.isEditorTypingRecent(ms: Long): Boolean = editorTypedWithin(ms)
+/**
+ * Whether an edit on the page has no backup of its present content, which the workbench then makes at once
+ * (`__vscodroidBackUpEdits`, patch 0065) and not seconds after the last change, ten of them for a notebook. Null
+ * where the page gives no answer or has no workbench.
+ */
+private suspend fun MainActivity.editsLackBackup(): Boolean? =
+    askPage("window.__vscodroidBackUpEdits && window.__vscodroidBackUpEdits()")?.toBooleanStrictOrNull()
 
-/** Bounds the typing probe so a frozen or wedged renderer cannot stall reloads or recovery. */
-private const val EDITOR_TYPING_PROBE_TIMEOUT_MS = 500L
+/**
+ * Returns once every edit on the page has its backup, or after [maxMs]. A page that gives no answer is not waited
+ * for: the workbench refuses to leave one that holds an edit with no backup. [atStop] nothing refuses, so an editor
+ * that gives no answer is asked again: the app closes, and the server, which writes a notebook's backup, ends.
+ */
+internal suspend fun MainActivity.awaitEditBackups(atStop: Boolean = false, maxMs: Long = EDIT_BACKUP_MAX_MS) {
+    withTimeoutOrNull(maxMs) {
+        while (editsLackBackup() ?: (atStop && workbenchLoaded)) delay(EDIT_BACKUP_POLL_MS)
+    }
+}
+
+/** The longest an edit's backup is waited for: by then the workbench has made a notebook's without being asked. */
+internal const val EDIT_BACKUP_MAX_MS = 10_500L
+
+/** How long the page is left alone between two questions about a backup that is being made. */
+private const val EDIT_BACKUP_POLL_MS = 200L
+
+/** Bounds a question to the page so a frozen or wedged renderer cannot stall reloads or recovery. */
+private const val PAGE_ANSWER_TIMEOUT_MS = 500L
 
 /** How long arrivals in the projects directory settle before the open page is checked. */
 internal const val PROJECTS_SETTLE_MS = 300L
 
-/** How long the reload waits after the last key pressed in an editor: past that edit's backup and auto save. */
+/** How long the reload waits after the last key pressed in an editor. */
 private const val PROJECTS_IDLE_MS = 2_000L
 
 /** How long the page waits to be checked again, after a refused reload or while typing goes on. */

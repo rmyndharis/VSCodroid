@@ -147,15 +147,7 @@ class SafPreOpenFailureBaselineTest {
 
     private fun seedBaseline(file: File, text: String) {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray())
-        val deviceStateClass = Class.forName("com.vscodroid.storage.DeviceState")
-        val ctor = deviceStateClass.getDeclaredConstructor(Pair::class.java, ByteArray::class.java, Long::class.javaPrimitiveType)
-            .apply { isAccessible = true }
-        val state = ctor.newInstance(deviceModified to deviceSize, digest, text.length.toLong())
-        @Suppress("UNCHECKED_CAST")
-        val map = SafSyncEngine::class.java.getDeclaredField("deviceSeen")
-            .apply { isAccessible = true }
-            .get(engine) as MutableMap<String, Any>
-        map[file.absolutePath] = state
+        engine.deviceSeen[file.absolutePath] = DeviceState(deviceModified to deviceSize, digest, text.length.toLong())
     }
 
     private fun save(file: File, text: String) {

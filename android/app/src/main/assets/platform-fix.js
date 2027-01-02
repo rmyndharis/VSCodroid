@@ -997,7 +997,8 @@ if (process.platform === 'android') {
   try {
     editorServer = !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(EDITOR_SERVER);
   } catch (e) { /* not a file, or no editor server here */ }
-  if (require('worker_threads').isMainThread && editorServer) {
+  var threads = require('worker_threads');
+  if (threads.isMainThread && editorServer) {
     endEarlierHub();
     // An engine the extension host started has no parent to wait for it once this process is gone. The app
     // stops the server with SIGTERM, which the server does not handle (it dies at once and runs no exit
@@ -1011,6 +1012,49 @@ if (process.platform === 'android') {
     };
     process.on('SIGTERM', onTerm);
     process.on('exit', endEarlierHub);
+  }
+
+  // The extension host and the terminal host are threads of the editor server, so a process one of them forked
+  // does not see its parent go when the host ends, whether of its memory limit or because it was stopped. The
+  // ESLint server, which looks for its parent, stayed as long as the server ran. A TypeScript server that is
+  // loading a project does not read that its channel closed, and loaded on beside the one the next host starts:
+  // with a large project the two took the memory of an emulator with that of an 8 GB phone, and Android ended the
+  // editor's page. So a host keeps what it forked in a table it shares with the main thread, which ends what is
+  // left there. A process without a channel, a git command say, is not in it and finishes, nor is a detached one.
+  var FORKED = 'vscodroid.forked';
+  if (threads.isMainThread && editorServer) {
+    // Pairs of a host's thread and a pid. With no pair free a process is not kept, and nothing ends it, as before.
+    var forked = new Int32Array(new SharedArrayBuffer(8 * 256));
+    threads.setEnvironmentData(FORKED, forked);
+    process.on('worker', function (worker) {
+      var thread = worker.threadId;
+      worker.on('exit', function () {
+        for (var i = 0; i < forked.length; i += 2) {
+          if (Atomics.load(forked, i) !== thread) continue;
+          try { process.kill(Atomics.load(forked, i + 1), 'SIGTERM'); } catch (e) { /* it has ended */ }
+          Atomics.store(forked, i, 0);
+        }
+      });
+    });
+  }
+  var table = threads.isMainThread ? undefined : threads.getEnvironmentData(FORKED);
+  if (table) {
+    var ChildProcess = childProcess.ChildProcess;
+    var startChild = ChildProcess.prototype.spawn;
+    ChildProcess.prototype.spawn = function (options) {
+      var result = startChild.apply(this, arguments);
+      // Without a pid it did not start, and pid 0 would be this process and all it belongs to.
+      if (!this.channel || !this.pid || options.detached) return result;
+      for (var i = 0; i < table.length; i += 2) {
+        // Taken with -1 first: the pid has to be there before the thread is.
+        if (Atomics.compareExchange(table, i, 0, -1) !== 0) continue;
+        Atomics.store(table, i + 1, this.pid);
+        Atomics.store(table, i, threads.threadId);
+        this.once('exit', function () { Atomics.store(table, i, 0); });
+        break;
+      }
+      return result;
+    };
   }
 
   var utilTypes = require('util').types;

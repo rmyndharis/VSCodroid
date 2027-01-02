@@ -59,7 +59,7 @@ class ConnectionCookieTest {
         every { CookieManager.getInstance() } returns manager
         every { manager.setCookie(any(), any()) } answers {
             cookies += firstArg<String>() to secondArg<String>()
-            order += "cookie"
+            if (firstArg<String>() == ROOT) order += "cookie"
         }
         mockkObject(AppNotices)
     }
@@ -127,8 +127,7 @@ class ConnectionCookieTest {
         every { service.getConnectionToken() } returns "second-token"
         load(screen)
 
-        val written = cookies.filter { it.second.startsWith("vscode-tkn=") }
-        assertEquals(listOf("http://127.0.0.1/", "http://127.0.0.1/"), written.map { it.first })
+        val written = cookies.filter { it.first == ROOT && it.second.startsWith("vscode-tkn=") }
         assertEquals(listOf("first-token", "second-token"), written.map { tokenOf(it.second) })
     }
 
@@ -192,6 +191,10 @@ class ConnectionCookieTest {
             .apply { isAccessible = true }.invoke(screen)
 
         assertEquals(listOf("cookie", "reload"), order, "the page was reloaded with the lapsed cookie")
-        assertEquals("resume-token", tokenOf(cookies.single { it.second.startsWith("vscode-tkn=") }.second))
+        assertEquals("resume-token", tokenOf(cookies.single { it.first == ROOT && it.second.startsWith("vscode-tkn=") }.second))
+    }
+
+    private companion object {
+        const val ROOT = "http://127.0.0.1/"
     }
 }

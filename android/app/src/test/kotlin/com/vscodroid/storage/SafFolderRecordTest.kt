@@ -116,6 +116,10 @@ class SafFolderRecordTest : SafInitialSyncTestBase() {
         assertEquals(setOf("e", "ab"), moved.names)
     }
 
+    /** Notes that the device was given the folder that stands at [path] in the mirror. */
+    private fun SafSyncEngine.noteMade(path: String) =
+        File(mirror, path).let { noteDeviceFolder(mirror, it, folderTags.ensure(it)) }
+
     @Test
     fun `a change noted to a mark with no folder section of this build is not written`() {
         deviceTree(mapOf("root" to listOf(Child("a.txt", contents = "A"))))
@@ -134,7 +138,7 @@ class SafFolderRecordTest : SafInitialSyncTestBase() {
         sortedMark.writeText("src\n")
         File(mirror, "fresh").mkdirs()
 
-        engine.noteDeviceFolder(mirror, File(mirror, "fresh"))
+        engine.noteMade("fresh")
 
         assertEquals("src\n", sortedMark.readText())
     }
@@ -157,13 +161,13 @@ class SafFolderRecordTest : SafInitialSyncTestBase() {
         val engine = sync()
         val end = checkNotNull(engine.folderLogEnd(record))
         File(mirror, "fresh").mkdirs()
-        engine.noteDeviceFolder(mirror, File(mirror, "fresh"))
+        engine.noteMade("fresh")
         sortedMark.appendText("+\ttorn")
 
         engine.writeDeviceFolders(record, mirror, emptyList(), end)
 
         File(mirror, "next").mkdirs()
-        engine.noteDeviceFolder(mirror, File(mirror, "next"))
+        engine.noteMade("next")
         assertEquals(setOf("fresh", "next"), engine.readDeviceFolders(record)?.names, "the unfinished note spoiled the next one")
     }
 
@@ -173,9 +177,9 @@ class SafFolderRecordTest : SafInitialSyncTestBase() {
         val engine = sync()
 
         File(mirror, "one").mkdirs()
-        engine.noteDeviceFolder(mirror, File(mirror, "one"))
+        engine.noteMade("one")
         File(mirror, "one/two").mkdirs()
-        engine.noteDeviceFolder(mirror, File(mirror, "one/two"))
+        engine.noteMade("one/two")
         engine.noteDeviceFolderMoved(mirror, File(mirror, "one"), File(mirror, "uno"))
 
         assertEquals(setOf("uno", "uno/two"), engine.readDeviceFolders(record)?.names)
@@ -267,7 +271,7 @@ class SafFolderRecordTest : SafInitialSyncTestBase() {
         val end = checkNotNull(engine.folderLogEnd(record))
 
         File(mirror, "fresh").mkdirs()
-        engine.noteDeviceFolder(mirror, File(mirror, "fresh"))
+        engine.noteMade("fresh")
 
         assertEquals(setOf("été"), engine.readDeviceFolders(record, end)?.names, "the note was read as part of the listing")
         assertEquals(setOf("été", "fresh"), engine.readDeviceFolders(record)?.names)
@@ -297,7 +301,7 @@ class SafFolderRecordTest : SafInitialSyncTestBase() {
             assertNull(engine.readDeviceFolders(record))
             assertNull(engine.folderLogEnd(record))
             File(mirror, "fresh").mkdirs()
-            engine.noteDeviceFolder(mirror, File(mirror, "fresh"))
+            engine.noteMade("fresh")
             assertTrue(Files.isSymbolicLink(sortedMark.toPath()), "read or append must leave symlink untouched")
             assertEquals("sentinel\n", outside.readText(), "folder record followed a symlinked .sorted mark")
 

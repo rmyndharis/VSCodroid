@@ -332,7 +332,7 @@ class SplashLaunchGuardTest {
      * The one pack status that neither settles nor can be asked about twice.
      *
      * REQUIRES_USER_CONFIRMATION is Play holding a metered download until the
-     * app puts its cellular-data question, and `showCellularDataConfirmation`
+     * app puts its cellular-data question, and `showConfirmationDialog`
      * needs a live Activity to put it in. The queue outlives this screen, so a
      * pack reaching that status after Back was asking a window that is gone: the
      * call fails and is only logged, `isTerminalPackStatus` answers false, and

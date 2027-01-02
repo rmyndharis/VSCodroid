@@ -152,8 +152,10 @@ class MirrorLookupTest {
 
         val callback = lines.indexOfFirst { it.carriesLive("onPageLoaded = { url ->") }
         assertTrue(callback >= 0, "the page-load callback was renamed or removed")
+        assertTrue(lines[callback + 1].carriesLive("followPage(url)"), "the page-load callback does not follow the page")
+        val follow = lines.indexOfFirst { it.carriesLive("private fun followPage(") }
         assertTrue(
-            (callback until minOf(callback + 12, lines.size))
+            (follow until minOf(follow + 14, lines.size))
                 .any { lines[it].carriesLive("adoptWorkbenchFolder(") },
             "nothing reconciles the watcher when the workbench opens a folder itself, " +
                 "so edits to it stay in the mirror and never reach the device",

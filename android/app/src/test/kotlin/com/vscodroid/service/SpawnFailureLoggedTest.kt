@@ -1,6 +1,7 @@
 package com.vscodroid.service
 
 import android.content.Context
+import com.vscodroid.util.EditorPortLock
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import io.mockk.Runs
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 
@@ -33,6 +35,7 @@ import java.io.File
  * and the file is read back. What it must say is the class of the failure and the program that
  * could not be run, which is what tells a missing binary from a refused one.
  */
+@ExtendWith(EditorPortLock::class)
 class SpawnFailureLoggedTest {
 
     @TempDir

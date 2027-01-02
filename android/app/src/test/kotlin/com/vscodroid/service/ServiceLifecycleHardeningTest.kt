@@ -4,6 +4,7 @@ import android.app.Notification
 import android.content.Context
 import android.content.Intent
 import androidx.core.app.ServiceCompat
+import com.vscodroid.util.EditorPortLock
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.util.PortFinder
@@ -30,6 +31,7 @@ import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
+import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.io.IOException
@@ -61,6 +63,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.concurrent.thread
 
+@ExtendWith(EditorPortLock::class)
 class ServiceLifecycleHardeningTest {
 
     @TempDir
@@ -121,6 +124,7 @@ class ServiceLifecycleHardeningTest {
         every { service["launchServer"]() } answers { events += "launchServer" }
         every { service.stopSelf() } answers { events += "stopSelf" }
         every { service.onServerStopped } returns { events += "told" }
+        every { service.awaitEditBackups } returns null
     }
 
     @AfterEach

@@ -618,8 +618,8 @@ class ToolchainDigestInstallTest {
      * Claimed as a reader of that copy it was declined and reported UNKNOWN after the
      * download had already been paid for.
      *
-     * NEGATIVE CONTROL: pass `readsDeliveredPack = true` from `downloadViaHttp` and
-     * this ends on UNKNOWN with nothing recorded.
+     * NEGATIVE CONTROL: claim the pack with `claimPack` in `installFromStagingOutcome`,
+     * as for a delivered one, and this ends on UNKNOWN with nothing recorded.
      */
     @Test
     fun `a zip install is not held up by a removal of Play's copy of the pack`() {

@@ -200,10 +200,9 @@ open class SafUnclaimedDepartureTest {
             FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "old"), mirror, device.treeUri,
         )
         windowCloses()
-        Thread.sleep(600)
 
+        assertTrue(awaitTrue { device.exists("new/a.txt") }, "the folder is not on the device where the mirror has it")
         assertTrue(device.deleteCalls.isEmpty(), "a folder that had only been renamed was deleted on the device")
-        assertTrue(device.exists("old/a.txt"), "the device lost the folder before the second half of its rename was handled")
         assertTrue(refused.isEmpty() && kept.isEmpty(), "told of a delete nobody asked for")
     }
 
@@ -302,7 +301,7 @@ open class SafUnclaimedDepartureTest {
             thread {
                 engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "new"), mirror, device.treeUri)
             }.join(5_000)
-            false
+            null
         }
         assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
         engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "old"), mirror, device.treeUri)
@@ -338,7 +337,7 @@ open class SafUnclaimedDepartureTest {
             thread {
                 engine.handleMirrorEvent(FileObserver.MOVED_TO or SafSyncEngine.IN_ISDIR, File(mirror, "new"), mirror, device.treeUri)
             }.join(5_000)
-            false
+            null
         }
         assertTrue(File(mirror, "old").renameTo(File(mirror, "new")))
         engine.handleMirrorEvent(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "old"), mirror, device.treeUri)
@@ -469,6 +468,21 @@ open class SafUnclaimedDepartureTest {
         assertTrue(device.exists("ghost/a.txt") && device.deleteCalls.isEmpty())
     }
 
+    /** One made and moved out again before it was watched: said to be refused, it sent the person to look for nothing. */
+    @Test
+    fun `a folder whose identity is unknown is not told of where the device holds nothing at its name`() {
+        device.addFile("dir/a.txt", "A")
+        watching()
+        assertTrue(File(mirror, "ghost").mkdir())
+
+        leavesTheMirror("ghost")
+        leavesTheMirror("dir")
+        windowCloses()
+
+        assertTrue(awaitTrue { !device.exists("dir") }, "setup: the departure after it was not taken up")
+        assertTrue(refused.isEmpty(), "told that the device would not delete $refused, which it does not hold")
+    }
+
     @Test
     fun `a folder holding documents the open never read is kept, and said so`() {
         device.addFile("dir/a.txt", "A")
@@ -485,7 +499,7 @@ open class SafUnclaimedDepartureTest {
     }
 
     @Test
-    fun `a folder holding no file, renamed with the second half lost, is kept for a rescan and not deleted`() {
+    fun `a folder holding no file, renamed with the second half lost, is renamed on the device and not deleted`() {
         engine.folderTags = FakeFolderTags()
         device.addDir("old/inner")
         watching()
@@ -495,9 +509,8 @@ open class SafUnclaimedDepartureTest {
             FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, File(mirror, "old"), mirror, device.treeUri,
         )
         windowCloses()
-        Thread.sleep(600)
 
-        assertTrue(device.exists("old/inner"), "the folder moved was deleted on the device")
+        assertTrue(awaitTrue { device.exists("new/inner") }, "the folder is not on the device where the mirror has it")
         assertTrue(device.deleteCalls.isEmpty(), "a delete was sent for a folder that was moved")
     }
 

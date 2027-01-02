@@ -5,6 +5,7 @@ import android.os.StatFs
 import com.google.android.play.core.assetpacks.AssetPackManager
 import com.google.android.play.core.assetpacks.AssetPackManagerFactory
 import com.vscodroid.util.Logger
+import com.vscodroid.util.StorageManager
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -13,8 +14,11 @@ import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
+import io.mockk.unmockkObject
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -336,5 +340,41 @@ class ToolchainInterruptedInstallTest {
             "the launch repair never reclaimed the interrupted install, so the pass " +
                 "exists and nothing calls it",
         )
+    }
+
+    /** The kill met by a removal: the record goes last, so it still names a toolchain whose files are going. */
+    @Test
+    fun `a removal the system stopped part-way is finished at the next launch`() {
+        record("""[{"name":"java","installRoot":"usr/opt/java"},{"name":"ruby"}]""")
+        val tree = plantTree("usr/opt/java")
+        mockkObject(StorageManager)
+        every { StorageManager.deleteRecursive(any(), any()) } throws ThreadDeath()
+
+        assertThrows(ThreadDeath::class.java) { ToolchainUninstaller(manager()).uninstallSync("java") }
+        unmockkObject(StorageManager)
+        val next = manager()
+        next.repairInstalledToolchains()
+        awaitLaunchPass(next)
+
+        assertEquals(listOf("ruby"), next.getInstalledToolchains(), "it still shows as installed, with its files going")
+        assertFalse(tree.exists(), "the rest of the files stayed")
+    }
+
+    /** The person was told that this one failed, so nothing goes later on its own. */
+    @Test
+    fun `a removal that could take nothing is not tried again at the next launch`() {
+        record("""[{"name":"java","installRoot":"usr/opt/java"}]""")
+        val tree = plantTree("usr/opt/java")
+        mockkObject(StorageManager)
+        every { StorageManager.deleteRecursive(any(), any()) } returns 0L
+
+        ToolchainUninstaller(manager()).uninstallSync("java")
+        unmockkObject(StorageManager)
+        val next = manager()
+        next.repairInstalledToolchains()
+        awaitLaunchPass(next)
+
+        assertEquals(listOf("java"), next.getInstalledToolchains())
+        assertTrue(File(tree, "bin/payload").isFile, "a removal the person was told had failed ran at the next launch")
     }
 }

@@ -174,8 +174,14 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
             }
         }
 
+        // Said in the record before the first file goes, so that a removal the process does not live to finish
+        // is finished by the next launch. A full disk refuses the write, and the removal is what frees it.
+        manifestObj.put(ToolchainManager.KEY_REMOVING, true)
+        manager.writeStateFile(state)
         val outcome = removeToolchainFiles(name, manifestObj, state, requireBaseLibListing = true)
         if (outcome == RemovalOutcome.UNCHANGED) {
+            manifestObj.remove(ToolchainManager.KEY_REMOVING)
+            manager.writeStateFile(state)
             return UninstallOutcome(packName, null) { manager.failRemovalState(packName) }
         }
 
@@ -844,7 +850,8 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
     }
 
     /**
-     * Removes a toolchain the app no longer offers.
+     * Removes a toolchain the app no longer offers, and finishes a removal that was cut short
+     * ([ToolchainManager.KEY_REMOVING]): its record would go on showing it as installed with its files gone.
      */
     fun removeRetiredToolchainsSync() {
         val outcomes = synchronized(ToolchainManager.stateLock) {
@@ -870,5 +877,9 @@ internal class ToolchainUninstaller(private val manager: ToolchainManager) {
                 }
             }
         }
+        val installed = manager.readStateFile()
+        (0 until installed.length()).mapNotNull { installed.optJSONObject(it) }
+            .filter { it.optBoolean(ToolchainManager.KEY_REMOVING) }
+            .forEach { uninstallSync(it.optString("name")) }
     }
 }

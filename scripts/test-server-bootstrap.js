@@ -1197,7 +1197,7 @@ async function exitingBootstrapPreservesReplacementNote() {
     // pack is linked under extensions/copilot, the next server start replaces the
     // existing vscodroid-copilot-availability block in place so AI chat features
     // re-enable without re-extracting assets, and switches back when removed.
-    const evalCopilotDefault = (htmlText, initialDefaults = {}) => {
+    const evalDefaults = (htmlText, marker, initialDefaults) => {
         const scripts = [...htmlText.matchAll(/<script(?: nonce="\{\{WORKBENCH_SCRIPT_NONCE\}\}")?>\n([\s\S]*?)\n\t\t<\/script>/g)]
             .map((m) => m[1]);
         assert.strictEqual(scripts.length, 7, `expected 7 scripts after toggle, got ${scripts.length}`);
@@ -1206,13 +1206,15 @@ async function exitingBootstrapPreservesReplacementNote() {
             getAttribute: () => JSON.stringify(cfg),
             setAttribute: (_name, value) => { cfg = JSON.parse(value); },
         };
-        const copilotScript = scripts.find((b) => b.includes('vscodroid-copilot-availability'));
-        assert.ok(copilotScript, 'missing vscodroid-copilot-availability script');
-        new Function('document', copilotScript)({ // eslint-disable-line no-new-func
+        const script = scripts.find((b) => b.includes(marker));
+        assert.ok(script, `missing ${marker} script`);
+        new Function('document', script)({ // eslint-disable-line no-new-func
             getElementById: (id) => (id === 'vscode-workbench-web-configuration' ? el : null),
         });
-        return cfg.configurationDefaults['chat.disableAIFeatures'];
+        return cfg.configurationDefaults;
     };
+    const evalCopilotDefault = (htmlText, initialDefaults = {}) =>
+        evalDefaults(htmlText, 'vscodroid-copilot-availability', initialDefaults)['chat.disableAIFeatures'];
 
     const copilotPkg = path.join(dir, 'vscode-reh', 'extensions', 'copilot', 'package.json');
     fs.mkdirSync(path.dirname(copilotPkg), { recursive: true });
@@ -1231,6 +1233,25 @@ async function exitingBootstrapPreservesReplacementNote() {
     const pageWithoutPack = fs.readFileSync(pagePath, 'utf8');
     assert.strictEqual(evalCopilotDefault(pageWithoutPack), true,
         'removing extensions/copilot must restore chat.disableAIFeatures default to true');
+
+    // The TypeScript server's memory limit, where the app has one for the RAM. A default, so
+    // that a limit the person sets wins; without one the extension reads the default of
+    // its old name, and the Settings editor shows that of the new one.
+    const tsServerLimits = ['js/ts.tsserver.maxMemory', 'typescript.tsserver.maxTsServerMemory'];
+    const limitsOf = (htmlText, given = {}) => {
+        const defaults = evalDefaults(htmlText, CONFIGURATION_DEFAULTS_MARKER, given);
+        assert.strictEqual(defaults[SECONDARY_SIDE_BAR], 'hidden', 'the side bar default was lost');
+        return tsServerLimits.map((key) => defaults[key]);
+    };
+    assert.deepStrictEqual(limitsOf(pageWithoutPack), [undefined, undefined],
+        'the page of a device with enough RAM must leave the limit to upstream');
+    fs.writeFileSync(pagePath, page(anchor));
+    const small = boot(dir, { ...UNTITLED_WORKSPACES_ENV, VSCODROID_TSSERVER_MEMORY_MB: '384' });
+    assert.strictEqual(small.status, 0, `boot with a TypeScript memory limit failed:\n${small.output}`);
+    const smallPage = fs.readFileSync(pagePath, 'utf8');
+    assert.deepStrictEqual(limitsOf(smallPage), [384, 384], 'the page was not given the TypeScript memory limit');
+    assert.deepStrictEqual(limitsOf(smallPage, { 'js/ts.tsserver.maxMemory': 900 }), [900, 384],
+        'a default the page already carries must stay');
     fs.rmSync(dir, { recursive: true, force: true });
 }
 
@@ -2448,6 +2469,135 @@ for (const value of ['', 'files/untitled-workspaces']) {
     );
 
     fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// The same three files have to outlast a power cut as well as a kill. The bytes of a file
+// renamed into place unflushed can still be in memory when the phone goes off, and it then
+// comes back empty or full of NULs: a product.json like that ends every start from then on.
+// So each is flushed before its rename, and a start that would write what is there writes
+// nothing, which leaves the file out of the way of the next power cut.
+{
+    const anchor =
+        '<meta id="vscode-workbench-web-configuration" data-settings="{{WORKBENCH_WEB_CONFIGURATION}}">';
+    const dir = fs.realpathSync(fixture(UPSTREAM));
+    const rehDir = path.join(dir, 'vscode-reh');
+    const workbenchDir = path.join(rehDir, 'out', 'vs', 'code', 'browser', 'workbench');
+    fs.mkdirSync(workbenchDir, { recursive: true });
+    const files = [
+        path.join(rehDir, 'product.json'),
+        path.join(workbenchDir, 'workbench.html'),
+        path.join(workbenchDir, 'callback.html'),
+    ];
+    fs.writeFileSync(files[1], ['<html>', '\t<head>', `\t\t${anchor}`, '\t</head>', '</html>', ''].join('\n'));
+    fs.writeFileSync(files[2], "<script>location.href = 'intent://callback?data=1#Intent;scheme=vscodroid;end';</script>\n");
+    // Says of each rename whether the file it moves was flushed first.
+    const watcher = path.join(dir, 'watch-renames.js');
+    fs.writeFileSync(watcher, `
+        const fs = require('fs');
+        const { openSync, fsyncSync, renameSync } = fs;
+        const opened = new Map();
+        const flushed = new Set();
+        fs.openSync = (file, ...rest) => { const fd = openSync(file, ...rest); opened.set(fd, String(file)); return fd; };
+        fs.fsyncSync = (fd) => { fsyncSync(fd); flushed.add(opened.get(fd)); };
+        fs.renameSync = (from, to) => {
+            process.stdout.write('RENAMED ' + flushed.has(String(from)) + ' ' + to + '\\n');
+            renameSync(from, to);
+        };
+    `);
+    const env = { ...UNTITLED_WORKSPACES_ENV, VSCODROID_PACKAGE: 'com.vscodroid', NODE_OPTIONS: `--require=${watcher}` };
+    const renames = (run) => run.output.split('\n').filter((line) => line.startsWith('RENAMED ') && files.some((f) => line.endsWith(` ${f}`)));
+
+    const first = boot(dir, env);
+    assert.strictEqual(first.status, 0, first.output);
+    for (const file of files) {
+        assert.ok(renames(first).some((line) => line.endsWith(` ${file}`)), `the first start did not write ${file}:\n${first.output}`);
+    }
+    assert.deepStrictEqual(
+        renames(first).filter((line) => !line.startsWith('RENAMED true ')), [],
+        'a file was renamed into place before its bytes were flushed',
+    );
+
+    const second = boot(dir, env);
+    assert.strictEqual(second.status, 0, second.output);
+    assert.deepStrictEqual(renames(second), [], 'a start with nothing to change wrote the files again');
+    fs.rmSync(dir, { recursive: true, force: true });
+}
+
+// The lists of installed extensions, one for the default profile and one for each named one.
+// The editor server writes them in place, so a kill or a power cut leaves one empty, cut short
+// or full of NULs. The server takes an empty one for a profile with nothing installed, and as
+// it starts it deletes what the gallery installed and no list names off the disk; one it cannot
+// parse leaves the editor without extensions. So a damaged list is written again from the
+// extensions on disk before the server reads it.
+{
+    const manifests = {
+        'acme.one-1.0.0-universal': { publisher: 'Acme', name: 'One', version: '1.0.0', __metadata: { installedTimestamp: 7 } },
+        'vscodroid.two-2.0.0': { publisher: 'vscodroid', name: 'two', version: '2.0.0' },
+        // Not extensions the server could list: one entry it refuses costs it the whole list.
+        'acme.damaged-1.0.0': '{"publisher": "acme", "na',
+        'acme.unversioned-1.0.0': { publisher: 'acme', name: 'unversioned' },
+        'acme.numbered-1.0.0': { publisher: 'acme', name: 'numbered', version: 1 },
+        'acme.null-1.0.0': 'null',
+        '.3f0c-half-unpacked': { publisher: 'acme', name: 'half', version: '1.0.0' },
+    };
+    const entry = JSON.stringify([{ identifier: { id: 'acme.one' }, version: '1.0.0', relativeLocation: 'acme.one-1.0.0-universal' }]);
+    const cases = [
+        ['an empty list', '', false],
+        ['a list of blanks', '\n \n', false],
+        ['a list of NULs', '\0'.repeat(300), false],
+        ['a list cut short', entry.slice(0, 40), false],
+        ['a list whose end came back as NULs', entry.slice(0, 40) + '\0'.repeat(40), false],
+        ['a list of nothing', '[]', true],
+        ['a list', entry, true],
+        ['a list behind a byte order mark', `\ufeff${entry}\n`, true],
+    ];
+    for (const [what, text, stays] of cases) {
+        // The stand-in for the editor server keeps what it found, before anything could change it.
+        const dir = fs.realpathSync(fixture(UPSTREAM, {
+            serverMain: "require('fs').cpSync(__dirname + '/../../at', __dirname + '/../../seen', { recursive: true });\n",
+        }));
+        const at = path.join(dir, 'at');
+        const extensionsDir = path.join(at, 'extensions');
+        for (const [name, manifest] of Object.entries(manifests)) {
+            fs.mkdirSync(path.join(extensionsDir, name), { recursive: true });
+            fs.writeFileSync(path.join(extensionsDir, name, 'package.json'), typeof manifest === 'string' ? manifest : JSON.stringify(manifest));
+        }
+        fs.mkdirSync(path.join(extensionsDir, 'acme.empty-1.0.0'));
+        fs.writeFileSync(path.join(extensionsDir, 'a-stray-file'), '');
+        for (const profile of ['damaged', 'whole', 'none']) fs.mkdirSync(path.join(at, 'data', 'User', 'profiles', profile), { recursive: true });
+        const lists = {
+            'extensions/extensions.json': text,
+            'data/User/profiles/damaged/extensions.json': text,
+            'data/User/profiles/whole/extensions.json': '[]',
+        };
+        for (const [list, body] of Object.entries(lists)) fs.writeFileSync(path.join(at, list), body);
+        const run = spawnSync(process.execPath, [
+            path.join(dir, 'server.js'), `--extensions-dir=${extensionsDir}`, `--user-data-dir=${path.join(at, 'data')}`,
+        ], { encoding: 'utf8', timeout: 20_000 });
+        assert.strictEqual(run.status, 0, `${what} stopped the start:\n${run.stdout}${run.stderr}`);
+        for (const [list, body] of Object.entries(lists)) {
+            const seen = fs.readFileSync(path.join(dir, 'seen', list), 'utf8');
+            if (stays || body === '[]') {
+                assert.strictEqual(seen, body, `${what}: ${list} was changed`);
+                continue;
+            }
+            assert.deepStrictEqual(JSON.parse(seen), [
+                {
+                    identifier: { id: 'acme.one' }, version: '1.0.0', relativeLocation: 'acme.one-1.0.0-universal',
+                    location: { $mid: 1, path: path.join(extensionsDir, 'acme.one-1.0.0-universal'), scheme: 'file' },
+                    metadata: { installedTimestamp: 7 },
+                },
+                {
+                    identifier: { id: 'vscodroid.two' }, version: '2.0.0', relativeLocation: 'vscodroid.two-2.0.0',
+                    location: { $mid: 1, path: path.join(extensionsDir, 'vscodroid.two-2.0.0'), scheme: 'file' },
+                    // The app's own: without this the Extensions view offers to uninstall it.
+                    metadata: { isBuiltin: true },
+                },
+            ], `${what}: the server started on ${list} without the extensions on disk`);
+        }
+        assert.ok(!fs.existsSync(path.join(dir, 'seen/data/User/profiles/none/extensions.json')), 'a profile with no list of its own was given one');
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 }
 
 preloadRidesAsOneToken()

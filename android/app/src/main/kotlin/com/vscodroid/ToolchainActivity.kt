@@ -125,7 +125,7 @@ class ToolchainActivity : AppCompatActivity() {
      * That Play asked for a cellular-data confirmation while this screen was not
      * in front, so the question can be put when it comes back.
      *
-     * `showCellularDataConfirmation` puts a window up and needs a started
+     * `showConfirmationDialog` puts a window up and needs a started
      * Activity behind it. Dropping the request instead would leave the pack
      * waiting on an answer nobody is ever asked for: REQUIRES_USER_CONFIRMATION
      * is not a settled status, so [shouldReleaseSubscription] keeps listening,
@@ -140,6 +140,13 @@ class ToolchainActivity : AppCompatActivity() {
      * nothing. It dies with the screen.
      */
     private var confirmationDeferred = false
+
+    /**
+     * Packs held for Wi-Fi whose question has been put, or kept for the next start. That wait ends by
+     * itself once there is Wi-Fi, and [onStart] hears of it from Play each time, so without this a
+     * person who said no would be asked at every start.
+     */
+    private val askedAboutWifi = mutableSetOf<String>()
 
     /**
      * Re-asks the process what is downloading, because nothing tells this screen.
@@ -241,9 +248,14 @@ class ToolchainActivity : AppCompatActivity() {
                     // `outstanding` while the new download ran; a cancelled HTTP
                     // transfer holds the pack until it stops, so an Install tapped
                     // before that is refused. The card offers nothing until the end
-                    // draws it, in the states setCancelling names.
+                    // draws it, in the states setCancelling names, and no longer than a
+                    // few seconds for Play, which may report nothing at all.
                     val waiting = reportFollows && adapter.setCancelling(packName, transferId)
-                    if (!waiting) adapter.updateState(packName, AssetPackStatus.CANCELED, 0, transferId)
+                    if (!waiting) {
+                        adapter.updateState(packName, AssetPackStatus.CANCELED, 0, transferId)
+                    } else if (transferId == null) {
+                        grid.postDelayed({ adapter.endCancelWait(packName) }, CANCEL_REPORT_WAIT_MS)
+                    }
                 }
             }
         }
@@ -317,6 +329,10 @@ class ToolchainActivity : AppCompatActivity() {
             updateCopilotRestartBanner()
         }
 
+        if (status != AssetPackStatus.WAITING_FOR_WIFI) askedAboutWifi.remove(packName)
+        val needsAnswer = status == AssetPackStatus.REQUIRES_USER_CONFIRMATION ||
+            status == AssetPackStatus.WAITING_FOR_WIFI && askedAboutWifi.add(packName)
+
         // Everything past here puts something in front of whoever is looking at
         // the device, and that is no longer necessarily this screen. `onStop`
         // hands the Play Core subscription back only when nothing is outstanding,
@@ -332,7 +348,7 @@ class ToolchainActivity : AppCompatActivity() {
         // is both where the answer is authoritative and the only thread that may
         // ask it.
         if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            if (status == AssetPackStatus.REQUIRES_USER_CONFIRMATION) {
+            if (needsAnswer) {
                 confirmationDeferred = true
             } else if (isTerminalPackStatus(status)) {
                 confirmationDeferred = false
@@ -359,9 +375,7 @@ class ToolchainActivity : AppCompatActivity() {
                 this, getString(R.string.toolchain_already_installing), Toast.LENGTH_SHORT
             )
         }
-        if (status == AssetPackStatus.REQUIRES_USER_CONFIRMATION) {
-            askForCellularConfirmation()
-        }
+        if (needsAnswer) askForCellularConfirmation()
     }
 
     /**
@@ -686,6 +700,9 @@ internal fun shouldShowCopilotRestartBanner(
  */
 private const val DOWNLOAD_POLL_MS = 1_000L
 
+/** How long a card waits for Play to report a cancel this screen asked for. */
+private const val CANCEL_REPORT_WAIT_MS = 3_000L
+
 /**
  * Whether the Play Core subscription can be handed back now that [packName] has
  * reported [status], dropping that pack from [outstanding] once it has settled.
@@ -793,8 +810,8 @@ internal data class DownloadRefresh(val push: Boolean, val rereadInstalled: Bool
 /**
  * The decision behind `ToolchainActivity.refreshDownloads`, at file scope so it
  * can be tested without an Activity; this project's unit tests have no
- * Robolectric, the same reason [isTerminalPackStatus] and [isCurrentDownload]
- * live beside SplashActivity.
+ * Robolectric, the same reason [isTerminalPackStatus] lives beside
+ * SplashActivity.
  *
  * Two separate questions, and folding them into one would lose the cheaper half:
  * anything at all changing is worth a repaint, while only a pack leaving the map

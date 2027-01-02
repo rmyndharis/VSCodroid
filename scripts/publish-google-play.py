@@ -794,7 +794,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     symbols_size = validate_symbols_zip(args.symbols) if args.symbols is not None else None
 
     whatsnew_mod = _load_whatsnew_module()
-    release_notes, note_errors = whatsnew_mod.load_release_notes(args.whatsnew_dir)
+    release_notes, note_errors = whatsnew_mod.load_release_notes(args.whatsnew_dir, release_name)
     if note_errors:
         joined = "; ".join(note_errors)
         raise PlayUploadError(f"Invalid Play Store release notes in {args.whatsnew_dir}: {joined}")

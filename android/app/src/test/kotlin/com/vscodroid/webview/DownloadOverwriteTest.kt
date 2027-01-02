@@ -15,13 +15,17 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.FilterInputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.util.Base64
 import java.util.concurrent.Executor
+import kotlin.random.Random
 
 /**
  * That saving a download over a document the user already has replaces it whole,
@@ -50,6 +54,9 @@ class DownloadOverwriteTest {
 
         /** Set when the provider does not say how many blocks it occupies. */
         var occupiedUnknown = false
+
+        /** What a pipe has taken and commits after the next read. */
+        var pending: ByteArray? = null
 
         fun blocks(): Long = sparseOccupied ?: content.size.toLong()
     }
@@ -92,6 +99,30 @@ class DownloadOverwriteTest {
     /** Run when a written document is flushed, which is just before its length is checked. */
     private var beforeCheck: (() -> Unit)? = null
 
+    /** Set to make the next write to a document put half of it and then fail. */
+    private var writeFailsOnce = false
+
+    /** Set to make a pipe commit what it took only after the document is next read, as a provider's thread may. */
+    private var commitsLate = false
+
+    /** Set to make the first read of a document give no bytes, as a provider's stream may. */
+    private var readsNothingFirst = false
+
+    /** Set when the copies of previous contents take their room from the destination's own file system. */
+    private var keptSharesRoom = false
+
+    /** Set to make every open for writing after the first one fail, so that nothing can be put back. */
+    private var restoreRefused = false
+
+    /** Run at each open for writing, before the provider does anything to the document. */
+    private var onOpenForWriting: (() -> Unit)? = null
+
+    /** What [DownloadHost.reportIncomplete] was told, in order. */
+    private val incomplete = mutableListOf<Pair<String, File>>()
+
+    @TempDir
+    lateinit var keptDir: File
+
     /** Set to make the provider empty a document whenever it is opened for writing, "w" included. */
     private var emptiesOnWrite = false
 
@@ -126,6 +157,11 @@ class DownloadOverwriteTest {
 
         /** Like a full disk: what fits is written, then the write fails. */
         override fun write(b: ByteArray, off: Int, len: Int) {
+            if (writeFailsOnce) {
+                writeFailsOnce = false
+                put(b, off, len / 2)
+                throw IOException("the provider went away")
+            }
             val growth = maxOf(0L, (position + len - doc.content.size).toLong())
             val room = free
             if (room != null && growth > room) {
@@ -149,15 +185,32 @@ class DownloadOverwriteTest {
     }
 
     /** A pipe: the provider takes whatever arrived as the whole document once it is closed. */
-    private class PipeStream(private val doc: StoredDocument) : OutputStream() {
+    private inner class PipeStream(private val doc: StoredDocument) : OutputStream() {
         private val received = ByteArrayOutputStream()
 
         override fun write(b: Int) = received.write(b)
 
-        override fun write(b: ByteArray, off: Int, len: Int) = received.write(b, off, len)
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (writeFailsOnce) {
+                writeFailsOnce = false
+                received.write(b, off, len / 2)
+                throw IOException("the provider went away")
+            }
+            received.write(b, off, len)
+        }
 
         override fun close() {
-            doc.content = received.toByteArray()
+            if (commitsLate) doc.pending = received.toByteArray() else doc.content = received.toByteArray()
+        }
+    }
+
+    private class NothingFirst(source: InputStream) : FilterInputStream(source) {
+        private var asked = false
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (asked) return super.read(b, off, len)
+            asked = true
+            return 0
         }
     }
 
@@ -173,16 +226,22 @@ class DownloadOverwriteTest {
             return DocumentMeasure(
                 length = doc.content.size.toLong(),
                 occupied = if (doc.occupiedUnknown) null else doc.blocks(),
-                free = free,
+                free = if (keptSharesRoom) {
+                    free?.let { room -> (room - keptFiles().sumOf { File(keptDir, it).length() }).coerceAtLeast(0) }
+                } else {
+                    free
+                },
             )
         }
 
         override fun openDestination(destination: Uri, mode: String): OpenDocument? {
             val doc = store[destination] ?: return null
+            onOpenForWriting?.invoke()
+            if (restoreRefused && modes.isNotEmpty()) throw IOException("the provider went away")
             modes += mode
             openThrows?.let { throw it }
             if (emptiesOnWrite) doc.content = ByteArray(0)
-            if ('t' in mode) when (truncation) {
+            if ('t' in mode && !commitsLate) when (truncation) {
                 Truncation.HONOURED -> {
                     free = free?.plus(doc.blocks())
                     doc.content = ByteArray(0)
@@ -205,6 +264,18 @@ class DownloadOverwriteTest {
 
         override fun discardDestination(destination: Uri) {
             store.remove(destination)
+        }
+
+        override fun readDestination(destination: Uri): InputStream? {
+            if (!reads) throw FileNotFoundException("open failed: EACCES (Permission denied)")
+            val doc = store[destination] ?: return null
+            val now = ByteArrayInputStream(doc.content)
+            doc.pending?.let { doc.content = it; doc.pending = null }
+            return if (readsNothingFirst) NothingFirst(now) else now
+        }
+
+        override fun reportIncomplete(fileName: String, kept: File) {
+            incomplete += fileName to kept
         }
 
         override fun destinationName(destination: Uri): String? = names[destination]
@@ -232,6 +303,7 @@ class DownloadOverwriteTest {
             mainThread = Executor { it.run() },
             stagingDir = { stagingDir },
             stagingRoom = { stagingRoom },
+            keptDir = { keptDir },
         )
     }
 
@@ -252,7 +324,7 @@ class DownloadOverwriteTest {
         return uri
     }
 
-    private fun contentOf(uri: Uri): String? = store[uri]?.content?.toString(Charsets.UTF_8)
+    private fun contentOf(uri: Uri): String? = store[uri]?.let { it.pending ?: it.content }?.toString(Charsets.UTF_8)
 
     private fun encode(text: String): String =
         Base64.getEncoder().encodeToString(text.toByteArray())
@@ -302,6 +374,7 @@ class DownloadOverwriteTest {
         mainThread = Executor { it.run() },
         stagingDir = { stagingDir },
         stagingRoom = { stagingRoom },
+        keptDir = { keptDir },
     )
 
     /** Starts a download of notes.md, answers its picker with [target] and runs the open that follows. */
@@ -348,6 +421,8 @@ class DownloadOverwriteTest {
 
         assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported)
         assertEquals("KEEP ORIGINAL\n", contentOf(target), "a copy that never started changed the document")
+        assertEquals(emptyList<String>(), keptFiles())
+        assertEquals(emptyList<Pair<String, File>>(), incomplete, "a document that was never changed is not incomplete")
         assertTrue(queued.isEmpty(), "the failure left work for the provider thread: the stage is closed by the copy and the user's document is not discarded")
     }
 
@@ -615,7 +690,7 @@ class DownloadOverwriteTest {
         // The new coordinator has no request and no picker of its own to compare the answer with.
         val empty = existingDocument("")
         val full = existingDocument("KEEP ORIGINAL\n")
-        val fresh = DownloadCoordinator(host, Executor { it.run() }, Executor { it.run() }, stagingDir = { stagingDir })
+        val fresh = DownloadCoordinator(host, Executor { it.run() }, Executor { it.run() }, stagingDir = { stagingDir }, keptDir = { keptDir })
         fresh.onDestinationChosen(null, empty)
         fresh.onDestinationChosen(null, full)
 
@@ -680,8 +755,10 @@ class DownloadOverwriteTest {
 
         save(replaced, "NEW\n")
 
-        assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported,
+        // The previous contents cannot be stored either, so they are kept and said.
+        assertEquals(emptyList<Pair<DownloadOutcome, String>>(), reported,
             "a save over a document whose bytes were lost was reported as done")
+        assertEquals("OLD LINE ONE\n", incomplete.single().second.readText())
         assertTrue(store.containsKey(replaced), "and the user's file is not removed for it")
 
         reported.clear()
@@ -760,13 +837,16 @@ class DownloadOverwriteTest {
     fun `a document another writer shortened before the check is not reported saved`() {
         val target = existingDocument("ORIGINAL CONTENT")
         // Another writer cuts the document between the copy and the length check.
-        beforeCheck = { store[target]!!.content = store[target]!!.content.copyOf(2) }
+        beforeCheck = {
+            beforeCheck = null
+            store[target]!!.content = store[target]!!.content.copyOf(2)
+        }
 
         save(target, "REPLACEMENT")
 
         assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported,
             "growing it back to length would report zeros as the download")
-        assertEquals("RE", contentOf(target), "and the document is not padded with them")
+        assertEquals("ORIGINAL CONTENT", contentOf(target), "and what it held is put back")
     }
 
     @Test
@@ -816,7 +896,8 @@ class DownloadOverwriteTest {
     @Test
     fun `staging accepts the byte at the low storage floor but not below it`() {
         stagingRoom = StorageManager.LOW_STORAGE_BYTES + 1
-        val target = existingDocument("KEEP ORIGINAL\n")
+        // One byte, so that the copy of what it holds needs no more room than the download.
+        val target = existingDocument("K")
         val id = startAndChoose(target)
 
         assertEquals(true, coordinator.onBytes(id, encode("x")))
@@ -841,5 +922,221 @@ class DownloadOverwriteTest {
 
         assertEquals(listOf(DownloadOutcome.SAVED to "notes.md"), reported)
         assertEquals("NEW\n", contentOf(target))
+    }
+
+    private fun keptFiles(): List<String> = keptDir.listFiles().orEmpty().map { it.name }.sorted()
+
+    @Test
+    fun `a replacement that fails part way puts the previous contents back`() {
+        writeFailsOnce = true
+        val target = existingDocument("KEEP ORIGINAL\n")
+
+        save(target, "NEW CONTENT, LONGER THAN THE OLD\n")
+
+        assertEquals("KEEP ORIGINAL\n", contentOf(target))
+        assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported)
+        assertEquals(emptyList<String>(), keptFiles())
+        assertEquals(emptyList<Pair<String, File>>(), incomplete)
+    }
+
+    @Test
+    fun `a replacement that cannot be put back keeps the previous contents and says where`() {
+        writeFailsOnce = true
+        restoreRefused = true
+        val target = existingDocument("KEEP ORIGINAL\n")
+
+        save(target, "NEW CONTENT, LONGER THAN THE OLD\n")
+
+        val (name, kept) = incomplete.single()
+        assertEquals("notes.md", name)
+        assertEquals("KEEP ORIGINAL\n", kept.readText())
+        assertTrue(kept.name.startsWith("notes.md.previous-"), kept.name)
+        assertEquals(listOf(kept.name), keptFiles())
+        assertEquals(emptyList<Pair<DownloadOutcome, String>>(), reported)
+    }
+
+    @Test
+    fun `a replacement that failed leaves what someone else wrote and keeps the previous contents`() {
+        val target = existingDocument("ORIGINAL CONTENT")
+        beforeCheck = {
+            beforeCheck = null
+            store[target]!!.content = "OTHER".toByteArray()
+        }
+
+        save(target, "REPLACEMENT")
+
+        assertEquals("OTHER", contentOf(target))
+        assertEquals("ORIGINAL CONTENT", incomplete.single().second.readText())
+        assertEquals(emptyList<Pair<DownloadOutcome, String>>(), reported)
+    }
+
+    @Test
+    fun `a replacement over a provider that keeps the old tail puts the previous contents back`() {
+        truncation = Truncation.IGNORED
+        cutFails = true
+        val target = existingDocument("OLD CONTENT THAT IS LONGER")
+
+        save(target, "NEW")
+
+        assertEquals("OLD CONTENT THAT IS LONGER", contentOf(target))
+        assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported)
+    }
+
+    @Test
+    fun `a pipe that commits after it is read back cannot cost the previous contents`() {
+        pipes = true
+        commitsLate = true
+        writeFailsOnce = true
+        val target = existingDocument("KEEP ORIGINAL\n")
+
+        save(target, "NEW CONTENT, LONGER THAN THE OLD\n")
+
+        assertEquals("KEEP ORIGINAL\n", contentOf(target))
+        assertEquals("KEEP ORIGINAL\n", incomplete.single().second.readText(), "a write back into a pipe cannot be confirmed")
+        assertEquals(emptyList<Pair<DownloadOutcome, String>>(), reported)
+    }
+
+    @Test
+    fun `a read that gives no bytes yet is not taken for the end`() {
+        readsNothingFirst = true
+        openThrows = IOException("the provider went away")
+        val target = existingDocument("KEEP ORIGINAL\n")
+
+        save(target, "NEW\n")
+
+        assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported)
+        assertEquals(emptyList<Pair<String, File>>(), incomplete)
+        assertEquals(emptyList<String>(), keptFiles())
+    }
+
+    @Test
+    fun `the room the copy of the previous contents took is not counted for the download`() {
+        keptSharesRoom = true
+        free = 10L
+        val target = existingDocument("ORIGINAL CONTENT")
+
+        save(target, "REPLACEMENT THAT IS LONGER")
+
+        assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported)
+        assertEquals("ORIGINAL CONTENT", contentOf(target))
+        assertEquals(emptyList<String>(), modes, "the document is not even opened for writing")
+        assertEquals(emptyList<String>(), keptFiles())
+    }
+
+    @Test
+    fun `the previous contents are kept before the document is opened for writing`() {
+        val keptAtOpen = mutableListOf<List<String>>()
+        onOpenForWriting = { keptAtOpen += keptDir.listFiles().orEmpty().map { it.readText() } }
+        val target = existingDocument("KEEP ORIGINAL\n")
+
+        save(target, "NEW\n")
+
+        assertEquals(listOf(listOf("KEEP ORIGINAL\n")), keptAtOpen)
+        assertEquals("NEW\n", contentOf(target))
+        assertEquals(emptyList<String>(), keptFiles(), "a save that succeeded keeps no copy")
+    }
+
+    @Test
+    fun `no room for the previous contents leaves the document untouched`() {
+        stagingRoom = STAGE_FLOOR_BYTES + 10
+        val target = existingDocument("KEEP ORIGINAL, LONGER THAN TEN BYTES\n")
+
+        save(target, "NEW\n")
+
+        assertEquals(emptyList<String>(), modes, "the document was opened for writing")
+        assertEquals("KEEP ORIGINAL, LONGER THAN TEN BYTES\n", contentOf(target))
+        assertEquals(listOf(DownloadOutcome.FAILED to "notes.md"), reported)
+        assertEquals(emptyList<String>(), keptFiles())
+    }
+
+    @Test
+    fun `a document that will not open for reading is replaced as before`() {
+        reads = false
+        val target = existingDocument("KEEP ORIGINAL\n")
+
+        save(target, "NEW\n")
+
+        assertEquals("NEW\n", contentOf(target))
+        assertEquals(listOf(DownloadOutcome.SAVED to "notes.md"), reported)
+        assertEquals(emptyList<String>(), keptFiles())
+    }
+
+    @Test
+    fun `a replacement the app did not live to finish is told of once, and a copy never used is removed`() {
+        File(keptDir, "notes.md.previous-5.vscodroid-pending").writeText("OLD")
+        File(keptDir, "other.txt.previous-6.vscodroid-copying").writeText("OL")
+
+        coordinator.tellInterrupted()
+        coordinator.tellInterrupted()
+
+        assertEquals(listOf("notes.md.previous-5"), keptFiles())
+        assertEquals(listOf("notes.md" to File(keptDir, "notes.md.previous-5")), incomplete)
+    }
+
+    @Test
+    fun `a replacement still running is not taken for a leftover`() {
+        val other = DownloadCoordinator(host, Executor { it.run() }, Executor { it.run() }, keptDir = { keptDir })
+        onOpenForWriting = { other.tellInterrupted() }
+        val target = existingDocument("KEEP ORIGINAL\n")
+
+        save(target, "NEW\n")
+
+        assertEquals(emptyList<Pair<String, File>>(), incomplete)
+        assertEquals("NEW\n", contentOf(target))
+        assertEquals(emptyList<String>(), keptFiles())
+    }
+
+    /**
+     * The comparison that decides a put-back reads the kept copy on past its end, for as far as the
+     * document goes. A file stream at its end asks the system again on every read, so a byte at a time
+     * a large download over a small file took one system call for every byte.
+     */
+    @Test
+    fun `a comparison does not go on asking an ended stream once a byte`() {
+        var reads = 0
+        val ended = object : FilterInputStream(ByteArrayInputStream(ByteArray(10) { 1 })) {
+            override fun read(): Int = super.read().also { reads++ }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { reads++ }
+        }
+        val long = ByteArray(200_000) { 1 }
+
+        assertTrue(isUnfinished(long.inputStream(), long.inputStream(), ended.buffered()))
+
+        assertTrue(reads <= 20, "$reads reads of a kept copy of 10 bytes")
+    }
+
+    /**
+     * The block comparisons against what they are meant to decide, over short documents, downloads
+     * and kept copies of two byte values, at block sizes small enough that every one spans blocks.
+     */
+    @Test
+    fun `comparing in blocks decides what the bytes say`() {
+        val random = Random(20_000)
+        fun some() = ByteArray(random.nextInt(9)) { random.nextInt(2).toByte() }
+        repeat(20_000) {
+            val download = some()
+            val previous = some()
+            val stopped = random.nextInt(download.size + 1)
+            val current = if (random.nextBoolean()) {
+                some()
+            } else {
+                download.copyOf(stopped) + previous.drop(stopped).take(random.nextInt(9))
+            }
+            val block = 1 + random.nextInt(4)
+            var shared = 0
+            while (shared < minOf(current.size, download.size) && current[shared] == download[shared]) shared++
+            val unfinished = shared == current.size ||
+                (current.size == previous.size && (shared until current.size).all { current[it] == previous[it] })
+
+            val case = "current=${current.toList()} download=${download.toList()} " +
+                "previous=${previous.toList()} block=$block"
+            assertEquals(
+                unfinished,
+                isUnfinished(current.inputStream(), download.inputStream(), previous.inputStream(), block),
+                case,
+            )
+            assertEquals(current.contentEquals(previous), sameBytes(current.inputStream(), previous.inputStream(), block), case)
+        }
     }
 }

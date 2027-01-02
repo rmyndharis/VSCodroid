@@ -50,4 +50,25 @@ class WorkspaceResourceBridgeTest {
         val unwired = AndroidBridge(mockk<Context>(), security, mockk<ClipboardBridge>(), { false }, {})
         assertFalse(unwired.workspaceFoldersTrusted("session", "[\"/trusted/a\"]"), "a bridge nobody told about trust trusted a folder")
     }
+
+    @Test
+    fun aFileIsAskedAboutOnlyByAPageThatHoldsTheTokenAndNamesAPath() {
+        val security = mockk<SecurityManager>()
+        every { security.validateToken(any()) } answers { firstArg<String>() == "session" }
+        val asked = mutableListOf<String>()
+        val bridge = AndroidBridge(mockk<Context>(), security, mockk<ClipboardBridge>(), { false }, {},
+            fileIsTrusted = { path -> path.startsWith("/trusted/") }, onAskAboutFile = { path -> asked += path })
+        assertTrue(bridge.fileOpensWithoutQuestion("session", "/trusted/a.ts"))
+        assertFalse(bridge.fileOpensWithoutQuestion("session", "/elsewhere/a.ts"))
+        assertFalse(bridge.fileOpensWithoutQuestion("wrong", "/trusted/a.ts"), "a page without the token was answered")
+        assertFalse(bridge.fileOpensWithoutQuestion("session", "trusted/a.ts"))
+
+        assertTrue(bridge.askAboutFile("session", "/elsewhere/a.ts"))
+        assertFalse(bridge.askAboutFile("wrong", "/elsewhere/b.ts"), "the page would wait for a question nobody asks")
+        assertFalse(bridge.askAboutFile("session", "b.ts"))
+        assertEquals(listOf("/elsewhere/a.ts"), asked)
+
+        val unwired = AndroidBridge(mockk<Context>(), security, mockk<ClipboardBridge>(), { false }, {})
+        assertFalse(unwired.fileOpensWithoutQuestion("session", "/trusted/a.ts"), "a bridge nobody told about trust trusted a file")
+    }
 }

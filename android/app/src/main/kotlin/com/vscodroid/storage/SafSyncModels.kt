@@ -17,10 +17,11 @@ import java.nio.file.attribute.BasicFileAttributeView
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.util.Collections
-import java.util.TreeMap
+import java.util.SortedMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ConcurrentSkipListMap
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -122,6 +123,12 @@ internal data class SyncJob(
     val renamedSaves: List<String> = emptyList(),
     /** The full previous mirror path whose provider state moves only after relocation. */
     val previousPath: String? = null,
+    /** For a RENAME, the tag of the folder where it arrived, by which the record tells where the device has it; else empty. */
+    val folderTag: String = "",
+    /** For a RENAME, whether the folder that came is taken for the one that left by their times alone ([ClaimedDeparture]). */
+    val guessed: Boolean = false,
+    /** For a folder heard made or moved, the identity of the folder it came into, as the watch of that one told; else null. */
+    val heardIn: String? = null,
     /**
      * For a RENAME, the number of the departure from [previousPath] it carries ([SafSyncEngine.leftPath]): once it
      * lands, the old name is done with only if nothing left it since.
@@ -132,8 +139,8 @@ internal data class SyncJob(
      * which the job retires that line once it lands, or a DELETE once it gives way.
      */
     val lineKey: String? = null,
-    /** Where that line was written, where [SafSyncEngine.followCreatedFolder] has since moved the path it was. */
-    val linePath: String? = null,
+    /** For a folder heard made, which one it was: another can stand at the name by the time the device has made it. */
+    val madeKey: String? = null,
     /**
      * For a directory's DELETE, whether it was removed outright, as a watch told, and not moved out, from where it can
      * come back: what stands at its name after that is another folder.
@@ -144,12 +151,13 @@ internal data class SyncJob(
     /**
      * Whether the device documents this job names are looked up when it runs rather than when its event arrived: the
      * event came while a rename of its path, or of a folder above it, was still queued, so the device held them, if at
-     * all, under another name. Set for a DELETE and for a RENAME's source; see [SafSyncEngine.resolvedAtRun].
+     * all, under another name, or while it did not hold a RENAME's source or what a DELETE names, which a job being sent
+     * can be putting there. See [SafSyncEngine.resolvedAtRun].
      */
     val resolveAtRun: Boolean = false,
     /**
-     * For a RENAME, that the device held something at the new name when it was claimed, which the folder takes the
-     * place of: what is under that name is looked up when it runs too.
+     * For a RENAME, that the device held something at the new name when it was claimed, or may by the time it runs, which
+     * the folder takes the place of: what is under that name is looked up when it runs too.
      */
     val overHeld: Boolean = false,
     /** For a RENAME looked up when it runs, the folder the device holds at the new name, which gives way before it. */
@@ -187,7 +195,7 @@ internal enum class DeviceCopyOutcome {
     PRESERVED,
 
     /**
-     * Both sides held the same bytes, so the fetched copy was deleted again.
+     * Both sides held the same bytes, or the document held none, so the fetched copy was deleted again.
      *
      * The ordinary end of a delivered write-back rather than an exotic case: the record
      * never learns the time that write left on the device, and a provider with coarse
@@ -237,6 +245,12 @@ internal class DeviceState(
     val stamp: Pair<Long, Long>?,
     val sha256: ByteArray? = null,
     val length: Long = 0,
+    /**
+     * What the document held before the write that left this entry, which it may hold still: the write was cut short,
+     * or the provider took it without saying that it is stored ([SafSyncEngine.syncDocument]). Null once the document
+     * is known to hold the bytes of [sha256].
+     */
+    val before: DeviceState? = null,
 )
 
 /**
@@ -245,13 +259,18 @@ internal class DeviceState(
  *
  * [docUri] is null for a file the device was never given a document for, a create the provider
  * refused or could not be asked about: [tree] then names where the retry makes it.
+ *
+ * [sent] marks a save the provider did take, without saying that it is stored: what falls due then is not the save but
+ * the question whether the document holds it ([settleSent]).
  */
-internal class HeldBackSave(val docUri: Uri?, val dueAt: Long, val wait: Long, val tree: Uri? = null)
+internal class HeldBackSave(
+    val docUri: Uri?, val dueAt: Long, val wait: Long, val tree: Uri? = null, val sent: Boolean = false,
+)
 
 internal sealed interface DocumentCopyResult
 
-/** The installed copy's filesystem time and the number of bytes fetched. */
-internal class LandedCopy(val lastModified: Long, val length: Long) : DocumentCopyResult
+/** The installed copy's filesystem time, and the number and SHA-256 of the bytes fetched. */
+internal class LandedCopy(val lastModified: Long, val length: Long, val sha256: ByteArray) : DocumentCopyResult
 
 internal enum class FailedCopy : DocumentCopyResult { IN_FLIGHT, UNAVAILABLE }
 
@@ -317,14 +336,29 @@ internal data class VanishedDirectory(
     val departure: Long = 0L,
     /** The identity its journal line carries ([PendingDelete.key]); null where that is not told. */
     val lineKey: String? = null,
+    /**
+     * The tag of one the device holds at a free name it never had in the mirror ([SafSyncEngine.goAside]), empty where
+     * the filesystem holds none; null for any other.
+     */
+    val aside: String? = null,
+    /** Whether its rename is being sent ([SafSyncEngine.sendMoved]), which what is at the new name may have to wait for. */
+    val sending: Boolean = false,
 )
 
 /**
- * The departure an arrival claimed ([SafSyncEngine.claimVanishedDirectory]): where it was, whether the arrival has its
- * identity, the number of the latest departure claimed with it ([SafSyncEngine.leftPath]), and the identity the journal
- * line of what is claimed carries.
+ * The [folders] the watcher took to be in one as it left, by path under it and identity, each path behind those above
+ * it, and the number of the last departure it had [handled] by then ([WatchSession.handledLeft]).
  */
-internal data class ClaimedDeparture(val relativePath: String, val sameIdentity: Boolean, val departure: Long, val lineKey: String?)
+internal class HeldLeaving(val folders: SortedMap<String, Any>, val handled: Long)
+
+/**
+ * The departure an arrival claimed ([SafSyncEngine.claimVanishedDirectory]): where it was, whether the arrival has its
+ * identity, the number of the latest departure claimed with it ([SafSyncEngine.leftPath]), the identity the journal
+ * line of what is claimed carries, and that of the folder.
+ */
+internal data class ClaimedDeparture(
+    val relativePath: String, val sameIdentity: Boolean, val departure: Long, val lineKey: String?, val key: Any?,
+)
 
 /**
  * One write-back's claim on the mirror path it is streaming into, held from the moment
@@ -544,6 +578,9 @@ internal class WatchSession(
     /** The device folder [root] mirrors, which a rescan after lost events asks ([SafSyncEngine.onEventsLost]). */
     val tree: Uri? = null,
 ) {
+    /** When the record was last written before anything this session sends happened ([SafSyncEngine.isAnotherThanRecorded]). */
+    @Volatile var since = root?.let(::recordTime) ?: 0L
+
     /** The watched directories' identities by path when the watcher stopped, for the events still on their way. */
     @Volatile var keysAtStop: Map<String, Any> = emptyMap()
 
@@ -553,14 +590,137 @@ internal class WatchSession(
      */
     @Volatile var heardLeaving: HeardLeaving? = null
 
-    /** What the watch heard arrive at each path before the dispatcher caught up. Watch thread only. */
-    val heardArrivals = TreeMap<String, HeardArrival>()
+    /** What the watch heard arrive at each path before the dispatcher caught up. Written on the watch's thread only. */
+    val heardArrivals = ConcurrentSkipListMap<String, HeardArrival>()
 
     /** The folders heard leaving a name and not yet where they went, by identity, with that name. The watch's thread only. */
     val heardInTransit = HashMap<Any, File>()
 
     /** The directory renames the watch heard, in order, which a watch placed before one still names its directory by. */
     val heardRenames: MutableList<HeardRename> = Collections.synchronizedList(ArrayList())
+
+    /** The number of the last departure told of each folder ([SafSyncEngine.leftPath]), by identity. */
+    val lastLeft = ConcurrentHashMap<Any, Long>()
+
+    /** The number of the last departure heard of a folder from another: by the identity of that one, the name in it, and its own. */
+    val leftFrom = ConcurrentHashMap<Triple<Any, String, Any>, Long>()
+
+    /** The number of the last departure the watch heard that the watcher's thread has come to. */
+    @Volatile var handledLeft = 0L
+
+    /**
+     * The turn in which an event is handled ([SafSyncEngine.inHandlingTurn]), whichever thread tells of it: the
+     * watcher's and the sending one at once each took a departure for the one folder.
+     */
+    val handling = ReentrantLock()
+
+    /** The tag of each folder watched, by its identity as text, and the tags of those heard removed ([holdsOneKept]). */
+    val tagOf = ConcurrentHashMap<String, String>()
+    val goneTags: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** The folders told to arrive at a path and gone from it before they could be watched there, by absolute path. */
+    val goneBefore = ConcurrentHashMap<String, Any>()
+
+    /** The folders told to arrive in one that had moved on by then, and not sent there, by absolute path. */
+    val unsentArrivals = ConcurrentHashMap<String, Any>()
+
+    /**
+     * The names, by absolute path, that folders left by a departure in no list any more whose job is not queued yet. The
+     * device is asked in between, and a rename that landed then took such a folder for one removed unheard
+     * ([SafSyncEngine.sendUnheardRemovals]).
+     */
+    val claiming: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * The names, by absolute path, at which the mirror and the device may hold different folders by what was heard, or by
+     * what a job found: looked at once nothing is on its way ([SafSyncEngine.compareUnsettled]).
+     */
+    val unsettled: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** The folders only the device had as the session began, by path from the mirror's root: another app put them there. */
+    @Volatile var onlyOnDevice: Set<String> = emptySet()
+
+    /** Whether a comparison has begun since the last name was left open, after which a job does what it can. */
+    @Volatile var compared = false
+        get() = field || !compares
+
+    /** Whether the mirror's folders carry tags, without which there is nothing to compare by. */
+    @Volatile var compares = false
+
+    /** Whether a comparison is under way. */
+    @Volatile var comparing = false
+
+    /**
+     * When a job was first left to the comparison to come, on the watcher's clock, to which each one after it that can count
+     * on that one is left too; null while none is.
+     */
+    @Volatile var deferringSince: Long? = null
+
+    /** What was left to a comparison that has not queued what it found, by absolute path. */
+    val left: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Leaves [name] to the comparison to come, at [now], or answers that one has begun, which asks after no more. */
+    fun defer(name: String, now: Long): Boolean = synchronized(queue) {
+        if (compared) return false
+        if (deferringSince == null) deferringSince = now
+        left += name
+        unsettled += name
+        true
+    }
+
+    /** The number of the last job queued, for [beginComparing]. */
+    fun lastQueued(): Long = nextSeq.get()
+
+    /**
+     * Begins the comparison that jobs were left to, or answers that one was queued since [looked], or that the job in hand is
+     * only just being left to it: taken for one on its way, what it renames was sent by neither.
+     */
+    fun beginComparing(looked: Long): Boolean = synchronized(queue) {
+        if (nextSeq.get() != looked || inFlight?.let { it.localPath in left } == true) return false
+        begunWith = deferringSince to unsettled.toSet()
+        comparing = true
+        compared = true
+        deferringSince = null
+        unsettled.clear()
+        // Nor does a rename that gave way say anything more: what the device holds is found.
+        gaveWay.clear()
+        true
+    }
+
+    /** Since when jobs were left, and the names left open, as the comparison under way began. */
+    private var begunWith: Pair<Long?, Set<String>> = null to emptySet()
+
+    /**
+     * Ends the comparison under way. One [cut] short, by the folder's closing, has not begun: what was left to it still is,
+     * and so is what comes after that, and the next open sends it.
+     */
+    fun endComparing(cut: Boolean) = synchronized(queue) {
+        comparing = false
+        if (cut) {
+            compared = false
+            deferringSince = begunWith.first
+            unsettled += begunWith.second
+        }
+    }
+
+    /** Leaves [name] open by what was heard of it. */
+    fun leaveOpen(name: String) {
+        if (!compares) return
+        compared = false
+        unsettled += name
+    }
+
+    /** Leaves [name] open by what a scan found. One made for a comparison does not begin another: it would find the same. */
+    fun foundOpen(name: String) {
+        if (comparing) unsettled += name else leaveOpen(name)
+    }
+
+    /** The folders each one that left held, by its identity ([SafSyncEngine.tellUnheard]). */
+    val heldLeaving = ConcurrentHashMap<Any, HeldLeaving>()
+
+    fun leaves(key: Any, folders: SortedMap<String, Any>, handled: Long) {
+        if (folders.isEmpty()) heldLeaving.remove(key) else heldLeaving[key] = HeldLeaving(folders, handled)
+    }
 
     /**
      * The identities of the directories this session's open watched, by where each was as the open began, which is
@@ -599,6 +759,12 @@ internal class WatchSession(
      */
     @Volatile var mark: File? = null
 
+    /** What [mark] said as the session stopped, for the drain after that, by when it can be gone. */
+    @Volatile var markAtStop: WatchMark? = null
+
+    /** The folder the device has at each name, by identity as text, as [mark] tells. */
+    fun markedFolders(): Map<String, String> = (markAtStop ?: mark?.let(::readMark))?.folders.orEmpty()
+
     val queue = ConcurrentLinkedQueue<SyncJob>()
 
     private val nextSeq = AtomicLong(0L)
@@ -629,18 +795,8 @@ internal class WatchSession(
     /** What is queued and what is held, in the order it will be sent. */
     fun pending(): List<SyncJob> = synchronized(queue) { queue.toList() + heldForReplay.orEmpty() }
 
-    /**
-     * Takes every queued or held job [follow] answers for out of its place and queues the answer behind everything,
-     * as [offer] with [live] would. The job being sent is left as it is.
-     */
-    fun requeue(live: Boolean, follow: (SyncJob) -> SyncJob?) = synchronized(queue) {
-        val moved = ArrayList<SyncJob>()
-        for (jobs in listOfNotNull<MutableCollection<SyncJob>>(queue, heldForReplay)) {
-            val each = jobs.iterator()
-            while (each.hasNext()) follow(each.next())?.let { each.remove(); moved += it }
-        }
-        moved.forEach { offer(it, live) }
-    }
+    /** What is queued. */
+    fun queued(): List<SyncJob> = synchronized(queue) { queue.toList() }
 
     /**
      * The job the write-back thread has taken off [queue] and not finished, set under the same lock as the poll, so a
@@ -679,22 +835,32 @@ internal class WatchSession(
     val normalizedDirectories = ConcurrentHashMap<String, Pair<String, Any>>()
 
     /**
-     * The new name of each rename that gave way to a later rename onto it, with the path it left, by absolute path:
+     * Each rename that gave way to a later rename onto its new name, by that name's absolute path:
      * what a delete looked up when it runs finds at the new name is still at the old one on the device
      * ([SafSyncEngine.resolvedAtRun]). Only while a rename onto the name is still queued and nothing has been made
      * again there: a folder moved out of the mirror queues nothing, and a delete of what was made at its name since
-     * is not one of the folder the rename left. Read and written by the write-back thread.
+     * is not one of the folder the rename left. Read and written by the write-back thread, and emptied as a comparison begins.
      */
-    val gaveWay = ConcurrentHashMap<String, String>()
+    val gaveWay = ConcurrentHashMap<String, SyncJob>()
 
     /**
      * The documents the cache knew below a folder whose rename was claimed, by path under its old name with the id each
      * had then, until that rename has run: the claim drops them from the cache ([SafSyncEngine.forgetCachedSubtree])
      * while the device holds them under the old name, and a delete of a folder below, queued before the claim, is checked
      * against them ([SafSyncEngine.directoryDeleteIsSafe]). Left out, that delete was refused as one of documents the
-     * engine never read, and the device kept the folder inside the one renamed.
+     * engine never read, and the device kept the folder inside the one renamed. A rename of such a folder queued before
+     * the claim files its documents by them ([SafSyncEngine.resolvedAtRun]).
      */
     val forgottenDocIds = ConcurrentHashMap<String, String>()
+
+    /**
+     * The folders made on the device as copies of one it has under another name, by absolute path with that folder's
+     * tag and identity: the mirror showed it at the name as the name was made there, ahead of its own rename. A rename
+     * away from such a name, of any other folder, is made from the mirror ([SafSyncEngine.resolvedAtRun]). Told as the
+     * folder is made, where it is known which one stood there, and not from the record and the mirror afterwards: both
+     * folders can have gone on by then.
+     */
+    val aheadCopies = ConcurrentHashMap<String, Pair<String, String>>()
 
     /**
      * The folders still on the device at a name they have left in the mirror, by absolute path: a removal the device
@@ -753,6 +919,12 @@ internal class WatchSession(
 
     /** Whether an inotify queue overflow occurred during this watch session. */
     @Volatile var overflowed = false
+
+    /** Whether events were lost that no rescan has begun to make up for yet. */
+    @Volatile var rescanDue = false
+
+    /** Whether a rescan or a comparison is reading the mirror. */
+    @Volatile var scanning = false
 
     /**
      * Whether the person has been told this session that directories below the watch cap are unwatched, and
@@ -816,7 +988,8 @@ internal class WatchSession(
                         if (queuedRescan !== this) return
                         queuedRescan = null
                     }
-                    action()
+                    scanning = true
+                    try { action() } finally { scanning = false }
                 }
             }
             queuedRescan = rescan
@@ -855,12 +1028,15 @@ internal class WatchSession(
 }
 
 internal class InboundStage(
+    directory: File,
     val parent: SecureDirectoryStream<Path>,
     val name: Path,
     private val key: InboundScratchKey,
     val output: OutputStream,
 ) : Closeable {
     var moved = false
+
+    val entry = ExclusiveMove.Entry(directory, key.parent, name.toString())
 
     fun attributes(): BasicFileAttributes = parent.getFileAttributeView(
         name, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS,
@@ -891,13 +1067,23 @@ internal class InboundStage(
 internal data class InboundParent(val fileKey: Any)
 
 internal class InboundEntry(val attributes: BasicFileAttributes, val digest: ByteArray?) {
+    /** Whether this is a file of [length] bytes that hash to [sha256]. */
+    fun holds(sha256: ByteArray, length: Long): Boolean =
+        attributes.isRegularFile && attributes.size() == length && digest?.contentEquals(sha256) == true
+
     fun matches(other: InboundEntry): Boolean =
         sameInboundAttributes(attributes, other.attributes) &&
             if (digest == null) other.digest == null else
                 other.digest != null && digest.contentEquals(other.digest)
 }
 
-internal class CreatedDocument(val uri: Uri, val localFile: File, val delivered: Boolean)
+/**
+ * [forOneThatLeft] says that the folder at the name is not what the document was made for: another folder
+ * ([madeForOneThatLeft]), or one that took the name of a file.
+ */
+internal class CreatedDocument(
+    val uri: Uri, val localFile: File, val delivered: Boolean, val forOneThatLeft: Boolean = false,
+)
 
 /** A direct child of a device directory: its id, and whether it is a directory when known. */
 internal class ChildDocument(val docId: String, val isDirectory: Boolean?)

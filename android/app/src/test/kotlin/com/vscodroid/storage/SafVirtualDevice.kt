@@ -68,14 +68,29 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
     /** While true `renameDocument` renames nothing and answers null, as a provider that refuses a rename does. */
     @Volatile var refuseRenames = false
 
+    /** While true `moveDocument` moves nothing and answers null, as a provider that refuses a move does. */
+    @Volatile var refuseMoves = false
+
     /** The names `createDocument` creates nothing under and answers null for. */
     @Volatile var refusedCreates: Set<String> = emptySet()
+
+    /** The name a document is stored under, by the one `createDocument` was asked for, where that is another. */
+    @Volatile var storedNames: Map<String, String> = emptyMap()
 
     /** The names of the documents no stream opens to write, so one made under them stays empty. */
     @Volatile var refusedWrites: Set<String> = emptySet()
 
+    /** Runs on the thread that asks the provider anything, before it is answered, outside the device's lock. */
+    @Volatile var onAsked: () -> Unit = {}
+
+    /** Runs with the name asked for before a document is created, outside the device's lock. */
+    @Volatile var onCreate: ((String) -> Unit)? = null
+
     /** Runs with the new name before a document is renamed, outside the device's lock. */
     @Volatile var onRename: ((String) -> Unit)? = null
+
+    /** Runs with a document's id before it is deleted, outside the device's lock. */
+    @Volatile var onDelete: ((String) -> Unit)? = null
 
     /** While true `deleteDocument` deletes nothing and answers false, as a provider that refuses the delete does. */
     @Volatile var refuseDeletes = false
@@ -91,6 +106,15 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
      * lock: what a provider answers when the folder changes while it lists.
      */
     @Volatile var onListed: ((String) -> Unit)? = null
+
+    /**
+     * What becomes of the bytes a writer closed its stream on. They are the document's from then on, unless a case
+     * stands in for a provider that uploads them only after that, and can lose them without the writer being told.
+     */
+    @Volatile var onWritten: (Node, ByteArray) -> Unit = { node, bytes ->
+        node.bytes = bytes
+        node.lastModified += 1_000L
+    }
 
     /** Runs with a document's id as it is opened for reading, outside the device's lock. */
     @Volatile var onRead: ((String) -> Unit)? = null
@@ -305,11 +329,13 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
         every { DocumentsContract.createDocument(any(), any(), any(), any()) } answers {
             val parentId = secondArg<Uri>().toString().removePrefix("doc-uri:")
             val isDirectory = thirdArg<String>() == DocumentsContract.Document.MIME_TYPE_DIR
+            onAsked()
+            onCreate?.invoke(arg(3))
             synchronized(lock) {
                 createCalls += parentId to arg<String>(3)
                 if (pathIds && parentId !in nodes || arg<String>(3) in refusedCreates) return@synchronized null
                 if (nodes[parentId]?.isDirectory == false) return@synchronized null
-                val name = freeName(parentId, arg(3))
+                val name = freeName(parentId, storedNames[arg(3)] ?: arg(3))
                 val id = newId(parentId, name)
                 nodes[id] = Node(id, parentId, name, isDirectory)
                 uriFor(id)
@@ -317,6 +343,8 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
         }
         every { DocumentsContract.deleteDocument(any(), any()) } answers {
             val docId = secondArg<Uri>().toString().removePrefix("doc-uri:")
+            onAsked()
+            onDelete?.invoke(docId)
             synchronized(lock) {
                 deleteCalls += docId
                 val existed = nodes[docId].let { it != null && !refuseDeletes && it.name !in refusedNames }
@@ -327,15 +355,16 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
         every { DocumentsContract.renameDocument(any(), any(), any()) } answers {
             val docUri = secondArg<Uri>()
             val docId = docUri.toString().removePrefix("doc-uri:")
+            onAsked()
             onRename?.invoke(thirdArg())
             if (refuseRenames) null else synchronized(lock) {
                 val node = nodes[docId]
                 when {
+                    node == null -> null
                     !pathIds -> {
-                        node?.name = thirdArg<String>()
+                        node.name = thirdArg<String>()
                         docUri
                     }
-                    node == null -> null
                     else -> {
                         val parentId = checkNotNull(node.parentId)
                         uriFor(relocate(docId, parentId, freeName(parentId, thirdArg(), except = docId)))
@@ -347,21 +376,29 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             val docUri = secondArg<Uri>()
             val docId = docUri.toString().removePrefix("doc-uri:")
             val target = arg<Uri>(3).toString().removePrefix("doc-uri:")
-            synchronized(lock) {
+            onAsked()
+            if (refuseMoves) null else synchronized(lock) {
                 val node = nodes[docId]
+                // rename(2) puts no folder into itself, which the platform's provider answers by throwing.
+                check(generateSequence(target) { nodes[it]?.parentId }.none { it == docId }) {
+                    "Failed to move a folder into itself"
+                }
                 when {
+                    node == null || target !in nodes -> null
                     !pathIds -> {
-                        node?.parentId = target
+                        node.parentId = target
                         docUri
                     }
-                    node == null || target !in nodes -> null
-                    else -> uriFor(relocate(docId, target, freeName(target, node.name)))
+                    // The platform's provider renames nothing aside for a move, unlike for a rename.
+                    freeName(target, node.name) != node.name -> error("Already exists ${node.name}")
+                    else -> uriFor(relocate(docId, target, node.name))
                 }
             }
         }
 
         resolver = mockk(relaxed = true)
         every { resolver.query(any(), any(), any(), any(), any()) } answers {
+            onAsked()
             if (offline) throw IOException("offline")
             val raw = firstArg<Uri>().toString().removePrefix("doc-uri:")
             val parentId = raw.takeIf { it.startsWith("children|") }?.removePrefix("children|")
@@ -377,20 +414,22 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             cursorFor(rows).also { if (parentId != null) onListed?.invoke(parentId) }
         }
         every { resolver.openInputStream(any()) } answers {
+            onAsked()
             if (offline) throw IOException("offline")
             val docId = firstArg<Uri>().toString().removePrefix("doc-uri:")
             synchronized(lock) {
-                if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
+                if (docId !in nodes) throw FileNotFoundException("missing file for $docId")
                 if (nodes[docId]?.isDirectory == true) throw IOException("$docId is a directory")
             }
             onRead?.invoke(docId)
             ByteArrayInputStream(synchronized(lock) { nodes[docId]?.bytes ?: ByteArray(0) })
         }
         every { resolver.openOutputStream(any(), any()) } answers {
+            onAsked()
             if (offline) throw IOException("offline")
             val docId = firstArg<Uri>().toString().removePrefix("doc-uri:")
             synchronized(lock) {
-                if (pathIds && docId !in nodes) throw FileNotFoundException("missing file for $docId")
+                if (docId !in nodes) throw FileNotFoundException("missing file for $docId")
                 if (nodes[docId]?.isDirectory == true) throw FileNotFoundException("$docId is a directory")
                 if (nodes[docId]?.name in refusedWrites) throw IOException("write refused")
                 writeCalls += docId
@@ -398,12 +437,8 @@ internal class SafVirtualDevice(private val authority: String = "test", private 
             object : ByteArrayOutputStream() {
                 override fun close() {
                     super.close()
-                    synchronized(lock) {
-                        nodes[docId]?.let {
-                            it.bytes = toByteArray()
-                            it.lastModified += 1_000L
-                        }
-                    }
+                    onAsked()
+                    synchronized(lock) { nodes[docId]?.let { onWritten(it, toByteArray()) } }
                 }
             }
         }

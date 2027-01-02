@@ -120,13 +120,7 @@ class ToolchainReinstallTest {
             .apply { isAccessible = true }
             .invoke(m, "toolchain_java", dir)
 
-    private fun installWithoutPlayCopy(m: ToolchainManager, dir: File) =
-        ToolchainManager::class.java
-            .getDeclaredMethod(
-                "installFromDirectory", String::class.java, File::class.java, Boolean::class.javaPrimitiveType,
-            )
-            .apply { isAccessible = true }
-            .invoke(m, "toolchain_java", dir, false)
+    private fun installWithoutPlayCopy(m: ToolchainManager, dir: File) = m.installFromStaging("toolchain_java", dir)
 
     @Suppress("UNCHECKED_CAST")
     private fun removalsInFlight() =
@@ -289,12 +283,7 @@ class ToolchainReinstallTest {
         File(dir, "usr/libexec/copilot/package.json").writeText("""{"version":"0.78.0"}""")
         File(dir, "usr/libexec/copilot/dist/extension.js").writeText("// new")
 
-        ToolchainManager::class.java
-            .getDeclaredMethod(
-                "installFromDirectory", String::class.java, File::class.java, Boolean::class.javaPrimitiveType,
-            )
-            .apply { isAccessible = true }
-            .invoke(manager(), "toolchain_copilot", dir, false)
+        manager().installFromStaging("toolchain_copilot", dir)
 
         assertEquals(listOf(AssetPackStatus.COMPLETED), statuses)
         assertTrue(exists("usr/libexec/copilot/dist/extension.js"))

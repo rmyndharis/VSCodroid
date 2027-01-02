@@ -405,7 +405,7 @@ class WriteLockSymlinkSerializationTest {
 
         val digest = MessageDigest.getInstance("SHA-256").digest(payload)
         val entry = AssetDigestManifest.Entry(payload.size.toLong(), digest)
-        val verifiedParent = requireNotNull(verifyParentDirSnapshot(aliasServerDir, lockKey(aliasServerDir)))
+        val verifiedParent = requireNotNull(verifyParentDirSnapshot(aliasServerDir))
         val manifestLockKey = knownLockKeyFor(verifiedParent, aliasFile)
 
         assertEquals(lockKey(aliasFile), manifestLockKey)

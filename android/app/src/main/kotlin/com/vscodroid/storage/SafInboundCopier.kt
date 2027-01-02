@@ -9,9 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
-import java.nio.ByteBuffer
 import java.nio.channels.Channels
-import java.nio.channels.SeekableByteChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -25,7 +23,6 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import com.vscodroid.storage.SafSyncEngine.ChangesDuringOpen
 import com.vscodroid.storage.SafSyncEngine.Companion.COPY_BUFFER_SIZE
@@ -41,9 +38,8 @@ import com.vscodroid.storage.SafSyncEngine.Companion.anotherMirrorWritesDocument
 import com.vscodroid.storage.SafSyncEngine.Companion.withStableDocumentRead
 import com.vscodroid.storage.SafSyncEngine.Companion.mirrorCopiesInFlight
 import com.vscodroid.storage.SafSyncEngine.Companion.inboundScratchPaths
+import com.vscodroid.storage.SafSyncEngine.Companion.removalCaptureName
 import com.vscodroid.storage.SafSyncEngine.Companion.SYNCED_RECORD_SUFFIX
-import com.vscodroid.storage.SafSyncEngine.Companion.HELD_SAVE_WAIT_MS
-import com.vscodroid.storage.SafSyncEngine.Companion.HELD_SAVE_COPY_BYTES
 import com.vscodroid.storage.SafSyncEngine.Companion.SORTED_RECORD_SUFFIX
 import com.vscodroid.storage.SafSyncEngine.Companion.RECORD_HEADER
 import com.vscodroid.storage.SafSyncEngine.Companion.escapeRecordPath
@@ -175,6 +171,16 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // phase 2's fetches and [digestKeptCopies]. Written onto the line with the record.
     val digests = HashMap<String, ByteArray>()
     var uploadsDone = 0
+    // Names what the device holds, just kept beside the file, until the save sent over it is recorded in its place. The
+    // row before it names an older version, by which the next open would keep the same one again.
+    fun recordKeptVersion(doc: DocumentInfo, localPath: File) {
+        val seen = deviceSeen[localPath.absolutePath] ?: return
+        val line = identityLine(doc.relativePath, doc.lastModified, seen.length)
+        digests[line] = seen.sha256 ?: return
+        recorded += line
+    }
+    // The files whose copy here this open kept over the device's, by the path as the record spells it.
+    val keptOver = ArrayList<String>()
 
     Logger.i(tag, "Enumerated ${documents.size} items ($totalFiles files)")
 
@@ -246,7 +252,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
     // When the record was last written, read before this open writes it again: a file older than that
     // was not made in a folder the listing calls empty since then. A record of an earlier build keeps the
     // time its build last wrote it until an open sorts it ([writeSyncedRecord]).
-    val recordWrittenAt = File(mirrorDir.path + SYNCED_RECORD_SUFFIX).lastModified()
+    val recordWrittenAt = recordTime(mirrorDir)
     // A record with no mark that this build sorted it, so one an earlier build wrote. Builds up to 1.9.0
     // could drop the row of a copy, which then read as work only this app had; this build drops no row of a
     // copy it did not fetch. Only such a record leaves copies that need sorting, and the open that sorts them
@@ -460,6 +466,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                     unfinishedUploads.remove(localPath.absolutePath)
                     consumeStaleUploadRecordImpl(localPath.absolutePath)
                 } else {
+                    keptOver += escapeRecordPath(doc.relativePath)
                     val mutation = claimProviderMutation(doc.uri)
                     if (mutation == null) {
                         keptLocal++
@@ -503,7 +510,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                             anotherMirrorWritesDocument(doc.uri, mirrorDir) -> DeviceCopyOutcome.IN_FLIGHT
                             deviceMatchesPreviousRecord(previousRecord, doc, localPath) { previousLineFor } -> {
                                 matchedPreviousRecord = true
-                                null
+                                if (mayBeCutShort(doc, localPath)) setAsideDeviceCopy(doc, localPath, mirrorDir) else null
                             }
                             isPartlyWritten && deviceIsTruncatedMirror(doc.uri, localPath, mirrorDir, doc.size) -> null
                             else -> setAsideDeviceCopy(doc, localPath, mirrorDir)
@@ -599,6 +606,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                         if (isPartlyWritten && (matchedPreviousRecord || deviceCopy != null)) {
                             markUnwritten(localPath.absolutePath)
                         }
+                        if (deviceCopy != null) recordKeptVersion(doc, localPath)
                         writeLocalToSafImpl(localPath, doc.uri, mirrorDir, mutation)
                         filesDone++
                         onProgress(filesDone, totalFiles)
@@ -646,7 +654,16 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
             val deviceChanged = lazy(LazyThreadSafetyMode.NONE) {
                 !deviceMatchesPreviousRecord(previousRecord, doc, localPath) { previousLineFor }
             }
-            if (!shouldOverwriteMirror(
+            // Of one time and two contents, as an edit saved within the second its document is dated where times are whole
+            // seconds (Android 10), or another file of that time moved onto the copy: the copy holds the person's work, as
+            // long as the document is still the one the record names.
+            val editedInThatInstant = localExists && doc.lastModified > 0L && localPath.lastModified() == doc.lastModified &&
+                (localPath.length() != doc.size || identityLine(doc.relativePath, localPath).let { identity ->
+                    isAnotherThanRecorded(
+                        localPath, doc.relativePath, recordLine(identity, previousRecord?.get(identity)), recordWrittenAt,
+                    )
+                }) && !deviceChanged.value
+            if (editedInThatInstant || !shouldOverwriteMirror(
                     localExists, localPath.lastModified(), localPath.length(),
                     doc.lastModified, doc.size,
                     mirrorIsOurCopy = {
@@ -662,12 +679,13 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 !deviceReplacedUneditedCopy(doc, localPath, mirrorDir, { previousRecord }) { deviceChanged.value }
             ) {
                 keptLocal++
+                keptOver += escapeRecordPath(doc.relativePath)
                 var deviceAgrees = false
                 // Inside this branch the mirror is not older, so equal means the
                 // mirror is already this document and can be vouched for, while
                 // strictly newer means it holds an edit that has not been written
                 // back and cannot.
-                if (doc.lastModified > 0L && localPath.lastModified() == doc.lastModified) {
+                if (!editedInThatInstant && doc.lastModified > 0L && localPath.lastModified() == doc.lastModified) {
                     recordIdentity(recorded, doc.relativePath, localPath, mirrorDir)
                 } else if (doc.lastModified == 0L &&
                     deviceMatchesUnchangedMirror(doc.uri, localPath, doc.size, mirrorDir) { _, attributes, _ ->
@@ -708,7 +726,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                             "modification time, and the device copy already holds " +
                             "what the mirror holds",
                     )
-                } else if (doc.lastModified > 0L &&
+                } else if (editedInThatInstant || doc.lastModified > 0L &&
                     localPath.lastModified() > doc.lastModified
                 ) {
                     val mutation = claimProviderMutation(doc.uri)
@@ -788,7 +806,8 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                         // save never happening.
                         val deviceCopy = when {
                             anotherMirrorWritesDocument(doc.uri, mirrorDir) -> DeviceCopyOutcome.IN_FLIGHT
-                            deviceChanged.value -> setAsideDeviceCopy(doc, localPath, mirrorDir)
+                            deviceChanged.value || mayBeCutShort(doc, localPath) ->
+                                setAsideDeviceCopy(doc, localPath, mirrorDir)
                             else -> null
                         }
                         if (deviceCopy == DeviceCopyOutcome.IN_FLIGHT) {
@@ -855,6 +874,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                             announceLost(localPath)
                         } else {
                             if (deviceCopy == DeviceCopyOutcome.PRESERVED) setAside++
+                            if (deviceCopy != null) recordKeptVersion(doc, localPath)
                             Logger.i(tag, "Writing back a newer mirror copy: ${doc.relativePath}")
                             if (writeLocalToSafImpl(localPath, doc.uri, mirrorDir, mutation)) {
                                 uploadsDone++
@@ -966,11 +986,10 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 onProgress(filesDone, totalFiles)
                 continue
             }
-            val fetchedDigest = MessageDigest.getInstance("SHA-256")
             var unchangedAfterFailure = true
             val copied = try {
                 copyDocumentToLocal(
-                    doc.uri, localPath, doc.lastModified, mirrorDir, fetchedDigest,
+                    doc.uri, localPath, doc.lastModified, mirrorDir,
                     expectedSize = doc.size,
                     onCopyFailed = { unchangedAfterFailure = it },
                 ) { fetched, changedDuringFetch, destination ->
@@ -996,7 +1015,7 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
                 // of the fetched copy and keep a duplicate of it, and that identity in
                 // the record vouched for an edit the device never received, which the
                 // reclaim and phase 3 read as disposable.
-                val fetched = fetchedDigest.digest()
+                val fetched = copied.sha256
                 deviceSeen[localPath.absolutePath] =
                     DeviceState(doc.lastModified to doc.size, fetched, copied.length)
                 val line = identityLine(doc.relativePath, copied.lastModified, copied.length)
@@ -1202,6 +1221,13 @@ internal fun SafSyncEngine.initialSyncHoldingMirror(
         if (digest != null) digests[identity] = digest
         fetchedPaths.add(path)
         folded += path to receipt
+    }
+    // An edit this open kept and could not send says nothing new of its document, so what the previous record says of
+    // that stands. Let go, the next open took the device's untouched version for another app's edit and kept it beside
+    // the file, as did each open after it.
+    val settled = recorded.mapTo(HashSet()) { it.substringBefore('\t') }
+    keptOver.filterNot { it in settled }.mapNotNullTo(recorded) { path ->
+        previousLineFor?.get(path)?.takeIf { previousRecord?.get(it) != null }
     }
 
     beforeOpenRecord()
@@ -1564,9 +1590,9 @@ internal fun SafSyncEngine.clearKindConflict(
  * same path, so the second foreign edit was destroyed by a `"wt"` open with no copy
  * kept anywhere.
  *
- * True is not free, and the three costs are worth stating because the arm below
- * manufactures the silence that triggers them. One provider read per affected path
- * per open, forever, since nothing here re-records the path. A `.device-` copy kept
+ * True is not free, and the three costs are worth stating; an open that cannot send
+ * the edit leaves the path its row, so that they are not paid again at every open
+ * after it. One provider read per affected path. A `.device-` copy kept
  * whenever the bytes differ, which includes the case where the device holds this
  * app's own earlier push and the mirror has been edited again since: that copy is a
  * stale duplicate of the user's own file, and it is the same known false positive
@@ -1622,6 +1648,16 @@ private fun SafSyncEngine.deviceMatchesPreviousRecord(
         DeviceState(doc.lastModified to doc.size, digest, recordedSize)
     return true
 }
+
+/**
+ * Whether the copy at [localPath] holds nothing where the document, read as the one the record names
+ * ([deviceMatchesPreviousRecord]), holds text that no copy beside the file keeps yet. An editor empties a file before
+ * it writes it, so that is what a save the end of the app cut short leaves: a file newer than the document, and nothing
+ * in it to send over the only text there is.
+ */
+private fun SafSyncEngine.mayBeCutShort(doc: DocumentInfo, localPath: File): Boolean =
+    localPath.length() == 0L && (deviceSeen[localPath.absolutePath]?.length ?: 0L) > 0L &&
+        !File(localPath.parentFile, deviceCopyName(localPath.name, doc.lastModified)).exists()
 
 internal fun SafSyncEngine.restampUnchangedMirror(
     destination: OutboundPath,
@@ -1713,8 +1749,9 @@ private fun SafSyncEngine.matchesDeliveredCoarseClockCopy(
  * row with the copy's own time and length; the document differs from what that row names ([deviceChanged], the answer
  * the write-back arm below shares, so the provider is read once whichever arm the document ends in); and the copy is
  * the one the row names. They are asked in that order so that a folder where nothing was replaced pays nothing the
- * write-back arm did not pay already: a copy that holds an edit has no row, and one a delivered save left under a
- * coarser clock finds the document unchanged, so the copy's own bytes are read only for a document that did change.
+ * write-back arm did not pay already: a copy that holds an edit is not the one its row names, and one a delivered save
+ * left under a coarser clock finds the document unchanged, so the copy's own bytes are read only for a document that
+ * did change.
  * A row with a digest names the copy by its bytes, read here from the mirror. A row without
  * one, as builds up to 1.9.0 wrote and as the open writes for a copy it cannot place, names it by time and length only:
  * [isUnprovenCopyOfRecord] says the copy has not changed since the row was written, which is not a proof that the device ever
@@ -1839,18 +1876,19 @@ internal fun SafSyncEngine.setAsideDeviceCopy(
     // refused, and the saves of the file with it.
     val limit = if (doc.size == UNANSWERED_SIZE) MAX_FILE_SIZE else Long.MAX_VALUE
     var outcome = DeviceCopyOutcome.PRESERVED
-    val fetchedDigest = MessageDigest.getInstance("SHA-256")
     val fetched = try {
         if (anotherMirrorWritesDocument(doc.uri, mirrorRoot)) {
             return DeviceCopyOutcome.IN_FLIGHT
         }
         copyDocumentToLocal(
             doc.uri, preserved, doc.lastModified, mirrorRoot,
-            digest = fetchedDigest,
             limit = limit, access = access,
             expectedSize = doc.size,
             onCopied = { destination, published ->
-                if (sameRootedSiblings(destination, destination.sibling(localPath.name), destination.leaf)) {
+                // A document with nothing in it, as a save whose bytes have not arrived leaves one, is worth no copy either.
+                if (published.size() == 0L ||
+                    sameRootedSiblings(destination, destination.sibling(localPath.name), destination.leaf)
+                ) {
                     requireCurrentParent(destination, preserved, mirrorRoot)
                     if (destination.attributes().fileKey() != published.fileKey()) {
                         throw IOException("The preserved copy was replaced before cleanup")
@@ -1868,7 +1906,7 @@ internal fun SafSyncEngine.setAsideDeviceCopy(
     if (fetched !is LandedCopy) return DeviceCopyOutcome.UNAVAILABLE
     withCurrentMemory(access) {
         deviceSeen[localPath.absolutePath] =
-            DeviceState(doc.lastModified to doc.size, fetchedDigest.digest(), fetched.length)
+            DeviceState(doc.lastModified to doc.size, fetched.sha256, fetched.length)
     }
     // A changed time is not a changed file. This app's own delivered
     // write-back moves the device time and the record never learns the new
@@ -1969,7 +2007,7 @@ internal fun SafSyncEngine.createInboundStage(): InboundStage = synchronized(inb
                 ))
                 val key = InboundScratchKey(identity, name.toString())
                 inboundScratchPaths.add(key)
-                return@synchronized InboundStage(parent, name, key, Channels.newOutputStream(channel))
+                return@synchronized InboundStage(directory, parent, name, key, Channels.newOutputStream(channel))
             } catch (_: FileAlreadyExistsException) { }
         }
         throw IOException("No staging name is available")
@@ -2000,30 +2038,31 @@ internal fun SafSyncEngine.requireCurrentParent(dest: OutboundPath, file: File, 
 /**
  * Moves [from] to [to], both names in the directory [dest] holds open, unless [to] is taken;
  * false when it is, with nothing moved. [entry] is any entry of that directory, for its path.
+ * Given [fetched], [from] is its name in the directory it was staged in.
  *
  * The move and the refusal are one step ([exclusiveMove]), so an entry another program makes
  * at [to] meanwhile is never replaced: the caller is told the name is taken and goes on to
- * another, or leaves the entry where it is. Where the helper is unavailable, the name is
- * looked at and the move then made, which is what every caller did before and leaves the
- * moment between the two in which such an entry is replaced.
+ * another, or leaves the entry where it is. Where the kernel refuses such a move, the name is
+ * looked at and the move then made, which leaves the moment between the two in which such an
+ * entry is replaced.
  */
-internal fun SafSyncEngine.moveToFreeName(dest: OutboundPath, entry: File, from: Path, to: Path): Boolean {
-    val directory = entry.absoluteFile.parentFile
-    val outcome = if (directory == null) ExclusiveMove.Outcome.UNAVAILABLE
-    else exclusiveMove(directory, dest.parentKey(), from.toString(), to.toString())
-    when (outcome) {
+internal fun SafSyncEngine.moveToFreeName(
+    dest: OutboundPath, entry: File, from: Path, to: Path, fetched: InboundStage? = null,
+): Boolean {
+    when (exclusiveMove(fetched?.entry ?: entryBeside(dest, entry, from), entryBeside(dest, entry, to))) {
         ExclusiveMove.Outcome.MOVED -> return true
         ExclusiveMove.Outcome.TAKEN -> return false
-        // The helper was ended before it said. An entry gone from its name and one standing
-        // at the other is the move it made; looked for under its old name it would be lost.
-        ExclusiveMove.Outcome.UNKNOWN ->
-            if (inboundAttributes(dest, from) == null && inboundAttributes(dest, to) != null) return true
         ExclusiveMove.Outcome.UNAVAILABLE -> Unit
     }
     if (inboundAttributes(dest, to) != null) return false
-    dest.parent.move(from, dest.parent, to)
+    (fetched?.parent ?: dest.parent).move(from, dest.parent, to)
     return true
 }
+
+
+/** The entry [name] of the directory [dest] holds open, which [entry] is any entry of, for its path. */
+internal fun entryBeside(dest: OutboundPath, entry: File, name: Path): ExclusiveMove.Entry =
+    ExclusiveMove.Entry(checkNotNull(entry.absoluteFile.parentFile), dest.parentKey(), name.toString())
 
 
 internal fun SafSyncEngine.inboundAttributes(dest: OutboundPath, name: Path = dest.leaf): BasicFileAttributes? = try {
@@ -2114,14 +2153,12 @@ internal fun SafSyncEngine.sameRootedSiblings(dest: OutboundPath, first: Path, s
  * Copies a single SAF document to a local file.
  *
  * @return the installed [LandedCopy], or why no copy was installed. A writer observed
- *   during the read, or a save that changed the file as the copy went into place (see
+ *   during the read, or a save that took the name as the copy went into place (see
  *   [installFetched]), remains [FailedCopy.IN_FLIGHT] even if it finishes before the
  *   caller handles the result. Other failures answer [FailedCopy.UNAVAILABLE]. The
  *   destination can still hold a local edit, or its preserved copy can be beside it
  *   if installation failed after preservation. The landed identity is taken before
  *   the rename, not from [dest] afterwards, which an editor can have written by then.
- * @param digest updated with every byte fetched, so a caller learns what the copy
- *   holds without reading it again. Meaningful only after a [LandedCopy] answer.
  * @param limit the most bytes the copy may hold. A document holding more is not
  *   copied, after no more than that has been staged, and answers [FailedCopy.UNAVAILABLE].
  * @param expectedSize a positive provider size the completed stream must reach.
@@ -2135,7 +2172,6 @@ internal fun SafSyncEngine.copyDocumentToLocal(
     dest: File,
     sourceModified: Long,
     mirrorRoot: File,
-    digest: MessageDigest? = null,
     limit: Long = Long.MAX_VALUE,
     access: OutboundAccess? = null,
     expectedSize: Long = 0,
@@ -2182,6 +2218,9 @@ internal fun SafSyncEngine.copyDocumentToLocal(
             )
             return FailedCopy.IN_FLIGHT
         }
+        // Of what the stream gave: what the record takes for the device's copy, and what tells whether the file at
+        // the name already holds these bytes.
+        val fetching = MessageDigest.getInstance("SHA-256")
         val copied = withStableDocumentRead(docUri) {
             val source = context.contentResolver.openInputStream(docUri)
             if (source == null) {
@@ -2191,7 +2230,7 @@ internal fun SafSyncEngine.copyDocumentToLocal(
                 Logger.w(tag, "No stream for ${dest.name}")
                 return@withStableDocumentRead null
             }
-            (if (digest != null) DigestInputStream(source, digest) else source).use { input ->
+            DigestInputStream(source, fetching).use { input ->
                 // Workspace entries must never choose or redirect the scratch file.
                 val scratch = createInboundStage().also { partial = it }
                 scratch.output.use { output -> copyAtMost(input, output, limit) }
@@ -2216,7 +2255,8 @@ internal fun SafSyncEngine.copyDocumentToLocal(
         // the one the filesystem kept.
         val staged = fetched.attributes()
         if (!staged.isRegularFile || staged.fileKey() == null) throw IOException("Staging is not a regular file")
-        val landed = LandedCopy(staged.lastModifiedTime().toMillis(), copied)
+        val sha256 = fetching.digest()
+        val landed = LandedCopy(staged.lastModifiedTime().toMillis(), copied, sha256)
         // The one moment anything can act on the copy this is about to replace, and
         // the only one where replacing it is already certain: the stream finished, so
         // the caller is not being asked to judge a copy that may yet fail and leave
@@ -2242,8 +2282,19 @@ internal fun SafSyncEngine.copyDocumentToLocal(
             } else if (afterCallback == null || !currentEntry.matches(afterCallback)) {
                 throw IOException("The destination changed before installation")
             }
-            if (!installFetched(fetched, target, dest, afterCallback)) {
-                Logger.w(tag, "Not putting the copy of ${dest.name} in place: a save changed it meanwhile")
+            // The bytes the file already holds: it stays, so a program that has it open goes on writing into the file
+            // at the name. Only its time becomes the device's, as for a copy put in place.
+            val standing = afterCallback?.takeIf { !moved && it.holds(sha256, copied) }
+            if (standing != null) {
+                val kept = if (sourceModified <= 0) standing.attributes else restampUnchangedMirror(
+                    target, dest, mirrorRoot, standing.attributes, sha256, staged.lastModifiedTime().toMillis(),
+                ) ?: return@withCurrent FailedCopy.IN_FLIGHT
+                installed = true
+                onCopied(target, kept)
+                return@withCurrent LandedCopy(kept.lastModifiedTime().toMillis(), copied, sha256)
+            }
+            if (!installFetched(fetched, target, dest, afterCallback, mirrorRoot)) {
+                Logger.w(tag, "Not putting the copy of ${dest.name} in place: a save took its name meanwhile")
                 return@withCurrent FailedCopy.IN_FLIGHT
             }
             installed = true
@@ -2286,169 +2337,146 @@ internal fun SafSyncEngine.copyDocumentToLocal(
 
 /**
  * Puts the [fetched] copy at [target]'s name, where [replacing] stands and was judged
- * replaceable, or which was free when [replacing] is null. False when the file at the name
- * is no longer the one judged as the copy goes in: that is a save, and it is kept where it
- * is with the copy dropped, and the caller answers [FailedCopy.IN_FLIGHT].
+ * replaceable, or which was free when [replacing] is null. False when a save took the name
+ * meanwhile: it stays there with the fetched copy dropped, and the caller answers [FailedCopy.IN_FLIGHT].
  *
- * A rename replaces whatever stands at its destination, and the look that judged [replacing]
- * comes before it, so an editor's save into the file in between was replaced by the device's
- * older copy, with no copy of it anywhere. So the file at the name is opened for reading
- * first, and the descriptor is checked to be the judged copy, and checked again once the
- * copy has been renamed over the name: the replaced file lives on through the descriptor,
- * so a save written into it in between is still there to read, and goes to
- * `<name>.local-<time>` beside the file, the name every kept copy of the app's own work
- * gets, with the same notice ([keepHeldSave]), or as far as it could be written, with a
- * notice that it may be incomplete. The install is done once the rename is, whatever
- * keeping the save meets. The first check compares the attributes
- * the name carries once the file is open, and the descriptor's length, with those of
- * [replacing], which the caller read to its digest a moment before; a save that keeps
- * the file's time and length passes it, and is found by the second. The second compares
- * the digest of the descriptor's bytes up to [keptCopyDigestBytes], and past it the
- * length alone, which an in-place save of the same length passes. No process is started:
- * a move helper per replaced file, measured at about 65 ms a process on an API 36
- * emulator, made a reopen with 200 changed files take 30 s, to close a moment of
- * microseconds.
- *
- * What this cannot see is a save made after that second check, and one made by renaming a
- * finished file over the name between the last look and the rename, which the rename then
- * replaces; Linux has no rename that refuses to replace what it was not shown. A free name
- * is renamed onto after the caller's look, so a file a program makes at that name in the
- * same moment is replaced too.
+ * Nothing that stands at the name is replaced, since an editor or a program can save there at
+ * any moment, into the file or by renaming another over it. The old copy is taken from its name
+ * first, with whatever was saved there until then, and the fetched one goes in only while the
+ * name is free ([moveToFreeName]). What becomes of the old copy is settled last
+ * ([settleOldCopy]). The take is written down before it is made ([noteTaken]), and a process that
+ * ends in between leaves the next open to settle it from that ([settleTakenCopies]). The name is
+ * free for the instant between the take and the placing.
  */
-internal fun SafSyncEngine.installFetched(fetched: InboundStage, target: OutboundPath, dest: File, replacing: InboundEntry?): Boolean {
-    if (replacing == null || !replacing.attributes.isRegularFile) {
-        fetched.parent.move(fetched.name, target.parent, target.leaf)
-        fetched.moved = true
-        return true
+internal fun SafSyncEngine.installFetched(
+    fetched: InboundStage, target: OutboundPath, dest: File, replacing: InboundEntry?, mirrorDir: File,
+): Boolean {
+    if (replacing == null) {
+        fetched.moved = moveToFreeName(target, dest, fetched.name, target.leaf, fetched)
+        return fetched.moved
     }
-    target.parent.newByteChannel(
-        target.leaf, setOf<OpenOption>(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS),
-    ).use { held ->
-        // [replacing] was read to its digest a moment ago, and the name still carrying its attributes once the
-        // file is open says the descriptor is that file, unchanged since: read again, it cost each replaced
-        // file a further read of the whole old copy for the same answer.
-        if (!sameInboundAttributes(replacing.attributes, target.attributes()) || held.size() != replacing.attributes.size()) {
-            return false
+    // Null for a link, which holds nothing of its own and is taken as a file is: a program can rename a file over it.
+    val judged = replacing.digest?.let { it to replacing.attributes.size() }
+    val old = target.sibling(removalCaptureName())
+    noteTaken(mirrorDir, File(dest.parentFile, old.toString()), dest, judged)
+    // A program that moves the file away in the instant before the take is heard as this move: the file comes back at
+    // the next open with no word of that, and what it held is under the name it was moved to.
+    asOwnMove(dest) { takeOldCopy(dest) { target.parent.move(target.leaf, target.parent, old) } }
+    try {
+        fetched.moved = moveToFreeName(target, dest, fetched.name, target.leaf, fetched)
+    } finally {
+        if (fetched.moved) {
+            settleOldCopy(target, dest, old, judged)
+        } else if (!runCatching { moveToFreeName(target, dest, old, target.leaf) }.getOrDefault(false)) {
+            // A save has the name, made while the old copy was away. It stays there, and the old copy is kept beside
+            // it, since what was saved may only add to what the file held.
+            keepTakenCopy(target, dest, old)
         }
-        // One last look by name, which narrows the moment a save renamed over the name has.
-        if (!sameInboundAttributes(replacing.attributes, target.attributes())) return false
-        replaceName(dest) { fetched.parent.move(fetched.name, target.parent, target.leaf) }
-        fetched.moved = true
-        // The device's copy holds the name from here, so the install is done whatever follows; a failure thrown out
-        // of here was taken for a copy that never landed. A look at the held file that fails shows no save and
-        // no absence of one, so what it holds is kept as a save would be.
-        val unchanged = try {
-            holdsJudged(held, replacing)
-        } catch (_: Exception) {
-            false
-        }
-        if (!unchanged) keepHeldSave(held, target, dest)
     }
-    return true
-}
-
-
-/** Whether [held] still carries the bytes of [judged]: its digest, or past the digest budget its length. */
-internal fun SafSyncEngine.holdsJudged(held: SeekableByteChannel, judged: InboundEntry): Boolean {
-    val length = judged.attributes.size()
-    if (held.size() != length) return false
-    if (length > keptCopyDigestBytes) return true
-    val digest = sha256(Channels.newInputStream(held.position(0)), length) ?: return false
-    return digest.second == length && judged.digest?.contentEquals(digest.first) == true
+    return fetched.moved
 }
 
 
 /**
- * Writes the save [held] carries, made into a file a newer device copy has just replaced, to
- * `<name>.local-<time>` beside it, made only where that name is free, and says so as every
- * kept copy of the app's own work is said.
+ * Deletes [old], the copy taken from the name of [dest], when it is still the copy [judged], a digest and a length, and
+ * nothing has it open to write more into it. Nobody knows the name it has by now, so what it holds then is the last of
+ * it. Anything else in it, or a program still writing, is a save, and the file itself is kept beside [dest]
+ * ([keepTakenCopy]), so what the program writes from here on goes into it too. [judged] is null for a link.
  *
- * The save can still be under way: an editor saves by cutting the file and writing it again,
- * and what it writes after the rename lands in the replaced file, which the editor then
- * reloads from the name as the device's copy. So the copy is made again, after a pause,
- * until two copies agree in length and digest and the file is as long as the last, which
- * keeps the save whole rather than as far as it had got ([copySettledSave]).
- *
- * Never throws. The save lives only in [held] by now, which the caller closes, freeing it. A
- * copy that cannot be written in full, a full disk, a quota or an I/O error, stays as far as it
- * got and is kept and told of like a whole one; a copy that cannot be made at all keeps
- * nothing. Either way [onHeldSaveIncomplete] says the save was not kept whole. No second place
- * is tried: the rename into this directory has just worked, so what fails here is space or the
- * disk, which another directory of the same storage does not change.
+ * Never throws: a failure thrown from here was taken for a copy that never landed. A look that fails shows no save and
+ * no absence of one, so the copy is kept as a save would be.
  */
-internal fun SafSyncEngine.keepHeldSave(held: SeekableByteChannel, target: OutboundPath, dest: File) {
-    var time = System.currentTimeMillis()
-    var kept: Path? = null
-    val whole = try {
-        while (true) {
-            val name = target.sibling(localCopyName(dest.name, time))
-            val out = try {
-                createKeptSave(File(dest.parentFile, name.toString())) {
-                    target.parent.newByteChannel(
-                        name,
-                        setOf<OpenOption>(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS),
-                    )
-                }
-            } catch (_: FileAlreadyExistsException) {
-                time++
-                continue
-            }
-            kept = name
-            out.use { copySettledSave(held, it, dest) }
-            break
-        }
-        true
-    } catch (e: Exception) {
-        // The pause between two copies is a sleep: an interrupt that stopped it is still the thread's.
-        if (e is InterruptedException) Thread.currentThread().interrupt()
-        Logger.w(
-            tag,
-            "Could not keep all of a save made into ${dest.name} as the device's copy replaced it" +
-                (kept?.let { ", kept what was written as $it" } ?: "") + ": ${e.javaClass.simpleName}",
-        )
-        false
-    }
-    // A copy cut short is told of as a kept copy too: unnamed, an open over a record it cannot read gave it a row
-    // without a digest and said it may have been deleted on the device, and it is the person's work, which goes
-    // across.
-    kept?.let { notePreservedLocalCopy(File(dest.parentFile, it.toString())) }
-    if (whole) Logger.w(tag, "Kept a save made into ${dest.name} as the device's copy replaced it, as $kept")
-    else onHeldSaveIncomplete(dest)
-}
-
-
-/**
- * Copies what [held] carries into [out], from the start each time, until two copies in a row
- * agree in length and digest and [held] is as long as the last, with [heldSaveSettle] between
- * them, or until [HELD_SAVE_WAIT_MS] have passed or [HELD_SAVE_COPY_BYTES] have been copied,
- * when the last copy stands. [out] is cut to each copy's length, since a save can end shorter
- * than what an earlier copy found.
- */
-internal fun SafSyncEngine.copySettledSave(held: SeekableByteChannel, out: SeekableByteChannel, dest: File) {
-    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(HELD_SAVE_WAIT_MS)
-    val buffer = ByteBuffer.allocate(COPY_BUFFER_SIZE)
-    var copied = 0L
-    var last: Pair<Long, ByteArray>? = null
-    while (true) {
-        val digest = MessageDigest.getInstance("SHA-256")
-        var length = 0L
-        held.position(0)
-        out.position(0)
-        while (held.read(buffer) >= 0) {
-            buffer.flip()
-            digest.update(buffer.duplicate())
-            while (buffer.hasRemaining()) length += out.write(buffer)
-            buffer.clear()
-        }
-        out.truncate(length)
-        copied += length
-        val pass = length to digest.digest()
-        if (last != null && last.first == pass.first && last.second.contentEquals(pass.second) && held.size() == length) return
-        if (System.nanoTime() >= deadline || copied >= HELD_SAVE_COPY_BYTES) {
-            if (last != null) Logger.w(tag, "Kept a save made into ${dest.name} as it stood: it was still changing")
+internal fun SafSyncEngine.settleOldCopy(target: OutboundPath, dest: File, old: Path, judged: Pair<ByteArray, Long>?) {
+    try {
+        // A writer is asked about before the bytes are read: nothing opens the copy by the name it has by now, so with
+        // none they are the last it will hold.
+        val spent = if (judged == null) target.attributes(old).isSymbolicLink else
+            openForWriting(entryBeside(target, dest, old)) != true &&
+                inboundEntry(target, old)?.holds(judged.first, judged.second) == true
+        if (spent) {
+            target.parent.deleteFile(old)
             return
         }
-        last = pass
-        heldSaveSettle()
+    } catch (e: Exception) {
+        Logger.w(tag, "Could not settle the old copy of ${dest.name}: ${e.javaClass.simpleName}")
     }
+    keepTakenCopy(target, dest, old)
+}
+
+
+/** Where the opens of [mirrorDir] write down the copies they take from their names ([noteTaken]). */
+internal fun SafSyncEngine.takenCopies(mirrorDir: File): File =
+    File(File(context.filesDir, SafSyncEngine.TAKEN_COPIES_DIR), mirrorDir.name)
+
+
+/**
+ * Writes down that an open of [mirrorDir] is about to take the copy [judged] from the name of [file] to [old]. A process
+ * that ends before it has dealt with that copy leaves the line, which the next open settles it from, whatever it can
+ * list or read of the device ([settleTakenCopies]). Throws where it cannot be written, and then nothing is taken.
+ */
+internal fun SafSyncEngine.noteTaken(mirrorDir: File, old: File, file: File, judged: Pair<ByteArray, Long>?) {
+    val notes = takenCopies(mirrorDir)
+    notes.parentFile?.mkdirs()
+    val paths = listOf(old, file).joinToString("\t") { escapeRecordPath(it.toRelativeString(mirrorDir)) }
+    val line = paths + "\t" + judged?.let { deviceCopyKey(it.first, it.second) }.orEmpty() + "\n"
+    Files.newOutputStream(notes.toPath(), StandardOpenOption.CREATE, StandardOpenOption.APPEND)
+        .use { it.write(line.toByteArray()) }
+}
+
+
+/**
+ * Settles the copies an open took from their names and did not live to deal with: each goes back under its name while
+ * that is free, and is otherwise settled as the open would have ([settleOldCopy]). The first thing an open does, so that
+ * nothing takes a name the app itself left free for one the person emptied.
+ */
+internal fun SafSyncEngine.settleTakenCopies(mirrorDir: File) {
+    val notes = takenCopies(mirrorDir)
+    if (!notes.isFile) return
+    // Kept for a later open where they cannot be read.
+    val text = runCatching { notes.readText() }.getOrNull() ?: return
+    var settled = true
+    // A last line a death cut off is left out: nothing is taken before its line is written.
+    for (line in text.split('\n').dropLast(1)) {
+        val fields = line.split('\t')
+        if (fields.size != 3) continue
+        val old = File(mirrorDir, unescapeRecordPath(fields[0]))
+        val file = File(mirrorDir, unescapeRecordPath(fields[1]))
+        if (!Files.exists(old.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
+        try {
+            openOutboundPath(file, mirrorDir).use { target ->
+                val name = target.sibling(old.name)
+                if (!moveToFreeName(target, file, name, target.leaf)) {
+                    settleOldCopy(target, file, name, deviceCopyOf(fields[2]))
+                }
+            }
+        } catch (e: Exception) {
+            settled = false
+            Logger.w(tag, "Could not settle the old copy of ${file.name}: ${e.javaClass.simpleName}")
+        }
+    }
+    // Kept for another try where one could not be looked at. The lines of the others find nothing by then.
+    if (settled) notes.delete()
+}
+
+
+/**
+ * Gives [taken], a copy taken from the name of [file] in the directory [dest] holds open that
+ * holds bytes the person wrote, the name `<name>.local-<time>` with its own time, and tells of it
+ * as of every kept copy. Where even a shortened name of that shape cannot be given, it keeps the
+ * one it was taken under and is told of by that, and the next open finds it
+ * ([discardCutOffRemovalCopies]).
+ */
+internal fun SafSyncEngine.keepTakenCopy(dest: OutboundPath, file: File, taken: Path) {
+    var name = taken
+    try {
+        var time = dest.attributes(taken).lastModifiedTime().toMillis()
+        var free = dest.sibling(localCopyName(file.name, time))
+        while (!moveToFreeName(dest, file, taken, free)) {
+            time++
+            free = dest.sibling(localCopyName(file.name, time))
+        }
+        name = free
+    } catch (_: Exception) { }
+    notePreservedLocalCopy(File(file.parentFile, name.toString()))
+    Logger.w(tag, "Kept a changed copy of ${file.name} as $name")
 }

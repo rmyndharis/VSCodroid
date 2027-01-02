@@ -11,3 +11,18 @@ src/vs/workbench/services/configuration/browser/configurationService.ts	1	0035,0
 src/vs/workbench/services/configuration/browser/configurationService.ts	1	0035,0038,0056	async initialize(
 src/vs/workbench	8	0020	startAgentHost(
 src/vs/sessions	0	0020	startAgentHost(
+# 0064 makes the model of a file the extensions are not to see with the option for a simple widget. That is right while
+# shouldSynchronizeModel hides such a model, nothing else reads the option, and each kind of file has one maker.
+src/vs/editor/common/model.ts	1	0064	!model.isTooLargeForSyncing() && !model.isForSimpleWidget
+src/vs/editor	9	0064	.isForSimpleWidget
+src/vs/workbench	3	0064	.isForSimpleWidget
+src/vs/workbench/common/editor/textEditorModel.ts	1	0064	this.modelService.createModel(
+src/vs/workbench/contrib/notebook/common/notebookEditorModelResolverServiceImpl.ts	1	0064	this._data.acquire(
+src/vs/workbench/browser/parts/editor/editorPanes.ts	2	0064	this.doOpenEditor(
+# Android's WebView rejects the save and directory pickers until the app targets SDK 37. 0066 routes each caller of them
+# away from them, so a caller that is new in a later VS Code has to be routed too.
+src/vs	2	0066	showDirectoryPicker(
+src/vs	2	0066	showSaveFilePicker(
+# 0066 reads a local plugin folder among the server's files where the browser side reads one. A read that a later
+# VS Code adds would go to the browser's files again.
+src/vs/workbench/contrib/chat/browser	5	0066	localRepositoryUri

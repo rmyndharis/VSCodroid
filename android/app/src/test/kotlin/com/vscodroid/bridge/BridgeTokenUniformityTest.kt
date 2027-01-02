@@ -102,6 +102,9 @@ class BridgeTokenUniformityTest {
         val mirrorIsTrusted: (File) -> Boolean = mockk(relaxed = true)
         // Whether a folder may join the open workspace in place, which workspaceFoldersTrusted asks.
         val folderIsTrusted: (String) -> Boolean = mockk(relaxed = true)
+        // The same for a file that opens on its own, and the question about one.
+        val fileIsTrusted: (String) -> Boolean = mockk(relaxed = true)
+        val onAskAboutFile: (String) -> Unit = mockk(relaxed = true)
 
         val bridge = AndroidBridge(
             context = context,
@@ -129,6 +132,8 @@ class BridgeTokenUniformityTest {
             onWorkspaceRoots = onWorkspaceRoots,
             mirrorIsTrusted = mirrorIsTrusted,
             folderIsTrusted = folderIsTrusted,
+            fileIsTrusted = fileIsTrusted,
+            onAskAboutFile = onAskAboutFile,
         )
 
         /** Everything the bridge can reach except the validator it is allowed to consult. */
@@ -142,7 +147,7 @@ class BridgeTokenUniformityTest {
             safManager,
             onDownloadNamed, onDownloadChunk, onDownloadComplete,
             onListMirrors, onReclaimMirror, onAsyncAnswer, diskWork, onWorkspaceRoots, mirrorIsTrusted,
-            folderIsTrusted,
+            folderIsTrusted, fileIsTrusted, onAskAboutFile,
         )
 
         init {
@@ -200,8 +205,8 @@ class BridgeTokenUniformityTest {
     }
 
     /**
-     * mockkObject replaces a singleton process-wide, and Gradle runs the whole suite in one
-     * JVM (no forkEvery, no maxParallelForks), so a mock left standing here is still standing
+     * mockkObject replaces a singleton process-wide, and Gradle runs many classes in each
+     * test JVM (no forkEvery), so a mock left standing here is still standing
      * when a later class runs. CrashReporter is stubbed above to return null and to do
      * nothing, which is exactly what CrashReporterTest asserts against real behaviour.
      *

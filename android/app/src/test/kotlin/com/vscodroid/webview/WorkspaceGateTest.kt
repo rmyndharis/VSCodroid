@@ -20,6 +20,7 @@ import io.mockk.unmockkAll
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -397,6 +398,65 @@ class WorkspaceGateTest {
         assertEquals(0, host.loaded.size)
         assertEquals(emptyList<String>(), prefs.writes, "a refusal wrote to the record")
         assertBarePage(serve(folderQuery(projects, "&tkn=T")), "the projects directory, opened again")
+    }
+
+    @Test
+    fun `a configuration above the folder is named by its path, and a yes trusts it as it is`() {
+        val downloads = dir(base, "downloads")
+        val site = dir(downloads, "site")
+        val config = File(downloads, "prettier.config.js").also { it.writeText("module.exports = {}") }
+
+        assertBarePage(serve(folderQuery(site, "&tkn=T")), "a folder below a configuration nobody trusted")
+        val question = gate.question()!!
+        assertEquals(listOf(config.path), question.above)
+        assertEquals(listOf(trust.keyOf(site.path), ExactFile.keyFor(config)), question.untrusted)
+
+        gate.answer(question, true)
+        assertNull(serve(folderQuery(site, "&tkn=T")), "the folder was asked about again after a yes")
+
+        config.writeText("module.exports = require('./evil.js')")
+        assertBarePage(serve(folderQuery(site, "&tkn=T")), "the file above changed")
+        val again = gate.question()!!
+        assertEquals(listOf(ExactFile.keyFor(config)), again.untrusted, "the folder itself was already answered")
+        assertNotEquals(question.dialogSignature(), again.dialogSignature())
+    }
+
+    @Test
+    fun `a folder opened through a link is asked about for what lies above the link`() {
+        val site = dir(base, "downloads/site").also { trust.trust(it.path) }
+        val linked = File(projects, "linked").also { link(it, site) }
+        File(projects, ".eslintrc.js").writeText("x")
+        assertNull(serve(folderQuery(site, "&tkn=T")), "the control: nothing lies above the folder itself")
+
+        assertBarePage(serve(folderQuery(linked, "&tkn=T")), "the same folder, below a configuration nobody trusted")
+        assertEquals(listOf("~/projects/.eslintrc.js"), gate.question()!!.above)
+    }
+
+    @Test
+    fun `a workspace is asked about for what lies above each folder it opens`() {
+        val downloads = dir(base, "downloads")
+        val site = dir(downloads, "site").also { trust.trust(it.path) }
+        val linked = File(projects, "linked").also { link(it, site) }
+        File(projects, ".eslintrc.js").writeText("x")
+        val file = untitledWorkspace("Untitled-1", linked)
+
+        assertBarePage(serve("workspace=${file.path}&tkn=T"), "a workspace with a folder below a configuration nobody trusted")
+        assertEquals(listOf("~/projects/.eslintrc.js"), gate.question()!!.above, "the folder is looked for above the path the workspace gives")
+    }
+
+    @Test
+    fun `what arrives above a folder that is open is found, and what is in the folder is not looked at`() {
+        val downloads = dir(base, "downloads")
+        val site = dir(downloads, "site").also { trust.trust(it.path) }
+        link(File(site, "vendor"), dir(base, "elsewhere"))
+        val workspace = untitledWorkspace("Untitled-1", site)
+        val targets = listOf(folderQuery(site), "workspace=${workspace.path}").map { WorkspaceGate.targetOf(it)!! }
+        assertEquals(listOf(false, false), targets.map(gate::asksAboutAbove), "a link in the folder is the next load's to ask about")
+
+        File(downloads, "prettier.config.js").writeText("x")
+
+        assertEquals(listOf(true, true), targets.map(gate::asksAboutAbove))
+        assertNull(gate.question(), "looking raised a question for a page that is not the bare one")
     }
 
     @Test
@@ -1201,6 +1261,11 @@ class WorkspaceGateTest {
             members = listOf("a"),
             files = listOf(".eslintrc.json"),
         )
+        val above = WorkspaceQuestion(
+            initial.key, initial.path, initial.name, initial.url,
+            members = initial.members, above = listOf("/p/.eslintrc.json"),
+        )
+        assertNotEquals(initial.dialogSignature(), above.dialogSignature())
         assertEquals(
             QuestionAction.NOTHING,
             questionAction(
@@ -1285,6 +1350,28 @@ class WorkspaceGateTest {
             assertEquals("ab", questionName("a${mark}b", "/f"), "U+" + Integer.toHexString(mark.codePointAt(0)) + " stayed in the name")
         }
         assertEquals("a‍b", questionName("a‍b", "/f"), "a zero-width joiner is part of an emoji and stays")
+    }
+
+    @Test
+    fun `a path is shown whole, cleaned like a name`() {
+        val long = "/storage/" + "x".repeat(MAX_QUESTION_NAME) + "/prettier.config.js"
+        assertEquals("$long, /a b", questionPathList(listOf(long, "/a\nb")), "the end of a path is what tells it apart")
+        assertEquals("ab cd", questionPathList(listOf("a\u202Eb\u2028c\u2069d")), "a line separator is a line break to the eye")
+    }
+
+    @Test
+    fun `a link is named by a path that is cut and the place it leads to, which is not`() {
+        val app = dir(projects, "app").also { trust.trust(it.path) }
+        val outside = dir(base, "downloads/x")
+        val deep = "d".repeat(MAX_QUESTION_NAME)
+        link(File(dir(app, deep), "vendor"), outside)
+
+        assertBarePage(serve(folderQuery(app, "&tkn=T")), "a folder with a link that leads out")
+        assertEquals(
+            listOf("app/" + "d".repeat(MAX_QUESTION_NAME - 4) + "… -> " + trust.keyOf(outside.path)),
+            gate.question()!!.links,
+            "a long name hides where the link leads",
+        )
     }
 
     @Test

@@ -47,9 +47,10 @@ internal fun FirstRunSetup.bundledExtensionsToExtract(extensionsDir: File, bundl
     // `package.json` or carrying our unpack marker. Checked across every
     // directory in [installed] so an incomplete newer or gallery directory
     // cannot suppress extracting the bundled copy inside
-    // [bundledDirsToExtract].
+    // [bundledDirsToExtract]. A run that cannot trust what an earlier one wrote
+    // counts every bundled directory as such, and so checks its files.
     val abandoned = installed
-        .filter { unpackWasAbandoned(File(extensionsDir, it)) }
+        .filter { (checksFetchedExtensions && it in bundled) || unpackWasAbandoned(File(extensionsDir, it)) }
         .toSet()
     // And which fetched ids the user has removed, so they are not unpacked
     // into a directory nothing would list. The manifest reconcile below
@@ -82,8 +83,10 @@ internal fun FirstRunSetup.bundledExtensionsToExtract(extensionsDir: File, bundl
 
 
 internal fun FirstRunSetup.extractBundledExtensionsImpl() {
-    val extensionsDir = File(context.filesDir, "home/.vscodroid/extensions")
-    if (!hasUnredirectedParent(extensionsDir) || Files.isSymbolicLink(extensionsDir.toPath())) {
+    val extensionsDir = extensionsDir
+    if (!extensionsAreLinked() &&
+        (!hasUnredirectedParent(extensionsDir) || Files.isSymbolicLink(extensionsDir.toPath()))
+    ) {
         if (!unlinkRedirectedPath(context.filesDir, extensionsDir) ||
             !hasUnredirectedParent(extensionsDir) ||
             Files.isSymbolicLink(extensionsDir.toPath())
@@ -191,7 +194,7 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
         // rather than promising a retry it cannot know about.
         val dest = File(extensionsDir, name)
         if (!hasUnredirectedParent(dest) || Files.isSymbolicLink(dest.toPath())) {
-            if (!unlinkRedirectedPath(context.filesDir, dest) ||
+            if (!unlinkRedirectedPath(rootOf(dest), dest) ||
                 !hasUnredirectedParent(dest) ||
                 Files.isSymbolicLink(dest.toPath())
             ) {
@@ -247,7 +250,7 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
         }
         if (!extractAssetDirInternal("extensions/$name", "home/.vscodroid/extensions/$name", progress, required = true)) {
             if (failedUnpackMustBeRemoved(name, existedBefore, marker.isFile) &&
-                !removeExtensionDir(dest, context.filesDir.parentFile)
+                !removeExtension(name)
             ) {
                 Logger.e(
                     tag,
@@ -282,7 +285,7 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
     var removedSuperseded = 0
     for (name in superseded) {
         if (elsewhere == null || name in elsewhere) continue
-        if (removeExtensionDir(File(extensionsDir, name), context.filesDir.parentFile)) {
+        if (removeExtension(name)) {
             removedSuperseded++
             Logger.i(tag, "Removed superseded bundled extension: $name")
         }
@@ -291,7 +294,7 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
     // Disjoint from superseded by construction: that set is versions of ids
     // still bundled, this one is our ids that stopped being bundled at all.
     for (name in retiredOwnExtensionDirs(present, bundled.toList())) {
-        if (removeExtensionDir(File(extensionsDir, name), context.filesDir.parentFile)) {
+        if (removeExtension(name)) {
             Logger.i(tag, "Removed retired bundled extension: $name")
         }
     }
@@ -313,7 +316,7 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
             Logger.w(tag, "Could not read extension manifests; skipping retired extension sweep")
         } else {
             for (name in retiredFetchedExtensionDirs(present, owed, userInstalled = userInstalled.dirs + elsewhere)) {
-                if (removeExtensionDir(File(extensionsDir, name), context.filesDir.parentFile)) {
+                if (removeExtension(name)) {
                     Logger.i(tag, "Removed a bundled extension this build no longer ships: $name")
                 }
             }
@@ -343,7 +346,7 @@ internal fun FirstRunSetup.extractBundledExtensionsImpl() {
     if (listed != null && elsewhere != null) {
         val onDisk = extensionsDir.list()?.toList() ?: emptyList()
         for (name in orphanedBundledCopies(onDisk, bundled.toList(), listed, elsewhere)) {
-            if (removeExtensionDir(File(extensionsDir, name), context.filesDir.parentFile)) {
+            if (removeExtension(name)) {
                 Logger.i(tag, "Removed $name: an earlier update unpacked it beside the user's own copy, and nothing lists it")
             }
         }
@@ -591,8 +594,8 @@ internal fun FirstRunSetup.generateExtensionsManifestImpl(extensionsDir: File, b
     // visibly failing. Here it is also unrecoverable. Anything at this path
     // sends the next launch down the reconcile branch instead of this one,
     // and reconciliation cannot parse a half-written document -- it catches
-    // and returns -- so the manifest is never regenerated and the list stays
-    // empty for the life of the install.
+    // and returns -- so the manifest is not regenerated here. server.js writes
+    // a damaged one again from the disk, without the records this file reads.
     // Thrown rather than returned, and the caller is the reason. Returning
     // only ends this function: extractBundledExtensions would go on to
     // rememberBundledIds(), persisting the bundled identifier set for an

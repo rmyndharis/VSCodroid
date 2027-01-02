@@ -210,16 +210,69 @@ function builtInThemeLooks(extensionsDir) {
  * Android's phantom-process limit, so an in-place write interrupted partway
  * leaves a truncated file. rename(2) lands either side of a kill and never
  * inside it, and a write that cannot finish leaves the existing file untouched.
+ *
+ * Flushed before the rename, for a phone that loses power: a file renamed into
+ * place while its bytes are still in memory can come back empty or full of NULs.
+ * A file that holds these contents already, as each does on every start but the
+ * first after an update, is not written at all.
  */
 function writeThroughRename(target, contents, mode) {
+    if (fs.existsSync(target) && fs.readFileSync(target, 'utf8') === contents) return;
     const tmp = `${target}.tmp`;
     try {
-        fs.writeFileSync(tmp, contents, mode === undefined ? undefined : { mode });
+        fs.writeFileSync(tmp, contents, { mode, flush: true });
         fs.renameSync(tmp, target);
     } catch (e) {
         try { fs.unlinkSync(tmp); } catch { /* nothing was written */ }
         throw e;
     }
+}
+
+/**
+ * Writes a damaged list of installed extensions again, from the extensions on disk,
+ * before the editor server reads it: the default profile's and each named one's.
+ *
+ * The server writes a list in place, so a kill or a power cut during the write
+ * leaves it empty, cut short or full of NULs. An empty one it takes for a profile
+ * with nothing installed, and as it starts it deletes what the gallery installed
+ * and no list names off the disk; one that does not parse leaves the editor without
+ * extensions. Which of them a profile had is not known any more, so it is given
+ * them all. Read as the server reads it; `[]` is a list, and so is none.
+ */
+function repairExtensionLists(extensionsDir, profilesDir) {
+    const profiles = fs.existsSync(profilesDir) ? fs.readdirSync(profilesDir) : [];
+    for (const dir of [extensionsDir, ...profiles.map((name) => path.join(profilesDir, name))]) {
+        const list = path.join(dir, 'extensions.json');
+        if (!fs.existsSync(list)) continue;
+        try {
+            if (Array.isArray(JSON.parse(fs.readFileSync(list, 'utf8').trim()))) continue;
+        } catch { /* not a list */ }
+        writeThroughRename(list, JSON.stringify(extensionsOnDisk(extensionsDir)));
+        log('warn', `${list} was damaged; written again from the extensions on disk`);
+    }
+}
+
+/** An entry for each extension directory, in the form the server writes its own. One it would refuse costs it the list. */
+function extensionsOnDisk(extensionsDir) {
+    return fs.readdirSync(extensionsDir).sort().flatMap((name) => {
+        const location = path.join(extensionsDir, name);
+        let manifest;
+        try {
+            manifest = JSON.parse(fs.readFileSync(path.join(location, 'package.json'), 'utf8'));
+        } catch {
+            return [];
+        }
+        // A name with a leading dot is a directory the server is still unpacking.
+        if (name.startsWith('.') || !manifest?.publisher || !manifest.name || typeof manifest.version !== 'string') return [];
+        return [{
+            identifier: { id: `${manifest.publisher}.${manifest.name}`.toLowerCase() },
+            version: manifest.version,
+            location: { $mid: 1, path: location, scheme: 'file' },
+            relativeLocation: name,
+            // The app's own are part of it: without the mark the Extensions view offers to uninstall them.
+            metadata: name.startsWith('vscodroid.') ? { isBuiltin: true } : manifest.__metadata,
+        }];
+    });
 }
 
 /**
@@ -462,23 +515,15 @@ if (!fs.existsSync(rehEntryPoint)) {
     // replaces the file in one step instead: a kill lands either side of it and
     // never inside it. It also means a write that cannot finish -- no space, a
     // directory that turned read-only -- leaves the existing file untouched
-    // rather than half-replaced.
-    //
-    // No fsync. The threat here is the process dying, not the device losing
-    // power, and the page cache outlives the process.
+    // rather than half-replaced. The editor server does not start without this
+    // file, so one that does not parse is put back from the APK as the app opens
+    // (FirstRunSetup.needsInstallRepair).
     const productJsonPath = path.join(REH_DIR, 'product.json');
     if (fs.existsSync(productJsonPath)) {
         try {
             const product = JSON.parse(fs.readFileSync(productJsonPath, 'utf8'));
             Object.assign(product, productOverrides);
-            const tmpPath = `${productJsonPath}.tmp`;
-            try {
-                fs.writeFileSync(tmpPath, JSON.stringify(product, null, 2));
-                fs.renameSync(tmpPath, productJsonPath);
-            } catch (e) {
-                try { fs.unlinkSync(tmpPath); } catch { /* nothing was written */ }
-                throw e;
-            }
+            writeThroughRename(productJsonPath, JSON.stringify(product, null, 2));
             log('info', 'Product configuration updated');
         } catch (e) {
             // Carrying on beats exiting. The watchdog restarts this process, so
@@ -487,8 +532,8 @@ if (!fs.existsSync(rehEntryPoint)) {
             // server below will report the same file in its own terms, after this
             // line has already named it.
             log('error', `Could not apply the product configuration to ${productJsonPath}: ${e.message}`);
-            log('error', 'A truncated product.json is repaired by the asset extraction that ' +
-                'runs on the next app update, or by clearing app data.');
+            log('error', 'If the file is damaged, closing the app and opening it again puts the ' +
+                'shipped one back.');
         }
     }
 
@@ -664,11 +709,22 @@ if (!fs.existsSync(rehEntryPoint)) {
     // that has a stored layout keeps it, and a value the user or the page already
     // gave for the key is left alone by the membership test below. The test script
     // checks this against the extension's own package.json so the two cannot drift.
+    //
+    // Beside it, where the app has one for the device's memory, the limit for the TypeScript
+    // server, whose upstream default is 3 GB on any device. The extension takes the default of
+    // the old name when neither is set; the new one is what the Settings editor shows.
     try {
+        const wanted = { 'workbench.secondarySideBar.defaultVisibility': 'hidden' };
+        const tsServerMemoryMb = Number(process.env.VSCODROID_TSSERVER_MEMORY_MB);
+        if (tsServerMemoryMb > 0) {
+            wanted['js/ts.tsserver.maxMemory'] = tsServerMemoryMb;
+            wanted['typescript.tsserver.maxTsServerMemory'] = tsServerMemoryMb;
+        }
         const added = extendWorkbenchPage(workbenchHtmlPath, CONFIGURATION_DEFAULTS_MARKER, [
             '\t\t\t\t\tvar defaults = settings.configurationDefaults || {};',
-            "\t\t\t\t\tif (!Object.prototype.hasOwnProperty.call(defaults, 'workbench.secondarySideBar.defaultVisibility')) {",
-            "\t\t\t\t\t\tdefaults['workbench.secondarySideBar.defaultVisibility'] = 'hidden';",
+            `\t\t\t\t\tvar wanted = ${JSON.stringify(wanted)};`,
+            '\t\t\t\t\tfor (var key in wanted) {',
+            '\t\t\t\t\t\tif (!Object.prototype.hasOwnProperty.call(defaults, key)) { defaults[key] = wanted[key]; }',
             '\t\t\t\t\t}',
             '\t\t\t\t\tsettings.configurationDefaults = defaults;',
         ]);
@@ -1067,6 +1123,14 @@ if (!fs.existsSync(rehEntryPoint)) {
     ['extensions-dir', 'user-data-dir', 'server-data-dir', 'logsPath'].forEach(key => {
         if (args[key]) serverArgs.push(`--${key}`, args[key]);
     });
+
+    try {
+        if (args['extensions-dir'] && args['user-data-dir']) {
+            repairExtensionLists(args['extensions-dir'], path.join(args['user-data-dir'], 'User', 'profiles'));
+        }
+    } catch (e) {
+        log('error', `Could not check the lists of installed extensions: ${e.message}`);
+    }
 
     // Launch server
     const { fork } = require('child_process');

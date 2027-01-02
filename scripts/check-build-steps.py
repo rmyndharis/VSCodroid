@@ -111,8 +111,8 @@ RUNNERS_OF_CHECKERS = (".github/workflows/*.yml", "scripts/*.sh",
                        "android/app/build.gradle.kts")
 
 # Both, not either. lint.yml runs on pull requests and on pushes to main, and
-# release.yml on tags, so a self-check in only one of them is unrun on the path
-# it is absent from -- and the tag path is the one whose output reaches a user.
+# release.yml builds what a tag publishes, so a self-check in only one of them is
+# unrun on the path it is absent from -- and the release is what reaches a user.
 SELFCHECK_WORKFLOWS = ("lint.yml", "release.yml")
 
 # The Node the self-checks run under has to be the major that ships. The device
@@ -212,7 +212,7 @@ LIVE_CONDITIONS = {
     "pages.yml": {"github.event_name != 'workflow_run' || "
                   "github.event.workflow_run.conclusion == 'success'"},
     "r8.yml": {"always()"},
-    "release.yml": {"github.event_name == 'push'",
+    "release.yml": {"github.event_name == 'push'", "github.event_name == 'workflow_dispatch'",
                     "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
                     "always()"},
 }

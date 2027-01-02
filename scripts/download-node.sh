@@ -31,11 +31,11 @@ ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 JNILIBS_DIR="$ROOT_DIR/android/app/src/main/jniLibs/arm64-v8a"
 WORK_DIR="$ROOT_DIR/toolchains/termux-packages"
 
-TERMUX_REPO="${TERMUX_MIRROR:-https://mirror.mwt.me/termux/main}"
+TERMUX_REPO="${TERMUX_MIRROR:-https://packages-cf.termux.dev/apt/termux-main}"
 PACKAGES_URL="$TERMUX_REPO/dists/stable/main/binary-aarch64/Packages"
 # For a .deb the mirror's index names but its pool lacks; see the same variable
 # in scripts/lib/termux-packages.sh.
-TERMUX_FALLBACK_REPO="https://packages-cf.termux.dev/apt/termux-main"
+TERMUX_FALLBACK_REPO="https://packages.termux.dev/apt/termux-main"
 
 # nodejs-lts, not nodejs: the LTS package tracks the line VS Code targets, while
 # the plain one runs ahead of it. Check what a VS Code version wants with

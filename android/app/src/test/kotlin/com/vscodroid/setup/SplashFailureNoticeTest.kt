@@ -131,6 +131,7 @@ class SplashFailureNoticeTest {
         field("tag", "SplashActivity")
         field("progressRows", mutableMapOf<String, Any>())
         field("downloadQueue", mutableListOf<String>())
+        field("downloading", mutableMapOf<String, Int>())
         every { screen.applicationContext } returns context
         every { screen.isFinishing } answers { finishing }
         every { screen.isDestroyed } returns false

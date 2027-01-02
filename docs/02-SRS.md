@@ -237,8 +237,9 @@ VSCodroid is NOT a cloud IDE, a Termux wrapper, or a custom editor. It is the ac
 > server, not all of them together, so a ceiling of N authorises up to 5N of old space
 > across the server process family: the bootstrap, the editor server, its Extension Host and
 > Pty Host workers, and the forked file watcher. And neither row bounds the
-> largest V8 heap the device actually runs: `tsserver.maxMemory` defaults to 3072 MB with no reference to device RAM,
-> and nothing in this app reaches it.
+> largest V8 heap the device actually runs, that of the TypeScript server: its limit is by default an eighth of the
+> RAM, 256 to 512 MB, on a device with at most 4 GB, and a third of the RAM, up to 3072 MB, on a larger one. A limit
+> set in the settings overrides either.
 
 ### 4.3 Reliability (NFR-REL)
 

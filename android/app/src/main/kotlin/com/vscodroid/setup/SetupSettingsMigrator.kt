@@ -1,5 +1,6 @@
 package com.vscodroid.setup
 
+import com.vscodroid.service.tsServerMemoryCeilingForDevice
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import java.io.File
@@ -31,7 +32,7 @@ internal fun FirstRunSetup.updateSettingsNativeLibPathsImpl() {
 /** The body of [updateSettingsNativeLibPaths], run under the lock on [settingsFile]. */
 internal fun FirstRunSetup.refreshSettings(
     settingsFile: File,
-    tsServerMaxMemoryMb: Int? = tsServerMemoryCeiling(),
+    tsServerLimitMb: Int? = tsServerMemoryCeilingForDevice(context),
 ) {
     if (!settingsFile.isFile) return
 
@@ -93,10 +94,10 @@ internal fun FirstRunSetup.refreshSettings(
     // build, so any pair in it matching [MOVED_DEFAULTS] was put there by
     // the user and must not be stripped.
     val document = refreshed ?: current
+    val neverSetUp = storedSetupVersion().isNullOrEmpty() && getPreviousVersionCode() == 0
     val restoredPostMigration =
         !hasMovedDefaultsPrunedKey() &&
-            storedSetupVersion().isNullOrEmpty() &&
-            getPreviousVersionCode() == 0 &&
+            neverSetUp &&
             COMPACT_SCREEN_KEY.containsMatchIn(commentsBlanked(document)) &&
             prunableMovedDefaults(document)
     if (restoredPostMigration) {
@@ -113,11 +114,12 @@ internal fun FirstRunSetup.refreshSettings(
         null
     }
     val layoutUpdated = settingsWithLayoutDefaults(pruned ?: refreshed ?: current, isCompactScreen())
-    val memoryUpdated = settingsWithTsServerMemory(
+    val limitRemoved = withoutWrittenTsServerLimit(
         layoutUpdated ?: pruned ?: refreshed ?: current,
-        tsServerMaxMemoryMb,
+        tsServerLimitMb,
+        restored = neverSetUp,
     )
-    val updated = (memoryUpdated ?: layoutUpdated ?: pruned ?: refreshed)
+    val updated = (limitRemoved ?: layoutUpdated ?: pruned ?: refreshed)
         ?: run {
             // Nothing to write at all, which for a run that pruned means the
             // document was already free of them. That is this migration's
@@ -201,9 +203,7 @@ internal fun FirstRunSetup.migrateSettingsToMachinePathImpl() {
 internal fun FirstRunSetup.legacySettingsFile() = File(context.filesDir, "home/.vscodroid/User/settings.json")
 
 
-internal fun FirstRunSetup.createDefaultSettingsImpl(
-    tsServerMaxMemoryMb: Int? = tsServerMemoryCeiling(),
-) {
+internal fun FirstRunSetup.createDefaultSettingsImpl() {
     // Environment.getMachineSettingsPath explains why it is this path and not
     // the `User/` one that looks like the obvious home for user settings.
     val settingsFile = File(Environment.getMachineSettingsPath(context))
@@ -216,7 +216,7 @@ internal fun FirstRunSetup.createDefaultSettingsImpl(
             // failure here means no terminal profile, no git.path, no
             // claudeProcessWrapper and no verifySignature until the app
             // updates -- reported to the user as a successful first run.
-            if (!writeDefaultSettings(tsServerMaxMemoryMb)) {
+            if (!writeDefaultSettings()) {
                 // Not for a link into a folder that has gone, for the reason createBashrc gives:
                 // the launch repair writes through it once the folder is back (repairTruncatedSetupFiles).
                 if (!Files.isSymbolicLink(settingsFile.toPath())) throw IOException("could not write $settingsFile")
@@ -282,9 +282,7 @@ internal fun FirstRunSetup.withdrawRestoredEngineConsentImpl() {
  * @return true if settings.json now holds these defaults; on false it is
  *   untouched, per [writeAtomically].
  */
-internal fun FirstRunSetup.writeDefaultSettings(
-    tsServerMaxMemoryMb: Int? = tsServerMemoryCeiling(),
-): Boolean {
+internal fun FirstRunSetup.writeDefaultSettings(): Boolean {
     val nativeLibDir = context.applicationInfo.nativeLibraryDir
     // Environment.getMachineSettingsPath explains why it is this path and not
     // the `User/` one that looks like the obvious home for user settings.
@@ -464,12 +462,11 @@ internal fun FirstRunSetup.writeDefaultSettings(
     // gets the line from the refresh on the launch after. One writer of the
     // line, [ensureTerminalPreload], so the two paths cannot disagree on
     // its shape.
-    val withMemory = settingsWithTsServerMemory(defaults, tsServerMaxMemoryMb) ?: defaults
     val preloadPath = Environment.getExecPreloadPath(context)
     val content = if (File(preloadPath).isFile) {
-        ensureTerminalPreload(withMemory, preloadPath, context.packageName) ?: withMemory
+        ensureTerminalPreload(defaults, preloadPath, context.packageName) ?: defaults
     } else {
-        withMemory
+        defaults
     }
     return writeAtomically(settingsFile, throughLink = true) { it.write(content.toByteArray()) }
 }
@@ -776,97 +773,19 @@ internal fun settingsWithLayoutDefaults(content: String, compactScreen: Boolean)
         .takeIf { it != content }
 
 
-internal const val TS_SERVER_MAX_MEMORY_KEY = "typescript.tsserver.maxTsServerMemory"
-
-private val TS_SERVER_MAX_MEMORY_PATHS = listOf(
-    listOf("typescript.tsserver.maxTsServerMemory"),
-    listOf("typescript.tsserver", "maxTsServerMemory"),
-    listOf("typescript", "tsserver.maxTsServerMemory"),
-    listOf("typescript", "tsserver", "maxTsServerMemory"),
-    listOf("js/ts.tsserver.maxMemory"),
-    listOf("js/ts.tsserver", "maxMemory"),
-    listOf("js/ts", "tsserver.maxMemory"),
-    listOf("js/ts", "tsserver", "maxMemory"),
-)
-
 /**
- * Whether [content] already explicitly configures `typescript.tsserver.maxTsServerMemory`
- * (either as a dotted root key or in nested `typescript.tsserver` / `typescript` object form),
- * ignoring comments and unrelated nested blocks.
+ * Takes the TypeScript memory limit that this app wrote into this file out of [content], or answers null when it
+ * holds none. `server.js` gives it to the page as a default now: in this file it beat the limit a person set in
+ * the Settings editor, for the reason [writeDefaultSettings] gives.
+ *
+ * A limit of the person's stays, so the app's is told by its value. It is [limitMb], this device's, or a few MB
+ * beside it, since the RAM the kernel reports moves a little with a firmware update; in settings [restored] from
+ * another phone it is any from 256 to 512. The app wrote none above that, as it had none for a device with more
+ * than 4 GB of RAM then.
  */
-internal fun hasExplicitTsServerMaxMemory(content: String): Boolean {
-    val brace = rootBraceIndex(content).takeIf { it >= 0 } ?: return false
-    val masked = commentsBlanked(content)
-    val keys = ArrayList<String?>()
-    val objects = ArrayList<Boolean>()
-    var key: String? = null
-    var wantKey = false
-    var i = brace
-    while (i < masked.length) {
-        val c = masked[i]
-        when {
-            c == '{' || c == '[' -> {
-                if (key != null && (keys.drop(1) + key) in TS_SERVER_MAX_MEMORY_PATHS) {
-                    return true
-                }
-                keys.add(key)
-                objects.add(c == '{')
-                key = null
-                wantKey = c == '{'
-            }
-            c == '}' || c == ']' -> {
-                if (keys.isEmpty()) return false
-                keys.removeAt(keys.lastIndex)
-                objects.removeAt(objects.lastIndex)
-                key = null
-                if (keys.isEmpty()) break
-                wantKey = false
-            }
-            c == ',' -> {
-                key = null
-                wantKey = objects.last()
-            }
-            c == '"' -> {
-                val close = jsonStringEnd(masked, i)
-                if (close < 0) return false
-                if (wantKey) {
-                    key = decodedKey(masked, i, close)
-                    wantKey = false
-                } else {
-                    if (key != null && (keys.drop(1) + key) in TS_SERVER_MAX_MEMORY_PATHS) {
-                        return true
-                    }
-                    key = null
-                }
-                i = close
-            }
-            c == ':' || isJsoncWhitespace(c) -> Unit
-            else -> {
-                var end = i + 1
-                while (end < masked.length && (masked[end].isLetterOrDigit() || masked[end] in "+-._")) end++
-                if (key != null && (keys.drop(1) + key) in TS_SERVER_MAX_MEMORY_PATHS) {
-                    return true
-                }
-                key = null
-                i = end - 1
-            }
-        }
-        i++
-    }
-    return false
-}
-
-/**
- * Inserts `"typescript.tsserver.maxTsServerMemory": <maxMemoryMb>` into [content] when
- * [maxMemoryMb] is positive and the document does not already set it explicitly, or returns
- * `null` when nothing needs changing.
- */
-internal fun settingsWithTsServerMemory(content: String, maxMemoryMb: Int?): String? {
-    if (maxMemoryMb == null || maxMemoryMb <= 0) return null
-    if (rootBraceIndex(content) < 0) return null
-    if (hasExplicitTsServerMaxMemory(content)) return null
-    return insertSetting(content, TS_SERVER_MAX_MEMORY_KEY, maxMemoryMb.toString())
-        .takeIf { it != content }
+internal fun withoutWrittenTsServerLimit(content: String, limitMb: Int?, restored: Boolean): String? {
+    val written = if (restored) 256..512 else (limitMb?.takeIf { it <= 512 } ?: return null).let { it - 8..it + 8 }
+    return withoutRootPairs(content, written.map { "typescript.tsserver.maxTsServerMemory" to it.toString() })
 }
 
 
@@ -933,7 +852,12 @@ private val MOVED_DEFAULTS = listOf(
  * Returns null when nothing matched, so a document that never had these keys
  * costs no write.
  */
-internal fun pruneMovedDefaults(content: String, autoHideSideBar: Boolean): String? {
+internal fun pruneMovedDefaults(content: String, autoHideSideBar: Boolean): String? =
+    withoutRootPairs(content, MOVED_DEFAULTS + ("vscodroid.layout.autoHideSideBar" to autoHideSideBar.toString()))
+
+
+/** [content] without the lines of [pairs] as this app writes them at its root, or null when it holds none. */
+private fun withoutRootPairs(content: String, pairs: List<Pair<String, String>>): String? {
     // Declines rather than guesses when the document is not a shape this app
     // wrote, for the reason [insertSetting] gives at greater length: leaving a
     // default in place costs one override, and editing a file this app does not
@@ -967,10 +891,8 @@ internal fun pruneMovedDefaults(content: String, autoHideSideBar: Boolean): Stri
         }
         cursor++
     }
-    val moved = MOVED_DEFAULTS +
-        ("vscodroid.layout.autoHideSideBar" to autoHideSideBar.toString())
     val cuts = mutableListOf<IntRange>()
-    for ((key, value) in moved) {
+    for ((key, value) in pairs) {
         val needle = "\n$indent\"$key\": $value,"
         var at = masked.indexOf(needle)
         while (at >= 0) {

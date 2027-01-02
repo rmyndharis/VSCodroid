@@ -7,6 +7,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- A file opened without its folder now asks before extensions run what lies around it; **Open without extensions** opens it as plain text, and a notebook stays closed.
+- The question before a folder opens also names ESLint, Prettier, PostCSS and pytest files and `node_modules` folders in the folders above it, so a folder trusted earlier may ask once more.
+- The app starts sooner, because the check of its installed files at each launch no longer reads the whole file list.
+- The warning about an outdated Android System WebView also says that on much older versions the editor does not load at all.
+
+### Fixed
+
+- Moving, deleting and renaming folders in quick succession in a device folder no longer removes the moved files at the next open or leaves a folder behind under its old name.
+- Folders that swap names or replace each other through a temporary name in a device folder end up the same on the device, also while one of them is still being made or copied there.
+- A folder renamed to a name that another had just left no longer gets that one's files on the device.
+- Moving a folder into a directory that already holds its old name, under a new one, no longer leaves a second copy on the device.
+- A folder that was just moved or replaced in a device folder is still watched, so later saves in it reach the device.
+- A folder moved into one that was just made again and then deleted no longer comes back at the next open.
+- An empty folder made at a name another folder had just left is no longer removed at the next open when the app's process ended before it was sent.
+- The app's process ending while a folder was being moved under another name no longer leaves a second copy of it on the device.
+- Closing a device folder before a folder moved in it has reached the device now says so, and the next open still sends it.
+- A folder deleted in the Explorer after it was moved while a file was still being saved into it is deleted on the device too.
+- A new folder deleted right after another was moved into it no longer comes back at the next open when the app's process ended before the deletion was sent.
+- A name used for a file and then for a folder, or the other way round, no longer leaves the old one or an empty file on the device.
+- Folder moves and removals that had not reached the device yet are still sent after the phone restarts.
+- A folder renamed or a file deleted while its device folder is being opened is now renamed or deleted on the device too.
+- An edit that leaves a file's size and time unchanged is sent to the device at the next open.
+- A save made just as opening a device folder brings in a newer copy of the file is kept also when it replaces the whole file, and so is a file made at the name of a new one.
+- What a program writes into a file it has open is kept when the device's newer copy takes the place of the file, or when another app has deleted it.
+- Downloading a file over 32 MB did nothing; it now saves through Android's save dialog.
+- A large download keeps going when you leave the app.
+- **Download** is no longer offered on folders, where it did nothing.
+- **Save As** on a settings file, or on a file opened with **Show Local**, now saves among the app's files instead of doing nothing.
+- The save dialog no longer offers **Show Local**, which did nothing there.
+- **Install Plugin from Source** now installs from a folder among the app's files instead of refusing it.
+- A file opened with **Show Local** now opens again after the app restarts.
+- A download that fails while it is saved over an existing file now puts that file's previous contents back; when it cannot, or the app stopped first, they are kept in `~/recovered-downloads` and a notice says so.
+- A save cut short while its file was still empty keeps the device's text in a copy beside it.
+- A folder or file already gone from the device is no longer reported as refused or kept.
+- A file moved out of a device folder and brought back unchanged is no longer removed at the next open.
+- A save that a network or cloud folder accepted but did not upload is sent again instead of being overwritten by the old version.
+- A device folder that cannot take a save no longer gains a `.device-` copy at every open.
+- A held-back save that cannot be sent no longer keeps the app busy or holds up the other saves.
+- A new file that had to wait for another folder's write is sent afterwards, not only at its next save.
+- A new file that a full device could not take can be deleted.
+- A file renamed or deleted while it was being copied to a device folder no longer leaves an empty file there.
+- A file deleted while its device folder briefly did not answer is now deleted there too.
+- Removing the local copy of a device folder no longer promises that every file is on the device.
+- A tap in a rename box, the search box or Quick Open puts the caret there while the text is selected, instead of making the keyboard drop and come back.
+- The menu of a text box stays open while the keyboard is up, and its Cut, Copy and Paste work in a rename box.
+- A `.txt` or `.html` file dragged in from another app, such as Files in split screen, is copied into the folder or opened in the editor it is dropped on, as other files already were.
+- The page of an extension fits a phone: in portrait its name and buttons are no longer cut off, and in landscape its text gets more than half of the page.
+- Loose files in `~/projects/` that can run code (a `package.json` or a stylesheet among them) are asked about.
+- A `.code-workspace` file can no longer hide a folder from the question before it opens.
+- An editor, a device folder or a list of extensions damaged by a sudden power loss is repaired the next time the app opens.
+- A setup cut short by a power loss also checks the bundled Python, ESLint, Prettier and Tailwind CSS extensions.
+- A folder, workspace or empty window chosen while the server restarts now opens instead of the one that was open before.
+- Opening another folder, stopping the server or closing the app from the recent apps no longer drops an edit, mostly in a notebook, that had no backup yet.
+- A server that hangs soon after every start is given up after five restarts instead of being restarted without end.
+- An editor server kept from an earlier run that stops answering is replaced without a second wait.
+- An app update keeps a linked `~/.ssh` or extensions folder instead of putting an empty folder in its place.
+- On devices with 4 GB of RAM or less, the TypeScript memory limit set in Settings is used instead of the app's own.
+- On devices with more than 4 GB and less than 9 GB of RAM, the TypeScript server is limited to a third of the RAM instead of 3 GB, so a very large project no longer makes Android close the editor.
+- When extensions run out of memory and are restarted, the language servers they had started end with them instead of staying in memory beside the new ones.
+- Leaving the first-run download screen no longer makes Google Play refuse the toolchains still to come.
+- A toolchain download Google Play holds for Wi-Fi now asks whether to use mobile data.
+- A toolchain download Google Play has dropped ends as failed instead of waiting without end.
+- Cancelling a toolchain download from Google Play offers Install again, and what Play still delivers is not installed.
+- A toolchain removal that was cut short is finished the next time the app starts.
+- An update that leaves GitHub Copilot Chat off now says so and where to install it.
+
 ## [1.14.2] - 2026-12-20
 
 ### Added

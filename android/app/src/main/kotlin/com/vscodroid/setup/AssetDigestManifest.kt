@@ -1,8 +1,5 @@
 package com.vscodroid.setup
 
-import android.system.ErrnoException
-import android.system.Os
-import android.system.OsConstants
 import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
@@ -91,13 +88,15 @@ internal class AssetDigestManifest(
             }
         }
 
-        internal fun parse(input: InputStream): AssetDigestManifest? {
+        /** With [only], the rows of those paths alone: what a launch checks, for a tenth of the time the whole takes. */
+        internal fun parse(input: InputStream, only: Set<String>? = null): AssetDigestManifest? {
             val decoder = Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
             val reader = BufferedReader(InputStreamReader(input, decoder), 65_536)
-            val entries = HashMap<String, Entry>(32_768)
-            val directories = HashSet<String>(4_096)
+            val entries = HashMap<String, Entry>(if (only == null) 32_768 else 16)
+            val directories = HashSet<String>(if (only == null) 4_096 else 16)
+            var rows = 0L
             var sawTrailer = false
             try {
                 val header = reader.readLine() ?: return null
@@ -108,11 +107,13 @@ internal class AssetDigestManifest(
                     if (line.startsWith(TRAILER_PREFIX)) {
                         val expectedCount = parseCanonicalNonNegativeLong(line, TRAILER_PREFIX.length, line.length)
                             ?: return null
-                        if (expectedCount != entries.size.toLong()) return null
+                        if (expectedCount != rows) return null
                         if (reader.readLine() != null) return null
                         sawTrailer = true
                         break
                     }
+                    rows++
+                    if (only != null && line.substring(line.lastIndexOf('\t') + 1) !in only) continue
                     val firstTab = line.indexOf('\t')
                     if (firstTab != SHA256_HEX_LENGTH) return null
                     val secondTab = line.indexOf('\t', firstTab + 1)
@@ -223,58 +224,23 @@ internal class AssetDigestManifest(
 
 /**
  * Verified parent-directory state captured once per directory in [FirstRunSetup.extractAssetChildren]
- * so checking thousands of sibling files reuses the directory's canonical path and inode without
+ * so checking thousands of sibling files reuses the directory's lock key and inode without
  * repeating `realpath` per file.
  */
 internal class VerifiedParentDir(
     val dirPath: Path,
-    val canonicalPath: String,
     val fileKey: Any?,
-    val dev: Long = 0L,
-    val ino: Long = 0L,
-    val hasPosixIdentity: Boolean = false,
     val lockKeyPrefix: String = lockKey(dirPath.toFile()),
 )
 
 internal fun knownLockKeyFor(verifiedParent: VerifiedParentDir, file: File): String =
     Paths.get(verifiedParent.lockKeyPrefix, file.name).normalize().toString()
 
-private val POSIX_OS_AVAILABLE: Boolean = try {
-    Os.lstat("/")
-    true
-} catch (_: Throwable) {
-    false
-}
-
-private fun isRegularFileMode(stMode: Int): Boolean = (stMode and 0xF000) == 0x8000
-
-private fun isDirectoryMode(stMode: Int): Boolean = (stMode and 0xF000) == 0x4000
-
-internal fun verifyParentDirSnapshot(dir: File, canonicalPath: String = lockKey(dir)): VerifiedParentDir? {
-    val parentLockKey = lockKey(dir)
-    if (POSIX_OS_AVAILABLE) {
-        val st = try {
-            Os.lstat(dir.absolutePath)
-        } catch (_: ErrnoException) {
-            return null
-        } catch (_: RuntimeException) {
-            return null
-        }
-        if (isSymlinkMode(st.st_mode) || !isDirectoryMode(st.st_mode)) return null
-        return VerifiedParentDir(
-            dirPath = dir.toPath(),
-            canonicalPath = canonicalPath,
-            fileKey = null,
-            dev = st.st_dev,
-            ino = st.st_ino,
-            hasPosixIdentity = true,
-            lockKeyPrefix = parentLockKey,
-        )
-    }
+internal fun verifyParentDirSnapshot(dir: File): VerifiedParentDir? {
     val dirPath = dir.toPath()
     val attrs = readNoFollowAttributes(dirPath) ?: return null
     if (attrs.isSymbolicLink || !attrs.isDirectory) return null
-    return VerifiedParentDir(dirPath, canonicalPath, attrs.fileKey(), lockKeyPrefix = parentLockKey)
+    return VerifiedParentDir(dirPath, attrs.fileKey())
 }
 
 /**
@@ -293,133 +259,6 @@ internal fun fileMatchesDigest(
     afterRead: (() -> Unit)? = null,
 ): Boolean {
     if (expected.length < 0L || expected.sha256.size != 32) return false
-    if (POSIX_OS_AVAILABLE) {
-        return fileMatchesDigestPosix(
-            file = file,
-            expected = expected,
-            parentIsUnredirected = parentIsUnredirected,
-            buffer = buffer,
-            digest = digest,
-            verifiedParent = verifiedParent,
-            afterRead = afterRead,
-        )
-    }
-    return fileMatchesDigestNio(
-        file = file,
-        expected = expected,
-        parentIsUnredirected = parentIsUnredirected,
-        buffer = buffer,
-        byteBuffer = byteBuffer,
-        digest = digest,
-        verifiedParent = verifiedParent,
-        afterRead = afterRead,
-    )
-}
-
-private fun fileMatchesDigestPosix(
-    file: File,
-    expected: AssetDigestManifest.Entry,
-    parentIsUnredirected: (File) -> Boolean,
-    buffer: ByteArray,
-    digest: MessageDigest,
-    verifiedParent: VerifiedParentDir?,
-    afterRead: (() -> Unit)?,
-): Boolean {
-    val filePath = if (verifiedParent != null) {
-        "${verifiedParent.canonicalPath}${File.separator}${file.name}"
-    } else {
-        file.absolutePath
-    }
-    if (verifiedParent == null) {
-        val probe = try {
-            Os.lstat(filePath)
-        } catch (_: ErrnoException) {
-            return false
-        }
-        if (isSymlinkMode(probe.st_mode) || !isRegularFileMode(probe.st_mode) || probe.st_size != expected.length) {
-            return false
-        }
-        if (!parentIsUnredirected(file)) return false
-    }
-    val knownLockKey = if (verifiedParent != null) knownLockKeyFor(verifiedParent, file) else null
-
-    return holdingWriteLock(file, throughLink = false, knownLockKey = knownLockKey) {
-        if (verifiedParent == null && !parentIsUnredirected(file)) return@holdingWriteLock false
-        val fd = try {
-            Os.open(filePath, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0)
-        } catch (_: ErrnoException) {
-            return@holdingWriteLock false
-        }
-        val stOpen = try {
-            val st = Os.fstat(fd)
-            if (!isRegularFileMode(st.st_mode) || st.st_size != expected.length) {
-                return@holdingWriteLock false
-            }
-            digest.reset()
-            var totalRead = 0L
-            while (true) {
-                val read = Os.read(fd, buffer, 0, buffer.size)
-                if (read <= 0) break
-                totalRead += read
-                if (totalRead > expected.length) return@holdingWriteLock false
-                digest.update(buffer, 0, read)
-            }
-            if (totalRead != expected.length) return@holdingWriteLock false
-            if (!MessageDigest.isEqual(digest.digest(), expected.sha256)) return@holdingWriteLock false
-            st
-        } catch (_: ErrnoException) {
-            return@holdingWriteLock false
-        } catch (_: IOException) {
-            return@holdingWriteLock false
-        } finally {
-            try {
-                Os.close(fd)
-            } catch (_: ErrnoException) {
-            }
-        }
-        afterRead?.invoke()
-        if (verifiedParent != null) {
-            val stParent = try {
-                Os.lstat(verifiedParent.canonicalPath)
-            } catch (_: ErrnoException) {
-                return@holdingWriteLock false
-            }
-            if (isSymlinkMode(stParent.st_mode) || !isDirectoryMode(stParent.st_mode)) {
-                return@holdingWriteLock false
-            }
-            if (verifiedParent.hasPosixIdentity &&
-                (stParent.st_dev != verifiedParent.dev || stParent.st_ino != verifiedParent.ino)
-            ) {
-                return@holdingWriteLock false
-            }
-        } else if (!parentIsUnredirected(file)) {
-            return@holdingWriteLock false
-        }
-        val stAfter = try {
-            Os.lstat(filePath)
-        } catch (_: ErrnoException) {
-            return@holdingWriteLock false
-        }
-        !isSymlinkMode(stAfter.st_mode) &&
-            isRegularFileMode(stAfter.st_mode) &&
-            stAfter.st_size == expected.length &&
-            stAfter.st_dev == stOpen.st_dev &&
-            stAfter.st_ino == stOpen.st_ino &&
-            stAfter.st_mtim.tv_sec == stOpen.st_mtim.tv_sec &&
-            stAfter.st_mtim.tv_nsec == stOpen.st_mtim.tv_nsec
-    }
-}
-
-private fun fileMatchesDigestNio(
-    file: File,
-    expected: AssetDigestManifest.Entry,
-    parentIsUnredirected: (File) -> Boolean,
-    buffer: ByteArray,
-    byteBuffer: ByteBuffer,
-    digest: MessageDigest,
-    verifiedParent: VerifiedParentDir?,
-    afterRead: (() -> Unit)?,
-): Boolean {
     val path = file.toPath()
     if (verifiedParent == null) {
         if (!file.exists()) return false

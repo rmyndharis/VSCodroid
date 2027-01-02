@@ -16,6 +16,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import com.vscodroid.storage.SafSyncEngine.Companion.MAX_UPLOAD_ENTRIES
 import com.vscodroid.storage.SafSyncEngine.Companion.directoryKeyOf
 import com.vscodroid.storage.SafSyncEngine.Companion.escapeRecordPath
+import com.vscodroid.storage.SafSyncEngine.Companion.isLink
 import com.vscodroid.storage.SafSyncEngine.Companion.shouldWriteBack
 import com.vscodroid.storage.SafSyncEngine.Companion.unescapeRecordPath
 import com.vscodroid.storage.SafSyncEngine.Companion.uploadPlan
@@ -122,7 +123,16 @@ internal fun parseDeviceFolders(text: String): DeviceFolders? {
     return if (whole) DeviceFolders(tags.keys.toHashSet(), tags) else null
 }
 
-private fun isAtOrUnder(path: String, folder: String) = path == folder || path.startsWith("$folder/")
+/** The text last read from a mark, and what it says: read again for each job, it is parsed once. Guarded by [folderRecordLock]. */
+private var lastRead: Pair<String, DeviceFolders?>? = null
+
+private fun foldersIn(text: String): DeviceFolders? {
+    lastRead?.let { (read, said) -> if (read == text) return said }
+    return parseDeviceFolders(text).also { lastRead = text to it }
+}
+
+private fun isAtOrUnder(path: String, folder: String) =
+    path.startsWith(folder) && (path.length == folder.length || path[folder.length] == '/')
 
 private fun dropFolderRows(tags: MutableMap<String, String>, path: String) {
     tags.keys.removeAll { isAtOrUnder(it, path) }
@@ -144,7 +154,7 @@ internal fun SafSyncEngine.readDeviceFolders(record: File, upTo: Long? = null): 
     val mark = sortedMark(record)
     try {
         val bytes = readRegularMarkBytes(mark, upTo) ?: return@synchronized null
-        parseDeviceFolders(String(bytes, Charsets.UTF_8))
+        foldersIn(String(bytes, Charsets.UTF_8))
     } catch (e: IOException) {
         Logger.w(tag, "Could not read the folders ${mark.name.substringBefore('.')} had: ${e.javaClass.simpleName}")
         null
@@ -162,7 +172,7 @@ internal fun SafSyncEngine.folderLogEnd(record: File): Long? = synchronized(fold
     } catch (_: IOException) {
         null
     } ?: return@synchronized null
-    if (parseDeviceFolders(String(bytes, Charsets.UTF_8))?.tags == null) return@synchronized null
+    if (foldersIn(String(bytes, Charsets.UTF_8))?.tags == null) return@synchronized null
     (bytes.lastIndexOf('\n'.code.toByte()) + 1).toLong()
 }
 
@@ -172,8 +182,12 @@ internal fun SafSyncEngine.folderLogEnd(record: File): Long? = synchronized(fold
  * the device had already held it, even if the process ended before its create reached the provider.
  */
 internal fun SafSyncEngine.tagListedFolder(dir: File): String? {
-    val listed = recordingDuringSync.get()?.identityListed(dir)
-    if (listed != null && directoryKeyOf(dir) != listed) return null
+    val changes = recordingDuringSync.get()
+    // Nor does it where a folder above it is another by now.
+    if (changes != null && generateSequence(dir) { it.parentFile }.takeWhile { it != changes.root }.any { above ->
+            changes.identityListed(above)?.let { directoryKeyOf(above) != it } == true
+        }
+    ) return null
     return folderTags.ensure(dir)
 }
 
@@ -196,7 +210,7 @@ internal fun SafSyncEngine.writeDeviceFolders(
         append(FOLDERS_HEADER).append('\n')
         for (folder in folders) {
             val dir = File(mirrorDir, folder.relativePath)
-            val tag = tagListedFolder(dir) ?: previous?.get(folder.relativePath).orEmpty()
+            val tag = tagListedFolder(dir)?.ifEmpty { null } ?: previous?.get(folder.relativePath).orEmpty()
             append(escapeRecordPath(folder.relativePath)).append('\t').append(tag).append('\n')
         }
         append(FOLDERS_END).append(folders.size).append('\n')
@@ -258,7 +272,7 @@ private fun SafSyncEngine.appendFolderLine(
         val trimmedEnd = (bytes.lastIndexOf('\n'.code.toByte()) + 1).toLong()
         if (trimmedEnd <= 0L) return@synchronized
         val text = String(bytes, 0, trimmedEnd.toInt(), Charsets.UTF_8)
-        val parsed = parseDeviceFolders(text)?.tags ?: return@synchronized
+        val parsed = foldersIn(text)?.tags ?: return@synchronized
         val payload = (line + "\n").toByteArray(Charsets.UTF_8)
         if (trimmedEnd + payload.size > MAX_FOLDER_RECORD_BYTES) return@synchronized
         if (text.startsWith(FOLDERS_HEADER + "\n") && (worthNoting == null || worthNoting(parsed))) {
@@ -296,6 +310,68 @@ internal fun SafSyncEngine.folderTagProves(tags: Map<String, String>?, old: Stri
     return tag.isNotEmpty() && folderTags.read(arrival) == tag
 }
 
+/**
+ * The names at which [tags], those of the device's folders as the record last held them, have the folder tagged [tag]: two
+ * where the device was given a copy of it from the mirror ahead of its rename.
+ */
+internal fun namesTagged(tags: Map<String, String>?, tag: String): Set<String> =
+    if (tag.isEmpty()) emptySet() else tags?.filterValues { it == tag }?.keys.orEmpty()
+
+/**
+ * Where the mirror under [root] has each folder that [tags] names, those of the device's folders as the record has them:
+ * found by its tag, whatever was heard of it, and null where the mirror has it nowhere.
+ */
+internal fun SafSyncEngine.whereNow(root: File, tags: Map<String, String>): Map<String, File?> {
+    val (there, away) = tags.filterValues { it.isNotEmpty() }.map { it.key to it.value }
+        .partition { (path, tag) -> folderTags.read(File(root, path)) == tag }
+    val now = HashMap<String, File>()
+    val pending = ArrayDeque(if (away.isEmpty()) emptyList() else listOf(root))
+    while (pending.isNotEmpty()) for (child in pending.removeFirst().listFiles().orEmpty()) {
+        if (!child.isDirectory || isLink(child) || shouldSkip(child.name, isDir = true)) continue
+        folderTags.read(child).takeIf { it.isNotEmpty() }?.let { now.putIfAbsent(it, child) }
+        pending += child
+    }
+    return there.associate { (path, _) -> path to File(root, path) } + away.associate { (path, tag) -> path to now[tag] }
+}
+
+/**
+ * Whether the device's folder at [path], by [tags], is one the mirror under [root] still has, at that name or another. Not
+ * looked for where it was heard removed: the whole mirror was read for each folder of a large one deleted.
+ */
+internal fun SafSyncEngine.holdsOneKept(session: WatchSession, root: File, path: String, tags: Map<String, String>): Boolean =
+    tags[path]?.takeUnless { it in session.goneTags }?.let { whereNow(root, mapOf(path to it))[path] } != null
+
+/**
+ * Whether the device's folder at [path], by [tags], those of the folders it has, is one the mirror under [root] has at
+ * another name by now. Not where the device was given a copy of it ahead of its rename.
+ */
+internal fun SafSyncEngine.holdsOneFromElsewhere(session: WatchSession, root: File, path: String, tags: Map<String, String>): Boolean =
+    !session.aheadCopies.containsKey(File(root, path).absolutePath) &&
+        tags[path]?.let { whereNow(root, mapOf(path to it))[path] }.let { it != null && it != File(root, path) }
+
+/**
+ * Whether a folder is not to be made on the device for the one at [dir], under the mirror [root], by [tags]: the device has
+ * that one at another name, or has one there that the mirror has at another, or has no more, whose removal is still to be
+ * dealt with.
+ */
+internal fun SafSyncEngine.isAtOdds(session: WatchSession, root: File, dir: File, tags: Map<String, String>): Boolean {
+    val path = dir.toRelativeString(root)
+    val names = namesTagged(tags, folderTags.read(dir))
+    if (names.isNotEmpty()) return path !in names
+    return holdsOneFromElsewhere(session, root, path, tags) ||
+        !tags[path].isNullOrEmpty() && listOf(session.leftStanding, session.aheadCopies).none { it.containsKey(dir.path) }
+}
+
+/**
+ * Whether what stands at [folder] is a folder, and another than the one of identity [left] that left the name, whose
+ * [tag] the record holds: the number of a folder that is gone goes to the next one made, which does not carry it.
+ */
+internal fun SafSyncEngine.isAnotherFolder(folder: File, left: String, tag: () -> String?): Boolean {
+    if (isLink(folder) || !folder.isDirectory) return false
+    val here = directoryKeyOf(folder)?.toString() ?: return false
+    return here != left || tag()?.takeIf { it.isNotEmpty() }?.let { folderTags.read(folder) != it } == true
+}
+
 /** The mirror, of those this engine has open, that holds [path]; null for a path outside them. */
 private fun SafSyncEngine.mirrorRootOf(path: String): File? =
     mirrorGenerations.keys.firstOrNull { path.startsWith(it + File.separator) }?.let(::File)
@@ -321,20 +397,21 @@ internal fun SafSyncEngine.moveRecordedUnder(
  * a file that goes into it, so one with nothing in it reached the device only when a file was put there.
  *
  * Only over a mark of the device's folders that this build wrote whole, as the listing left it ([notesFrom], from
- * [folderLogEnd]), and only a folder that mark does not name, that the listing does not hold ([onDevice]) and that carries
- * no tag: every folder the device ever held was tagged ([FolderTags]), so one another app removed is not made again, and
- * neither is one whose removal or rename the open decides ([ChangesDuringOpen.inFlux]). Where the filesystem keeps no tag
- * nothing tells a folder made since from one the device removed, and none is made.
+ * [folderLogEnd]), and only a folder that the listing does not hold ([onDevice]) and that carries no tag: every folder the
+ * device ever held was tagged ([FolderTags]), so one another app removed is not made again, and neither is one whose removal
+ * or rename the open decides ([ChangesDuringOpen.inFlux]). Where the filesystem keeps no tag, for any folder or for one
+ * that the mark names without, nothing tells a folder made since from one the device removed, and none is made.
  */
 internal fun SafSyncEngine.putMirrorOnlyFolders(safUri: Uri, mirrorDir: File, onDevice: Set<String>, notesFrom: Long?): Int {
     val end = notesFrom ?: return 0
-    val had = readDeviceFolders(recordOf(mirrorDir), end)?.takeIf { it.tags != null }?.names ?: return 0
+    val had = readDeviceFolders(recordOf(mirrorDir), end)?.tags ?: return 0
     if (folderTags.ensure(mirrorDir).isEmpty()) return 0
     val changes = recordingDuringSync.get()
     val plan = uploadPlan(mirrorDir, MAX_UPLOAD_ENTRIES) { dir ->
         dir.isDirectory && dir.toRelativeString(mirrorDir).let { path ->
-            path !in onDevice && path !in had && shouldWriteBack(path, isDirectory = true) &&
-                folderTags.read(dir).isEmpty() && changes?.inFlux(dir, mirrorDir) != true
+            path !in onDevice && shouldWriteBack(path, isDirectory = true) &&
+                folderTags.read(dir).isEmpty() && changes?.inFlux(dir, mirrorDir) != true &&
+                (had[path] != "" || folderTags.ensure(dir).isNotEmpty())
         }
     }
     if (plan.entries.isEmpty()) return 0
@@ -350,10 +427,21 @@ internal fun SafSyncEngine.putMirrorOnlyFolders(safUri: Uri, mirrorDir: File, on
     return made
 }
 
-/** Notes that the device holds the folder [dir], in the mirror at [mirrorRoot], as it has just been made there. */
-internal fun SafSyncEngine.noteDeviceFolder(mirrorRoot: File, dir: File) {
+/**
+ * Notes that the device holds the folder [dir], in the mirror at [mirrorRoot], as it has just been made there, by its
+ * [tag]: empty where the one standing in the mirror is another than the device's was made for.
+ */
+internal fun SafSyncEngine.noteDeviceFolder(mirrorRoot: File, dir: File, tag: String) {
     val path = dir.relativeToOrNull(mirrorRoot)?.path?.takeIf { it.isNotEmpty() && !it.startsWith("..") } ?: return
-    appendFolderLine(recordOf(mirrorRoot), "+\t${escapeRecordPath(path)}\t${folderTags.ensure(dir)}")
+    val copied = directoryKeyOf(dir)?.toString()
+    if (copied != null && folderTags.read(dir) == tag) writeBackSession.get()?.tagOf?.put(copied, tag)
+    appendFolderLine(recordOf(mirrorRoot), "+\t${escapeRecordPath(path)}\t$tag") { tags ->
+        // Its tag stands at another name already: the device has the folder there, and a copy of it here from now.
+        if (tag.isNotEmpty() && copied != null && tags.any { it.value == tag && it.key != path }) {
+            writeBackSession.get()?.aheadCopies?.put(dir.absolutePath, tag to copied)
+        }
+        true
+    }
 }
 
 /** Notes that the device no longer holds the folder at [dir], in the mirror at [mirrorRoot], or any under it. */

@@ -20,11 +20,13 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import org.junit.jupiter.api.extension.ExtendWith
 
 /**
  * Tests for [PortFinder]: port discovery, availability checking, and the
  * remembered port that keeps the workbench origin stable across cold starts.
  */
+@ExtendWith(EditorPortLock::class)
 class PortFinderTest {
 
     private lateinit var context: Context

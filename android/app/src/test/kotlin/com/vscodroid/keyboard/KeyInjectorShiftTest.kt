@@ -40,7 +40,7 @@ class KeyInjectorShiftTest {
     }
 
     /**
-     * The suite runs in one JVM with no `forkEvery`, so anything MockK replaces
+     * The classes share a JVM, with no `forkEvery`, so anything MockK replaces
      * process-wide outlives the class that replaced it. Nothing here does that
      * today -- a plain `mockk` is an object, not a global -- but the rule is
      * uniform for a reason: `BridgeTokenUniformityTest` documents how a class

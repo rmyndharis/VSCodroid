@@ -36,6 +36,7 @@ import java.nio.file.Path
 import java.nio.file.SecureDirectoryStream
 import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.FileAttributeView
+import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -312,13 +313,15 @@ class SafWalkTreeAndObserverTest {
         val unchanged = File(mirror, "unchanged.txt").apply { writeText("same") }
         val modified = File(mirror, "modified.txt").apply { writeText("before") }
         val removedDir = File(mirror, "removed_dir").apply { mkdirs() }
-        val digest = java.util.Base64.getEncoder().encodeToString(ByteArray(32) { 1 })
+        fun recorded(file: File) = SafSyncEngine.recordLine(
+            engine.identityLine(file.name, file), MessageDigest.getInstance("SHA-256").digest(file.readBytes()),
+        )
         val recordFile = File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX)
         recordFile.writeText(
             listOf(
                 SafSyncEngine.RECORD_HEADER,
-                engine.identityLine("unchanged.txt", unchanged) + "\t$digest",
-                engine.identityLine("modified.txt", modified) + "\t$digest",
+                recorded(unchanged),
+                recorded(modified),
             ).joinToString("\n"),
         )
 

@@ -333,7 +333,7 @@ class ToolchainRemovalPathsTest {
         java.files.forEach { file(it) }
         record("""[${java.manifest},{"name":"demo","installRoot":"$oldRoot","env":{}}]""")
 
-        assertTrue(manager().installFromStaging("toolchain_demo", stage(), null))
+        assertTrue(manager().installFromStaging("toolchain_demo", stage()))
 
         assertDecoysStand("a reinstall over a record whose root was `$oldRoot`")
         for (kept in java.files) assertTrue(exists(kept), "$kept was deleted as the superseded root")
@@ -346,7 +346,7 @@ class ToolchainRemovalPathsTest {
         file("usr/opt/demo-old/bin/demo")
         record("""[{"name":"demo","installRoot":"usr/opt/demo-old","binaries":["usr/opt/demo-old/bin/demo"],"env":{}}]""")
 
-        assertTrue(manager().installFromStaging("toolchain_demo", stage(), null))
+        assertTrue(manager().installFromStaging("toolchain_demo", stage()))
 
         assertFalse(exists("usr/opt/demo-old"), "the superseded tree was kept")
         assertTrue(exists("usr/opt/demo/bin/demo"))
@@ -388,7 +388,7 @@ class ToolchainRemovalPathsTest {
             File(stageDir, "toolchain_demo.json").writeText("""{"name":"demo",$fragment,"env":{}}""")
             File(stageDir, "usr/bin").mkdirs()
 
-            manager().installFromStaging("toolchain_demo", stageDir, null)
+            manager().installFromStaging("toolchain_demo", stageDir)
 
             assertEquals(
                 listOf(ToolchainFailure.CORRUPT), outcomes.mapNotNull { it.third },

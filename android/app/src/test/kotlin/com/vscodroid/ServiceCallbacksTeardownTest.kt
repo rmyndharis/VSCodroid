@@ -35,6 +35,7 @@ class ServiceCallbacksTeardownTest {
         var error: ((String) -> Unit)? = null
         var gaveUp: ((Boolean) -> Unit)? = null
         var stopped: (() -> Unit)? = null
+        var backups: (suspend () -> Unit)? = null
     }
 
     private fun serviceOver(held: OnTheService): NodeService {
@@ -47,6 +48,8 @@ class ServiceCallbacksTeardownTest {
         every { service.onServerGaveUp = any() } answers { held.gaveUp = firstArg() }
         every { service.onServerStopped } answers { held.stopped }
         every { service.onServerStopped = any() } answers { held.stopped = firstArg() }
+        every { service.awaitEditBackups } answers { held.backups }
+        every { service.awaitEditBackups = any() } answers { held.backups = firstArg() }
         return service
     }
 
@@ -87,14 +90,15 @@ class ServiceCallbacksTeardownTest {
     private val errorA: (String) -> Unit = { }
     private val gaveUpA: (Boolean) -> Unit = { }
     private val stoppedA: () -> Unit = { }
+    private val backupsA: suspend () -> Unit = { }
 
     @AfterEach
     fun tearDown() = unmockkAll()
 
     @Test
     fun `a screen destroyed while its callbacks are still on the service takes them off`() {
-        val held = OnTheService().apply { ready = readyA; error = errorA; gaveUp = gaveUpA; stopped = stoppedA }
-        val screen = screenBoundTo(serviceOver(held), arrayOf(readyA, errorA, gaveUpA, stoppedA))
+        val held = OnTheService().apply { ready = readyA; error = errorA; gaveUp = gaveUpA; stopped = stoppedA; backups = backupsA }
+        val screen = screenBoundTo(serviceOver(held), arrayOf(readyA, errorA, gaveUpA, stoppedA, backupsA))
 
         destroy(screen)
 
@@ -102,6 +106,7 @@ class ServiceCallbacksTeardownTest {
         assertNull(held.error)
         assertNull(held.gaveUp)
         assertNull(held.stopped)
+        assertNull(held.backups)
     }
 
     @Test
@@ -110,8 +115,9 @@ class ServiceCallbacksTeardownTest {
         val errorB: (String) -> Unit = { }
         val gaveUpB: (Boolean) -> Unit = { }
         val stoppedB: () -> Unit = { }
-        val held = OnTheService().apply { ready = readyB; error = errorB; gaveUp = gaveUpB; stopped = stoppedB }
-        val old = screenBoundTo(serviceOver(held), arrayOf(readyA, errorA, gaveUpA, stoppedA))
+        val backupsB: suspend () -> Unit = { }
+        val held = OnTheService().apply { ready = readyB; error = errorB; gaveUp = gaveUpB; stopped = stoppedB; backups = backupsB }
+        val old = screenBoundTo(serviceOver(held), arrayOf(readyA, errorA, gaveUpA, stoppedA, backupsA))
 
         destroy(old)
 
@@ -119,13 +125,14 @@ class ServiceCallbacksTeardownTest {
         assertSame(errorB, held.error)
         assertSame(gaveUpB, held.gaveUp)
         assertSame(stoppedB, held.stopped)
+        assertSame(backupsB, held.backups)
     }
 
     @Test
     fun `each callback is judged on its own`() {
         val readyB: (Int, Boolean) -> Unit = { _, _ -> }
-        val held = OnTheService().apply { ready = readyB; error = errorA; gaveUp = gaveUpA; stopped = stoppedA }
-        val old = screenBoundTo(serviceOver(held), arrayOf(readyA, errorA, gaveUpA, stoppedA))
+        val held = OnTheService().apply { ready = readyB; error = errorA; gaveUp = gaveUpA; stopped = stoppedA; backups = backupsA }
+        val old = screenBoundTo(serviceOver(held), arrayOf(readyA, errorA, gaveUpA, stoppedA, backupsA))
 
         destroy(old)
 
@@ -133,11 +140,12 @@ class ServiceCallbacksTeardownTest {
         assertNull(held.error)
         assertNull(held.gaveUp)
         assertNull(held.stopped)
+        assertNull(held.backups)
     }
 
     @Test
     fun `a screen that never installed callbacks leaves those on the service alone`() {
-        val held = OnTheService().apply { ready = readyA; error = errorA; gaveUp = gaveUpA; stopped = stoppedA }
+        val held = OnTheService().apply { ready = readyA; error = errorA; gaveUp = gaveUpA; stopped = stoppedA; backups = backupsA }
         val screen = screenBoundTo(serviceOver(held), null)
 
         destroy(screen)
@@ -146,5 +154,6 @@ class ServiceCallbacksTeardownTest {
         assertNotNull(held.error)
         assertNotNull(held.gaveUp)
         assertNotNull(held.stopped)
+        assertNotNull(held.backups)
     }
 }

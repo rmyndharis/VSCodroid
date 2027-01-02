@@ -30,6 +30,7 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -331,7 +332,11 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
             // assignments that record it.
             beginWatching(mirrorDir, uri)
 
-
+            // The editor refuses to leave a page that holds an edit with no backup. Nobody can type on behind this
+            // dialog, so it stays up until each has one.
+            if (navigate) {
+                awaitEditBackups()
+            }
             dialog.dismiss()
 
             // Reload VS Code with the mirror, or with the workspace it holds,
@@ -380,7 +385,10 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
                 // an error page can at least be read. It is remembered instead
                 // and the server is asked back: retryServerStart puts up the
                 // loading page, whose URL names no folder, so onServerReady's
-                // loadVSCode falls through the chain to this one.
+                // loadVSCode falls through the chain to this one. Over an editor
+                // that is still up that page waits for its unsaved work, and a
+                // server that comes back first would open the folder that page
+                // names, so the choice is kept apart as well.
                 //
                 // A port of 0 is a screen that has not yet seen this process's
                 // server answer, which is where a folder picked across a
@@ -391,10 +399,17 @@ internal fun MainActivity.openSafFolder(uri: Uri, navigate: Boolean, adoptedPath
                 // open the folder remembered before this one.
                 if (serverPort > 0 && nodeService?.isServerReady() == true) {
                     navigated = true
-                    navigateToFolder(serverPort, target)
+                    chosenWorkspace = target
+                    // Over an editor that still holds work without a backup its refusal to leave stands.
+                    if (isLiveWorkbench()) {
+                        recoverLiveWorkbench(serverPort, serverPort)
+                    } else {
+                        navigateToFolder(serverPort, target)
+                    }
                 } else {
                     Logger.i(tag, "The server is not serving; opening the folder once it is")
                     if (!rememberWorkspaceFolder(target)) return@launch
+                    chosenWorkspace = target
                     if (serverPort > 0) navigated = true
                     if (serverPort > 0) retryServerStart()
                 }
@@ -634,7 +649,7 @@ internal fun MainActivity.removeDeviceFolderCopy(hash: String, force: Boolean): 
     // was freed on that road: the byte figure is announced from the success
     // branch below and from nowhere else, and the extension answers an ok by
     // reopening the folder list, where the copy the user kept is still on it.
-    if (force && !confirmForcedRemoval(hash)) return ""
+    if (force && !confirmForcedRemoval()) return ""
 
     val freed = safManager.reclaimMirror(hash, force)
     return when (freed) {
@@ -702,10 +717,7 @@ internal fun MainActivity.removalLatches(): MutableSet<CountDownLatch> =
         }
     }
 
-internal fun forcedRemovalMessageRes(vouchedOnly: Boolean): Int =
-    if (vouchedOnly) R.string.saf_mirror_clean_copy else R.string.saf_mirror_not_a_copy
-
-internal fun MainActivity.confirmForcedRemoval(hash: String): Boolean {
+internal fun MainActivity.confirmForcedRemoval(): Boolean {
     // The one thread this cannot be asked from, refused rather than obeyed.
     // Waiting for a dialog on the thread that has to draw it is a deadlock
     // until the bound expires, which the platform calls an ANR; answering no
@@ -718,7 +730,6 @@ internal fun MainActivity.confirmForcedRemoval(hash: String): Boolean {
         return false
     }
     if (destroyed) return false
-    val messageRes = forcedRemovalMessageRes(safManager.holdsOnlyVouchedCopies(hash))
     val answered = CountDownLatch(1)
     val confirmed = AtomicBoolean(false)
     // The handle the timeout below needs. Written on the UI thread and read on
@@ -740,7 +751,7 @@ internal fun MainActivity.confirmForcedRemoval(hash: String): Boolean {
             shown.set(
                 trackDialog(
                     AlertDialog.Builder(this)
-                        .setMessage(getString(messageRes))
+                        .setMessage(getString(R.string.saf_mirror_not_a_copy))
                         .setPositiveButton(R.string.saf_mirror_remove) { _, _ ->
                             confirmed.set(true)
                             answered.countDown()

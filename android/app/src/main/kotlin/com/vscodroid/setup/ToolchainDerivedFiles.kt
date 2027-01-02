@@ -1,6 +1,7 @@
 package com.vscodroid.setup
 
 import android.system.Os
+import com.vscodroid.R
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.util.StorageManager
@@ -859,6 +860,7 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
         val link = File(extensionsDir, "copilot")
         val linkPath = link.toPath()
         val readable = manager.readableStateFile()
+        var outdated = false
         val recorded = if (readable != null) {
             val copilotEntry = (0 until readable.length())
                 .mapNotNull { readable.optJSONObject(it) }
@@ -874,6 +876,7 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
                         "${copilotEntry.optString("serverVersion", "unknown")} against current server " +
                         "${installedServerVersion(manager.context.filesDir) ?: "unknown"}",
                 )
+                outdated = true
                 false
             }
         } else {
@@ -898,8 +901,8 @@ internal class ToolchainDerivedFiles(private val manager: ToolchainManager) {
             setupCopilotExtensionAlias(manager.context.filesDir, manager.tag)
         } else if (Files.isSymbolicLink(linkPath)) {
             val current = try { Os.readlink(link.absolutePath) } catch (_: Exception) { null }
-            if (current == COPILOT_EXTENSION_LINK_TARGET) {
-                link.delete()
+            if (current == COPILOT_EXTENSION_LINK_TARGET && link.delete() && outdated) {
+                FirstRunSetup.noteRepair(R.string.copilot_off_after_update)
             }
         }
     }

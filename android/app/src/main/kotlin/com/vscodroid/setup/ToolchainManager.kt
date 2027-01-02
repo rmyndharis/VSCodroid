@@ -9,6 +9,7 @@ import com.google.android.play.core.assetpacks.AssetPackManagerFactory
 import com.google.android.play.core.assetpacks.AssetPackState
 import com.google.android.play.core.assetpacks.AssetPackStateUpdateListener
 import com.google.android.play.core.assetpacks.model.AssetPackStatus
+import com.vscodroid.isTerminalPackStatus
 import com.vscodroid.util.Environment
 import com.vscodroid.util.Logger
 import com.vscodroid.webview.redactToken
@@ -40,7 +41,7 @@ import java.util.concurrent.locks.ReentrantLock
  *
  * HTTP fallback (sideloaded/debug builds):
  *   1. Download ZIP from GitHub Releases via [ToolchainHttpDownloader]
- *   2. Extract ZIP -> installFromDirectory() (shared with Play path)
+ *   2. Extract ZIP -> installFromStagingOutcome() copies files to filesDir
  *   3. Same chmod/symlink/persist steps as above
  */
 class ToolchainManager(internal val context: Context) {
@@ -198,6 +199,9 @@ class ToolchainManager(internal val context: Context) {
         internal const val KEY_INSTALL_ID = "installId"
         internal const val KEY_EXEC_RESET_FOR = "execBitsResetFor"
 
+        /** Set on a recorded toolchain while its files are being deleted, see `removeRetiredToolchainsSync`. */
+        internal const val KEY_REMOVING = "removing"
+
         /**
          * Environment a toolchain's manifest carries today and an install made by an
          * earlier build does not, by toolchain name.
@@ -274,6 +278,9 @@ class ToolchainManager(internal val context: Context) {
         internal val pendingPackReleases = mutableMapOf<String, () -> Unit>()
         internal val packReleaseGenerations = mutableMapOf<String, Long>()
         internal val nextPackReleaseGeneration = AtomicLong()
+
+        /** Packs whose Play download was cancelled and that have not been asked for since. */
+        private val cancelledOnPlay = ConcurrentHashMap.newKeySet<String>()
 
         /** Process-wide active HTTP transfers, keyed by pack name. */
         internal val httpDownloads = ConcurrentHashMap<String, HttpDownload>()
@@ -445,6 +452,7 @@ class ToolchainManager(internal val context: Context) {
                 listenerWanted = true
                 Any().also { playRequests[info.packName] = it }
             }
+            cancelledOnPlay.remove(info.packName)
             try {
                 applyListener()
             } catch (e: Throwable) {
@@ -494,6 +502,7 @@ class ToolchainManager(internal val context: Context) {
         val answer = assetPackManager.cancel(listOf(info.packName))
         val viaPlay = !shouldUseHttpFallback()
         if (viaPlay) {
+            cancelledOnPlay.add(info.packName)
             val cancelGen = synchronized(packOperationLock) {
                 nextPackReleaseGeneration.incrementAndGet().also {
                     packReleaseGenerations[info.packName] = it
@@ -507,13 +516,12 @@ class ToolchainManager(internal val context: Context) {
     }
 
     /**
-     * Shows the Play Store cellular data confirmation dialog for large downloads.
-     * Called when AssetPackStatus.REQUIRES_USER_CONFIRMATION is received.
+     * Shows Play's question about every pack it holds for an answer, at
+     * AssetPackStatus.REQUIRES_USER_CONFIRMATION or WAITING_FOR_WIFI.
      */
-    @Suppress("DEPRECATION")
     fun showConfirmationDialog(activity: Activity) {
         try {
-            assetPackManager.showCellularDataConfirmation(activity)
+            assetPackManager.showConfirmationDialog(activity)
                 .addOnSuccessListener {
                     Logger.i(tag, "User confirmed cellular data download")
                 }
@@ -540,10 +548,6 @@ class ToolchainManager(internal val context: Context) {
 
     private fun uninstallSync(nameOrPack: String) = uninstaller.uninstallSync(nameOrPack)
 
-    private fun packReleaseMarker(packName: String): File? = uninstaller.packReleaseMarker(packName)
-
-    private fun markPackReleasePending(packName: String): Long = uninstaller.markPackReleasePending(packName)
-
     // -- Asset pack state handling --
 
     private fun handleStateUpdate(state: AssetPackState) {
@@ -554,6 +558,9 @@ class ToolchainManager(internal val context: Context) {
         val percent = packDownloadPercent(downloaded, totalBytes)
 
         Logger.d(tag, "Pack $packName: status=$status, $downloaded/$totalBytes ($percent%)")
+
+        // The library still tells of the part it was copying when the download was cancelled.
+        if (packName in cancelledOnPlay && !isTerminalPackStatus(status)) return
 
         @SuppressLint("SwitchIntDef")
         when (status) {
@@ -571,6 +578,7 @@ class ToolchainManager(internal val context: Context) {
             AssetPackStatus.COMPLETED -> {
                 ioExecutor.execute {
                     try {
+                        if (releaseCancelled(packName)) return@execute
                         val location = assetPackManager.getPackLocation(packName)
                         val assetsPath = location?.assetsPath()
                         if (assetsPath != null) {
@@ -603,11 +611,34 @@ class ToolchainManager(internal val context: Context) {
                 // either status collides with VSCodroid's internal onStateChange meanings
                 // (completed uninstall and declined install/removal).
                 Logger.d(tag, "Ignoring non-actionable Play status $status for $packName")
+                endRequestPlayDropped(packName)
             }
             else -> {
                 Logger.w(tag, "Ignoring unrecognized Play status $status for $packName")
+                endRequestPlayDropped(packName)
             }
         }
+    }
+
+    /**
+     * Fails the request for [packName] where Play has nothing under way for it any more, which no other report of it
+     * would say. Play is asked: the status that led here can be a late one, of a pack removed before the request.
+     */
+    private fun endRequestPlayDropped(packName: String) {
+        val request = synchronized(this) { playRequests[packName] } ?: return
+        readPlayDownloads { name, status, _ ->
+            if (name == packName && (status == AssetPackStatus.NOT_INSTALLED || status == AssetPackStatus.UNKNOWN) &&
+                takeRequest(packName, request)
+            ) fail(packName, ToolchainFailure.INTERNAL)
+        }
+    }
+
+    /** Gives [packName] back if its download was cancelled: Play delivers what it had fetched, or goes on fetching. */
+    private fun releaseCancelled(packName: String): Boolean {
+        if (packName !in cancelledOnPlay) return false
+        releasePack(packName)
+        report(packName, AssetPackStatus.CANCELED, 0)
+        return true
     }
 
     private fun isCompletedDeliveryAlreadyInstalled(packName: String): Boolean {
@@ -722,7 +753,7 @@ class ToolchainManager(internal val context: Context) {
             releasePack(info.packName)
             return
         }
-        if (uninstaller.releasePackIfPending(info.packName)) {
+        if (uninstaller.releasePackIfPending(info.packName) || releaseCancelled(info.packName)) {
             return
         }
         val assetsPath = location.assetsPath() ?: return
@@ -803,40 +834,23 @@ class ToolchainManager(internal val context: Context) {
 
     // -- File installation (shared between Play Asset Delivery and HTTP fallback) --
 
-    private fun installFromDirectory(packName: String, assetsDir: File): Boolean =
-        installFromDirectory(packName, assetsDir, readsDeliveredPack = true)
-
-    private fun installFromDirectory(
-        packName: String,
-        assetsDir: File,
-        readsDeliveredPack: Boolean,
-    ): Boolean = installFromDirectory(packName, assetsDir, readsDeliveredPack, null)
-
     private data class InstallOutcome(val releasePack: Boolean, val dispatch: () -> Unit)
 
-    private fun installFromDirectory(
-        packName: String,
-        assetsDir: File,
-        readsDeliveredPack: Boolean,
-        transferId: Long?,
-    ): Boolean {
-        if (!claimPack(packName, readsDeliveredPack)) {
+    private fun installFromDirectory(packName: String, assetsDir: File): Boolean {
+        if (!claimPack(packName)) {
             Logger.i(tag, "Another install already holds $packName; leaving it to that one")
-            if (readsDeliveredPack) synchronized(this) { playRequests.remove(packName) }
-            report(packName, AssetPackStatus.UNKNOWN, 0, transferId)
+            synchronized(this) { playRequests.remove(packName) }
+            report(packName, AssetPackStatus.UNKNOWN, 0)
             return false
         }
         val outcome = try {
-            installFromDirectoryHoldingPack(packName, assetsDir, transferId)
+            installFromDirectoryHoldingPack(packName, assetsDir, transferId = null)
         } finally {
             releasePackClaim(packName)
         }
         outcome.dispatch()
         return outcome.releasePack
     }
-
-    internal fun installFromStaging(packName: String, extractDir: File, transferId: Long?): Boolean =
-        installFromDirectory(packName, extractDir, readsDeliveredPack = false, transferId = transferId)
 
     /**
      * Atomically claims [installsInFlight] for an active HTTP [download] while keeping the
@@ -866,16 +880,6 @@ class ToolchainManager(internal val context: Context) {
             releasePackClaim(packName)
         }
         return outcome.releasePack to outcome.dispatch
-    }
-
-    internal fun installFromStaging(
-        packName: String,
-        extractDir: File,
-        download: HttpDownload,
-    ): Boolean {
-        val (releasePack, dispatch) = installFromStagingOutcome(packName, extractDir, download)
-        dispatch?.invoke()
-        return releasePack
     }
 
     /**

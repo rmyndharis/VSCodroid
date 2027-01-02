@@ -12,6 +12,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * What the rescan after lost watcher events puts right.
@@ -79,11 +80,11 @@ open class SafLostEventRecoveryTest {
     @Test
     fun `a file past the two thousandth entry is sent after lost events`() {
         // Sorted by name inside one directory, so the three that differ come after the first 2000 entries.
-        val digest = ByteArray(32) { 1 }
         val names = (0 until 2105).map { "f%04d".format(it) }
         names.forEach { File(mirror, it).writeText("v$it") }
         File(mirror.path + SafSyncEngine.SYNCED_RECORD_SUFFIX).writeText(
             (listOf(SafSyncEngine.RECORD_HEADER) + names.take(2103).map {
+                val digest = MessageDigest.getInstance("SHA-256").digest("v$it".toByteArray())
                 SafSyncEngine.recordLine(engine.identityLine(it, File(mirror, it)), digest)
             }).joinToString("\n"),
         )
@@ -774,13 +775,16 @@ open class SafLostEventRecoveryTest {
         open()
         rescan()
         val createsBefore = device.createCalls.size
-        // Every watch the cap allows is taken, so the folder at its new name is not watched after the rescan either.
-        synchronized(engine.watchersLock) {
+        // Every watch the cap allows is taken once the rescan watches the root again, so the folder at its new name is not
+        // watched after it either.
+        val watch = engine.directoryWatchFactory
+        engine.directoryWatchFactory = { dir, deliver ->
             var next = 0
-            while (engine.watchers.size < SafSyncEngine.MAX_WATCHED_DIRECTORIES + 8) {
+            while (dir == mirror && engine.watchers.size < SafSyncEngine.MAX_WATCHED_DIRECTORIES + 8) {
                 val taken = File(root, "taken/${next++}").apply { mkdirs() }
                 engine.watchers[taken] = engine.DirectoryObserver(taken, mirror, device.treeUri, engine.session)
             }
+            watch(dir, deliver)
         }
         assertTrue(File(mirror, "repo").renameTo(File(mirror, "repo2")))
 

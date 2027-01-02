@@ -403,6 +403,9 @@ class MaintenanceScriptsTest(unittest.TestCase):
             single = check([("Example", "runs()", False)], allowed=False, min_tests=None)
             self.assertEqual(1, single["status"], single)
             self.assertIn("minimum required is", single["stdout"])
+        with self.subTest(kind="default minimum floor rejects one package's testcases"):
+            part = check([("Example", f"runs {n}()", False) for n in range(500)], min_tests=None)
+            self.assertEqual(1, part["status"], part)
         with self.subTest(kind="invalid min-tests floor"):
             self.assertEqual(1, check([("Example", "runs()", False)], min_tests=0)["status"])
 

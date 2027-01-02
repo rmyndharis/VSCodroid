@@ -200,6 +200,27 @@ class UserCaBundleTest {
         assertEquals("sentinel", bundleText(), "the bundle was rebuilt though nothing had changed")
     }
 
+    /**
+     * A power cut can keep the fingerprint and lose the text of the bundle it vouches for, which then holds its length
+     * in NULs: curl refuses the file, so every HTTPS clone fails, and the two conditions go on calling it fresh.
+     */
+    @Test
+    fun `a bundle that lost its text is rebuilt, and is forced to the medium before its fingerprint`() {
+        val forced = textOfForcedFiles()
+        buildWith()
+        val whole = bundleText()
+        assertTrue(whole in forced, "the bundle was not forced")
+
+        for (damaged in listOf(String(CharArray(whole.length)), whole.dropLast(20) + String(CharArray(20)))) {
+            bundle.writeText(damaged)
+            makeMtimeLookFresh()
+
+            buildWith()
+
+            assertEquals(whole, bundleText(), "a bundle with NULs in it was called fresh")
+        }
+    }
+
     @Test
     fun `a certificate directory newer than the bundle forces a rebuild`() {
         // The other half of that control: the mtime test still has to work. It is

@@ -13,8 +13,8 @@ import org.junit.jupiter.api.TestMethodOrder
  * That a process-wide mock does not survive the test that installed it.
  *
  * `mockkObject`, `mockkStatic` and `mockkConstructor` replace their target for the
- * whole JVM, and Gradle runs this suite in one JVM (`useJUnitPlatform()`, no
- * `forkEvery`, no `maxParallelForks`), so a mock left standing outlives its class.
+ * whole JVM, and Gradle runs many classes in each test JVM (`useJUnitPlatform()`,
+ * no `forkEvery`), so a mock left standing outlives its class.
  * The damage lands elsewhere: three tests in `CrashReporterTest` once failed
  * because another class had left `Logger` mocked, and the suite passed overall only
  * because some class scheduled in between called `unmockkAll()` for its own reasons.

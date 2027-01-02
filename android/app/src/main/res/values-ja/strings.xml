@@ -148,17 +148,21 @@
     <string name="workspace_trust_members">このワークスペースは、まだ信頼されていない次のフォルダーも開きます: %1$s</string>
     <string name="workspace_trust_inside">このフォルダーには、まだ信頼されていない次のフォルダーがあり、一緒に開かれます: %1$s</string>
     <string name="workspace_trust_files">まだ信頼されていない ~/projects の次の設定ファイルも実行されます: %1$s</string>
+    <string name="workspace_trust_above">まだ信頼されていない上位フォルダーの次のファイルとパッケージも実行されることがあります: %1$s</string>
     <string name="workspace_trust_links">このフォルダーには、まだ信頼されていない場所につながる次のリンクがあります: %1$s</string>
     <string name="workspace_trust_unchecked">次のフォルダーは大きすぎるか読み取れないため、リンクを確認できません: %1$s</string>
     <string name="workspace_trust_unreadable">このワークスペース ファイルを読み取れないため、開くフォルダーを確認できません。ファイルを修正してから、もう一度開いてください。</string>
     <string name="workspace_trust_title">%1$s フォルダーを開きますか?</string>
     <string name="workspace_trust_message">フォルダーを開くと、エディターやリンターの設定など、フォルダー内のファイルのコードが実行されることがあります。信頼できる提供元のフォルダーだけを開いてください。</string>
     <string name="workspace_trust_open">信頼して開く</string>
+    <string name="file_trust_title">%1$s の周囲にあるファイルを信頼しますか?</string>
+    <string name="file_trust_message">このファイルを開くと、同じフォルダーと上位フォルダーにある、まだ信頼されていない次のファイルとパッケージが実行されることがあります: %1$s\n\n信頼できる提供元のものだけを信頼してください。信頼しない場合、ファイルは拡張機能なしで開きます。</string>
+    <string name="file_trust_without_extensions">拡張機能なしで開く</string>
     <!-- Told once, as a dialog when it is too long for a toast, when a folder that has not been
          trusted arrived in `~/projects` while the editor had it open and a minute of tries could
          not reload the page to ask about it: unsaved changes with hot exit off, or a window set to
          confirm before it closes, hold the page until the person acts. The tries go on. -->
-    <string name="projects_reload_waits">まだ信頼されていないフォルダーが ~/projects に追加されました。未保存の変更など、妨げるものがなくなりしだい、エディターを再読み込みしてこのフォルダーについて確認します。今すぐ確認するには、変更を保存するか、ウィンドウを再読み込みしてください。</string>
+    <string name="projects_reload_waits">まだ信頼されていないものが ~/projects または開いているフォルダーの上位フォルダーに追加されました。未保存の変更など、妨げるものがなくなりしだい、エディターを再読み込みしてそれについて確認します。今すぐ確認するには、変更を保存するか、ウィンドウを再読み込みしてください。</string>
     <string name="tls_blocked_hostname">%1$s をブロックしました: 証明書が別のホスト名に発行されています。</string>
     <string name="tls_blocked_date">%1$s をブロックしました: 証明書の期限が切れているか、まだ有効ではありません。</string>
     <string name="tls_blocked_invalid">%1$s をブロックしました: 証明書を検証できませんでした。</string>
@@ -355,8 +359,6 @@
     <!-- Native confirmation and unconfirmed-removal refusal. A snapshot cannot
          exclude files added directly after the check. -->
     <string name="saf_mirror_not_a_copy">このローカルコピーには、デバイスのフォルダーに転送されていないファイルが含まれている可能性があります。続行する前に、必要なファイルを別の場所に保存し、このコピーを使用する作業を停止してください。削除は元に戻せません。</string>
-    <!-- Confirmation when every local file matches the device folder. -->
-    <string name="saf_mirror_clean_copy">このローカルコピー内のすべてのファイルはデバイスのフォルダーと一致しています。削除すると、同期されたファイルを失うことなく空き容量を増やせます。</string>
     <!-- The rename that commits a removal was refused by the filesystem. Separate from
          saf_mirror_unknown, which says there was nothing to remove: here the copy is
          still there, whole, and trying again is worth something. -->
@@ -455,13 +457,6 @@
          folder did not open then: the notice of the failed switch has just called it
          unaffected, and sending these changes is what keeps that true. -->
     <string name="saf_switch_changes_unsent">%1$s: 別のフォルダーを開いている途中で行われた変更の一部が、デバイスのフォルダーに届きませんでした。その間に保存したファイルは、もう一度保存すると送信されます。その間に削除したファイルは次にフォルダーを開いたときに再び表示されることがあり、その間に名前を変更したフォルダーはデバイス上では元の名前のままです。</string>
-    <!-- A save made into a file just as a folder's open put the device's newer copy in its
-         place, which could not be copied out of the replaced file in full: a full disk, a quota
-         or an I/O error. The file now holds the device's version, and what was written of the
-         save, if anything, is the .local- copy beside it, which saf_local_copy_preserved names
-         too. One sentence for a copy cut short and for none at all: the person looks in the
-         same place either way. -->
-    <string name="saf_held_save_incomplete">%1$s: フォルダーを開いている間の保存を完全には残せませんでした。ファイルは現在、デバイスのフォルダーにあるバージョンです。残せた部分は横にあり、名前に .local- と時刻が付いています。</string>
 
     <!-- The Toolchains toolbar's only icon-only control, and the app's only visible
          way back out of that screen. Without it a screen reader announces an
@@ -488,6 +483,11 @@
     <string name="toolchain_codex_description">Codex エージェントエンジン (Codex 拡張機能と codex コマンド用)</string>
     <string name="toolchain_copilot_description">GitHub Copilot Chat 拡張機能。インストールまたは削除後にサーバーを再起動してください。</string>
     <string name="toolchain_copilot_restart_banner">GitHub Copilot Chat の変更を反映するには、サーバーを再起動してください。</string>
+    <!-- Said once on the splash screen, by the update that took GitHub Copilot Chat out of the app
+         or that needs another version of it than the one installed. The quoted words are the title
+         of the command in the bundled saf-bridge extension (package.nls*.json), as the palette
+         shows it in this language. -->
+    <string name="copilot_off_after_update">この更新の後、GitHub Copilot Chat は無効になっています。使用するには、コマンド パレットから \"VSCodroid: ツールチェーンの管理\" を実行し、そこでインストールしてください。</string>
     <string name="toolchain_restart_server">サーバーを再起動</string>
     <string name="toolchain_server_restarting">サーバーを再起動しています…</string>
 
@@ -747,7 +747,7 @@
     <string name="trackpad_action_right">カーソルを右に移動</string>
     <string name="trackpad_action_up">カーソルを上に移動</string>
     <string name="trackpad_action_down">カーソルを下に移動</string>
-    <!-- Saving a file the editor downloaded. These three are the whole
+    <!-- Saving a file the editor downloaded. These are the whole
          user-visible outcome of the download feature, and they were written in
          Kotlin, so a values-xx/strings.xml could not reach any of them: the
          message is built into a local before it reaches the Toast, which is the
@@ -755,6 +755,7 @@
     <string name="download_saved">%1$s を保存しました</string>
     <string name="download_cancelled">ダウンロードをキャンセルしました</string>
     <string name="download_not_saved">%1$s を保存できませんでした</string>
+    <string name="download_incomplete">%1$s は不完全な可能性があります。以前の内容は %2$s にあります</string>
     <string name="download_refused">このページからのダウンロードを保存できませんでした</string>
 
     <!-- Stands in for a version the package manager would not report, the way

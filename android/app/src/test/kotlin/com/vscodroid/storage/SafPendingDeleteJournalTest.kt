@@ -102,6 +102,16 @@ class SafPendingDeleteJournalTest {
         assertEquals(1, pending().getValue(inMirror("a.txt").absolutePath).tries)
     }
 
+    /** A reboot can give the disk another number and the next one the first again, with lines written in between. */
+    @Test
+    fun `folders written down under the disk numbers of several boots are read under this one's`() {
+        val key = SafSyncEngine.directoryKeyOf(mirror).toString()
+        note("a", isDirectory = true, key = key)
+        note("b", isDirectory = true, key = key.replace(Regex("dev=[0-9a-f]+"), "dev=abcdef0"))
+
+        assertEquals(listOf<String?>(key, key), lines().map { it.key })
+    }
+
     @Test
     fun `something standing at the path again lets the removal go`() {
         note("a.txt")
@@ -227,7 +237,8 @@ class SafPendingDeleteJournalTest {
         note("read.txt")
         note("stamped.txt")
         note("never.txt")
-        note("d", isDirectory = true, key = "(dev=0,ino=0)")
+        val folder = SafSyncEngine.directoryKeyOf(mirror)
+        note("d", isDirectory = true, key = folder)
         val encoded = java.util.Base64.getEncoder().encodeToString(digest)
         for ((name, key) in listOf("short.txt" to "AAAA:1", "garbled.txt" to "not base64:1", "unsized.txt" to encoded)) {
             journal.appendText("\nA\t${inMirror(name).absolutePath}\tF\t$now\t0\t$key\t.")
@@ -243,7 +254,7 @@ class SafPendingDeleteJournalTest {
         )
         assertNull(pending().getValue(inMirror("stamped.txt").absolutePath).deviceCopy(), "a copy with no digest was written down as one")
         assertNull(pending().getValue(inMirror("never.txt").absolutePath).deviceCopy())
-        assertEquals("(dev=0,ino=0)", pending().getValue(inMirror("d").absolutePath).key, "a folder's identity was replaced")
+        assertEquals(folder.toString(), pending().getValue(inMirror("d").absolutePath).key, "a folder's identity was replaced")
     }
 
     @Test
@@ -727,7 +738,7 @@ class SafPendingDeleteJournalTest {
 
     @Test
     fun `only removals of what the write-back sends are written down`() {
-        val key = "(dev=1,ino=2)"
+        val key = SafSyncEngine.directoryKeyOf(mirror).toString()
         engine.noteIfRemoval(FileObserver.DELETE, inMirror("a.txt"), mirror) { error("a file has no identity") }
         engine.noteIfRemoval(FileObserver.MOVED_FROM or SafSyncEngine.IN_ISDIR, inMirror("d"), mirror) { key }
         engine.noteIfRemoval(FileObserver.MODIFY, inMirror("saved.txt"), mirror) { null }

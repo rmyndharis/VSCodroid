@@ -82,7 +82,7 @@ open class SafKindChangeSkippedTest {
     }
 
     private fun open(on: SafSyncEngine = engine) {
-        runBlocking { on.initialSync(device.treeUri, mirror) { _, _ -> } }
+        opensNext(on, device.treeUri, mirror, recordChanges = false)
         on.isWatching = true
     }
 
@@ -113,7 +113,7 @@ open class SafKindChangeSkippedTest {
         notReached.clear()
         notCopied.clear()
         val next = prepare(SafSyncEngine(device.context))
-        runBlocking { next.initialSync(device.treeUri, mirror, recordChanges = true) { _, _ -> } }
+        opensNext(next, device.treeUri, mirror)
         next.startWatching(mirror, device.treeUri)
         settle(next, "precondition: what the open found was never sent")
     }

@@ -73,7 +73,7 @@ class TouchContextMenuWiringTest {
     }
 
     @Test
-    fun `focus is refused only out of an editing host, into a context view, on a coarse pointer`() {
+    fun `focus is refused only out of an editing host or a text box, into a context view, on a coarse pointer`() {
         val script = scriptBody("internal fun MainActivity.injectTouchContextMenu(")
         listOf(
             "native-edit-context" to "the element the workbench focuses for the caret; without it " +
@@ -92,6 +92,8 @@ class TouchContextMenuWiringTest {
         val refusal = script.substring(start, script.indexOf("};", start))
         listOf(
             "EDITING_HOST" to "the refusal no longer starts from an editing host",
+            "textBox(held)" to "the refusal no longer starts from a text box: holding a finger on a rename " +
+                "box, the search box or Quick Open makes the keyboard drop and the menu close with it",
             "inMenu(this)" to "the refusal reaches beyond menus: an action widget or a select dropdown " +
                 "that closes on blur can then never lose focus, and a tap outside leaves it open",
             "matchMedia(COARSE)" to "the refusal applies to a fine pointer",
@@ -102,6 +104,22 @@ class TouchContextMenuWiringTest {
         assertTrue(
             script.contains("closest('.monaco-menu-container')"),
             "inMenu no longer recognises a menu by the container the workbench's Menu marks",
+        )
+    }
+
+    /** What these two do is run by `scripts/test-text-box-touch.js`. */
+    @Test
+    fun `a finger can place the caret in a text box and use the menu it opens`() {
+        val script = scriptBody("internal fun MainActivity.injectTouchContextMenu(")
+        assertTrue(
+            listener(script, "addEventListener('mousedown'").contains("firesTouchEvents"),
+            "a tap on the selected name of a rename box opens a menu again instead of placing the caret, " +
+                "and the keyboard drops and comes back at every tap",
+        )
+        assertTrue(
+            script.contains("now.type === 'touchstart' && inMenu(now.target) && !inMenu(this)"),
+            "the list a rename box is in takes focus at the touch on its menu, which ends the edit " +
+                "before Copy, Cut or Paste runs",
         )
     }
 

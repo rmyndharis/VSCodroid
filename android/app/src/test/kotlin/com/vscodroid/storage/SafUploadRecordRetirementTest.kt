@@ -342,13 +342,12 @@ class SafUploadRecordRetirementTest {
             // The window closes, which is one of the three ways the entry is dropped and
             // the one that needs no folder switch. Its retirement pass runs here, and
             // keeps this file's line because the claim below it is live.
-            engine.hasVanishedCandidate(
-                engine.monotonicClock() + SafSyncEngine.RENAME_PAIR_WINDOW_MS + 1
-            )
+            val closed = engine.monotonicClock() + SafSyncEngine.RENAME_PAIR_WINDOW_MS + 1
+            engine.hasVanishedCandidate(closed)
             // Both halves, because either one alone would be satisfied by the pass
             // never running at all: the departure is consumed, and the line it would
             // have retired is still standing.
-            val consumed = !engine.hasVanishedCandidate(engine.monotonicClock())
+            val consumed = !engine.hasVanishedCandidate(closed)
             deferred = consumed && file.absolutePath in engine.uploadsInFlight()
             throw IOException("no space left on device")
         }

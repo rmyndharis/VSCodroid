@@ -58,13 +58,19 @@ import androidx.core.content.edit
  */
 internal const val ACTION_INSTALL_WAITS_FOR_SETUP = "com.vscodroid.action.INSTALL_WAITS_FOR_SETUP"
 
+/** What Play reports for a pack it holds until the person answers its cellular-data question. */
+private val NEEDS_ANSWER = setOf(AssetPackStatus.REQUIRES_USER_CONFIRMATION, AssetPackStatus.WAITING_FOR_WIFI)
+
 @SuppressLint("CustomSplashScreen")
 class SplashActivity : AppCompatActivity() {
     private val tag = "SplashActivity"
 
     private var toolchainManager: ToolchainManager? = null
+    /** Ticked packs not asked for yet; see [downloadNext]. */
     private var downloadQueue = mutableListOf<String>()
-    private var currentDownloadIndex = -1
+
+    /** Packs asked for that have not ended, with the last status heard of each. */
+    private val downloading = mutableMapOf<String, Int>()
     private var cancelled = false
 
     private companion object {
@@ -122,12 +128,12 @@ class SplashActivity : AppCompatActivity() {
     private var launchPending = false
 
     /**
-     * Play wanted its cellular-data question put for the pack in flight while this screen was
-     * [stopped], so the question waits for the next [onStart]: its window takes the foreground,
-     * and put from a stopped screen it lands over whatever the person moved to, or is refused as
-     * a start from the background with nothing said and never asked again. Taken back by any
-     * other status of that pack, which means the question was answered elsewhere or is moot, and
-     * by [onDestroy], where a screen that will not start again ends the pack instead.
+     * Play wanted its cellular-data question put while this screen was [stopped], so the question
+     * waits for the next [onStart]: its window takes the foreground, and put from a stopped screen
+     * it lands over whatever the person moved to, or is refused as a start from the background
+     * with nothing said and never asked again. Taken back once no pack waits for the answer, which
+     * means the question was answered elsewhere or is moot, and by [onDestroy], where a screen
+     * that will not start again ends the packs that cannot go on without it.
      */
     private var confirmationDeferred = false
 
@@ -422,9 +428,10 @@ class SplashActivity : AppCompatActivity() {
     }
 
     /**
-     * Says what the file repairs recorded for the person, for example that a `.bashrc` they could miss was replaced.
+     * Says what the file repairs, and setup, recorded for the person, for example that a `.bashrc` they could miss was
+     * replaced.
      *
-     * The repairs ran off the main thread, where nothing can be shown, so it is said from here once they have ended
+     * They ran off the main thread, where nothing can be shown, so it is said from here once they have ended
      * ([FirstRunSetup.takeRepairNotices]), through [AppNotices] like every other notice: a text too long for a toast
      * is a dialog, and [launchMain] waits for it instead of finishing the screen over it.
      */
@@ -764,9 +771,8 @@ class SplashActivity : AppCompatActivity() {
         // for good. First, so a queue that ends here gives back the listener released below.
         if (confirmationDeferred) {
             confirmationDeferred = false
-            downloadQueue.getOrNull(currentDownloadIndex)?.let {
-                handleDownloadState(it, AssetPackStatus.REQUIRES_USER_CONFIRMATION, 0)
-            }
+            downloading.filterValues { it == AssetPackStatus.REQUIRES_USER_CONFIRMATION }
+                .forEach { (packName, status) -> handleDownloadState(packName, status, 0) }
         }
         // A Play completion installs the current pack and advances the queue even
         // after this screen leaves. The queue releases the listener and callback when done.
@@ -825,6 +831,7 @@ class SplashActivity : AppCompatActivity() {
      * finished unpacking before anything copies a toolchain into the same tree.
      */
     private fun continueAfterSetup() {
+        showRepairNotices()
         // A Play pack that finished downloading after its screen went away was
         // never installed: the COMPLETED callback is the only thing that installs
         // one, and both screens drop their listener at teardown. Returns
@@ -951,7 +958,7 @@ class SplashActivity : AppCompatActivity() {
         val cancelBtn = findViewById<Button>(R.id.cancelButton)
 
         downloadQueue = packNames.toMutableList()
-        currentDownloadIndex = -1
+        downloading.clear()
         cancelled = false
         // Before the first pack is asked for: a refusal reports on this thread and can end the
         // queue before [downloadNext] returns.
@@ -1027,10 +1034,7 @@ class SplashActivity : AppCompatActivity() {
 
         cancelBtn.setOnClickListener {
             cancelled = true
-            val currentPack = downloadQueue.getOrNull(currentDownloadIndex)
-            if (currentPack != null) {
-                manager.cancel(currentPack)
-            }
+            for (packName in downloading.keys) manager.cancel(packName)
             // Nothing after this is acted on -- handleDownloadState returns on
             // `cancelled` -- so the queue is over here just as it is when it
             // drains, and what the manager holds of this screen goes back.
@@ -1038,7 +1042,6 @@ class SplashActivity : AppCompatActivity() {
             launchMain()
         }
 
-        // Start first download
         downloadNext()
     }
 
@@ -1093,18 +1096,30 @@ class SplashActivity : AppCompatActivity() {
         return rowLayout to ProgressRow(nameText, progressBar, statusText)
     }
 
+    /**
+     * Asks for what is still to be asked for once every pack asked for has ended, and ends the
+     * queue when nothing is.
+     *
+     * Of Play that is every pack at once: it refuses a request from an app that is not in front,
+     * and this screen can be left at any moment, while what it has accepted goes on without us.
+     * Without Play the app downloads by itself, in front or not, one pack at a time.
+     */
     private fun downloadNext() {
-        if (cancelled) return
-        currentDownloadIndex++
-        if (currentDownloadIndex >= downloadQueue.size) {
+        if (cancelled || downloading.isNotEmpty()) return
+        if (downloadQueue.isEmpty()) {
             // All done
             endDownloadQueue()
             launchMain()
             return
         }
-        val packName = downloadQueue[currentDownloadIndex]
-        progressRows[packName]?.statusText?.text = getString(R.string.progress_installing)
-        toolchainManager?.install(packName)
+        val next = downloadQueue.take(if (toolchainManager?.usesHttpFallback() == true) 1 else downloadQueue.size)
+        downloadQueue.removeAll(next)
+        // All of them first: a refusal reports on this thread, and an empty map ends the queue.
+        next.associateWithTo(downloading) { AssetPackStatus.UNKNOWN }
+        for (packName in next) {
+            progressRows[packName]?.statusText?.text = getString(R.string.progress_installing)
+            toolchainManager?.install(packName)
+        }
     }
 
     /**
@@ -1171,21 +1186,21 @@ class SplashActivity : AppCompatActivity() {
     private fun handleDownloadState(packName: String, status: Int, percent: Int) {
         if (cancelled) return
 
-        // Only the download the queue is waiting for gets to speak.
+        // Only a pack that was asked for and has not ended gets to speak.
         //
         // The listener is registered for the app rather than for one fetch
         // (ToolchainManager.registerListener), and every queued pack gets a row up
         // front, so a state naming some other pack reaches here and used to be
         // acted on. It could repaint a finished pack's row red, and worse, move
-        // the index -- stepping over whichever pack was genuinely downloading and
-        // leaving it uninstalled with its row still reading "installing".
+        // the queue past whichever pack was genuinely downloading and leave it
+        // uninstalled with its row still reading "installing".
         //
-        // downloadNext() increments the index before calling install(), so the
-        // pack being fetched is always the one at the index by the time any state
-        // for it arrives. Past the end of the queue nothing matches, which is also
-        // what stops a late arrival reaching launchMain() a second time.
-        if (!isCurrentDownload(packName, downloadQueue, currentDownloadIndex)) {
-            Logger.d(tag, "Ignoring $packName at status $status; not the current download")
+        // downloadNext() names a pack in [downloading] before calling install(), so
+        // it is there by the time any state for it arrives. Past the end of the
+        // queue nothing is, which is also what stops a late arrival reaching
+        // launchMain() a second time.
+        if (packName !in downloading) {
+            Logger.d(tag, "Ignoring $packName at status $status; not a download this screen waits for")
             return
         }
 
@@ -1196,7 +1211,7 @@ class SplashActivity : AppCompatActivity() {
         // on purpose (pressing Back sets nothing, only Cancel sets `cancelled`),
         // so a pack that reaches REQUIRES_USER_CONFIRMATION after the user has
         // left is waiting on a question nobody will ever be asked:
-        // showCellularDataConfirmation needs a live Activity, its failure is only
+        // showConfirmationDialog needs a live Activity, its failure is only
         // logged, the status never settles, and the advance below never fires.
         // The queue then stops rather than skips, so this pack and every one
         // behind it stay uninstalled, and because [endDownloadQueue] is reached
@@ -1210,11 +1225,15 @@ class SplashActivity : AppCompatActivity() {
         // Losing the pack is the lesser half of that trade, and it is recoverable:
         // ToolchainActivity's poll picks up a pack still sitting in this status
         // and puts the question itself.
-        val unaskable = status == AssetPackStatus.REQUIRES_USER_CONFIRMATION &&
-            (isFinishing || isDestroyed)
-        // A question kept for the next start is about this pack waiting on it; any other status
-        // of the pack means it was answered elsewhere or no longer matters.
-        if (status != AssetPackStatus.REQUIRES_USER_CONFIRMATION) confirmationDeferred = false
+        val gone = isFinishing || isDestroyed
+        val unaskable = status == AssetPackStatus.REQUIRES_USER_CONFIRMATION && gone
+        // The question covers every pack Play holds for an answer, so it is put when the first of
+        // them starts to wait and not again before none does. One held for Wi-Fi is among them:
+        // the answer lets it go on over mobile data. Without one it goes on once there is Wi-Fi,
+        // so unlike the other it is left waiting where nobody can be asked.
+        val ask = !gone && status in NEEDS_ANSWER && downloading.values.none { it in NEEDS_ANSWER }
+        downloading[packName] = status
+        if (downloading.values.none { it in NEEDS_ANSWER }) confirmationDeferred = false
 
         when (status) {
             AssetPackStatus.DOWNLOADING, AssetPackStatus.TRANSFERRING -> {
@@ -1236,17 +1255,13 @@ class SplashActivity : AppCompatActivity() {
                 if (unaskable) {
                     row.statusText.text = getString(R.string.progress_failed)
                     showResult(row.statusText, R.color.colorError, row.nameText.text.toString())
-                } else if (stopped) {
-                    confirmationDeferred = true
-                } else {
-                    askForCellularConfirmation()
                 }
             }
             // Anything else ends this pack without installing it, with one
             // exception the branch below names. FAILED is the expected one;
             // CANCELED arrives when the download is cancelled from the Play
-            // notification rather than from this screen, and UNKNOWN and
-            // NOT_INSTALLED arrive when Play has nothing to report for it.
+            // notification rather than from this screen, and UNKNOWN when the
+            // manager declined the request.
             else -> {
                 if (handedToAnotherInstall(status, ToolchainManager.packIsBeingInstalled(packName))) {
                     // Not a failure, and the row is already telling the truth: it
@@ -1263,6 +1278,10 @@ class SplashActivity : AppCompatActivity() {
                     showResult(row.statusText, R.color.colorError, row.nameText.text.toString())
                 }
             }
+        }
+
+        if (ask) {
+            if (stopped) confirmationDeferred = true else askForCellularConfirmation()
         }
 
         // Deliberately outside the when, and that is the whole fix.
@@ -1286,6 +1305,7 @@ class SplashActivity : AppCompatActivity() {
         // function, ToolchainActivity's subscription release, must go on hearing
         // "still going somewhere" for a confirmation it can defer to its onStart.
         if (isTerminalPackStatus(status) || unaskable) {
+            downloading.remove(packName)
             downloadNext()
         }
     }
@@ -1529,20 +1549,6 @@ internal fun notYetInstalled(
     val onDisk = installed.mapNotNull { ToolchainRegistry.find(it)?.packName }.toSet()
     return selected.filterNot { ToolchainRegistry.find(it)?.packName in onDisk }
 }
-
-/**
- * Whether [packName] is the download the queue is currently waiting for.
- *
- * The one question the old code never asked. It deduplicated by pack name, which
- * stops the same pack advancing twice but does nothing about a different pack
- * advancing once -- and a different pack is exactly what a listener registered
- * for the whole app can deliver.
- *
- * Returns false once the queue has passed its end, so a late arrival cannot
- * reach launchMain() a second time.
- */
-internal fun isCurrentDownload(packName: String, queue: List<String>, index: Int): Boolean =
-    packName == queue.getOrNull(index)
 
 /**
  * The reason worth putting on screen, or null when it has been said already.

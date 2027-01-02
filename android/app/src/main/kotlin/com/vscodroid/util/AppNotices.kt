@@ -379,11 +379,12 @@ internal fun showNoticeWithPolicy(
     processOnceKey: String? = null,
     shownOnceKeys: MutableSet<String>? = null,
     topic: String? = null,
+    asDialog: Boolean = false,
 ) {
     if (processOnceKey != null && shownOnceKeys != null && processOnceKey in shownOnceKeys) {
         return
     }
-    if (fitsInToast(message, fontScale, sdkInt)) {
+    if (!asDialog && fitsInToast(message, fontScale, sdkInt)) {
         if (processOnceKey != null && shownOnceKeys != null && !shownOnceKeys.add(processOnceKey)) {
             return
         }
@@ -435,6 +436,8 @@ internal object AppNotices {
         processOnceKey: String? = null,
         // What [retractTopic] takes the notice back by, for one that stops being true.
         topic: String? = null,
+        // For one a person has to have read: a dialog even where a toast would hold it.
+        asDialog: Boolean = false,
     ) {
         val fontScale = context.resources?.configuration?.fontScale ?: 1f
         val coordinator = activity?.let {
@@ -451,6 +454,7 @@ internal object AppNotices {
             processOnceKey = processOnceKey,
             shownOnceKeys = shownOnceKeys,
             topic = topic,
+            asDialog = asDialog,
         )
     }
 

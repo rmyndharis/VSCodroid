@@ -14,10 +14,15 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * A file the provider refused is sent once the provider works, without the person saving it again.
@@ -139,7 +144,7 @@ class SafFailedWriteRetryTest : SafInitialSyncTestBase() {
             "the bytes that were lost are recorded as what the device holds",
         )
 
-        engine.syncDocument = {}
+        engine.syncDocument = { true }
         clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
         assertTrue(retry(engine), "a save whose bytes were lost was never tried again")
 
@@ -171,6 +176,31 @@ class SafFailedWriteRetryTest : SafInitialSyncTestBase() {
         assertTrue(retry(engine))
         assertEquals(first * 4, held(engine, "notes.md")?.wait)
         assertEquals(listOf("notes.md"), lost, "a try that failed again told the person again")
+    }
+
+    @Test
+    fun `a save that cannot go before a rename waits as a failed one does, and lets the others go`() {
+        val engine = open(
+            mapOf(
+                "root" to listOf(Child("src", isDirectory = true), Child("notes.md", contents = "DEVICE")),
+                "doc:src" to listOf(Child("main.c", contents = "DEVICE")),
+            ),
+        )
+        refuseWrites()
+        save(engine, "src/main.c", "EDIT")
+        save(engine, "notes.md", "EDIT")
+        acceptWrites()
+        // The device has a folder at `src` still whose rename waits for the next open.
+        val session = WatchSession(mirror)
+        session.leaveStanding(File(mirror, "src").absolutePath, "another folder", renamePending = true)
+
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+        repeat(2) { assertTrue(engine.retryHeldBack(session), "a save that fell due was not tried") }
+
+        assertEquals("EDIT", sent("doc-uri:doc:notes.md"), "the other save never had its turn")
+        assertNull(sent("doc-uri:doc:main.c"), "setup: a save went into the folder that is still to be renamed")
+        assertFalse(engine.retryHeldBack(session), "a try that could not be made was due at once, which spins the write-back loop")
+        assertEquals(SafSyncEngine.HELD_BACK_RETRY_FIRST_MS * 2, held(engine, "src/main.c")?.wait, "the save is held no more")
     }
 
     @Test
@@ -224,6 +254,50 @@ class SafFailedWriteRetryTest : SafInitialSyncTestBase() {
         assertEquals(first * 2, held(engine, "new.md")?.wait, "a create that failed again was not held at the doubled wait")
         assertFalse(retry(engine), "a create that failed again was due at once")
         assertEquals(listOf("new.md"), lost)
+    }
+
+    /** Another folder's write holds the provider, or another write of this folder the mirror, for longer than is waited. */
+    @ParameterizedTest
+    @CsvSource("notes.md, true", "notes.md, false", "new.md, true", "new.md, false")
+    fun `a file another write stood in the way of is sent once that has ended`(name: String, ofThisFolder: Boolean) {
+        val engine = open(mapOf("root" to listOf(Child("notes.md", contents = "DEVICE"))))
+        acceptCreates()
+        engine.outboundTurnWaitMs = 50
+        engine.providerClaimWaitMs = 50
+
+        val release = whileAnotherWrites(engine, ofThisFolder)
+        save(engine, name, "TEXT", if (name == "new.md") FileObserver.CREATE else FileObserver.MODIFY)
+        assertNull(sent("doc-uri:doc:$name"), "setup: the file did not wait")
+        assertEquals(listOf(name), lost)
+        release()
+
+        clock += SafSyncEngine.HELD_BACK_RETRY_FIRST_MS
+        assertTrue(retry(engine), "the file was never tried again")
+
+        assertEquals("TEXT", sent("doc-uri:doc:$name"))
+        assertEquals(listOf(name), lost, "the try that worked announced the file again")
+        assertFalse(retry(engine), "a hold outlived the write it was waiting for")
+    }
+
+    /** A write under way on a thread of its own until the answer is called. */
+    private fun whileAnotherWrites(engine: SafSyncEngine, ofThisFolder: Boolean): () -> Unit {
+        if (!ofThisFolder) {
+            val claim = checkNotNull(SafSyncEngine.claimProviderMutation(treeUri)) { "setup: the provider was not free" }
+            return { SafSyncEngine.releaseProviderMutation(claim) }
+        }
+        val writing = CountDownLatch(1)
+        val ends = CountDownLatch(1)
+        val other = thread {
+            engine.withCurrent(engine.outboundAccess(mirror)) {
+                writing.countDown()
+                ends.await(20, TimeUnit.SECONDS)
+            }
+        }
+        assertTrue(writing.await(5, TimeUnit.SECONDS), "setup: the other write never began")
+        return {
+            ends.countDown()
+            other.join()
+        }
     }
 
     @Test

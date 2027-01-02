@@ -1,3 +1,4 @@
+import groovy.json.JsonSlurper
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.Path
@@ -440,6 +441,16 @@ android {
             "BUNDLED_EXTENSION_BYTES",
             "${assetBytesUnder("extensions")}L"
         )
+
+        // The path the packaged server serves everything but the page itself under, which it makes of its
+        // product.json. Empty where there is no server tree, as the sizes above are zero.
+        val product = File(assetsDir, "vscode-reh/product.json").takeIf { it.isFile }
+            ?.let { JsonSlurper().parse(it) as Map<*, *> }
+        buildConfigField(
+            "String",
+            "SERVER_PATH_PREFIX",
+            "\"${product?.let { "${it["quality"]}-${it["commit"]}" }.orEmpty()}\""
+        )
     }
 
     buildTypes {
@@ -786,10 +797,11 @@ tasks.withType<Test> {
     // JBR routes java.io through NIO, so static Files mocks intercept class loading.
     // Keep test-worker class loading independent of those filesystem mocks.
     jvmArgs("-Djbr.java.io.use.nio=false")
-    // CI ran out of heap twice at the 512 MiB default. In one full run on Linux
-    // with Temurin 17, the heap reached 768 MiB before a collection. Leave room
-    // for the whole suite to run in one JVM.
-    maxHeapSize = "2g"
+    // As many JVMs as a CI runner has cores. On Linux with Temurin 17 and four cores the suite takes
+    // 10 minutes in four and half an hour in one. Not more on a larger machine: each has a heap of its own.
+    maxParallelForks = Runtime.getRuntime().availableProcessors().coerceAtMost(4)
+    // CI ran out of heap twice at the 512 MiB default, with the whole suite in one JVM.
+    maxHeapSize = "1g"
     // MockK needs reflective access to Files internals for publication failure tests,
     // to UUID's for temporary name collisions, and to ZIP internals for the extraction barrier.
     jvmArgs(
@@ -926,9 +938,9 @@ tasks.withType<Test> {
     // FirstRunEditorDefaultsTest reads the REQUIRED list of verify-server-tree.py,
     // because the reason it gives for hiding the secondary side bar is that the
     // tree is required to carry the chat provider. Besides build-nls-bundles.py
-    // above, the trampoline source and the download and spawned self-check scripts
-    // below, nothing else under scripts/ is opened by a test, and most of it is
-    // Python the Python gates already cover.
+    // above, the trampoline and move library sources and the download and spawned
+    // self-check scripts below, nothing else under scripts/ is opened by a test, and
+    // most of it is Python the Python gates already cover.
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/build-vscode-oss.sh"))
         .withPropertyName("codeOssBuildScript")
         .withPathSensitivity(PathSensitivity.RELATIVE)
@@ -967,6 +979,11 @@ tasks.withType<Test> {
     // to the number the trampoline's C source reads them with.
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/exec-trampoline.c"))
         .withPropertyName("execTrampolineSource")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    // ExclusiveMoveTest holds the calls the app makes of its move library to those its C
+    // source defines.
+    inputs.file(rootProject.projectDir.parentFile.resolve("scripts/move-noreplace.c"))
+        .withPropertyName("moveLibrarySource")
         .withPathSensitivity(PathSensitivity.RELATIVE)
     // RunFileCommandTest holds the toolchain names the Run button offers to the manifests
     // these three write, and CaretDragWiringTest holds the caret-drag self-check to the two
@@ -1552,9 +1569,9 @@ val requiredJniLibs = listOf(
     "libgit-remote-curl.so",
     "libldmusl.so",
     "libmake.so",
-    // What moves a device folder's kept copy to a free name without replacing a file
-    // made there meanwhile. Missing, the engine looks at the name and then moves, as it
-    // did before, with nothing to say the helper is not there.
+    // What moves a device folder's file to a free name without replacing one made there
+    // meanwhile, and tells whether a file is still being written into. Missing, the engine
+    // looks at the name and then moves, and a save made in between is lost.
     "libmove-noreplace.so",
     "libnode.so",
     "libpython.so",
