@@ -1598,6 +1598,9 @@ In the file tree:
 
 - Press and hold a file for about a second, then lift: Cut, Copy, Rename, Delete
   and more.
+- **Download** in that menu saves a copy of a file through Android's save
+  dialog. A folder is not offered: pack it in the terminal first
+  (`tar czf name.tar.gz folder`), then download the archive.
 - **Paste appears when you hold the destination**: a folder, or the empty space
   under the last file for the project root. Holding another file shows no Paste,
   which is how VS Code behaves on a desktop as well.

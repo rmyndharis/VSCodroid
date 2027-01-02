@@ -413,6 +413,37 @@ class SafStorageManager(context: Context) {
     // -- Permission Management --
 
     /**
+     * Keeps access to a file picked on its own (Open File > Show Local), whose tab is restored
+     * after a restart and cannot be read again without it.
+     *
+     * Only the newest [MAX_FILE_GRANTS] are kept: Android caps an app's persisted grants (128
+     * on Android 10, 512 from 11) and drops the oldest first, which could be a device folder's.
+     */
+    fun keepFileAccess(uri: Uri) {
+        val resolver = context.contentResolver
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            resolver.takePersistableUriPermission(uri, flags)
+        } catch (e: SecurityException) {
+            // No URI or throwable in the line: both name the user's file.
+            Logger.w(tag, "A picked file gave no lasting access")
+            return
+        }
+        resolver.persistedUriPermissions
+            .filterNot { DocumentsContract.isTreeUri(it.uri) }
+            .sortedByDescending { it.persistedTime }
+            .drop(MAX_FILE_GRANTS)
+            .forEach { old ->
+                try {
+                    resolver.releasePersistableUriPermission(old.uri, flags)
+                } catch (e: SecurityException) {
+                    // Already dropped by the system.
+                }
+            }
+    }
+
+    /**
      * Takes a persistable URI permission for the given tree URI.
      *
      * This must be called with the URI returned from [ActivityResultContracts.OpenDocumentTree].
@@ -1416,6 +1447,7 @@ class SafStorageManager(context: Context) {
         private const val PREFS_NAME = "vscodroid_saf"
         private const val KEY_RECENT_FOLDERS = "recent_folders"
         private const val MAX_RECENT = 10
+        internal const val MAX_FILE_GRANTS = 64
 
         // A later take must follow the complete old release or mirror set-aside.
         private val grantLifecycleLock = Any()

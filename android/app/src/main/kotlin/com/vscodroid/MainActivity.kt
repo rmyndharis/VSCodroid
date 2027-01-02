@@ -587,7 +587,12 @@ class MainActivity : AppCompatActivity(), BlockingNoticeHost {
      */
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri -> deliverFileChooserResult(listOfNotNull(uri)) }
+    ) { uri ->
+        // Open File > Show Local picks one file and restores its tab after a restart. An upload
+        // picks through the multiple chooser and is read at once.
+        uri?.let(safManager::keepFileAccess)
+        deliverFileChooserResult(listOfNotNull(uri))
+    }
 
     private val multiFileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
