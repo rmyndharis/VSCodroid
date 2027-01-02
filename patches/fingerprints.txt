@@ -523,3 +523,6 @@
 # Local and the plugin folder reads ask isAndroid, which leaves no name behind; the patch hash covers those.
 0066 the write pickers are not opened on android|out/vs/code/browser/workbench/workbench.js x5|canPickToWrite
 0066 folders are left out of a download with a notice|out/nls.messages.js|Folders cannot be downloaded on this device
+# 0067 renames the keys with the text, so a translated bundle cannot bring the old sentence back.
+0067 extension updates name open vsx|out/nls.messages.js|The updates are fetched from Open VSX.
+0067 experiments name no service|out/nls.messages.js|if this build has an experiment service

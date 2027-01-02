@@ -1782,6 +1782,7 @@ flowchart TD
   P --> P64["0064 ask the app before a file opens whose folders nobody trusted"]
   P --> P65["0065 edits backed up when the app asks, before it ends the page or the server"]
   P --> P66["0066 large downloads by link, saves and folder picks in the server's file dialog, without the web pickers"]
+  P --> P67["0067 Settings descriptions name Open VSX instead of a Microsoft online service"]
 ```
 
 Five of these are load-bearing in ways their titles understate:

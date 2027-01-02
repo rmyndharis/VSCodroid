@@ -74,6 +74,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cancelling a toolchain download from Google Play offers Install again, and what Play still delivers is not installed.
 - A toolchain removal that was cut short is finished the next time the app starts.
 - An update that leaves GitHub Copilot Chat off now says so and where to install it.
+- Settings no longer say that updates, release notes or experiments come from a Microsoft online service; extension updates name Open VSX.
 
 ## [1.14.2] - 2026-12-20
 

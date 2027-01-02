@@ -1,0 +1,98 @@
+Name the real source of extension updates in Settings
+
+Upstream's descriptions say that updates, release notes and experiments are fetched from a
+Microsoft online service. Extensions here come from Open VSX, and there is no update, release
+notes or experiment service, so the sentence is wrong for the first and empty for the rest. The
+keys change with the text, so that the translated bundles cannot put the old sentence back: in
+other display languages these descriptions are shown in English.
+
+The natural language settings search keeps its text: it goes to the AI search an extension
+registers, such as GitHub Copilot Chat. The highlights video setting keeps its text as well: it is
+not registered on the web, so it is never shown.
+
+diff --git a/src/vs/platform/update/common/update.config.contribution.ts b/src/vs/platform/update/common/update.config.contribution.ts
+index ead93df..eb4e62b 100644
+--- a/src/vs/platform/update/common/update.config.contribution.ts
++++ b/src/vs/platform/update/common/update.config.contribution.ts
+@@ -21,7 +21,7 @@ configurationRegistry.registerConfiguration({
+ 			enum: ['none', 'manual', 'start', 'default'],
+ 			default: 'default',
+ 			scope: ConfigurationScope.APPLICATION,
+-			description: localize('updateMode', "Configure whether you receive automatic updates. The updates are fetched from a Microsoft online service."),
++			description: localize('updateMode.noSource', "Configure whether you receive automatic updates."),
+ 			tags: ['usesOnlineServices'],
+ 			enumDescriptions: [
+ 				localize('none', "Disable updates."),
+@@ -34,7 +34,7 @@ configurationRegistry.registerConfiguration({
+ 				category: PolicyCategory.Update,
+ 				minimumVersion: '1.67',
+ 				localization: {
+-					description: { key: 'updateMode', value: localize('updateMode', "Configure whether you receive automatic updates. The updates are fetched from a Microsoft online service."), },
++					description: { key: 'updateMode.noSource', value: localize('updateMode.noSource', "Configure whether you receive automatic updates."), },
+ 					enumDescriptions: [
+ 						{
+ 							key: 'none',
+@@ -60,7 +60,7 @@ configurationRegistry.registerConfiguration({
+ 			type: 'string',
+ 			default: 'default',
+ 			scope: ConfigurationScope.APPLICATION,
+-			description: localize('updateMode', "Configure whether you receive automatic updates. The updates are fetched from a Microsoft online service."),
++			description: localize('updateMode.noSource', "Configure whether you receive automatic updates."),
+ 			deprecationMessage: localize('deprecated', "This setting is deprecated, please use '{0}' instead.", 'update.mode')
+ 		},
+ 		'update.enableWindowsBackgroundUpdates': {
+@@ -104,7 +104,7 @@ configurationRegistry.registerConfiguration({
+ 			type: 'boolean',
+ 			default: true,
+ 			scope: ConfigurationScope.APPLICATION,
+-			description: localize('showReleaseNotes', "Show Release Notes after an update. The Release Notes are fetched from a Microsoft online service."),
++			description: localize('showReleaseNotes.noSource', "Show Release Notes after an update."),
+ 			tags: ['usesOnlineServices'],
+ 			agentsWindow: { default: false, readOnly: true },
+ 		},
+diff --git a/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts b/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts
+index 9faa495..3b5bb3a 100644
+--- a/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts
++++ b/src/vs/workbench/contrib/extensions/browser/extensions.contribution.ts
+@@ -141,7 +141,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration)
+ 					localize('extensions.autoUpdate.on', 'Download and install updates automatically only for enabled extensions.'),
+ 					localize('extensions.autoUpdate.off', 'Extensions are not automatically updated.'),
+ 				],
+-				description: localize('extensions.autoUpdate', "Controls the automatic update behavior of extensions. The updates are fetched from a Microsoft online service."),
++				description: localize('extensions.autoUpdate.openVsx', "Controls the automatic update behavior of extensions. The updates are fetched from Open VSX."),
+ 				default: 'on',
+ 				scope: ConfigurationScope.APPLICATION,
+ 				tags: ['usesOnlineServices'],
+@@ -151,8 +151,8 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration)
+ 					minimumVersion: '1.125',
+ 					localization: {
+ 						description: {
+-							key: 'extensions.autoUpdate',
+-							value: localize('extensions.autoUpdate', "Controls the automatic update behavior of extensions. The updates are fetched from a Microsoft online service."),
++							key: 'extensions.autoUpdate.openVsx',
++							value: localize('extensions.autoUpdate.openVsx', "Controls the automatic update behavior of extensions. The updates are fetched from Open VSX."),
+ 						},
+ 						enumDescriptions: [
+ 							{
+@@ -187,7 +187,7 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration)
+ 			},
+ 			'extensions.autoCheckUpdates': {
+ 				type: 'boolean',
+-				description: localize('extensionsCheckUpdates', "When enabled, automatically checks extensions for updates. If an extension has an update, it is marked as outdated in the Extensions view. The updates are fetched from a Microsoft online service."),
++				description: localize('extensionsCheckUpdates.openVsx', "When enabled, automatically checks extensions for updates. If an extension has an update, it is marked as outdated in the Extensions view. The updates are fetched from Open VSX."),
+ 				default: true,
+ 				scope: ConfigurationScope.APPLICATION,
+ 				tags: ['usesOnlineServices']
+diff --git a/src/vs/workbench/services/assignment/common/assignmentService.ts b/src/vs/workbench/services/assignment/common/assignmentService.ts
+index f6ddd1b..075a741 100644
+--- a/src/vs/workbench/services/assignment/common/assignmentService.ts
++++ b/src/vs/workbench/services/assignment/common/assignmentService.ts
+@@ -765,7 +765,7 @@ registry.registerConfiguration({
+ 	'properties': {
+ 		'workbench.enableExperiments': {
+ 			'type': 'boolean',
+-			'description': localize('workbench.enableExperiments', "Fetches experiments to run from a Microsoft online service."),
++			'description': localize('workbench.enableExperiments.noService', "Fetches experiments to run, if this build has an experiment service."),
+ 			'default': true,
+ 			'scope': ConfigurationScope.APPLICATION,
+ 			'restricted': true,
