@@ -24,11 +24,11 @@ set -euo pipefail
 #               -> which carries SHA256 of every .deb   (already checked by the
 #                                                        download scripts)
 #
-# Why the third-party mirror can stay. TERMUX_MIRROR defaults to a mirror
-# because packages.termux.dev is frequently down, and that was a real tradeoff
-# while trust came from the host. It stops being one here: the signature is
-# upstream's whichever host serves it, and a mirror cannot forge it. Choosing a
-# mirror becomes an availability decision with no security content. It is not a
+# Why any mirror can be used. TERMUX_MIRROR picks the host; the default is
+# Termux's own CDN. While trust came from the host the choice was a real
+# tradeoff, and it stops being one here: the signature is upstream's whichever
+# host serves it, and a mirror cannot forge it. Choosing a mirror becomes an
+# availability decision with no security content. It is not a
 # choice of the same bytes, though: each host publishes at its own sync point,
 # and on 2026-08-18 the two served indexes 110 minutes apart. That is what the
 # refetch at the bottom of this file is for.
