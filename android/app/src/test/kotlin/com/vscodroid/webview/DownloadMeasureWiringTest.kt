@@ -52,6 +52,23 @@ class DownloadMeasureWiringTest {
     }
 
     @Test
+    fun `the previous contents of a replaced document are read, kept under home and told of`() {
+        val activity = SourceScan.withoutComments(SourceScan.read("src/main/kotlin/com/vscodroid/MainActivity.kt"))
+        val initializer = activity
+            .substringAfter("private val downloads: DownloadCoordinator = DownloadCoordinator(", "")
+            .substringBefore("private val serviceConnection", "")
+        assertTrue(initializer.contains("override fun readDestination(destination: Uri): InputStream? = contentResolver.openInputStream(destination)"))
+        assertTrue(initializer.contains("override fun reportIncomplete(fileName: String, kept: File)"))
+        assertTrue(initializer.contains("AppNotices.showNotice(this@MainActivity, message, Toast.LENGTH_LONG, asDialog = true)")) {
+            "the incomplete download is told in a toast again, which Android 10 and 11 take away unread"
+        }
+        assertTrue(initializer.contains("keptDir = { File(Environment.getHomeDir(this@MainActivity), \"recovered-downloads\") }"))
+        assertTrue(SourceScan.body(activity, "override fun onCreate(savedInstanceState: Bundle?)").contains("downloads.tellInterrupted()")) {
+            "a replacement the app did not finish is no longer told of at the next launch"
+        }
+    }
+
+    @Test
     fun `staging room uses the app storage helper`() {
         val activity = SourceScan.withoutComments(SourceScan.read("src/main/kotlin/com/vscodroid/MainActivity.kt"))
         val initializer = activity

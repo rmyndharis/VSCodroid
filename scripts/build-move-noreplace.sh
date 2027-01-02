@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Builds the program the device-folder engine runs to move a file to a free name
-# without replacing what may have appeared there (scripts/move-noreplace.c says
-# why no call a Kotlin program has does that).
+# Builds the library the device-folder engine calls to move a file to a free name
+# without replacing what may have appeared there, and to ask whether anything has
+# a file open for writing (scripts/move-noreplace.c says why no call a Kotlin
+# program has does either).
 #
 #   ANDROID_NDK_HOME=... ./scripts/build-move-noreplace.sh
 #
-# Output: jniLibs/arm64-v8a/libmove-noreplace.so, an executable rather than a
-# library, named like one for the reason build-exec-trampoline.sh gives: the
-# package manager extracts jniLibs into nativeLibraryDir with the execute bit,
-# and that is the only directory this app may execve from.
+# Output: jniLibs/arm64-v8a/libmove-noreplace.so, which the app loads
+# (storage/ExclusiveMove.kt). Nothing runs it as a program.
 #
 # No dependency beyond Bionic's libc.
 
@@ -58,8 +57,7 @@ PAGE_SIZE_FLAGS=(-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384)
 # it carries.
 BUILD_ID_FLAG=(-Wl,--build-id=sha1)
 
-# -pie because Android refuses to execute a non-PIE binary.
-"$CC" -pie -fPIE -O2 -Wall -Wextra -Werror \
+"$CC" -shared -fPIC -fvisibility=hidden -O2 -Wall -Wextra -Werror \
     -o "$OUT" \
     "$SCRIPT_DIR/move-noreplace.c" \
     "${PAGE_SIZE_FLAGS[@]}" \

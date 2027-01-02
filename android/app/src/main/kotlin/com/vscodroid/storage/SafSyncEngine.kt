@@ -17,7 +17,6 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
 import java.io.OutputStream
-import java.nio.channels.SeekableByteChannel
 import java.nio.file.Files
 import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption
@@ -724,6 +723,9 @@ class SafSyncEngine(internal val context: Context) {
             // since as a change made while the folder was closed; a removal, which the recording wrote to the journal
             // of pending deletes as it came, it offers again ([feedPendingDeletes]).
             dropPausedChanges(mirrorDir)
+            // A name an open of a process that ended left free, having taken its copy, has the copy back before anything
+            // can read the name as one the person emptied.
+            settleTakenCopies(mirrorDir)
             // What an earlier watch of this folder still had on its way, or lost, is written down before this open
             // reads the journal.
             settleEndedWatches(mirrorDir)
@@ -1226,46 +1228,26 @@ class SafSyncEngine(internal val context: Context) {
     // -- Internal: File Operations --
 
     /**
-     * How an entry is moved to a name only while that name is free: [ExclusiveMove.move] with
-     * this build's helper, unavailable where there is none. A `var` so that the suite, which
-     * runs where the helper does not, can stand in for it.
+     * How an entry is moved to a name only while that name is free. A `var` so that the suite, which runs where the
+     * app's library does not, can stand in for it.
      */
-    internal var exclusiveMove: (directory: File, key: Any, from: String, to: String) -> ExclusiveMove.Outcome =
-        { directory, key, from, to ->
-            moveHelper?.let { ExclusiveMove.move(it, directory, key, from, to) } ?: ExclusiveMove.Outcome.UNAVAILABLE
-        }
+    internal var exclusiveMove: (from: ExclusiveMove.Entry, to: ExclusiveMove.Entry) -> ExclusiveMove.Outcome =
+        ExclusiveMove::move
 
-    internal val moveHelper: File? by lazy {
-        try {
-            File(com.vscodroid.util.Environment.getMoveHelperPath(context)).takeIf { it.isFile }
-        } catch (_: Exception) {
-            null
-        }
-    }
+    /** Whether anything has a file open for writing, null where that cannot be told; a `var` as [exclusiveMove] is. */
+    internal var openForWriting: (file: ExclusiveMove.Entry) -> Boolean? = ExclusiveMove::openForWriting
 
     /**
-     * How the fetched copy is renamed over the file at [dest], which [installFetched] has
-     * judged; a `var` so the suite can put a save in the moment before the rename.
+     * How the copy at [dest], which [installFetched] has judged, is taken from its name for the fetched one; a `var`
+     * so the suite can put a save in the moment before.
      */
-    internal var replaceName: (dest: File, rename: () -> Unit) -> Unit = { _, rename -> rename() }
+    internal var takeOldCopy: (dest: File, take: () -> Unit) -> Unit = { _, take -> take() }
 
     /**
      * How [expireVanished] reads where in the mirror a departure whose window closed is by now, null for nowhere; a
      * `var` so the suite can put the arrival that claims the folder in the moment that takes.
      */
     internal var departureCheck: (check: () -> File?) -> File? = { it() }
-
-    /**
-     * The pause between two copies of a save [keepHeldSave] keeps; a `var` so the suite can write into the
-     * held file there.
-     */
-    internal var heldSaveSettle: () -> Unit = { Thread.sleep(HELD_SAVE_SETTLE_MS) }
-
-    /**
-     * How [keepHeldSave] makes the `.local-` file a held save goes to; a `var` so the suite can make that fail as a
-     * full disk does.
-     */
-    internal var createKeptSave: (kept: File, create: () -> SeekableByteChannel) -> SeekableByteChannel = { _, create -> create() }
 
     /**
      * How a write-back asks whether its bytes reached the device ([syncWrittenDocument]); a `var` so the
@@ -1498,14 +1480,6 @@ class SafSyncEngine(internal val context: Context) {
      * was unaffected.
      */
     internal var onOpenChangesUnsent: (File, Boolean) -> Unit = { _, _ -> }
-
-    /**
-     * Told, with the file, when a save made into it as an open put the device's newer copy in its place could not be
-     * kept whole ([keepHeldSave]): the file holds the device's version, and what was written of the save, if anything,
-     * is the `.local-` copy beside it, told of through [onLocalCopiesPreserved] as well. Its own seam, because that
-     * notice says a copy was kept, which is not all of what happened, or not true at all where none could be made.
-     */
-    internal var onHeldSaveIncomplete: (File) -> Unit = {}
 
     /**
      * Told when mirror copies or conflicting local entries are set aside under `.local-`
@@ -3171,26 +3145,6 @@ class SafSyncEngine(internal val context: Context) {
         internal const val SYNCED_RECORD_SUFFIX = ".synced"
 
         /**
-         * The pause between two copies of a save [keepHeldSave] keeps. An editor writes a save in one
-         * go, so a save still under way when the copy is made has written the rest well within this.
-         */
-        internal const val HELD_SAVE_SETTLE_MS = 50L
-
-        /**
-         * The longest [keepHeldSave] goes on copying a save that keeps changing. It runs inside the
-         * mirror's turn, behind the dialog of an open nobody can cancel, so a writer that does not
-         * stop (a log, a download) is kept as it stands after this.
-         */
-        internal const val HELD_SAVE_WAIT_MS = 1_000L
-
-        /**
-         * The most [keepHeldSave] copies of one save in all, so a large file costs a few reads of
-         * itself at most; the copy made when this is reached stands, and a file this large is kept
-         * as its first copy found it, as every kept save was before the copy was made again.
-         */
-        internal const val HELD_SAVE_COPY_BYTES = 256L * 1024 * 1024
-
-        /**
          * The mark beside a mirror's record that an open of this build sorted the files only the
          * mirror holds against it; see [writeSyncedRecord]. Removed with the record
          * (`SafStorageManager.reclaimRevokedMirrorsSync`, `SafStorageManager.reclaimMirror`).
@@ -3309,6 +3263,9 @@ class SafSyncEngine(internal val context: Context) {
 
         /** Under `filesDir`, the marks of the device folders' copies being watched ([markWatch]). */
         internal const val WATCH_MARK_DIR = "saf-watch-marks"
+
+        /** Where, under `filesDir`, each mirror's opens write down the copies they take from their names ([noteTaken]). */
+        internal const val TAKEN_COPIES_DIR = "saf-taken"
 
         /** This process in the names of its marks: not its pid, which a later process can be given again. */
         private val PROCESS_TOKEN = UUID.randomUUID().toString()

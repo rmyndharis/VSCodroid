@@ -367,6 +367,25 @@ class AppNoticesTest {
         coordinator.drop(host)
         assertEquals(emptyList<String>(), host.toasts, "a notice shown at the start is not repeated")
     }
+    @Test
+    fun `a notice asked to be a dialog is one where a toast would hold it`() {
+        val host = FakeNoticeHost(canShow = true)
+        val toasts = mutableListOf<String>()
+
+        showNoticeWithPolicy(
+            message = "Short",
+            fontScale = 1.0f,
+            sdkInt = 29,
+            showToast = { toasts += "toast" },
+            coordinator = NoticeDialogCoordinator(),
+            host = host,
+            asDialog = true,
+        )
+
+        assertEquals(listOf("Short"), host.createdWindows.map { it.text })
+        assertEquals(emptyList<String>(), toasts)
+    }
+
     /**
      * The low storage warning is asked for while the screen is being made, and a workspace's folders are
      * published while the app is in the background: a long notice with a once key raised then cannot be a

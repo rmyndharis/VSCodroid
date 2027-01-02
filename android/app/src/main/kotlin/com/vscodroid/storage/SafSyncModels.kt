@@ -269,8 +269,8 @@ internal class HeldBackSave(
 
 internal sealed interface DocumentCopyResult
 
-/** The installed copy's filesystem time and the number of bytes fetched. */
-internal class LandedCopy(val lastModified: Long, val length: Long) : DocumentCopyResult
+/** The installed copy's filesystem time, and the number and SHA-256 of the bytes fetched. */
+internal class LandedCopy(val lastModified: Long, val length: Long, val sha256: ByteArray) : DocumentCopyResult
 
 internal enum class FailedCopy : DocumentCopyResult { IN_FLIGHT, UNAVAILABLE }
 
@@ -1028,12 +1028,15 @@ internal class WatchSession(
 }
 
 internal class InboundStage(
+    directory: File,
     val parent: SecureDirectoryStream<Path>,
     val name: Path,
     private val key: InboundScratchKey,
     val output: OutputStream,
 ) : Closeable {
     var moved = false
+
+    val entry = ExclusiveMove.Entry(directory, key.parent, name.toString())
 
     fun attributes(): BasicFileAttributes = parent.getFileAttributeView(
         name, BasicFileAttributeView::class.java, LinkOption.NOFOLLOW_LINKS,
@@ -1064,6 +1067,10 @@ internal class InboundStage(
 internal data class InboundParent(val fileKey: Any)
 
 internal class InboundEntry(val attributes: BasicFileAttributes, val digest: ByteArray?) {
+    /** Whether this is a file of [length] bytes that hash to [sha256]. */
+    fun holds(sha256: ByteArray, length: Long): Boolean =
+        attributes.isRegularFile && attributes.size() == length && digest?.contentEquals(sha256) == true
+
     fun matches(other: InboundEntry): Boolean =
         sameInboundAttributes(attributes, other.attributes) &&
             if (digest == null) other.digest == null else

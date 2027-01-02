@@ -398,6 +398,12 @@ internal fun SafSyncEngine.discardCutOffRemovalCopies(
                 openOutboundPath(capture, mirrorDir).use { selected ->
                     val attributes = selected.attributes()
                     if (!attributes.isRegularFile) return@use
+                    // A program that has it open goes on writing into it, so it is kept as work. Asked before its bytes
+                    // are read.
+                    if (openForWriting(entryBeside(selected, capture, selected.leaf)) == true) {
+                        if (name.endsWith(PARTIAL_SUFFIX)) keepCaptureAsLocalWork(selected, capture, mirrorDir)
+                        return@use
+                    }
                     val sameLength = rows.filter { it.first == attributes.size() }
                     // A copy that cannot be read shows nothing either way and stays as it is.
                     val digest = if (sameLength.isEmpty()) null else (inboundEntry(selected)?.digest ?: return@use)
@@ -1068,9 +1074,14 @@ internal fun SafSyncEngine.removeRecordedCopy(mirrorDir: File, relativePath: Str
             // that is known shows nothing either way.
             var changed = false
             try {
-                val captured = inboundEntry(selected, preserved)
-                changed = captured == null || !sameInboundAttributes(before, captured.attributes) ||
-                    captured.digest?.contentEquals(digest) != true
+                // A program that has it open goes on writing into it. Asked before the bytes are read: nothing opens
+                // it by the name it has by now, so with no such program they are its last.
+                changed = openForWriting(entryBeside(selected, file, preserved)) == true
+                if (!changed) {
+                    val captured = inboundEntry(selected, preserved)
+                    changed = captured == null || !sameInboundAttributes(before, captured.attributes) ||
+                        captured.digest?.contentEquals(digest) != true
+                }
                 if (!changed) {
                     requireCurrentParent(selected, file, mirrorDir)
                     selected.parent.deleteFile(preserved)
@@ -1086,22 +1097,7 @@ internal fun SafSyncEngine.removeRecordedCopy(mirrorDir: File, relativePath: Str
                         if (moveToFreeName(selected, file, preserved, selected.leaf)) taken = false
                     } catch (_: Exception) { }
                 }
-                if (kept != null && taken) {
-                    // Where even a shortened `<name>.local-<time>` cannot be given, the copy keeps
-                    // the name it was taken under and is announced by that.
-                    var name = preserved
-                    try {
-                        var time = kept.lastModifiedTime().toMillis()
-                        var free = selected.sibling(localCopyName(file.name, time))
-                        while (!moveToFreeName(selected, file, preserved, free)) {
-                            time++
-                            free = selected.sibling(localCopyName(file.name, time))
-                        }
-                        name = free
-                    } catch (_: Exception) { }
-                    notePreservedLocalCopy(File(file.parentFile, name.toString()))
-                    Logger.w(tag, "Kept a changed copy of $relativePath as $name")
-                }
+                if (kept != null && taken) keepTakenCopy(selected, file, preserved)
             }
             removed
         }

@@ -938,9 +938,9 @@ tasks.withType<Test> {
     // FirstRunEditorDefaultsTest reads the REQUIRED list of verify-server-tree.py,
     // because the reason it gives for hiding the secondary side bar is that the
     // tree is required to carry the chat provider. Besides build-nls-bundles.py
-    // above, the trampoline source and the download and spawned self-check scripts
-    // below, nothing else under scripts/ is opened by a test, and most of it is
-    // Python the Python gates already cover.
+    // above, the trampoline and move library sources and the download and spawned
+    // self-check scripts below, nothing else under scripts/ is opened by a test, and
+    // most of it is Python the Python gates already cover.
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/build-vscode-oss.sh"))
         .withPropertyName("codeOssBuildScript")
         .withPathSensitivity(PathSensitivity.RELATIVE)
@@ -979,6 +979,11 @@ tasks.withType<Test> {
     // to the number the trampoline's C source reads them with.
     inputs.file(rootProject.projectDir.parentFile.resolve("scripts/exec-trampoline.c"))
         .withPropertyName("execTrampolineSource")
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    // ExclusiveMoveTest holds the calls the app makes of its move library to those its C
+    // source defines.
+    inputs.file(rootProject.projectDir.parentFile.resolve("scripts/move-noreplace.c"))
+        .withPropertyName("moveLibrarySource")
         .withPathSensitivity(PathSensitivity.RELATIVE)
     // RunFileCommandTest holds the toolchain names the Run button offers to the manifests
     // these three write, and CaretDragWiringTest holds the caret-drag self-check to the two
@@ -1564,9 +1569,9 @@ val requiredJniLibs = listOf(
     "libgit-remote-curl.so",
     "libldmusl.so",
     "libmake.so",
-    // What moves a device folder's kept copy to a free name without replacing a file
-    // made there meanwhile. Missing, the engine looks at the name and then moves, as it
-    // did before, with nothing to say the helper is not there.
+    // What moves a device folder's file to a free name without replacing one made there
+    // meanwhile, and tells whether a file is still being written into. Missing, the engine
+    // looks at the name and then moves, and a save made in between is lost.
     "libmove-noreplace.so",
     "libnode.so",
     "libpython.so",

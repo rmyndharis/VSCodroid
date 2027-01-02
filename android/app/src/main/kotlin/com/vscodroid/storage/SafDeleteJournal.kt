@@ -99,8 +99,10 @@ private fun onThisDisk(notes: File, text: String): String {
  * null where the key holds none this build can read. A folder's key, a file key such as `(dev=fd00,ino=12)`, never
  * reads as one.
  */
-internal fun PendingDelete.deviceCopy(): Pair<ByteArray, Long>? {
-    val text = key ?: return null
+internal fun PendingDelete.deviceCopy(): Pair<ByteArray, Long>? = key?.let(::deviceCopyOf)
+
+/** The digest and length [deviceCopyKey] wrote as [text], or null where it holds none this build can read. */
+internal fun deviceCopyOf(text: String): Pair<ByteArray, Long>? {
     val digest = try {
         Base64.getDecoder().decode(text.substringBefore(':'))
     } catch (e: IllegalArgumentException) {
@@ -547,7 +549,7 @@ internal fun SafSyncEngine.writeDeletesPending(removals: List<PendingDelete>) {
 }
 
 /** The key of a file's removal that carries the device's copy ([PendingDelete.deviceCopy]). */
-private fun deviceCopyKey(sha256: ByteArray, length: Long): String = Base64.getEncoder().encodeToString(sha256) + ":" + length
+internal fun deviceCopyKey(sha256: ByteArray, length: Long): String = Base64.getEncoder().encodeToString(sha256) + ":" + length
 
 /**
  * [noteDeletePending] for a removal the watcher or a recording heard, [event] on [file] under [mirrorRoot]: a delete
@@ -824,8 +826,9 @@ internal fun SafSyncEngine.markHeld(mirrorRoot: File, dir: File) {
  * What a mark of a watched folder says ([readMark]): the folder the record names at each path under the mirror, itself
  * the empty path, by identity as text ([folders]); the paths the record names for another reason than a copy the person
  * removed ([excluded]): a row whose copy was already gone, and a removal the device has dealt with, until the record
- * names the path again; of those, the removals the device has dealt with alone ([done]); and the files the open that
- * made it fetched or sent before its record took them, each with the copy the device then held ([fetched]).
+ * names the path again or the open puts a copy there; of those, the removals the device has dealt with alone
+ * ([done]); and the files the open that made it fetched or sent before its record took them, each with the copy the
+ * device then held ([fetched]).
  */
 internal class WatchMark(
     val folders: Map<String, String>,
@@ -857,7 +860,12 @@ internal fun readMark(mark: File): WatchMark? {
         val fields = line.split('\t')
         val path = unescapeRecordPath(fields.last())
         when {
-            fields[0] == "N" && fields.size == 3 -> fetched[unescapeRecordPath(fields[1])] = fields[2]
+            fields[0] == "N" && fields.size == 3 -> unescapeRecordPath(fields[1]).let { name ->
+                fetched[name] = fields[2]
+                // The name holds a copy again, whatever took the one before it: gone after this, the person removed it.
+                excluded.remove(name)
+                done.remove(name)
+            }
             fields[0] == "W" && fields.size == 3 -> {
                 where.remove(fields[1])?.let(now::remove)
                 now.put(path, fields[1])?.let(where::remove)
@@ -912,9 +920,13 @@ internal fun SafSyncEngine.leaveMark(mark: File) {
     }
 }
 
-/** Drops the marks of a [mirror] that is going away, which a copy made at its path again never had ([markWatch]). */
+/**
+ * Drops the marks of a [mirror] that is going away, which a copy made at its path again never had ([markWatch]), and
+ * the notes of what its opens took from their names ([noteTaken]).
+ */
 internal fun SafSyncEngine.dropWatchMarks(mirror: File) {
     watchMarks().listFiles { file -> file.name.startsWith("${mirror.name}.") }?.forEach { it.delete() }
+    takenCopies(mirror).delete()
 }
 
 /**

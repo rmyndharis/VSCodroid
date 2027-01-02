@@ -28,6 +28,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
@@ -358,6 +359,32 @@ class SafDataPreservationInstrumentedTest {
         engine.initialSync(treeUri, reopened) { _, _ -> }
         assertArrayEquals(EDITED, File(reopened, SafDocumentsProvider.FILE_NAME).readBytes())
         assertArrayEquals(EDITED, providerBytes())
+    }
+
+    /**
+     * A program has the file open as the device's newer copy takes its place, and writes into it after that. Only the
+     * kernel can say so, and of a file it says nobody has open nothing is left behind.
+     */
+    @Test
+    fun whatAProgramWritesIntoAFileTheDeviceReplacedIsKept() = runBlocking {
+        engine.initialSync(treeUri, mirror) { _, _ -> }
+        val local = File(mirror, SafDocumentsProvider.FILE_NAME)
+        control("reset", Bundle().apply { putByteArray("bytes", EDITED) })
+        engine.initialSync(treeUri, mirror) { _, _ -> }
+        assertArrayEquals("The device's newer copy was not brought in", EDITED, local.readBytes())
+        assertEquals("A file nobody had open left a copy behind", listOf(local.name), mirror.list()!!.toList())
+
+        control("reset", Bundle().apply { putByteArray("bytes", ORIGINAL) })
+        val added = "a line the program added later".toByteArray()
+        FileOutputStream(local, true).use { program ->
+            engine.initialSync(treeUri, mirror) { _, _ -> }
+            assertArrayEquals("The device's newer copy was not brought in", ORIGINAL, local.readBytes())
+            program.write(added)
+        }
+
+        val kept = mirror.listFiles()!!.single { it != local }
+        assertTrue("The file was kept as ${kept.name}", kept.name.startsWith(local.name + SafSyncEngine.LOCAL_COPY_SUFFIX))
+        assertArrayEquals("What the program wrote is gone", EDITED + added, kept.readBytes())
     }
 
     @Test

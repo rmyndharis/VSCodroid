@@ -1068,12 +1068,11 @@ internal fun SafSyncEngine.mirrorNamedAsStoredImpl(
                     if (owner != null && expected != null && owner.normalizedDirectories.size < MAX_WATCHED_DIRECTORIES) {
                         owner.normalizedDirectories[renamed.absolutePath] = expected
                     }
-                    when (exclusiveMove(parent, parentKey, localFile.name, stored)) {
+                    when (exclusiveMove(
+                        ExclusiveMove.Entry(parent, parentKey, localFile.name), ExclusiveMove.Entry(parent, parentKey, stored),
+                    )) {
                         ExclusiveMove.Outcome.MOVED -> true
                         ExclusiveMove.Outcome.TAKEN -> false
-                        ExclusiveMove.Outcome.UNKNOWN ->
-                            !Files.exists(localFile.toPath(), LinkOption.NOFOLLOW_LINKS) &&
-                                Files.exists(renamed.toPath(), LinkOption.NOFOLLOW_LINKS)
                         ExclusiveMove.Outcome.UNAVAILABLE -> {
                             val currentKey = Files.readAttributes(
                                 parent.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS,

@@ -247,13 +247,13 @@ class SafReconcileDeletionsTest {
         val asked = mutableListOf<String>()
 
         sync { engine ->
-            engine.exclusiveMove = { directory, _, from, to ->
-                asked += to
-                if (asked.size == 1) {
-                    File(directory, to).writeText("MADE IN BETWEEN")
+            engine.exclusiveMove = { from, to ->
+                if (from.directory == to.directory) asked += to.name
+                if (to.name == first.name) {
+                    File(to.directory, to.name).writeText("MADE IN BETWEEN")
                     ExclusiveMove.Outcome.TAKEN
                 } else {
-                    Files.move(File(directory, from).toPath(), File(directory, to).toPath())
+                    Files.move(File(from.directory, from.name).toPath(), File(to.directory, to.name).toPath())
                     ExclusiveMove.Outcome.MOVED
                 }
             }
@@ -263,28 +263,6 @@ class SafReconcileDeletionsTest {
         assertEquals("NEW DEVICE EDIT", local.readText())
         assertEquals(listOf(first.name, "notes.txt.local-${DEVICE_TIME + 1_001}"), asked)
         assertEquals("UNSYNCED EDIT", mirrored(asked.last()).readText())
-    }
-
-    /**
-     * A helper ended before it said how it ended may have made the move. Taken as not having, the
-     * edit was looked for under its old name, which it had left, and was announced nowhere.
-     */
-    @Test
-    fun `an edit a helper moved without saying so is taken as moved`() {
-        val local = unsyncedConflict()
-        val asked = mutableListOf<String>()
-
-        sync { engine ->
-            engine.exclusiveMove = { directory, _, from, to ->
-                asked += to
-                Files.move(File(directory, from).toPath(), File(directory, to).toPath())
-                ExclusiveMove.Outcome.UNKNOWN
-            }
-        }
-
-        assertEquals(listOf("notes.txt.local-${DEVICE_TIME + 1_000}"), asked)
-        assertEquals("UNSYNCED EDIT", mirrored(asked.single()).readText())
-        assertEquals("NEW DEVICE EDIT", local.readText())
     }
 
     @Test
