@@ -196,6 +196,8 @@ function newPage(options) {
             state.pendingHolds.push(fn);
             return 0;
         }
+        // A hidden page, where Chromium runs timers as rarely as once a minute.
+        if (opts.hiddenPage) return 0;
         return setTimeout(fn, ms);
     };
 
@@ -203,6 +205,8 @@ function newPage(options) {
         console,
         setTimeout: timer,
         clearTimeout,
+        MessageChannel,
+        document: { hidden: !!opts.hiddenPage },
         Promise,
         Set,
         Map: class extends Map {
@@ -481,6 +485,23 @@ test('a download the page has no blob for is fetched', async () => {
     assert.deepStrictEqual(page.fetched, [REMOTE]);
     const bytes = Buffer.concat(page.chunks.map((c) => Buffer.from(c.base64, 'base64')));
     assert.deepStrictEqual(Array.from(bytes), [65, 66]);
+    assert.deepStrictEqual(page.finished, [{ token: 'session-token', id: 'dl-1', error: '' }]);
+});
+
+/**
+ * Leaving the app hides the page. A pump that waited on a timer between pieces
+ * then sent one a minute, and the connection it was reading was cut.
+ */
+test('a download in a hidden page does not wait on a timer', async () => {
+    const page = newPage({
+        hiddenPage: true,
+        pieces: [Uint8Array.from([1]), Uint8Array.from([2]), Uint8Array.from([3])],
+    });
+
+    page.send(REMOTE, 'dl-1');
+    await settle(() => page.finished.length > 0);
+
+    assert.strictEqual(page.chunks.length, 3, 'every piece is sent while the page is hidden');
     assert.deepStrictEqual(page.finished, [{ token: 'session-token', id: 'dl-1', error: '' }]);
 });
 

@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An edit that leaves a file's size and time unchanged is sent to the device at the next open.
 - A save made just as opening a device folder brings in a newer copy of the file is kept also when it replaces the whole file, and so is a file made at the name of a new one.
 - What a program writes into a file it has open is kept when the device's newer copy takes the place of the file, or when another app has deleted it.
+- Downloading a file over 32 MB did nothing; it now saves through Android's save dialog.
+- A large download keeps going when you leave the app.
+- **Download** is no longer offered on folders, where it did nothing.
+- **Save As** on a settings file, or on a file opened with **Show Local**, now saves among the app's files instead of doing nothing.
+- The save dialog no longer offers **Show Local**, which did nothing there.
+- **Install Plugin from Source** now installs from a folder among the app's files instead of refusing it.
 - A download that fails while it is saved over an existing file now puts that file's previous contents back; when it cannot, or the app stopped first, they are kept in `~/recovered-downloads` and a notice says so.
 - A save cut short while its file was still empty keeps the device's text in a copy beside it.
 - A folder or file already gone from the device is no longer reported as refused or kept.

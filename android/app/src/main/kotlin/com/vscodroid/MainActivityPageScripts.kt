@@ -3644,6 +3644,9 @@ internal fun MainActivity.injectDownloadCapture() {
                     var t = token();
                     var bridge = window.AndroidBridge;
                     if (!t || !bridge) return false;
+                    var channel = new MessageChannel();
+                    var resume = null;
+                    channel.port1.onmessage = function() { resume(); };
                     // Started on a promise so that a reader this page
                     // cannot open at all is reported like any other failed
                     // read, rather than thrown back at the caller that has
@@ -3668,14 +3671,26 @@ internal fun MainActivity.injectDownloadCapture() {
                                 // Yield between pieces: every bridge call
                                 // blocks this thread, so a large file would
                                 // otherwise freeze the editor for the whole
-                                // transfer.
+                                // transfer. A hidden page yields through a
+                                // message, because Chromium runs its timers as
+                                // rarely as once a minute, which stalled a
+                                // large download once the app was left. A
+                                // visible one keeps the timer, which leaves
+                                // the editor more room to draw.
                                 return new Promise(function(go) {
-                                    setTimeout(go, 0);
+                                    if (document.hidden) {
+                                        resume = go;
+                                        channel.port2.postMessage(null);
+                                    } else {
+                                        setTimeout(go, 0);
+                                    }
                                 }).then(pump);
                             });
                         })();
                     }).catch(function(e) {
                         bridge.finishDownload(t, id, String((e && e.message) || e) || 'failed');
+                    }).finally(function() {
+                        channel.port1.close();
                     });
                     return true;
                 }

@@ -519,3 +519,7 @@
 # The app asks through this function before it closes the page or ends the server; without it an edit is waited for by
 # nobody.
 0065 the app has edits backed up|out/vs/code/browser/workbench/workbench.js|__vscodroidBackUpEdits
+# One definition and the four places that ask it before they open a picker the WebView would reject. The dialogs, Show
+# Local and the plugin folder reads ask isAndroid, which leaves no name behind; the patch hash covers those.
+0066 the write pickers are not opened on android|out/vs/code/browser/workbench/workbench.js x5|canPickToWrite
+0066 folders are left out of a download with a notice|out/nls.messages.js|Folders cannot be downloaded on this device
